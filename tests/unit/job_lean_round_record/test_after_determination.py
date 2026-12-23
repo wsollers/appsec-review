@@ -124,6 +124,29 @@ def test_a_run_whose_job_for_facts_failed_twice_is_saved(tmp_path: Path) -> None
     assert not any(part.fact_proofs for part in saved.parts.values()) and not saved.run.record.complete
 
 
+def test_a_wrong_model_reopens_a_kept_refutation_and_counts_in_the_next_run(tmp_path: Path) -> None:
+    """The second run keeps the refutation of V-1, until its search for V-2 shows that the model is wrong."""
+    def searched(row: Any, statement: Any) -> Any:
+        wrong = row.claim_id == "V-2" and ran is first
+        return D5.passes(statement, **({"disagreements": ("n = 3: 0 and 7",)} if wrong else {}))
+
+    def frozen(place: Target, row: Any) -> Any:
+        return first.given.statements[0] if row.claim_id == "V-1" else D5.freeze(place, row)
+
+    first, saved = one_run(tmp_path, D5.Given.of(D5.target(), D5.finding(D5.target())))
+    ran, proof = first, first.results["V-1"].proof
+    assert ran.decided == {"V-1": REFUTED}
+    for changed, evidence in (("unrelated", proof), ("serve", None)):
+        place = D5.edited(ran.given.target, changed)
+        given = D5.Given.of(place, D5.finding(place), D5.finding(place, 2), freezes=frozen)
+        ran, saved = one_run(tmp_path, given, saved, searched=searched)
+        assert ran.decided["V-1"] == ("undecided", "model_contradicted") and not ran.writer.requests
+        assert ran.results["V-1"].proof == evidence and ran.decided["V-2"][0] == "undecided"
+        bundle, = saved.rounds
+        found, = (*bundle.disagreements, *bundle.kept_disagreements)
+        assert (found.function_id, found.claim.id) == ("parse", "V-2")
+
+
 def test_a_tool_failure_is_saved_and_tried_again(tmp_path: Path) -> None:
     def breaks(_: object, statement: Any) -> Any:
         if statement.claim.id == "V-1":

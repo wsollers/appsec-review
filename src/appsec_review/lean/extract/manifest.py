@@ -78,7 +78,7 @@ from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .limits import Limits, Place
 from .names_used import NamesUsed
-from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
+from .outcomes import clipped, error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
 from .starts import variable_starts
 from .statics import Storage
@@ -146,7 +146,7 @@ def _member_rule() -> Dependency:
     """The code that decides how far a pointer to a member may reach, so other edits don't reopen the question."""
     parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.own_pointer, _Translator.limit,
              _Translator.offsets)
-    files = (Path(__file__).with_name(f"{name}.py").read_text("utf-8") for name in ("limits", "pointees", "pointers"))
+    files = (Path(__file__).with_name(f"{name}.py").read_text("utf-8") for name in ("limits", "loops", "pointees", "pointers"))
     text = digest(*map(inspect.getsource, parts), *files)
     return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", text)
 
@@ -440,7 +440,7 @@ def boundary_sources(
     if unknown := sorted(chosen - {*bodies, *(s for unit in program.digests.values() for s in unit.m.declares)}):
         raise ManifestError(
             f"the build has no such functions: {', '.join(unknown[:10])}. The name of a function that only its own "
-            "file can call ends with @ and the file"
+            "file can call ends with @ and the file it is in"
         )
     described = {symbol for symbol in bodies if assumption_name(symbol) in ids}
     if modeled := sorted(described - chosen):
@@ -596,12 +596,12 @@ def refusal_detail(
             said.setdefault((False, f"It {plain(r.construct, readable(r.detail))}"), []).append(place(r))
             continue
         chain = cause(r.callee, frozenset())
-        name = name_of(r.callee)
+        name = clipped(name_of(r.callee))
         if chain is None:
             text = f"It calls {name}, which is not modeled"
         else:
             keys, own = chain
-            last = name_of(keys[-1])
+            last = clipped(name_of(keys[-1]))
             where = place(own)
             text = f"It calls {name}, which " if len(keys) == 1 else f"It calls {name}, which needs {last}. {last} "
             text += plain(own.construct, readable(own.detail)) + (f" ({where})" if where else "")
@@ -907,7 +907,7 @@ class _Builder:
 
         def name(m: re.Match[str]) -> str:
             found = self.program.project.body(t.unit, m[0])
-            return self.called(found) if found else m[0]
+            return clipped(self.called(found) if found else m[0])
 
         return lambda detail: re.sub(r"\b_Z\w+", name, detail)
 

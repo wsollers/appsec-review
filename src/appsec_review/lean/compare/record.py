@@ -121,12 +121,14 @@ def _agreed_errors(result: Comparison) -> tuple[AgreedErrors, ...]:
 
 
 def _replaced(result: Comparison) -> tuple[ReplacedCalls, ...]:
-    """The answers of real functions that the model was given, with the assumption if only one is about them."""
+    """The functions outside the model that it can call, with the number of answers that stood in for each and the
+    assumption if only one is about it."""
     about: dict[str, list[str]] = {}
     for name, checks in result.described.items():
         about.setdefault(checks.symbol, []).append(name)
-    return tuple(ReplacedCalls(symbol, found[0] if len(found := about.get(symbol, [])) == 1 else None, calls, 0)
-                 for symbol, calls in sorted(result.recorded.items()))
+    only = {symbol: names[0] for symbol, names in about.items() if len(names) == 1}
+    return tuple(ReplacedCalls(symbol, only.get(symbol), result.recorded[symbol], result.chosen[symbol])
+                 for symbol in sorted({*result.recorded, *result.chosen}))
 
 
 def tested_evidence(result: Comparison) -> TestedEvidence:
@@ -149,6 +151,7 @@ def tested_evidence(result: Comparison) -> TestedEvidence:
         negative_controls_detected=sum(c.detected for c in wrong),
         undetected_controls=tuple(c.name for c in wrong if not c.detected),
         unexercised_controls=tuple(result.unexercised),
+        unjudged_controls=tuple(result.unjudged),
         transcript_sha256=result.transcript_sha256,
         replaced=_replaced(result),
     )
@@ -160,6 +163,7 @@ def shortfall(result: Comparison, evidence: TestedEvidence) -> str:
         return ""
     some = Counter(result.failed)
     missed = [c.name for c in result.wrong_models if not c.detected]
+    open_cases = sum(row.cases for row in evidence.inconclusive)
     if evidence.disagreed:
         why = f"{evidence.disagreed} of {evidence.compared} inputs disagree, for example: {result.mismatches[0][1]}"
     elif evidence.failed:
@@ -167,12 +171,15 @@ def shortfall(result: Comparison, evidence: TestedEvidence) -> str:
         why = f"{evidence.failed} of {result.cases} inputs have no verdict: {listed}"
     elif not evidence.compared:
         why = f"none of the {result.cases} inputs could be compared"
+    elif evidence.compared <= open_cases:
+        why = f"only {evidence.compared} of the {result.cases} inputs could be judged, and {open_cases} could not"
     elif not evidence.coverage.covered:
         why = "the agreed inputs ran none of the function's blocks"
     elif not result.controls:
         why = "no deliberately wrong model is available for this function"
     elif not evidence.negative_controls:
-        why = f"no input told any of {len(result.controls)} deliberately wrong models from the real one"
+        kind = "input that could be judged" if result.unjudged else "input"
+        why = f"no {kind} told any of {len(result.controls)} deliberately wrong models from the real one"
     else:
         why = f"the comparison missed {len(missed)} deliberately wrong models: {'; '.join(missed[:SHOWN])}"
     return printable(why, 2000)

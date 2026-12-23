@@ -248,8 +248,15 @@ class Claim:
         }
 
     def with_gaps(self, *extra: ClaimGap) -> Claim:
-        """The claim with its gaps recomputed, plus gaps only the caller can know about."""
-        return replace(self, gaps=(*(gap for gap, present in self.missing.items() if present), *extra))
+        """The claim with its gaps recomputed, plus gaps only the caller can know about.
+
+        Nothing here can confirm which source a scan was made of, so a remark that this is not
+        confirmed stays.
+        """
+        remark = ClaimGap.SOURCE_VERSION_NOT_CONFIRMED
+        kept = (*(gap for gap, present in self.missing.items() if present), *extra,
+                *([remark] if remark in self.gaps else ()))
+        return replace(self, gaps=tuple(dict.fromkeys(kept)))
 
     @property
     def content_sha256(self) -> str:

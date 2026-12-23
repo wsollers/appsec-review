@@ -229,7 +229,8 @@ class LibraryCall:
         """The pointers for which nothing tells whether the memory they lead to has to be set."""
         needed = required(self.covered) if self.covered is not None else []
         said = [*(row for need in needed for row in need.walk() if row.op == "fact" and (
-                    row.name in READS_SET or row.meaning is not None and row.meaning.memory and row.name not in ("apart", "distinct"))),
+                    row.name in READS_SET or row.meaning is not None and row.meaning.memory and row.sort is not Sort.MEMORY
+                    and row.name not in ("apart", "distinct", "disjoint"))),
                 *(row for row in needed if row.op == "=" and any(side.op == "null" for side in row.args)),
                 *(start for start, _, _ in self.changes), *(row.args[0] for row in self.made)]
         named = {name for row in said for name in parameters_of(row)}
@@ -413,7 +414,7 @@ def _thing(word: str, text: str, scope: Scope, words: LibraryWords) -> Thing:
     term = clause(word, condition, text, scope)
     if term.op != "fact" or term.meaning is None or not words.is_object(term.name) or not term.before:
         raise ExpressionError(f"{word}: {text} is no object; write it as {words.objects[0].name}(p)")
-    return Thing(term.name, term.args)
+    return Thing.of(term)
 
 
 def _change(text: str, scope: Scope, words: LibraryWords) -> tuple[Term, Term, Term | None]:
@@ -422,7 +423,7 @@ def _change(text: str, scope: Scope, words: LibraryWords) -> tuple[Term, Term, T
     when = clause("changes", condition, only, scope) if only else None
     if when is not None and len(truth(when)) == 1:
         raise ExpressionError(f"changes: {show(when)} is {'always' if True in truth(when) else 'never'} true, so it is no condition")
-    if when is not None and any(row.op == "fact" and (row.name in (*BROKEN, "inside", "apart", "distinct")
+    if when is not None and any(row.op == "fact" and (row.name in (*BROKEN, "inside", "apart", "distinct", "disjoint")
                                                       or words.is_object(row.name)) for row in when.walk()):
         raise ExpressionError(f"changes: {show(when)} says which memory is there. As a condition it would make a call with a "
                               "wrong pointer harmless, so it belongs in 'requires'")

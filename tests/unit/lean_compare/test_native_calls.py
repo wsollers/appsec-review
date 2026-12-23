@@ -149,3 +149,14 @@ def test_a_failed_check_in_library_code_belongs_to_its_caller(monkeypatch: pytes
     assert report_location(report, {RULE}) == ("/target/a.cpp", 4)
     assert report_location(report, set()) == (report["file"], 267)
     assert target_place(report) == ("a.cpp", 4)
+
+
+@pytest.mark.parametrize("spelled", ["src/a.c", "../src/a.c", "./src/a.c", "/target/lib/../src/a.c", "/target/src/a.c"])
+def test_a_file_gets_its_full_name_however_the_compiler_was_called(spelled: str) -> None:
+    report = {"file": spelled, "line": "5", "frames": [["g", "/target/src/a.c", 5], ["f", "/target/b/a.c", 9]]}
+    assert report_location(report, set()) == ("/target/src/a.c", 5)
+
+
+def test_a_file_that_no_frame_names_keeps_its_name() -> None:
+    report = {"file": "src/a.c", "line": "5", "frames": [["g", "/target/other-src/a.c", 5]]}
+    assert report_location(report, set()) == ("src/a.c", 5)

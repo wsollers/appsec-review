@@ -52,6 +52,7 @@ from appsec_review.reporting.formalization_answers import (
     require_schema,
     unique_by_finding,
 )
+from appsec_review.reporting.formalization_attempts import OTHER_PROJECTS_IMAGE
 
 SCORE_SCHEMA = "appsec-review/formalization-score/1"
 MANIFEST_SCHEMA = "appsec-review/formalization-scoring/1"
@@ -1016,15 +1017,18 @@ def _asked(planted: Mapping[str, Any]) -> dict[str, str]:
 def agents(sets: Iterable[FindingSet], tested: Mapping[str, Any] | None) -> dict[str, Any]:
     """The models that wrote and checked the pipeline's statements, and whether ``tested`` is that checking agent.
 
-    A test of another version of it says nothing about these decisions. ``tested`` is None if no test ran.
+    A test says nothing about a refutation that rests on the yes of another version. ``stepped_in`` has the other
+    versions that answered something. ``tested`` is None if no test ran.
     """
     runs = [row for item in sets if PIPELINE in item.methods for row in item.methods[PIPELINE].runs]
     checked = [row for run in runs for row in run.get("checked_by", ())]
+    relied = [row for run in runs for row in run.get("refutations_rest_on", ())]
     return {"written_by": sorted({name for run in runs for name in run.get("written_by", ())}),
             "checked_by": sorted({row["model"] for row in checked}),
             "failures_read_by": sorted({name for run in runs for name in run.get("failures_read_by", ())}),
             "tested": tested["model"] if tested else None,
-            "tested_another": tested is not None and any(row != tested for row in checked)}
+            "stepped_in": sorted({row["model"] for row in checked if tested is not None and row != tested}),
+            "tested_another": tested is not None and any(row != tested for row in relied)}
 
 
 def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = None,
@@ -1164,6 +1168,7 @@ def load_sets(manifest: Mapping[str, Any], folder: Path, root: Path,
     for entry in sorted(manifest["sets"], key=lambda row: registry[row["list_id"]]["round"]):
         list_id = entry["list_id"]
         known = registry[list_id]
+        known = {**known, OTHER_PROJECTS_IMAGE: published.get(OTHER_PROJECTS_IMAGE, {}).get(known["target"])}
         for row in known.get("runs", ()):
             if "no_result" not in row and (list_id, row["snapshot_id"], row["entries_sha256"]) not in entries:
                 raise ValueError(f"{row['run_id']} was not compared with the registered entry list")

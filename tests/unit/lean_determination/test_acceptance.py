@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import cached_property
+import json
 from typing import Any
 
 import pytest
@@ -17,9 +19,16 @@ from appsec_review.lean.determination.acceptance import (
     undecided,
 )
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import BuildDifference, FactKeepers, Precondition, Program
+from appsec_review.lean.determination.component import (
+    BuildDifference,
+    ComponentContract,
+    FactKeepers,
+    Precondition,
+    Program,
+)
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.identity import Cost, SourceLocation
+from appsec_review.lean.determination.identity import Cost, Dependency, SourceLocation
+from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
 from appsec_review.lean.determination.result import (
     DeterminationResult,
@@ -29,17 +38,21 @@ from appsec_review.lean.determination.result import (
 from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
+from appsec_review.lean.extract.manifest import one_thread
+from appsec_review.storage.atomic import canonical_json_sha256
 from tests.unit.lean_determination.examples import (
     AUTHOR,
     CHECKER,
     FACT,
     NO_HOOK,
     PATH,
+    ROOT,
     Target,
     buffered,
     claim,
     closed,
     confirmed,
+    ending,
     finished,
     freeze,
     function,
@@ -188,8 +201,12 @@ def test_confirmation_needs_a_failure_of_the_native_code_that_was_claimed(change
 
 def reopened(result: DeterminationResult, reason: R, subject: str | None = None,
              **changes: Any) -> DeterminationResult:
+    """The result as an undecided one. Unlike a confirmation it also rests on the models that it uses being right."""
+    models = {Dependency(V.DependencyKind.MODEL_DISAGREEMENT, row.function_id, canonical_json_sha256(["contradicted"]))
+              for row in result.correspondence}
     return replace(result, outcome=V.Outcome.UNDECIDED, undecided_reason=reason, undecided_subject=subject,
-                   ruled_out_inputs=None, **changes)
+                   ruled_out_inputs=None, depends_on=tuple(sorted({*result.depends_on, *models}, key=lambda row: row.key)),
+                   **changes)
 
 
 def test_a_failure_seen_only_below_an_entry_function_is_kept_with_its_reason() -> None:
@@ -279,6 +296,47 @@ def test_a_function_without_agreement_with_the_native_code_refutes_nothing() -> 
         record, level=V.CorrespondenceLevel.NONE, reason="No native build.", native_build=None, tested=None)})
     assert check_determination(refuted(target, row, proposition, state=state), row, proposition, state) == (
         "function read_u16 has no correspondence evidence",)
+
+
+@pytest.mark.parametrize("settings, reason, said", [
+    (ending(), None, ""),
+    *((ending(kind), R.DESCRIPTION_CONTRADICTED if kind in (V.ReturnKind.RETURNS, V.ReturnKind.RUNS_OFF_END) 
+       else R.ASSUMPTION_UNCONFIRMED, f"Its code says {kind.value}. ({PATH}:305)") for kind in V.ReturnKind),
+    (ending(V.ReturnKind.UNKNOWN, V.ReturnKind.RETURNS), R.DESCRIPTION_CONTRADICTED,
+     "never returns, but its compiled code can return"),
+    (ending(V.ReturnKind.RETURNS, caller="serve", scope=("parse", "read_u16", "serve")), None, ""),
+], ids=["confirmed", *(kind.value for kind in V.ReturnKind), "unknown-and-returns", "not-called-here"])
+def test_nothing_is_refuted_on_never_returns_unless_the_compiled_code_confirms_it(
+        settings: dict[str, Any], reason: V.UndecidedReason | None, said: str) -> None:
+    target, row, proposition, state = case(Target(**settings))
+    found = [(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)]
+    assert found == ([] if reason is None else [(reason, "external:recv")])
+    assert all(said in item.text for item in refutation_obstacles(row, proposition, state))
+    assert bool(check_determination(refuted(target, row, proposition), row, proposition, state)) == bool(reason)
+    assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()
+
+
+class Alone(Target):
+    """A contract that asks nothing of whoever calls its functions."""
+
+    @cached_property
+    def contract(self) -> ComponentContract:
+        base = Target.contract.func(self)
+        return closed(replace(base, assumptions=(), functions=tuple(
+            replace(row, preconditions=()) for row in base.functions)))
+
+
+@pytest.mark.parametrize("missing", [(), (IncompleteUnit("src/other.cpp", "clang stopped with an error"),)],
+                         ids=["all-compiled", "one-file-missing"])
+def test_nothing_is_refuted_while_a_file_of_the_build_was_not_compiled(missing: tuple[IncompleteUnit, ...]) -> None:
+    """Even if the function asks nothing of its callers, a thread in the missing file could change its memory."""
+    bare = Alone(incomplete=missing)
+    target = replace(bare, generated=tuple(
+        (name, one_thread(name, name, bare.graph)) for name in ("parse", "read_u16")))
+    _, row, proposition, state = case(target)
+    assert [(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)] == [
+        (R.ASSUMPTION_NOT_SUPPORTED, "model:one-thread:parse")] * len(missing)
+    assert bool(check_determination(refuted(target, row, proposition), row, proposition, state)) == bool(missing)
 
 
 def test_a_refutation_says_what_was_proved_and_whose_duty_was_only_judged() -> None:
@@ -384,6 +442,36 @@ def test_a_confirmation_keeps_to_the_limits_of_the_function_it_started_at() -> N
         problem,)
     assert check_determination(with_part("counterexample", satisfies_limits=True)(result), row, proposition, state) == ()
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+
+
+@pytest.mark.parametrize("said, only", [
+    ("map(p, 64)", False), ("map(p, 64)", True), ("p = null \u2228 u64(p + 40) = 1 \u2227 u8(entry(p, 64, 0)) = 7", False),
+], ids=["map", "limit", "entry"])
+def test_a_run_that_started_with_a_map_confirms_nothing_until_its_keys_are_checked(said: str, only: bool) -> None:
+    order = replace(FACT, assumption_id="call-order", kind=V.AssumptionKind.CALLER_OBLIGATION,
+                    guarantor=V.Guarantor.CALLER, keepers=None)
+    target, row, proposition, state = case(Target(
+        facts=(order,), on_entry=(Precondition("table", "p is the table of sessions.", said, ("call-order",), only),)))
+    result = with_part("counterexample", satisfies_limits=True)(confirmed(target, row, proposition))
+    assert check_determination(result, row, proposition, state) == (
+        "the run started with a std::map (table of parse), and nothing checked that its keys are in order",)
+    assert check_determination(reopened(result, R.MAP_ORDER_NOT_CHECKED, "parse"), row, proposition, state) == ()
+    assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+    whole = confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM))
+    assert check_determination(whole, row, proposition, state) == (), "a program builds its maps itself"
+
+
+@pytest.mark.parametrize("reason", sorted(R))
+def test_a_result_can_be_written_with_every_reason(reason: V.UndecidedReason) -> None:
+    schema = json.loads((ROOT / "docs/schemas/lean/lean-determination-result.schema.json").read_text(encoding="utf-8"))
+    assert reason in schema["properties"]["undecided_reason"]["enum"]
+
+
+def test_a_missing_check_of_a_map_needs_a_map() -> None:
+    target, row, proposition, state = case()
+    result = reopened(confirmed(target, row, proposition), R.MAP_ORDER_NOT_CHECKED, "parse")
+    assert check_determination(result, row, proposition, state) == (
+        "the result keeps no failure of a run that started with an unchecked std::map",)
 
 
 def test_a_decision_names_the_differences_from_the_deployed_program_that_it_rests_on() -> None:

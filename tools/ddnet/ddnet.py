@@ -7,7 +7,7 @@
     python tools/ddnet/ddnet.py history 2026-03-05 --check
     python tools/ddnet/ddnet.py job 20.2.1 job_cpp_compiled_analysis --check
     python tools/ddnet/ddnet.py lean 20.2.1 --check
-    python tools/ddnet/ddnet.py github-scan 20.2.1 [--build-only]
+    python tools/ddnet/ddnet.py github-scan 20.2.1 [--build-only | --keep-database]
 
 Snapshots and limits come from snapshots.toml. Run it with the repository's Python environment.
 """
@@ -415,8 +415,20 @@ def codeql_image(name: str) -> str:
     return str(resolved.image_id)
 
 
-def github_scan(name: str, document: Mapping[str, Any], build_only: bool) -> None:
-    """GitHub's default suite, then its extended suite, over the build in DDNet's own workflow."""
+def kept_database_version(database: Path, commit: str) -> str:
+    """The CodeQL release that made this database, once it is known to be complete and of this commit."""
+    description = database / "codeql-database.yml"
+    text = description.read_text(encoding="utf-8") if description.is_file() else ""
+    found = {key: match[1] for key in ("sha", "cliVersion", "finalised")
+             if (match := re.search(rf"^\s*{key}: (\S+)$", text, re.MULTILINE))}
+    if found.get("sha") != commit or found.get("finalised") != "true" or "cliVersion" not in found:
+        raise SystemExit(f"{database} is not a complete database of {commit}; scan without --keep-database")
+    return found["cliVersion"]
+
+
+def github_scan(name: str, document: Mapping[str, Any], build_only: bool, suite: str | None = None,
+                keep_database: bool = False) -> None:
+    """GitHub's default suite, then its extended suite, or only one, over the build in DDNet's own workflow."""
     entry, scan, work = document["snapshots"][name], document["github_scan"], STATE / name / "github-scan"
     source = work / "source"
     if not build_only and (active := active_reviews()):
@@ -428,7 +440,8 @@ def github_scan(name: str, document: Mapping[str, Any], build_only: bool) -> Non
     for path, commit in ((source, entry["commit"]), (source / "ddnet-libs", entry["libs_commit"])):
         if run("git", "rev-parse", "HEAD", cwd=path) != commit or run("git", "status", "--porcelain", cwd=path):
             raise SystemExit(f"{path} is not a clean checkout of {commit}")
-    # CodeQL only sees what is compiled while it watches, so every scan starts from an empty build folder.
+    made_by = kept_database_version(work / "database", entry["commit"]) if keep_database else None
+    # CodeQL only sees what is compiled while it watches, so every new database starts from an empty build folder.
     (work / "build.sh").write_text("\n".join([
         "#!/bin/bash", "set -eu", "rm -rf /work/source/release", "mkdir /work/source/release",
         "cd /work/source/release",
@@ -439,11 +452,13 @@ def github_scan(name: str, document: Mapping[str, Any], build_only: bool) -> Non
     steps = ["bash /work/build.sh > /work/build.log 2>&1"] if build_only else [
         "codeql version --format=terse > /work/codeql-version",
         "codeql resolve packs --format=json > /work/codeql-packs.json",
+        f'test "$(codeql version --format=terse)" = {made_by}' if made_by else
         " ".join(["codeql database create /work/database --overwrite --language=cpp --source-root=/work/source",
                   *limits, "--command='bash /work/build.sh'"]),
-        *(" ".join(["codeql database analyze /work/database", f"codeql/cpp-queries:codeql-suites/{suite}", *limits,
-                    f"--format=sarif-latest --output=/work/{label}.sarif --rerun"])
-          for label, suite in scan["suites"].items())]
+        # CodeQL does not name the scanned commit in its results. The snippets let a reader compare them with a source.
+        *(" ".join(["codeql database analyze /work/database", f"codeql/cpp-queries:codeql-suites/{query_suite}", *limits,
+                    f"--format=sarif-latest --sarif-add-snippets --output=/work/{label}.sarif --rerun"])
+          for label, query_suite in scan["suites"].items() if suite in (None, label))]
     # The fixed container name stops a second scan of this snapshot before it touches the build folder.
     run("docker", "run", "--rm", "--name", f"ddnet-github-scan-{name}", "--network", "none",
         "--user", "1000:1000", "--cpus", str(scan["cpus"]), "--memory", f"{scan['memory_gb']}g",
@@ -469,7 +484,11 @@ def main() -> int:
                 sub.add_argument("job", help="the last job to run")
             sub.add_argument("--check", action="store_true", help="validate everything without starting the run")
         elif command == "github-scan":
-            sub.add_argument("--build-only", action="store_true", help="test the build without CodeQL")
+            build = sub.add_mutually_exclusive_group()
+            build.add_argument("--build-only", action="store_true", help="test the build without CodeQL")
+            build.add_argument("--keep-database", action="store_true",
+                               help="query the database of the last scan instead of building again")
+            sub.add_argument("--suite", choices=sorted(document["github_scan"]["suites"]), help="run only this suite")
     args = parser.parse_args()
     if args.command == "checkout":
         checkout(args.snapshot, document, args.source)
@@ -481,7 +500,7 @@ def main() -> int:
         only = {"history": HISTORY_JOB, "lean": LEAN_JOB}.get(args.command, getattr(args, "job", None))
         return facts(args.snapshot, document, args.check, only)
     else:
-        github_scan(args.snapshot, document, args.build_only)
+        github_scan(args.snapshot, document, args.build_only, args.suite, args.keep_database)
     return 0
 
 

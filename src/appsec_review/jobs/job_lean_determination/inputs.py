@@ -12,6 +12,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_DESCRIPTION_TESTS,
     LEAN_FACT_PROOF,
     LEAN_FACT_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION,
@@ -32,13 +33,16 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_inventories,
     load_rounds,
 )
+from appsec_review.lean.determination.bundle import contradicting, disagreeing
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.description_tests import ComparedPart, index_tests
+from appsec_review.lean.determination.disagreements import standing
 from appsec_review.lean.determination.facts import FactProof, index_facts
 from appsec_review.lean.determination.identity import Agent, Tool
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.determination.model import FunctionCorrespondence
+from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence
 from appsec_review.lean.determination.proposition import FrozenProposition, check_coverage, check_proposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import StatementCheck, index_checks, index_failures
@@ -53,7 +57,7 @@ from .records import FactRoundItems
 CONSUMES = (
     LEAN_CLAIM_SET, LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_PACKAGE,
     LEAN_MODEL_GENERATION_TOOL_IO, LEAN_FUNCTION_CORRESPONDENCE, LEAN_CORRESPONDENCE_ROUND_ITEMS,
-    LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_STATEMENT_CHECK,
+    LEAN_DESCRIPTION_TESTS, LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_STATEMENT_CHECK,
 )
 #: Stands for the native environment of a component whose models were not compared. No real one has it.
 _NOT_COMPARED = "0" * 64
@@ -114,6 +118,22 @@ def _compared(context: JobContext) -> dict[str, tuple[dict[str, Any], dict[str, 
     return found
 
 
+def published_tests(context: JobContext) -> dict[str, tuple[DescriptionTests, ...]]:
+    """What the comparison published about descriptions, by component folder.
+
+    A document that can't be read is left out. Its function was compared, so the tests then count as missing.
+    """
+    found: dict[str, tuple[DescriptionTests, ...]] = {}
+    for row in context.inputs(LEAN_DESCRIPTION_TESTS):
+        try:
+            tests = DescriptionTests.from_mapping(row.read_json())
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        folder = PurePosixPath(row.relative_path).parent.as_posix()
+        found[folder] = (*found.get(folder, ()), tests)
+    return found
+
+
 def recorded_checks(context: JobContext, rounds: Iterable[EarlierRound]) -> list[StatementCheck]:
     """Every independent answer of this run and of the earlier rounds, once each and oldest first."""
     rows = [row for earlier in rounds for row in getattr(earlier.bundle, "statement_checks", ())]
@@ -171,15 +191,22 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
     answers = recorded_checks(context, rounds)
     checks, failures = (index(answers, statement_checkers) for index in (index_checks, index_failures))
     grounds, library = {}, proof_library_digest()
+    tests, parts = published_tests(context), []
     for component in components:
         contract_id = component.contract.contract_id
         items, records = compared.get(folders[contract_id], ({}, {}))
         if items.get("manifest") != {"id": component.manifest.manifest_id, "sha256": component.manifest.ref.sha256}:
             items, records = {}, {}
+        parts.append(ComparedPart(component.contract, component.manifest, records, tests.get(folders[contract_id], ())))
         grounds[contract_id] = Ground(component, folders[contract_id], DecisionState(
             component.contract, component.manifest, component.graph, records, proof_checker(), settings_sha256,
             items.get("native_environment_sha256", _NOT_COMPARED), checks, proof_library_sha256=library,
             failures=failures))
+    recorded = index_tests(parts, (row for earlier in rounds for row in contradicting(earlier.bundle)))
+    differing = standing((row for earlier in rounds for row in disagreeing(earlier.bundle)),
+                         (record for row in grounds.values() for record in row.state.correspondences.values()))
+    grounds = {name: replace(row, state=replace(row.state, description_tests=recorded, disagreements=differing))
+               for name, row in grounds.items()}
     inputs = Inputs(
         claims, connected(grounds), unmodeled, _planned(rounds, grounds, statement_checkers),
         MappingProxyType({row.build_profile: CallGraph(row) for row in load_inventories(context)}),

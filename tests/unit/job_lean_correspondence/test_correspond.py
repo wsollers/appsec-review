@@ -1,11 +1,14 @@
 """Records are made, kept, or say why there is none, and one function never costs another its record."""
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
 import pytest
 
 from appsec_review.jobs.job_lean_correspondence.correspond import ImageNotUsable, ModelMismatch, round_gaps
+from appsec_review.lean.compare.run import Comparison
+from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Disposition
 from tests.unit.job_lean_correspondence.fakes import DISAGREED, UNNOTICED, Fake, run, saved
 from tests.unit.lean_determination.examples import Target, function
@@ -54,10 +57,67 @@ def test_a_function_that_fails_is_tried_alone_and_costs_no_other_its_record(faul
     done = run(WHOLE, fake)
 
     assert levels(done) == {"parse": "none", "read_u16": "tested", "serve": "tested"}
-    assert fake.calls[0] == ("parse", "read_u16", "serve") and fake.calls[-1] == ("parse",)
+    assert fake.calls[0] == ("parse", "read_u16", "serve") and ("parse",) in fake.calls
     assert done.unfinished == ("parse",) and reason in (done.records["parse"].reason or "")
     assert done.records["parse"].tested is None
     assert gaps(done) == [("PRODUCER_FAILED", "parse")]
+
+
+@dataclass
+class Limited(Fake):
+    """A group takes as long as all of its functions together, and is stopped at the time limit."""
+
+    takes: Mapping[str, float] = field(default_factory=dict)
+    limit: float = 540
+
+    def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+        together = sum(self.takes.get(name, 20) for name in symbols)
+        self.seconds = min(together, self.limit)
+        made = super().compare(unit, symbols)
+        if together > self.limit:
+            raise RuntimeError("the native run took too long")
+        return made
+
+
+@pytest.mark.parametrize("slow, unfinished", [(400, ()), (600, ("f07",))], ids=["slow", "too-slow-alone"])
+def test_a_group_that_runs_out_of_time_leaves_the_records_of_functions_compared_alone(
+        slow: float, unfinished: tuple[str, ...]) -> None:
+    names = tuple(f"f{i:02}" for i in range(18))
+    target = Target(functions=tuple(function(name, 10 * i + 1, name) for i, name in enumerate(names)), scope=names,
+                    called=names[:1])
+    plan = {"f03": DISAGREED, "f11": {"reason": "no input generator"}}
+    group, alone = (Limited(plan, takes={"f07": slow}) for _ in range(2))
+
+    together, each = (run(target, fake, size=size, total=10_000) for fake, size in ((group, 18), (alone, 1)))
+
+    assert group.calls[0] == names and len(alone.calls) == 18
+    assert {name: replace(row, cost=Cost()) for name, row in together.records.items()} == {
+        name: replace(row, cost=Cost()) for name, row in each.records.items()}
+    assert together.unfinished == each.unfinished == unfinished
+    assert gaps(together) == gaps(each)
+
+
+def test_a_group_without_the_memory_build_is_compared_again_in_parts() -> None:
+    class NoMemory(Fake):
+        def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+            if "parse" in symbols:
+                self.notes.append(f"{unit}: the memory build failed")
+            return super().compare(unit, symbols)
+
+    fake = NoMemory()
+    done = run(WHOLE, fake)
+
+    assert levels(done) == {"parse": "tested", "read_u16": "tested", "serve": "tested"}
+    assert ("parse",) in fake.calls and {"read_u16", "serve"} <= {name for call in fake.calls[1:] for name in call}
+    assert done.notes == ("src/packet.cpp: the memory build failed",)
+
+    class OnlyTogether(Fake):
+        def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
+            if len(symbols) > 1:
+                self.notes.append(f"{unit}: the memory build failed")
+            return super().compare(unit, symbols)
+
+    assert run(WHOLE, OnlyTogether()).notes == ()
 
 
 def test_time_lost_in_a_failed_attempt_is_part_of_the_cost() -> None:
@@ -68,15 +128,34 @@ def test_time_lost_in_a_failed_attempt_is_part_of_the_cost() -> None:
     assert sum(row.cost.wall_ms for row in done.records.values()) >= 18_000
 
 
-def test_functions_of_the_contract_go_first_and_those_not_reached_say_so() -> None:
+def test_functions_not_reached_say_so() -> None:
     fake = Fake(seconds=10)
     done = run(WHOLE, fake, total=15, size=1)
 
-    assert fake.calls[0] == ("serve",) and len(fake.calls) == 2
+    assert len(fake.calls) == 2
     assert len(done.not_reached) == 1 and done.unfinished == done.not_reached
     late = done.records[done.not_reached[0]]
     assert late.level is CorrespondenceLevel.NONE and "not reached within the 15 s" in (late.reason or "")
     assert gaps(done) == [("TRUNCATED", "packet")]
+
+
+def test_named_functions_are_completed_one_after_the_other_and_the_nearest_to_complete_goes_first() -> None:
+    # No model needs ``alone``, because its caller has none.
+    target = Target(scope=("assembly", "broad", "small"), not_modeled=frozenset({"assembly"}), functions=(
+        function("alone", 1, "alone"),
+        function("assembly", 6, "assembly", ("alone",)),
+        function("broad", 11, "broad", ("part", "piece")),
+        function("part", 21, "part"),
+        function("piece", 31, "piece"),
+        function("small", 41, "small", ("tail",)),
+        function("tail", 51, "tail")))
+    fake = Fake({"small": BOOM, "tail": BOOM, "piece": BOOM})
+    first = run(target, fake, size=1)
+
+    assert [name for name, in fake.calls] == ["small", "tail", "broad", "part", "piece", "alone"]
+    fake = Fake()
+    run(target.changed("two"), fake, saved(target, first), size=1)
+    assert [name for name, in fake.calls] == ["piece", "small", "tail"], "records that are kept are not left to do"
 
 
 def test_nothing_starts_when_no_time_is_left() -> None:

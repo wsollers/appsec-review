@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import Any
 
 TOKEN = re.compile(
@@ -47,6 +47,8 @@ def unquote(name: str) -> str:
 
 
 def unescape(text: str) -> bytes:
+    if "\\" not in text:
+        return text.encode("utf-8")
     out = bytearray()
     i = 0
     while i < len(text):
@@ -126,6 +128,8 @@ class GlobalVar:
     linkage: str
     thread_local: bool
     dbg: int | None = None
+    #: The address means nothing, so equal constants may be one object. True of string literals.
+    unnamed: bool = False
 
 
 class Tokens:
@@ -622,6 +626,32 @@ def _align(ins: Instr, t: Tokens) -> None:
 META_FIELD = re.compile(r'(\w+): ("(?:[^"\\]|\\.)*"|!\d+|![A-Za-z]+\([^)]*\)|[^,()]+)')
 
 
+# Debug nodes are read again and again: one test input of a function on a map looks at thousands of them. The caches are
+# shared by all modules, so that their size does not grow with the number of units.
+@lru_cache(maxsize=1 << 15)
+def _node_fields(text: str) -> dict[str, Any] | None:
+    m = re.match(r"!(DI\w+)\((.*)\)$", text)
+    if not m:
+        return None
+    out: dict[str, Any] = {"tag_": m.group(1)}
+    for k, v in META_FIELD.findall(m.group(2)):
+        v = v.strip()
+        if v[:1] == '"':
+            out[k] = unescape(v[1:-1]).decode("utf-8", "replace")
+        elif re.fullmatch(r"!\d+", v):
+            out[k] = int(v[1:])
+        elif re.fullmatch(r"-?\d+", v):
+            out[k] = int(v)
+        else:
+            out[k] = v
+    return out
+
+
+@lru_cache(maxsize=1 << 13)
+def _node_items(text: str) -> tuple[int | None, ...]:
+    return tuple(int(x[1:]) if x.startswith("!") and x[1:].isdigit() else None for x in re.split(r",\s*", text[2:-1]) if x)
+
+
 class Module:
     """Line index over one ``.ll`` file with lazily parsed functions and metadata."""
 
@@ -735,12 +765,13 @@ class Module:
         dbg = re.search(r", !dbg !(\d+)", text)
         text = text[: dbg.start()] if dbg else text
         t = Tokens(text)
-        thread = False
+        thread = unnamed = False
         linkage = "external"
         while t.peek() not in ("global", "constant"):
             w = t.next()
             linkage = w if w in LINKAGE else linkage
             thread |= w == "thread_local"
+            unnamed |= w == "unnamed_addr"
             if t.peek() == "(":
                 t.skip_group()
         constant = t.next() == "constant"
@@ -754,7 +785,7 @@ class Module:
                 t.next()
                 if t.peek() == "(":
                     t.skip_group()
-        g = GlobalVar(name, ty, constant, init, align, linkage, thread, int(dbg[1]) if dbg else None)
+        g = GlobalVar(name, ty, constant, init, align, linkage, thread, int(dbg[1]) if dbg else None, unnamed)
         self._globals[name] = g
         return g
 
@@ -831,29 +862,13 @@ class Module:
     # -- debug metadata --------------------------------------------------------
 
     def di(self, ref: int | None) -> dict[str, Any] | None:
-        """Fields of a ``!DIxxx(...)`` node, with ``!N`` references as ints."""
+        """Fields of a ``!DIxxx(...)`` node, with ``!N`` references as ints. Callers share it and must not change it."""
         text = self.meta.get(ref) if ref is not None else None
-        m = re.match(r"!(DI\w+)\((.*)\)$", text or "")
-        if not m:
-            return None
-        out: dict[str, Any] = {"tag_": m.group(1)}
-        for k, v in META_FIELD.findall(m.group(2)):
-            v = v.strip()
-            if v[:1] == '"':
-                out[k] = unescape(v[1:-1]).decode("utf-8", "replace")
-            elif re.fullmatch(r"!\d+", v):
-                out[k] = int(v[1:])
-            elif re.fullmatch(r"-?\d+", v):
-                out[k] = int(v)
-            else:
-                out[k] = v
-        return out
+        return _node_fields(text) if text else None
 
     def di_list(self, ref: int | None) -> list[int | None]:
         text = self.meta.get(ref, "") if ref is not None else ""
-        if not text.startswith("!{"):
-            return []
-        return [int(x[1:]) if x.startswith("!") and x[1:].isdigit() else None for x in re.split(r",\s*", text[2:-1]) if x]
+        return list(_node_items(text)) if text.startswith("!{") else []
 
     @cached_property
     def _files(self) -> dict[int, str]:

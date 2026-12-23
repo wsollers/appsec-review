@@ -15,14 +15,21 @@ import re
 from typing import Any
 
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
-from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load_bundle
+from appsec_review.lean.determination.bundle import (
+    RoundBundle,
+    SavedPart,
+    load_bundle,
+    recorded_disagreements,
+    recorded_tests,
+)
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.description_tests import DescriptionRecord
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED, index_facts
 from appsec_review.lean.determination.identity import Agent, Cost, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
-from appsec_review.lean.determination.model import assumption_index
+from appsec_review.lean.determination.model import ModelDisagreement, assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import AssumptionUse, DeterminationResult, SharedPart
 from appsec_review.lean.determination.rounds import RoundItem
@@ -51,10 +58,12 @@ from appsec_review.lean.determination.vocabulary import (
 )
 from appsec_review.reporting.formalization_attempts import (
     ENDED,
+    OTHER_PROJECTS_IMAGE,
     ROUND_JOB,
     attempt_folder,
     attempts_without_round,
     check_contracts,
+    check_other_projects,
     ran_again,
     read_attempts,
     saved_round,
@@ -277,6 +286,8 @@ class _Run:
     graphs: Mapping[str, CallGraph]
     checks: Mapping[str, Mapping[str, StatementCheck]]
     failures: Mapping[str, Mapping[str, tuple[StatementCheck, ...]]]
+    tested: Mapping[str, DescriptionRecord]
+    disagreements: tuple[ModelDisagreement, ...]
     problems: tuple[str, ...]
 
     @classmethod
@@ -295,6 +306,7 @@ class _Run:
         return cls(tuple(parts), bundles, {name: CallGraph(part.inventory) for name, part in bundles.items()},
                    {name: index_checks(part.statement_checks, checkers) for name, part in bundles.items()},
                    {name: index_failures(part.statement_checks, checkers) for name, part in bundles.items()},
+                   recorded_tests(bundles.values()), recorded_disagreements(bundles.values()),
                    shared_problems(bundles.values()))
 
     def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:
@@ -320,7 +332,7 @@ class _Run:
             part.contract, part.manifest, self.graphs[name], {row.function_id: row for row in part.correspondences},
             checker, digests.get(DependencyKind.SETTINGS, ""), digests.get(DependencyKind.ENVIRONMENT, ""),
             self.checks[name], index_facts(part.fact_proofs, checker, library), proof_library_sha256=library,
-            failures=self.failures[name])
+            failures=self.failures[name], description_tests=self.tested, disagreements=self.disagreements)
             for name, part in self.bundles.items()}
         return replace(states.pop(contract_id), others=states)
 
@@ -546,19 +558,25 @@ def answers_from_parts(list_id: str, runs: Iterable[Sequence[SavedPart]], lists:
                    add_costs((*(row.cost for row in rows.values()), *unshared)), add_costs(build))
 
 
-def who_answered(checks: Iterable[StatementCheck]) -> dict[str, Any]:
-    """Who wrote the statements and who checked them.
+def _versions(checks: Iterable[StatementCheck]) -> list[dict[str, str]]:
+    return [dict(zip(CHECKER, row, strict=True)) for row in sorted({
+        (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "")
+        for row in checks if row.subject is not CheckSubject.FAILURE_CLASS})]
+
+
+def who_answered(checks: Iterable[StatementCheck], results: Iterable[DeterminationResult] = ()) -> dict[str, Any]:
+    """Who wrote the statements, who checked them, and on whose yes the refutations among ``results`` rest.
 
     The agent that names the failures in a finding has instructions of its own, so it is not the checking agent.
     """
     rows = tuple(checks)
     readers = {row.checker for row in rows if row.subject is CheckSubject.FAILURE_CLASS}
+    relied = {use.record for result in results if result.outcome is Outcome.REFUTED
+              for part in (result, *result.shared) for use in part.checks if use.answer is CheckAnswer.YES}
     return {
         "written_by": sorted({row.author.model for row in rows
                               if row.subject is CheckSubject.LEAN_STATEMENT and row.author.model}),
-        "checked_by": [dict(zip(CHECKER, row, strict=True)) for row in sorted({
-            (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "")
-            for row in rows if row.subject is not CheckSubject.FAILURE_CLASS})],
+        "checked_by": _versions(rows), "refutations_rest_on": _versions(row for row in rows if row.ref in relied),
         "failures_read_by": sorted({row.model or "" for row in readers})}
 
 
@@ -582,7 +600,8 @@ class _Saved:
         """How the run went. It finished if every job ended, also if a job reported gaps or claims were cut off."""
         unfinished = [row.job_id for row in self.record.jobs if row.status not in ENDED]
         return {
-            **who_answered(row for part in self.parts for row in part.statement_checks),
+            **who_answered((row for part in self.parts for row in part.statement_checks),
+                           (row for part in self.parts for row in part.results)),
             "run_id": self.record.run_id, "attempt": self.attempt.name if self.attempt else None,
             "follows": self.record.previous_run.id if self.record.previous_run else None,
             "finished": not unfinished, "unfinished_jobs": unfinished,
@@ -642,9 +661,12 @@ def _check_source(run_id: str, list_id: str, reviewed: SnapshotRef, claims: Iter
         raise ValueError(f"{run_id} is no result: no finding on {list_id} is about the source that it reviewed")
 
 
-def _check_contracts(output: Path, registered: Mapping[str, Any]) -> None:
-    check_contracts(output.resolve().parents[4], registered["target"], registered["contracts_dir"],
-                    registered["contracts_sha256"])
+def _check_start(output: Path, registered: Mapping[str, Any], known: Mapping[str, Any]) -> None:
+    """Refuse a run that was started without what was registered for it."""
+    run = output.resolve().parents[4]
+    check_contracts(run, registered["target"], registered["contracts_dir"], registered["contracts_sha256"])
+    if known.get(OTHER_PROJECTS_IMAGE):
+        check_other_projects(run, known[OTHER_PROJECTS_IMAGE])
 
 
 def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str, str]], folder: Path,
@@ -653,8 +675,8 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
 
     The digest is that of the run record, which names the digest of every bundle. A run is refused if a bundle
     is missing or differs, if a claim is in no part of it, if it did not read the list, if it reviewed other source
-    than the list is about, or if it did not use the contracts that were registered for it. A run given twice has
-    a second attempt, which is only accepted after a broad failure. A run that saved no round is given as the
+    than the list is about, or if it did not use the contracts or the image that were registered for it. A run given
+    twice has a second attempt, which is only accepted after a broad failure. A run that saved no round is given as the
     output of ``job_lean_claim_intake`` instead, and leaves all its claims undecided.
     """
     runs: dict[str, list[_Saved]] = {}
@@ -666,7 +688,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
             state, claims = _without_round(list_id, known["list_sha256"], folder / row["claims"])
             if state["run_id"] not in named:
                 raise ValueError(f"{state['run_id']} is not a run that was named for {list_id}")
-            _check_contracts(folder / row["claims"], named[state["run_id"]])
+            _check_start(folder / row["claims"], named[state["run_id"]], known)
             lost[state["run_id"]] = {**state, "commits": commits[state["run_id"]]}, claims
             continue
         saved = _Saved.load(folder / row["path"], row["sha256"])
@@ -677,7 +699,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
             raise ValueError(f"{run_id} is not a run that was named for {list_id}")
         _check_source(run_id, list_id, saved.record.snapshot, (row for part in saved.parts for row in part.claims.claims))
         if saved.attempt:
-            _check_contracts(folder / row["path"], named[run_id])
+            _check_start(folder / row["path"], named[run_id], known)
         runs.setdefault(run_id, []).append(saved)
         if len(runs[run_id]) > 2:
             raise ValueError(f"{run_id} may have one second attempt and no third")

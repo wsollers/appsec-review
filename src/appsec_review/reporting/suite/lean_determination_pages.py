@@ -13,9 +13,10 @@ from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
-from appsec_review.lean.determination.result import NamedValue, NativeReproduction
+from appsec_review.lean.determination.result import NamedValue, NativeReproduction, RecordedCalls
 from appsec_review.lean.determination.reuse import UNFINISHED
-from appsec_review.lean.determination.statement_check import start_problem
+from appsec_review.lean.determination.run_record import JobState
+from appsec_review.lean.determination.statement_check import map_problem, start_problem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
@@ -48,6 +49,7 @@ from ..linked_page import (
 )
 from ._common import fmt_int, fmt_ms
 from .lean_determination import (
+    CheckAnswerRow,
     FindingDecision,
     Ground,
     LeanDecisions,
@@ -200,6 +202,11 @@ def _head(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         yield Notice("This run is incomplete", tuple(_why_incomplete(decisions)))
 
 
+def _no_ending(job: JobState) -> str:
+    """For a job that left no status. Gaps show that it ran. Without them it may as well be switched off."""
+    return "did not finish" if job.gaps else "did not run or did not finish"
+
+
 def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     record = decisions.record
     for job in record.jobs:
@@ -207,7 +214,7 @@ def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
             continue
         gaps = many(sum(row.count for row in job.gaps), "gap")
         if job.status is None:
-            yield (Code(job.job_id), " did not finish" + (f" and left {gaps}." if job.gaps else "."))
+            yield (Code(job.job_id), f" {_no_ending(job)}" + (f" and left {gaps}." if job.gaps else "."))
         else:
             yield (Code(job.job_id), f" ended as {words(job.status)}" + (f" with {gaps}." if job.gaps else "."))
     for row in record.without_round:
@@ -247,6 +254,8 @@ def _summary(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         (Link("Left out because they are not a finding to decide", "#left-out") if left_out
          else "Left out because they are not a finding to decide", fmt_int(left_out)),
         (Strong("Findings"), fmt_int(len(decisions.findings))),
+        ("Of these, from a scan that may have been made of another version of the source",
+         fmt_int(sum(row.source_unconfirmed for row in decisions.findings))),
         (Link("Confirmed", "#confirmed"), fmt_int(counts[Outcome.CONFIRMED])),
         (Link("Refuted", "#refuted"), fmt_int(refuted.refuted)),
         ("Of these, resting on no assumption that was only judged", fmt_int(refuted.refuted - refuted.judged)),
@@ -305,6 +314,12 @@ def _reasons(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
 
 # --- One finding ----------------------------------------------------------------------------------
 
+def _source_lines(row: FindingDecision) -> Iterator[Line]:
+    if row.source_unconfirmed:
+        yield (Strong("Source version not confirmed: "), "the scan does not say which version of the source it was made "
+               "of, and nothing in it showed that it was this one. In another version, its line may have been other code.")
+
+
 def _entry(row: FindingDecision) -> Iterator[Block]:
     yield Heading(3, row.claim.title, row.anchor)
     yield Para(_facts_of(row.claim))
@@ -314,6 +329,7 @@ def _entry(row: FindingDecision) -> Iterator[Block]:
     elif says:
         yield Para((Strong("Finding: "), says))
     yield Para((Strong("Decision: "), row.result.explanation))
+    yield from map(Para, _source_lines(row))
 
 
 def _reading(row: FindingDecision, title: str) -> Iterator[Block]:
@@ -447,11 +463,25 @@ def _reliance_line(item: Reliance) -> Line:
         out.append(" Calls that throw are left out, because an exception that nothing catches ends the program.")
     if item.ground is Ground.SEARCHED and item.use.support is not AssumptionSupport.SEARCHED:
         out.append(" The search of the programs did not confirm this.")
+    if item.use.calls is not None:
+        out.append(" " + _calls_line(item.use.calls))
     if item.callers:
         out += [" Asked about these callers: ", *codes(item.callers), "."]
     if item.contract_id:
         out += [" From contract ", Code(item.contract_id), "."]
     return out
+
+
+def _calls_line(calls: RecordedCalls) -> str:
+    """What real calls said about a description of an outside function."""
+    if calls.contradictions:
+        return f"A real call contradicts it: {calls.contradictions[0]}."
+    if calls.missing:
+        return f"The records of real calls are missing for {many(calls.missing, 'compared function')}."
+    if calls.checked:
+        more = f", and {calls.undecided} could not be decided" if calls.undecided else ""
+        return f"{many(calls.checked, 'recorded real call')} agreed with it{more}."
+    return "No real call was checked against it" + (f": {calls.not_run[0]}." if calls.not_run else ".")
 
 
 _GROUND_WORDS = {
@@ -499,6 +529,16 @@ def _answer(answer: CheckAnswer | None) -> str:
     return "not asked" if answer is None else words(answer)
 
 
+def _reason(item: CheckAnswerRow) -> str:
+    """Why the checking agent answered this, and which source it did not get to see."""
+    if item.record is None:
+        return "" if item.use.record is None else "Its record is not in this run."
+    said = "" if item.record.said is None else (
+        f"It said {words(item.record.said)}, which does not count, because source that decides this was not shown to it.")
+    missing = "; ".join(row.words for row in item.use.missing)
+    return " ".join(filter(None, (item.record.reason, said, missing and f"Not shown to it: {missing}.")))
+
+
 def _checks(row: FindingDecision, places: Places, *, only_open: bool = False) -> Iterator[Block]:
     """What the checking agent answered. ``only_open`` leaves out what it agreed with."""
     checks = [item for item in row.checks if not only_open or item.use.answer is not CheckAnswer.YES]
@@ -508,16 +548,14 @@ def _checks(row: FindingDecision, places: Places, *, only_open: bool = False) ->
     for item in checks:
         subject: list[Span] = [_SUBJECTS.get(item.use.subject) or words(item.use.subject), ": ", Code(item.use.subject_id)]
         if item.record is None:
-            table.append((subject, _answer(item.use.answer),
-                          "" if item.use.record is None else "Its record is not in this run.", ""))
+            table.append((subject, _answer(item.use.answer), _reason(item), ""))
             continue
         author, checker = item.record.author, item.record.checker
         agents = f"written by {author.model or author.name}, checked by {checker.model or checker.name}"
         if item.record.same_model:
             agents += " (the same model)"
         where = item.contract_id or row.contract_id
-        table.append((subject, places.document(where, item.record.ref, _answer(item.use.answer)), item.record.reason,
-                      agents))
+        table.append((subject, places.document(where, item.record.ref, _answer(item.use.answer)), _reason(item), agents))
     title = "Answers of the checking agent" + (" other than yes" if only_open else "")
     yield Details(f"{title} ({len(table)})", (Table(("Question", "Answer", "Its reason", "Agents"), tuple(table)),))
 
@@ -616,8 +654,9 @@ def _native_lines(row: FindingDecision) -> Iterator[Line]:
         yield ("A stand-in answered for ", Code(answer.symbol), f": {answer.result}")
     if found.satisfies_limits is False:
         yield "The input breaks a limit that the callers are said to keep."
-    if row.contract and (problem := start_problem(native, row.contract)):
-        yield f"Not enough to confirm the finding: {problem}."
+    for problem in (start_problem(native, row.contract), map_problem(native, row.contract)) if row.contract else ():
+        if problem is not None:
+            yield f"Not enough to confirm the finding: {problem}."
 
 
 def _confirmed(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
@@ -657,7 +696,7 @@ def _undecided(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
 
 
 def _open_entry(row: FindingDecision, places: Places) -> Iterator[Block]:
-    extra = [*_native_lines(row)]
+    extra = [*_native_lines(row), *_source_lines(row)]
     if row.withdrawn:
         extra.append((Strong("Withdrawn: "), f"an earlier run had decided {outcome_word(row.withdrawn.outcome).lower()}. "
                       f"{row.result.basis_reason or ''}"))
@@ -740,7 +779,7 @@ def _ending(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     rows: list[tuple[Line, ...]] = []
     for job in decisions.record.jobs:
         gaps = ", ".join(f"{words(row.code)} ({fmt_int(row.count)})" for row in job.gaps) or "none"
-        rows.append((Code(job.job_id), words(job.status) if job.status else "did not finish", gaps,
+        rows.append((Code(job.job_id), words(job.status) if job.status else _no_ending(job), gaps,
                      fmt_ms(job.shared_cost.wall_ms), _price(job.shared_cost)))
     yield Table(("Job", "Ended as", "Gaps", "Shared work time", "Shared model price"), tuple(rows))
     yield Para("Shared work belongs to no single component. The price of the components above does not include it.")

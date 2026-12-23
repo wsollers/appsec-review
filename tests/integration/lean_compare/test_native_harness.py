@@ -5,25 +5,15 @@ Only the sanitizer builds can show these: the unit tests cannot compile the harn
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
-from appsec_review.container_runtime.catalog import load_catalog
-from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.lean.compare.inputs import Buffer, Case
-from appsec_review.lean.compare.judge import OTHER_PATH, UNOBSERVED, Run, same_path
+from appsec_review.lean.compare.judge import ANOTHER_ERROR, OTHER_PATH, UNOBSERVED, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
-from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
-from appsec_review.lean.extract.capture import CompileUnit, capture
-from appsec_review.lean.extract.library import LeanBuild, Library
-from appsec_review.lean.extract.translate import Project
-from appsec_review.lean.runner import LeanContainerRunner
+from tests.integration.lean_compare.containers import comparer_for
 
-ROOT = Path(__file__).resolve().parents[3]
 UNIT = "a.cpp"
 SOURCE = """#include <algorithm>
 #include <cctype>
@@ -34,6 +24,7 @@ SOURCE = """#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 struct StopsAtStart { StopsAtStart() { __builtin_trap(); } };
 StopsAtStart with_the_program, before_others __attribute__((init_priority(101)));
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
@@ -310,6 +301,13 @@ extern "C" int step_once(const char *name, signed char n, bool up) {
   s.step = up ? &Stepper::up : &Stepper::length;
   return (s.*s.step)();
 }
+extern "C" void leave(unsigned char *p, unsigned char n) {
+  p[0] = n;
+  if (n % 4 == 0) _exit(n);
+  if (n % 4 == 1) _Exit(n);
+  if (n % 4 == 2) quick_exit(n);
+  p[0] = 0;
+}
 """
 #: C passes the structure itself and leaves the copy to the call. C++ passes a temporary, which nobody else sees.
 PLAIN = "c.c"
@@ -347,6 +345,8 @@ UNDECIDED = {
     "extend": "the model does not describe this step: strncat from the text that it extends",
     # A step from the end of an empty map never finishes.
     "key_after": "neither side finished within its limit",
+    # With the length of a string that nobody set, the build that checks addresses reads on and stops later.
+    "ends_with": ANOTHER_ERROR,
 }
 #: Structures in a register, with three bytes that belong to no member.
 HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
@@ -358,38 +358,18 @@ MEMBERS = ("step_once",)
 TEXTS = ("lower", "copy_text", "extend", "parsed", "ends_with")
 #: The functions of the shared library that walk and change the tree under std::map.
 TREE = ("grow_tree", "key_after", "key_before", "leads_on")
+#: The three functions that end the program without running its handlers.
+ENDS = ("leave",)
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "traps", "refuse", MIN, NEXT,
-         "append_one", *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+         "append_one", *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT, *ENDS)
 IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "traps", "refuse", "min", "inline", "append",
-       *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+       *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT, *ENDS)
 
 
 @pytest.fixture(scope="module")
 def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
-    docker = shutil.which("docker")
-    if docker is None:
-        pytest.skip("docker is not on this machine")
-    for image in (LEAN_IMAGE_TAG_DEFAULT, "appsec-review/tool-native-cpp"):
-        if not subprocess.run([docker, "image", "ls", "-q", image], capture_output=True, check=False).stdout:
-            pytest.skip(f"the image {image} is not on this machine")
-    if not (ROOT / "deploy/dagster/host-pins.toml").is_file():
-        pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
-    folder = tmp_path_factory.mktemp("native")
-    source = folder / "target"
-    source.mkdir()
-    (source / UNIT).write_text(SOURCE)
-    (source / NEWER).write_text(NEWER_SOURCE)
-    (source / PLAIN).write_text(PLAIN_SOURCE)
-    executor = ContainerExecutor(load_catalog(ROOT), folder)
-    units = [CompileUnit(UNIT, str(source), ("clang-18", "-c", str(source / UNIT))),
-             CompileUnit(NEWER, str(source), ("clang-18", "-std=c++20", "-c", str(source / NEWER))),
-             CompileUnit(PLAIN, str(source), ("clang-18", "-c", str(source / PLAIN)))]
-    captured = capture(executor, source, units, folder / "ir")
-    project = Project()
-    for unit in (UNIT, NEWER, PLAIN):
-        project.add_unit(unit, captured.units[unit].text())
-    build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
-    return Comparer(Library(project), captured, executor, build, folder / "work")
+    files = {UNIT: SOURCE, NEWER: NEWER_SOURCE, PLAIN: PLAIN_SOURCE}
+    return comparer_for(tmp_path_factory.mktemp("native"), files, {NEWER: "-std=c++20"})
 
 
 @pytest.fixture(scope="module")
@@ -546,6 +526,14 @@ def test_a_wrong_text_function_is_caught(comparer: Comparer) -> None:
     wrong = ["a comparison of texts ignores its limit", "a digit is not alphanumeric", "a capital letter stays one",
              "one character too many is added to a text", "a number in a text loses its sign"]
     assert [w for w, c in zip(wrong, caught, strict=True) if w not in c] == []
+
+
+def test_the_memory_of_a_program_that_ends_at_once_is_compared(comparer: Comparer) -> None:
+    """Without the memory, a wrong value written before the end would go unnoticed."""
+    [r] = comparer.compare(UNIT, ["leave"], count=60, seed=1, controls=20)
+    assert (r.reason, r.mismatches, dict(r.failed), dict(r.inconclusive), r.tested) == ("", [], {}, {}, True)
+    assert r.errors[""] > 0 and r.lines_missed == []
+    assert {"a stored value is off by one", "a store is dropped"} <= {c.name for c in r.controls if c.detected}
 
 
 def test_a_wrong_step_in_a_tree_is_caught(comparer: Comparer) -> None:

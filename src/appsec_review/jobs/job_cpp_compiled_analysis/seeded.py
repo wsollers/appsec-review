@@ -39,6 +39,7 @@ from appsec_review.storage import canonical_json, tool_input_json
 
 from .clang_cfg import NO_BLOCK_LINES_GAP, SourceCfg, parse_cfgs
 from .llvm_ir import IrFunction
+from .reader_process import ReaderStopped, read_within_limit
 
 SEEDED_IMPL = "cpp-seeded-compiled/7"
 MAX_IR_BYTES = 64 * 1024 * 1024
@@ -223,7 +224,11 @@ def _source_cfgs(unit: UnitContext, case_id: str, root: Path, subset: Sequence[M
         except (OSError, UnicodeDecodeError):
             gaps.append(f"source_cfg_unparsed: {command['target_path']}: CFG text is unreadable")
             continue
-        module = parse_cfgs(text, block_limit=settings.block_limit)
+        try:
+            module = read_within_limit(parse_cfgs, text, block_limit=settings.block_limit)
+        except ReaderStopped as exc:
+            gaps.append(f"source_cfg_unparsed: {command['target_path']}: {exc}")
+            continue
         if not module.functions and text.strip():
             gaps.append(f"source_cfg_unparsed: {command['target_path']}: CFG text has no readable functions")
         found[position] = list(module.functions)

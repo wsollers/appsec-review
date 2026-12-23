@@ -134,11 +134,17 @@ not, and which test programs were left out.
 
 - The image has its own package versions and Clang. The Dockerfiles of Smoke C++ use Debian and older Ubuntu packages
   and `g++`. A difference that only those bring is not found.
-- Clang sometimes writes the same constructor call in two ways. Such a function counts as different.
-- In Smoke C++, most functions of `app` are different, because its own build uses the real `cpp-httplib`, `OpenSSL` and
-  JSON headers and the top folder uses replacements. Findings there can be confirmed but mostly not refuted. The
-  known way out is to make `app` the main build of the `smoke-app-*` contracts, so that the models describe
-  the code that its Dockerfile builds. That is not done yet.
+- Clang sometimes writes the same call in two ways, for example with or without a path for exceptions, depending on
+  what it compiled before in the same file. Such a function counts as different.
+- A function that asks the compiler whether a value is constant, such as `std::advance`, counts as different if that
+  project's build is optimized, because the optimizer gives the answer. In Smoke C++ this affects `sha256` in `gameserver`.
+- Library files are compared by their digest. If the compiler image and the image for the other projects have different
+  versions of libstdc++ or libc, nearly every function counts as different. Update both images together.
+- In Smoke C++, most functions of `app` are different, because its own build uses the real `cpp-httplib`, `OpenSSL`
+  and JSON headers and the top folder uses replacements. Findings there can be confirmed but mostly not refuted.
+  Generated functions of the route handlers can be the same, but a finding on their line stays blocked by the
+  handler. The known way out is to make `app` the main build of the `smoke-app-*` contracts, so that the models
+  describe the code that its Dockerfile builds. That is not done yet (T-5293).
 
 ## What a model covers
 
@@ -156,6 +162,16 @@ of the build has an option that loads code into the compiler or takes more optio
 `-fplugin=`, `-mllvm`, `-specs=`, `--config` or `@file`. The gap shows the option. This includes options
 that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
 if the build capture saved its contents, so a build that uses response files gets no models for those files.
+
+A header that CMake precompiled is included as text, with the file's own options. The precompiled file itself
+fits only the build's options: Clang refuses one made with `-O2` in a compile without optimization. The text
+is known if the command also includes the header that the precompiled file is named after, as CMake writes it
+(`cmake_pch.hxx` for `cmake_pch.hxx.pch`). A file counts as not compiled, with the reason in the gap, if
+
+- its command names a precompiled header without including that header,
+- the text of the header is missing, or
+- its command includes other headers as well. Clang loads the precompiled file before all of them, so their
+  order would not be the same.
 
 ### Whether the build has the same code
 
@@ -315,6 +331,10 @@ A description that knows more says so in its formal text, for example
 `ensures unchanged(variable(<name>), 4)`. Only the job's own analysis can say that a variable stays without
 such a text.
 
+Such a text is often needed for functions that write a log line. DDNet's logger calls through a pointer, so
+`dbg_msg`, `net_udp_send` and every other function that can log may change every variable. A proof that needs
+the value of a variable after such a call fails unless the description says that the variable stays.
+
 ### What variables hold when the program starts
 
 A model never says what a variable holds, because other code may have run before. What it holds before any
@@ -374,7 +394,11 @@ Each entry of `bodies` has the details:
 
 If the assumption is contradicted, the job reports a gap that starts with `Contradiction:`. If the code can
 do neither (a loop, an exception, something unknown), the gap starts with `Nothing confirms`. The models are
-published in both cases, but no decision may rest on a contradicted assumption.
+published in both cases, but [no refutation may rest on the assumption](job_lean_determination.md#functions-that-are-said-never-to-return).
+A confirmation still can, because the native code fails as well.
+
+A compiled function of the target that ends through `exit` also counts as `unknown`: `exit` first runs the
+functions registered with `atexit`, and nothing shows that they end.
 
 Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
 check also leaves out the traps that the job itself adds to find undefined behavior.
@@ -578,6 +602,10 @@ descriptions of the file at once. `stand_in` in the file names it:
 `tests/integration/lean_determination/test_stand_ins_lean.py` checks every stand-in, and that descriptions which
 contradict each other can't have one.
 
+A library file without types or questions needs no stand-in. For those files `test_library_files_compile.py`, in the same
+folder, only has Lean compile a statement that assumes every description. That shows that the texts are well formed,
+not that they fit together.
+
 ### Library files of outside functions
 
 `linked_libraries` in the manifest names the library file in the project's build image that has each outside
@@ -614,6 +642,23 @@ that did not compile, assembly, or a program that is too large. Then the answer 
 in `summary.json` says for each build profile how many facts there are, how many have an answer without obstacles,
 and what the obstacles are. Obstacles are no gap of this job. If the whole step fails, that is a gap, and the models
 are published as usual.
+
+## What other threads can write
+
+A model runs one thread, so each statement assumes that nothing else changes the memory its function uses. For
+every function of a contract and every program that the contract names, this job lists what could: the threads and
+signal handlers of the program, the ways each can get to the function, and each object that the function uses and
+something else can write. The [statement check](job_lean_statement_check.md) decides with that list whether the
+assumption holds. It comes from the same step as the list above, and a contract without `programs` gets none.
+
+- **Counted as a possible write:** a write to the same place in an object whose address another thread can find in a
+  variable, in what it was given at the start, or in memory of a library. Every thread can run at any time, because
+  locks and the order in which threads start and end are not followed.
+- **Not counted:** objects that only their own thread can reach, `thread_local` variables and constants.
+- **Unknown:** what could not be followed is named, and then the list says nothing about writes that could be missing.
+
+`thread_facts` in `summary.json` says for each build profile how many programs were followed, why others were not, and
+for how many functions nothing else can write what they use.
 
 ## Calls through pointers
 
@@ -782,6 +827,7 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Access | Not in the list if |
 | --- | --- |
 | `memcpy`, `memcmp` and other library functions with a length, called through a wrapper such as `mem_copy(to, from, n)` | The caller passes an array member itself: the model then takes its size along and reports a longer access as `subobjectOob`. Or the length that the caller passes is constant or bounded, and fits. |
+| Loop over an array member, such as `for (char &c : row.name)`, or the loop with which the compiler builds, copies or destroys its elements | The pointer starts and ends at constant distances from the same address, the loop stops when it equals the end, and every element in between is inside the member. |
 | The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
 
@@ -796,7 +842,9 @@ These stay in the list even if they are fine:
   not known
 - the last member of a class if padding follows it, because a derived class may use the padding
 - a member of a parameter of a *called* function, because its caller may pass a part of a larger object
-- anything passed on inside functions that call each other in a circle
+- anything passed on inside functions that call each other in a circle, or by a function that is only called
+  through a pointer
+- a loop that stops at `p < end` instead of `p != end`, or whose end is not constant
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
 from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a
@@ -804,6 +852,8 @@ parameter, a variable, or memory that the code creates itself. When in doubt it 
 
 - a pointer that the code kept in memory itself and reads back, unless the compiler's `mem2reg` step removes that
 - text of a `std::string`, except when the string is only built, measured or released
+- the text of a `std::runtime_error` or `std::out_of_range` that is destroyed, and the end of any `catch` block, because
+  the library counts the owners of that text in front of it
 - any call out of the model that gets a pointer, and any function that a pointer can lead to
 - a function with an entry in `unchecked_limits`
 
@@ -941,7 +991,7 @@ full error.
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
 | `producer_reported_gap` with `that the previous round did not have` | The target has new functions that no component names. | Read `new_functions_outside_components` in `summary.json`. Add those that matter to a contract. |
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
-| `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
+| `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Findings in its callers can be confirmed, but not refuted. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
 | `producer_reported_gap` with `are not on the list` | A `caller_obligation` names the functions that a pointer can hold. The program uses the address of other functions of the same type. A function without debug information is not noticed. | Look at the callers. Add the functions that they can pass, or leave the list if they pass only the listed ones. |
@@ -994,6 +1044,7 @@ folder name.
 | `lean_contract_choice` | `contract-choice.json`: the original commit of every contract, and which one answers for a function that several list |
 | `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
 | `lean_object_access` | `<build profile>/object-access.json`: [which functions can change what a fact says about an object](#which-functions-can-change-what-a-fact-says-about-an-object). Missing if no contract has such a fact |
+| `lean_thread_access` | `<build profile>/thread-access.json`: [what other threads and signal handlers can write](#what-other-threads-can-write) of the memory a contract's functions use. Missing if no contract names a program |
 | `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
 | `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
@@ -1025,7 +1076,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L668) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L684) |
 
 ### Accepted input declarations
 
@@ -1051,6 +1102,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `lean_object_access` | `publish` | `appsec-review/lean-object-access/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_snapshot_inventory` | `publish` | `appsec-review/lean-snapshot-inventory/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_source_regions` | `publish` | `appsec-review/lean-source-regions/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_thread_access` | `publish` | `appsec-review/lean-thread-access/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -1143,6 +1195,10 @@ flowchart LR
   output_schema9["appsec-review/lean-source-regions/1"]
   job --> output9
   output9 -. schema .-> output_schema9
+  output10["lean_thread_access"]
+  output_schema10["appsec-review/lean-thread-access/1"]
+  job --> output10
+  output10 -. schema .-> output_schema10
 ```
 
 <!-- generated:end -->

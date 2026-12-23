@@ -6,7 +6,7 @@ accept becomes an undecided result that says what was missing.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import EarlierRound
 from appsec_review.lean.asking import printable
@@ -17,6 +17,7 @@ from appsec_review.lean.determination.acceptance import (
     check_uses,
     counterexample_matches,
     derived,
+    model_obstacles,
     result_id,
     shared_classes,
     undecided,
@@ -38,7 +39,7 @@ from appsec_review.lean.determination.result import (
 )
 from appsec_review.lean.determination.reuse import check_basis, check_reversal, follow_on
 from appsec_review.lean.determination.rounds import total_cost
-from appsec_review.lean.determination.statement_check import start_problem
+from appsec_review.lean.determination.statement_check import map_problem, start_problem
 from appsec_review.lean.determination.upkeep import ClaimUpkeep
 from appsec_review.lean.determination.vocabulary import (
     CheckAnswer,
@@ -203,6 +204,8 @@ def _why_not_confirmed(case: Case, example: Counterexample, checks: Iterable[Che
         return UndecidedReason.COUNTEREXAMPLE_OUTSIDE_CLAIM, None
     if start_problem(native, state.contract):
         return UndecidedReason.COUNTEREXAMPLE_NOT_FROM_ENTRY, native.started_at
+    if map_problem(native, state.contract):
+        return UndecidedReason.MAP_ORDER_NOT_CHECKED, native.started_at
     if why_no_program_ends(example, case.statement, state):
         return UndecidedReason.EXCEPTION_MAY_BE_CAUGHT, native.started_at
     for kind, reason in ((CheckSubject.LEAN_STATEMENT, UndecidedReason.STATEMENT_NOT_ACCEPTED),
@@ -234,6 +237,40 @@ def refute(case: Case) -> None:
         leave_undecided(case, UndecidedReason.CONFLICTING_EVIDENCE, "A proof was accepted, but " + against[0])
         return
     case.result = result
+
+
+def reconsider(case: Case) -> None:
+    """Look at a result again, because a search has shown since then that some model is wrong.
+
+    A refutation that rests on the model ends undecided and keeps its proof. Any other result stays and
+    records what is known now, or else the next round would take it for unchanged.
+    """
+    result = case.result
+    if result is None or case.statement is None or case.ground is None or result.proposition is None or (
+            not _problems(case, result)):
+        return
+    state, changes = case.ground.state, {}
+    outcome, against = result.outcome, model_obstacles(case.statement, state)
+    if outcome is Outcome.REFUTED and against:
+        outcome, first = Outcome.UNDECIDED, against[0]
+        text = "; ".join(row.text for row in against)
+        changes = {"undecided_reason": first.reason, "undecided_subject": first.subject,
+                   "explanation": printable(f"A proof was accepted, but it does not refute the claim: {text}", _LONGEST)}
+    try:
+        again = replace(result, outcome=outcome, **changes,
+                        **derived(case.claim, case.statement, state, outcome, result.run_use))
+        if case.previous is not None and (result.evidence_from is not None or changes):
+            again = follow_on(again, case.previous, "A search of this round showed that a model it rests on is wrong.")
+        problems = _problems(case, again)
+    except (ValueError, LookupError, TypeError) as error:
+        problems = (str(error),)
+    if not problems:
+        case.result = again
+    elif outcome is Outcome.UNDECIDED:
+        leave_undecided(case, again.undecided_reason, again.explanation, again.undecided_subject)
+    else:
+        leave_undecided(case, UndecidedReason.TOOL_FAILURE, "The decision could not be brought up to date after a "
+                        f"search showed that a model is wrong: {'; '.join(problems)}")
 
 
 def stop_at_obstacles(case: Case, note: str = "") -> None:

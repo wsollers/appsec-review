@@ -58,6 +58,9 @@ class FunctionFingerprint:
     function without any compiled body is named in ``external_callees`` instead.
     ``compiler_generated`` marks a function nobody wrote, such as an implicit destructor.
 
+    ``unit`` is set when the linkage name alone is ambiguous. It is a compiled file, or the header of a
+    function that every unit has its own equal copy of.
+
     ``interface_sha256`` covers the data that conditions about the function can name: the types of its
     parameters, its result and the variables that it uses, with the names and places of the members.
     Pointers count as far as what they point to. A different one does not change the function itself,
@@ -211,6 +214,7 @@ class CallGraph:
     _address_taken: tuple[str, ...] = field(init=False)
     _indirect: tuple[str, ...] = field(init=False)
     _program: str = field(init=False)
+    _digests: dict[tuple[DependencyKind, str], str | None] = field(init=False, repr=False, compare=False, default_factory=dict)
 
     def __post_init__(self) -> None:
         self.rows = {row.key: row for row in self.inventory.functions}
@@ -277,7 +281,15 @@ class CallGraph:
         return self._own[key]
 
     def digest(self, kind: DependencyKind, key: str) -> str | None:
-        """Current digest of a code dependency, or None when it is absent or cannot be measured."""
+        """Current digest of a code dependency, or None when it is absent or cannot be measured.
+
+        It is kept, because every contract and record that uses a function asks for it again.
+        """
+        if (kind, key) not in self._digests:
+            self._digests[kind, key] = self._measure(kind, key)
+        return self._digests[kind, key]
+
+    def _measure(self, kind: DependencyKind, key: str) -> str | None:
         if kind is DependencyKind.PROGRAM:
             return None if self.inventory.incomplete_units else self._program
         if key not in self.rows:

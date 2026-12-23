@@ -62,13 +62,21 @@ struct LxOutside {
   const char *name;  // as the models name it
   const char *arguments, *results;
   int keeps;  // 0, or a result can point to memory the library keeps: this many bytes, or -1 for a text
+  bool chosen;  // whether the case brings the answers along, and the real function does not run
 };
 
-/// For the row of lx_functions with the same number: the functions its model covers, and the rows of
-/// lx_outside that they call. The lists end with null and -1.
+/// A wrapper for calls that have no answer, and the function that they lead to.
+struct LxEnd {
+  int wrapper;
+  const char *name;
+};
+
+/// For the row of lx_functions with the same number: the functions its model covers, the rows of
+/// lx_outside that they call, and the calls of theirs that end the case. The lists end with null and -1.
 struct LxCaller {
   const char *const *scope;
   const int *outside;
+  const LxEnd *ends;
 };
 
 extern const LxOutside lx_outside[];
@@ -81,6 +89,10 @@ struct LxRegisters {
 
 /// The row of lx_outside for a call of wrapper `n` that returns to `from`, or -1 if no model makes it.
 int lx_counts(int n, const void *from);
+/// The same for a wrapper that has no row, and that hands every other call on.
+extern "C" void lx_ends(int n, const void *from);
 void lx_before(int row, const uint64_t *arguments);
 void lx_after(int row, const uint64_t *results);
 void lx_threw(int row);
+/// Do what the next answer of the case says, in place of the real function.
+void lx_give(int row, const uint64_t *arguments, uint64_t *results);

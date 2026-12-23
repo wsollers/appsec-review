@@ -257,6 +257,8 @@
             "caller_coverage",
             "uncaught_exceptions",
             "other_builds",
+            "description_tests",
+            "model_disagreement",
             "shared_facts",
             "checker",
             "settings"

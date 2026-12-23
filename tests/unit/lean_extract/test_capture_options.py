@@ -42,6 +42,41 @@ def test_ordinary_options_are_kept_as_they_are() -> None:
     assert base_arguments(unit(*options), {}) == ("clang++-18", *options, "/target/a.cpp")
 
 
+def forced(*options: str) -> tuple[str, ...]:
+    return tuple(value for option in options for value in ("-Xclang", option))
+
+
+HEADER = "/target/build/app.dir/cmake_pch.hxx"
+PRECOMPILED = forced("-include-pch", f"{HEADER}.pch")
+
+
+def test_a_precompiled_header_is_included_as_text_with_the_options_of_the_file() -> None:
+    options = ("-DA=1", "-O2", "-Winvalid-pch", *PRECOMPILED, *forced("-include", HEADER), "-O0")
+    found = base_arguments(unit(*options), {"/target": "/moved"})
+    assert found == ("clang++-18", "-DA=1", "-O2", "-Winvalid-pch", "-O0", "/moved/a.cpp",
+                     *forced("-include", HEADER.replace("/target", "/moved")))
+
+
+@pytest.mark.parametrize("options", [
+    PRECOMPILED,
+    ("-include-pch", f"{HEADER}.pch"),
+    ("-include-pch", f"{HEADER}.pch", "-include", HEADER),
+    (*PRECOMPILED, *forced("-include", "/target/build/other.hxx")),
+], ids=["alone", "driver option", "driver include", "another header"])
+def test_a_precompiled_header_without_its_text_is_refused(options: tuple[str, ...]) -> None:
+    with pytest.raises(CaptureError, match="a.cpp: .*doesn't include the header"):
+        base_arguments(unit(*options), {})
+
+
+@pytest.mark.parametrize("other", [
+    ("-include", "/target/config.h"), ("-include/target/config.h",), ("--include=/target/config.h",),
+    ("-imacros", "/target/config.h"), forced("-include", "/target/config.h"),
+], ids=["include", "joined", "long", "macros", "frontend"])
+def test_a_precompiled_header_among_other_forced_headers_is_refused(other: tuple[str, ...]) -> None:
+    with pytest.raises(CaptureError, match="a.cpp: .*order isn't known"):
+        base_arguments(unit(*other, *PRECOMPILED, *forced("-include", HEADER)), {})
+
+
 def test_a_refused_file_is_never_given_to_the_compiler(tmp_path: Path) -> None:
     compiled: list[str] = []
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,13 +12,15 @@ from appsec_review.lean.compare.judge import Case, Run, judge, parse, same_outco
 from appsec_review.lean.compare.outside_calls import (
     NotRecorded,
     Outside,
+    chosen_calls,
     letters,
     native_outside,
     outside_calls,
     refused,
+    unanswered,
     wrappers,
 )
-from appsec_review.lean.compare.run import read_runs, recorded
+from appsec_review.lean.compare.run import both_reasons, read_answers, read_runs, recorded
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.translate import Project, Translated
 
@@ -41,13 +44,34 @@ def test_a_harmless_library_function_answers_itself() -> None:
     assert outside_calls(calling("atol"), ("a.c", "start")) == (Outside("atol", "atol", "p", "i"),)
 
 
-@pytest.mark.parametrize("symbol", ["system", "unlink", "close", "atol_and_delete"])
+@pytest.mark.parametrize("symbol", ["system", "unlink", "close", "exit", "atol_and_delete"])
 def test_a_function_that_could_reach_beyond_memory_does_not_run(symbol: str) -> None:
     with pytest.raises(NotRecorded, match=f"calls {symbol}, which no run may call"):
         outside_calls(calling(symbol), ("a.c", "start"))
 
 
-@pytest.mark.parametrize(("inner", "allowed"), [("atol", True), ("system", False)])
+def test_a_description_answers_for_a_function_that_must_not_run() -> None:
+    assert chosen_calls(calling("system"), ("a.c", "start"), {("system", "p")}) == (
+        Outside("system", "system", "p", "i", chosen=True),
+    )
+
+
+@pytest.mark.parametrize("described", [set(), {("system", "")}, {("unlink", "p")}], ids=["none", "arguments", "name"])
+def test_an_answer_needs_a_description_of_this_very_call(described: set[tuple[str, str]]) -> None:
+    with pytest.raises(NotRecorded, match="calls system, and no assumption says in Lean what it may answer"):
+        chosen_calls(calling("system"), ("a.c", "start"), described)
+
+
+def test_a_missing_answer_has_the_reasons_of_both_ways() -> None:
+    real, none = "calls send, which no run may call", "calls send, and no assumption says so"
+    assert both_reasons(real, none) == "calls send, which no run may call, and no assumption says so"
+    assert both_reasons(real, "calls close, and no assumption says so") == (
+        "calls send, which no run may call. It also calls close, and no assumption says so"
+    )
+    assert both_reasons(real, real) == real
+
+
+@pytest.mark.parametrize(("inner", "allowed"), [("atol", True), ("_exit", True), ("system", False)])
 def test_a_function_of_the_target_runs_only_if_all_it_reaches_is_harmless(inner: str, allowed: bool) -> None:
     own = (
         f"declare i32 @{inner}(ptr)\n"
@@ -134,6 +158,72 @@ def test_a_call_that_no_run_may_make_ends_the_case_first() -> None:
     assert '{2, "system"' not in text
 
 
+HALF = "  %f = select i1 true, ptr @atof, ptr null\n  %r = call double %f(ptr %p)\n  ret i32 0"
+
+
+@pytest.mark.parametrize(
+    ("body", "recorded", "found"),
+    [
+        (THROUGH.format("@system"), ["atol"], {"system"}),
+        (THROUGH.format("@own"), ["atol"], set()),
+        # An answer holds no floating point number.
+        (HALF, [], {"atof"}),
+    ],
+    ids=["never-run", "modeled", "no-answer-holds-it"],
+)
+def test_a_function_that_only_a_pointer_leads_to_and_that_gets_no_answer_is_named(
+    body: str, recorded: list[str], found: set[str]
+) -> None:
+    lib = library(body, BEHIND + "define i32 @own(ptr %p) {\n  ret i32 3\n}")
+    calls = outside_calls(lib, ("a.c", "start"))
+    assert [c.name for c in calls] == recorded
+    assert unanswered(lib, ("a.c", "start"), calls) == found
+
+
+def test_a_call_without_an_answer_ends_the_case_only_in_code_that_the_model_covers() -> None:
+    calls = [(Outside("atol", "atol", "p", "i"),), ()]
+    ends = [{"atof"}, {"atol", "atof"}]
+    assert wrappers(calls, {"system"}, ends) == {"atol": 0, "system": 1, "atof": 2}
+    text = native_outside(calls, [["start"], ["other"]], {"system"}, ends)
+    assert 'static const LxEnd lx_ends0[] = {{2, "atof"}, {-1, nullptr}};' in text
+    assert 'static const LxEnd lx_ends1[] = {{2, "atof"}, {0, "atol"}, {-1, nullptr}};' in text
+    assert 'lx_scope1[] = {"other", nullptr};' in text
+    handed_on = text.split("lx_out_2", 1)[1].split("extern const", 1)[0]
+    assert handed_on.index("call lx_ends") < handed_on.index("jmp *atof@GOTPCREL(%rip)")
+    assert "lx_refuse" not in handed_on
+
+
+def test_a_wrapper_takes_the_answer_from_the_case_before_it_needs_the_real_function() -> None:
+    calls = [(Outside("atol", "atol", "p", "i", chosen=True), Outside("system", "system", "p", "i", chosen=True))]
+    text = native_outside(calls, [["start"]])
+    harmless, other = (x.split("\n}", 1)[0] for x in text.split("LX_PLAIN LxRegisters lx_out_")[1:])
+    for body in (harmless, other):
+        assert body.index("lx_give(row") < body.index("lx_bad") < body.index("return lx_real_")
+    # Another function under test may record what the real one does.
+    assert "lx_refuse" not in harmless
+    assert other.index("lx_give(row") < other.index('lx_refuse("system")') < other.index("return lx_real_")
+    assert '{1, "system", "p", "i", 0, true},' in text
+
+
+def test_the_answers_of_a_case_are_read_with_the_reason_for_a_missing_one(tmp_path: Path) -> None:
+    lines = ["0.0.1 0", "0.1.1 1 system p>i r 1 i 0 0 0 0 0", "0.1.1! no description of close is about this call"]
+    (tmp_path / "out").write_text("".join(f"{x}\n" for x in lines))
+    assert read_answers(tmp_path / "out") == {
+        "0.0.1": ("", ""),
+        "0.1.1": ("1 system p>i r 1 i 0 0 0 0 0", "no description of close is about this call"),
+    }
+
+
+def test_a_driver_can_choose_answers_from_the_same_descriptions() -> None:
+    lib = calling("system")
+    t = lib.translated(("a.c", "start"))
+    assert isinstance(t, Translated)
+    entries = [Entry(t, lib.module(("a.c", "start")), 9)]
+    checks, chooses = (lean_driver(entries, [], 1, ["Described0"], choosing) for choosing in (False, True))
+    assert "[Described0.description]" in checks and "Answers.main table" in checks and "Choose" not in checks
+    assert "import CxxModel.Choose" in chooses and "[Described0.rule]" in chooses and "Choose.main table" in chooses
+
+
 def test_only_a_driver_with_outside_calls_names_what_answers_them() -> None:
     lib, plain = calling("atol"), library("  ret i32 0")
     texts = []
@@ -166,7 +256,7 @@ def test_types_no_answer_can_hold_are_a_reason() -> None:
 def test_each_function_has_its_own_list_of_calls() -> None:
     first, second = Outside("atol", "atol", "p", "i"), Outside("getenv", "getenv", "p", "p", -1)
     text = native_outside([(second,), (), (first, second)], [["start"], [], ["other", "next"]])
-    assert '{1, "getenv", "p", "p", -1},\n{0, "atol", "p", "i", 0},' in text
+    assert '{1, "getenv", "p", "p", -1, false},\n{0, "atol", "p", "i", 0, false},' in text
     assert (
         "lx_calls0[] = {0, -1}" in text
         and "lx_calls1[] = {-1}" in text
@@ -230,6 +320,13 @@ def test_calls_are_compared_before_the_results(
     assert (verdict.result, why in verdict.why) == (result, True), verdict
 
 
+def test_a_case_without_an_answer_says_why_the_model_chose_none(tmp_path: Path) -> None:
+    there = write(tmp_path, f"0@0 {CALL.format('00')}", f"0 {END}")["0"]
+    here = write(tmp_path, f"0@0 {CALL.format('00')}", "0 aborted call:fill")["0"]
+    verdict = judge(there, here, here, replace(CASE, unanswered="the description of fill does not cover this call"))
+    assert (verdict.result, verdict.why) == ("inconclusive", "the description of fill does not cover this call")
+
+
 @pytest.mark.parametrize("before", [0, 1])
 def test_nothing_after_a_call_that_is_not_recorded_can_be_compared(tmp_path: Path, before: int) -> None:
     """A pointer led to a function that the native build ran without recording it."""
@@ -271,8 +368,8 @@ def test_what_a_wrong_model_shows_includes_its_calls(tmp_path: Path) -> None:
     """One model stops at a pointer that no native run reports, and the other doesn't form it."""
     call = f"0@0 {CALL.format('00')}"
     here = write(tmp_path, call, f"0 {END}")["0"]
-    other = write(tmp_path, call, "0 ub ptrArith m 4")["0"]
-    assert same_outcome(visible(here, None), visible(other, parse(f"0~ {END}")[1]), CASE.locate)
+    other = write(tmp_path, call, "0 ub ptrArith m 4 1", f"0~ {END}")
+    assert same_outcome(visible(here, None), visible(other["0"], other["0~"]), CASE.locate)
 
 
 @pytest.mark.parametrize(("argument", "result"), [("2", "inconclusive"), ("1", "mismatch"), ("3", "mismatch")])

@@ -30,6 +30,7 @@ from tests.unit.lean_determination.examples import (
     claim,
     closed,
     confirmed,
+    ending,
     finished,
     freeze,
     function,
@@ -61,6 +62,20 @@ def round_of(target: Target) -> tuple[RoundBundle, RoundBundle]:
     other = undecided(row, V.UndecidedReason.TOOL_FAILURE, "The prover stopped.")
     return (finished(target, (row,), (proposition,), (refuted(target, row, proposition),)),
             replace(finished(target.beside[0], (row,), (), (other,)), statement_checks=part_checks(part)))
+
+
+@pytest.mark.parametrize("reasons", [(), (V.ReturnKind.RETURNS,), (V.ReturnKind.THROWS,)],
+                         ids=["confirmed", "contradicted", "unconfirmed"])
+def test_a_fact_kept_by_another_contract_needs_its_never_returns_confirmed_too(
+        reasons: tuple[V.ReturnKind, ...]) -> None:
+    target = shared(buffers=ending(*reasons, caller="buffer_add"))
+    row, proposition, state = case(target)
+    found = refutation_obstacles(row, proposition, state)
+    assert [(item.reason, item.subject) for item in found] == [
+        (V.UndecidedReason.DESCRIPTION_CONTRADICTED if item is V.ReturnKind.RETURNS
+         else V.UndecidedReason.ASSUMPTION_UNCONFIRMED, "external:recv") for item in reasons]
+    assert all(item.text.startswith("contract buffers: ") for item in found)
+    assert bool(check_determination(refuted(target, row, proposition), row, proposition, state)) == bool(reasons)
 
 
 def test_a_refutation_shows_what_another_contract_proved_and_assumed_for_it() -> None:

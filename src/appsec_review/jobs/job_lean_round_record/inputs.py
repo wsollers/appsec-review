@@ -18,6 +18,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_DESCRIPTION_TESTS,
     LEAN_DETERMINATION_RESULT,
     LEAN_DETERMINATION_ROUND_ITEMS,
     LEAN_FACT_PROOF,
@@ -27,6 +28,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_FREEZE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION,
     LEAN_FUNCTION_CORRESPONDENCE,
+    LEAN_MODEL_DISAGREEMENT,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_ROUND_ITEMS,
@@ -36,7 +38,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_UNFROZEN_RESULT,
 )
-from appsec_review.jobs.job_lean_determination.inputs import published_documents
+from appsec_review.jobs.job_lean_determination.inputs import published_documents, published_tests
 from appsec_review.jobs.job_lean_determination.records import DeterminationRoundItems, FactRoundItems
 from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB, ModelGenerationSettings
@@ -53,7 +55,12 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.inventory import SnapshotInventory
-from appsec_review.lean.determination.model import FunctionCorrespondence, ModelManifest
+from appsec_review.lean.determination.model import (
+    DescriptionTests,
+    FunctionCorrespondence,
+    ModelDisagreement,
+    ModelManifest,
+)
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.reuse import earlier_claims
@@ -70,11 +77,11 @@ CONSUMES = (
     LEAN_CLAIM_INTAKE, LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_ROUND_ITEMS,
     LEAN_MODEL_GENERATION_TOOL_IO,
-    LEAN_FUNCTION_CORRESPONDENCE, LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_FUNCTION_CORRESPONDENCE, LEAN_DESCRIPTION_TESTS, LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_FREEZE_ROUND_ITEMS,
     LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEAN_FACT_PROOF_SOURCE, LEAN_FACT_ROUND_ITEMS,
-    LEAN_DETERMINATION_RESULT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
+    LEAN_DETERMINATION_RESULT, LEAN_MODEL_DISAGREEMENT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
 FREE = Cost(cost_microusd=0)
 SUMMARY_NAME = "summary.json"
 # The documents in which each job says what it did.
@@ -91,6 +98,7 @@ class Component:
     manifest: ModelManifest
     inventory: SnapshotInventory
     correspondences: tuple[FunctionCorrespondence, ...]
+    description_tests: tuple[DescriptionTests, ...]
     checks: tuple[StatementCheck, ...]
     items: tuple[RoundItem, ...]
 
@@ -115,6 +123,7 @@ class Published:
     earlier: tuple[EarlierRound, ...]
     previous_run: DocumentRef | None
     jobs: tuple[JobState, ...]
+    disagreements: tuple[ModelDisagreement, ...]
 
 
 def _read(context: JobContext, artifact: Artifact, read: Callable[[Mapping[str, Any]], _Row]) -> tuple[_Row, ...]:
@@ -199,6 +208,7 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
     inventories = _by_ref(load_inventories(context))
     model_items, compare_items, records = (folders(row) for row in (
         LEAN_MODEL_ROUND_ITEMS, LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_FUNCTION_CORRESPONDENCE))
+    tests = published_tests(context)
     checks, documents = _by_ref(_read(context, LEAN_STATEMENT_CHECK, StatementCheck.from_mapping)), {
         row.contract: row for row in asked}
     found: dict[str, Component] = {}
@@ -219,6 +229,7 @@ def _components(context: JobContext, asked: tuple[StatementCheckRoundItems, ...]
         found[name] = Component(
             contract, manifest, inventories[manifest.inventory],
             tuple(FunctionCorrespondence.from_mapping(item.read_json()) for item in records.get(folder, ())),
+            tests.get(folder, ()),
             _checks_of(document, checks),
             (*(item for rows in (model_items, compare_items)
                for item in _component_items(next(iter(rows.get(folder, ())), None), contract)),
@@ -314,6 +325,9 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
     results = _by_claim(_read(context, LEAN_DETERMINATION_RESULT, DeterminationResult.from_mapping), claims, "result")
     if results and determination is None:
         raise ValueError("results were published without saying what was done for them")
+    disagreements = _read(context, LEAN_MODEL_DISAGREEMENT, ModelDisagreement.from_mapping)
+    if {row.ref for row in disagreements} != set(determination.disagreements if determination else ()):
+        raise ValueError("a record of a wrong model is missing, so a later run could trust that model again")
     components = _components(context, asked)
     earlier, previous_run = _earlier(context, claims)
     sources = {hashlib.sha256(row.read_bytes()).hexdigest(): row.read_bytes()
@@ -329,4 +343,5 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
             LEAN_FREEZE_ROUND_ITEMS.job: freeze.preparation if freeze else FREE,
             LEAN_STATEMENT_CHECK_ROUND_ITEMS.job: _failed_questions(asked),
             LEAN_FACT_ROUND_ITEMS.job: facts.preparation if facts else FREE,
-            LEAN_DETERMINATION_ROUND_ITEMS.job: determination.preparation if determination else FREE}))
+            LEAN_DETERMINATION_ROUND_ITEMS.job: determination.preparation if determination else FREE}),
+        disagreements)

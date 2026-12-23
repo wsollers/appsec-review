@@ -5,6 +5,7 @@ from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,7 +21,7 @@ from appsec_review.lean.determination.facts import NOT_ATTEMPTED
 from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
-from appsec_review.lean.determination.result import FactUse, ScriptedAnswer
+from appsec_review.lean.determination.result import CheckUse, FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import GapCount, JobState, save_run
 from appsec_review.lean.determination.statement_check import failure_check, index_checks, outside_answer_task
@@ -45,6 +46,7 @@ from appsec_review.reporting.formalization_score import (
     Case,
     FindingSet,
     Label,
+    agents,
     decide_github,
     decide_value,
     exact_interval,
@@ -1056,6 +1058,31 @@ def test_run_on_other_source_than_the_list_is_no_result(tmp_path: Path) -> None:
             read_runs("list-1", named(made), [entry], tmp_path)
 
 
+def test_run_that_compared_other_projects_in_another_image_is_no_result(tmp_path: Path) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+    run = tmp_path / made.saved.record.run_id
+    intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+    took_in(intake, target, row)
+    known = {**named(made), "other_projects_image": {"tool_id": "tool-more", "name": "review/more:1", "sha256": "a" * 64}}
+
+    def read(number: int, status: str, digest: str | None, tool: str = "tool-more") -> Answers:
+        folder = attempt(run, "job_lean_model_generation", number, status)
+        write(folder / "out/lean_model_generation_tool_io/summary.json", {
+            "components": [{"contract_id": "packets"}],
+            "other_projects": {"root": {"image": digest and {"name": "review/more:1", "sha256": digest}, "projects": []}}})
+        started_with(run, other_projects_tool_id=tool)
+        return read_runs("list-1", known, [{"claims": str(intake / "out")}], tmp_path)
+
+    assert read(1, "FAILED", "b" * 64).rows
+    assert read(2, "COMPLETED_WITH_GAPS", None).rows and read(2, "COMPLETED_WITH_GAPS", "a" * 64).rows
+    with pytest.raises(ValueError, match="other_projects_tool_id ''.*needs 'tool-more'"):
+        read(2, "COMPLETED_WITH_GAPS", "a" * 64, tool="")
+    with pytest.raises(ValueError, match="not the registered review/more:1"):
+        read(2, "COMPLETED_WITH_GAPS", "b" * 64)
+
+
 def test_run_that_did_not_use_its_registered_contracts_is_no_result(tmp_path: Path) -> None:
     target = Target()
     row = claim(target)
@@ -1102,7 +1129,7 @@ def test_planted_tests_name_the_models_and_count_only_for_the_agent_that_was_ask
     state = {"run_id": "run-1", "attempt": None, "follows": None, "finished": True, "unfinished_jobs": [],
              "contracts_without_round": [], "claims_cut_off": {}, "gaps": {}, "commits": ["c0ffee123456"],
              "attempts": [], "ran_again": [], "written_by": ["claude-opus-5.6"], "checked_by": [checker],
-             "failures_read_by": ["claude-haiku-5.5"]}
+             "refutations_rest_on": [checker], "failures_read_by": ["claude-haiku-5.5"]}
     rows = group(20, 20, 12)
     found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {
         "pipeline": Answers("L", "pipeline", {}, runs=(state,))})], planted={
@@ -1121,7 +1148,32 @@ def test_the_agent_that_reads_the_failures_is_not_the_checking_agent() -> None:
     read = failure_check(FindingWords.of(row), reader, (V.FailureClass.OUT_OF_BOUNDS,), "The text says so.",
                          response_sha256=sha("reply"), cost=Cost(model_calls=1))
     found = who_answered((*target.checks(row, freeze(target, row)), read))
-    assert found == {"written_by": [AUTHOR.model], "checked_by": [ASKED], "failures_read_by": [reader.model]}
+    assert found == {"written_by": [AUTHOR.model], "checked_by": [ASKED], "refutations_rest_on": [],
+                     "failures_read_by": [reader.model]}
+
+
+def test_only_a_yes_behind_a_refutation_makes_the_planted_tests_count_as_not_run() -> None:
+    target = Target()
+    row = claim(target)
+    checks = target.checks(row, freeze(target, row))
+    other = replace(CHECKER, model="gemini-4-neon")
+    mixed = (*checks[:-1], replace(checks[-1], checker=other))
+    [stood_in] = [item for item in who_answered(mixed)["checked_by"] if item != ASKED]
+    uses = tuple(CheckUse(item.subject, item.subject_id, item.answer, item.ref) for item in mixed)
+    result = SimpleNamespace(outcome=V.Outcome.REFUTED, checks=uses, shared=())
+
+    def judged(result: SimpleNamespace) -> dict[str, Any]:
+        state = {**who_answered(mixed, [result]), "run_id": "run-1"}  # type: ignore[list-item]
+        return agents([FindingSet("L", "ddnet", "fix_history", 0, (), {
+            "pipeline": Answers("L", "pipeline", {}, runs=(state,))})], ASKED)
+
+    found = judged(result)
+    assert found["tested_another"] and found["stepped_in"] == [stood_in["model"]] == ["gemini-4-neon"]
+    without = SimpleNamespace(**{**vars(result), "checks": uses[:-1]})
+    refused = SimpleNamespace(**{**vars(result), "checks": (*uses[:-1], replace(uses[-1], answer=V.CheckAnswer.NO))})
+    confirmed = SimpleNamespace(**{**vars(result), "outcome": V.Outcome.CONFIRMED})
+    assert not any(judged(item)["tested_another"] for item in (without, refused, confirmed))
+    assert judged(without)["stepped_in"] == ["gemini-4-neon"]
 
 
 def test_run_without_a_saved_round_leaves_every_claim_it_read_undecided(tmp_path: Path) -> None:
@@ -1400,6 +1452,24 @@ def test_a_named_run_needs_an_entry_list_that_still_counts(files: Path) -> None:
     write(path, registry)
     with pytest.raises(ValueError, match="run-0 was not compared with the registered entry list"):
         load_sets(listed, files / "private", files / "root", ())
+
+
+def test_the_image_for_other_projects_is_the_one_registered_for_the_target_of_the_list(
+        files: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, manifest = files / "root/data/lean/evaluation/registry.json", files / "private/manifest.json"
+    registry, listed = (json.loads(item.read_text(encoding="utf-8")) for item in (path, manifest))
+    listed["sets"][0].update(answers=[], runs=[{"path": "out", "sha256": sha("run")}])
+    registry["other_projects_image"] = {registry["rounds"][0]["target"]: {"name": "a"}, "another": {"name": "b"}}
+    write(path, registry)
+    seen: list[Any] = []
+
+    def read(list_id: str, known: dict[str, Any], *rest: Any) -> Answers:
+        seen.append(known["other_projects_image"])
+        return Answers(list_id, "pipeline", {})
+
+    monkeypatch.setattr("appsec_review.reporting.formalization_score.read_runs", read)
+    load_sets(listed, files / "private", files / "root", ())
+    assert seen == [{"name": "a"}]
 
 
 @pytest.fixture

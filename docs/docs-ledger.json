@@ -4692,6 +4692,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-model-disagreement.schema.json",
+      "reason": "Closed JSON Schema contract (lean-model-disagreement.schema.json) for an input on which a model does not do what the compiled code does.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-model-manifest.schema.json",
       "reason": "Closed JSON Schema contract (lean-model-manifest.schema.json) for the generated Lean models of one component.",
       "subsystem": "scanners and evidence collection"
@@ -4751,6 +4759,14 @@
       "path": "docs/schemas/lean/lean-statement-choice.schema.json",
       "reason": "Closed JSON Schema contract (lean-statement-choice.schema.json) for choosing the Lean statement of a claim.",
       "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-thread-access.schema.json",
+      "reason": "Closed JSON Schema contract (lean-thread-access.schema.json) for what other threads can write of the memory a function uses.",
+      "subsystem": "scanners and evidence collection"
     },
     {
       "decision_record": false,

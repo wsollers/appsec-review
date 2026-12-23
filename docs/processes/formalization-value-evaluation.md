@@ -418,7 +418,21 @@ measure how often that happens.
    from the agent, so these items are a group of their own as well.
 
 **The planted tests hold only for the version of the agent that was asked**: its model, settings and instructions. If
-another version checked any of the pipeline's decisions, the tests count as not run, and the report says so.
+any refutation rests on a `yes` from another version, the tests count as not run, and the report says so.
+
+**Another model can step in for the checking agent, but it can't support a refutation.** If the checking agent refuses a
+question, the pipeline asks the [other models in their order](#if-a-model-refuses). No planted test covers them.
+
+- **A `yes`** from one of them can't support a refutation. The finding stays undecided, with a reason of its own.
+- **A `no`** counts as usual.
+- **A confirmation** may rest on such a `yes`, because the failure was also seen in native code.
+- **The same holds for harnesses**: a `yes` from such a model can't support a refutation by CBMC or ESBMC either.
+- **The report** names every model that stepped in. Such a model could only count in full if it took the same planted
+  tests before the run and the registry named it.
+
+**An answer in a planted test counts as the pipeline would count it.** If source was missing from a question, the
+pipeline doesn't count a `yes` to it, so that isn't an acceptance in a planted test either. This holds for wrong and for
+correct items. The report says how many such answers there were of each kind.
 
 **No planted test covers the agent that names a finding's failures.** It reads the text of findings whose rule and CWE
 don't say what failure they report. It has the checking agent's model but instructions of its own, so it doesn't count
@@ -467,7 +481,8 @@ that accepts one in twenty passes it 74% of the time, so a fail doesn't prove th
 has not run, the report says so beside the three results for described functions. If a verdict is positive only
 because of refutations that rest on such descriptions, the same line as the verdict says that no test showed that
 the agent judges them well. The result holds only for the version of the checking agent that was tested: its
-model, settings and instructions. For decisions made with another version, the test counts as not run.
+model, settings and instructions. If a refutation rests on a `yes` from another version, the test counts as
+not run.
 
 **How the test about ruled-out inputs works.**
 
@@ -855,9 +870,10 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
 
 #### Findings a tool never tested
 
-The provider of the model that writes the harnesses can block a session. A finding without a harness or native test
-for that reason is **not tested**, separately for each tool. It is never "undecided by the tool", because the tool
-had no chance to answer. The same holds for a session that is not started because others like it were blocked.
+The provider of the model that writes the harnesses can block a session. It then runs again on
+[another model](#if-a-model-refuses). A finding that has no harness or native test because every model refused is
+**not tested**, separately for each tool. It is never "undecided by the tool", because the tool had no chance to
+answer. The same holds for a finding whose session was never started.
 
 - **What is not covered:** if a tool can't read the code, or a session finished and gave a reason for leaving out a
   harness, the finding stays undecided. That is a limit of the method.
@@ -871,7 +887,7 @@ had no chance to answer. The same holds for a session that is not started becaus
 - **Beside each result**, the report says how many findings were not tested. Which ones were blocked was not random,
   so the tested ones may not be typical.
 - **The pipeline gets no such exception.** Its agents write its models and statements, so a finding that they were
-  blocked on stays undecided.
+  blocked on stays undecided. It does get the same other models to try first.
 
 This also applies to the [harder Smoke C++ cases](../../data/lean/evaluation/smoke-cpp-hard-rules.md). Their rules
 were registered earlier and are not edited, so the addition is made here.
@@ -879,15 +895,34 @@ were registered earlier and are not edited, so the addition is made here.
 Which findings were not tested stays private until the results are published, like the baseline answers. The SHA-256
 of that list is in `registry.json` as `not_tested_sha256`, and the scorer refuses any other list.
 
-A blocked session is not repeated, reworded or split, and no other model or account is used to get past the block.
-If the user arranges approved access before anything is scored, the missing sessions run with the same instructions.
-That becomes an entry in the change log.
+#### If a model refuses
 
-**DDNet:** the evaluator was blocked too, while preparing the first of these sessions, so none has started. No DDNet
-finding counts as not tested yet. If there is no approved access when the first registered DDNet run is ready to be
-scored, all 37 findings are recorded as not tested by ESBMC and by sanitizers, with the reason `blocked`. The
-comparison with the best non-Lean check then ends as "not enough evidence" on DDNet, and so does every verdict that
-needs it. The rules above and the thresholds stay as they are.
+The user decided this on 2026-12-23, before anything was scored: if a model refuses, other models are tried in this
+order: `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen`, `claude-opus-5.5`. Until then, the rule was that no other
+model is used.
+
+- **What a refusal is:** the provider blocks the session, or the model declines the task or one of its findings. A
+  poor harness is no refusal, and neither is one left out for a technical reason. They are never a reason to try
+  another model. A session that breaks off for a technical reason starts again on the same model.
+- **Where a session starts:** on the planned model, `claude-opus-5.6`. If that one has refused it already, it starts on
+  the first of the others.
+- **The instructions stay the same.** Nothing is reworded, split or left out to get past a refusal.
+- **A finding that has a finished answer is not repeated.** The next model gets the findings of that session that have
+  none, in the same order. An answer is finished when the check of its form has accepted it.
+- **If all four refuse too**, the finding is not tested.
+- **The model is recorded for each finding.** The report shows for each model how many findings it wrote for and how
+  many of them the tools then judged right. A weaker writer can make the non-Lean checks look worse than they could
+  be, so the report says this beside the comparison.
+- **A refused attempt doesn't use up the budget** of a finding. Its time and model use are reported apart.
+
+Every one of these sessions sees only what the first ones saw: the published findings, the source and the names of
+the entry functions.
+
+**Smoke C++:** the eight sessions that were blocked or not started run under this rule. The hash of the findings that
+were not tested is replaced once, when they have ended.
+
+**DDNet:** the evaluator was blocked too, while preparing the first of these sessions. An agent on the next model
+prepares them from the published list and the instructions for Smoke C++. It doesn't know the labels.
 
 #### The review's automatic ESBMC job is not a baseline
 
@@ -960,13 +995,12 @@ Separate sessions that see only the published list do that.
 
 On Smoke C++, the model, CBMC, ESBMC and sanitizer baselines cover in-scope findings only.
 
-**Smoke C++ harnesses are mostly missing.** Ten sessions were planned for the 75 findings in scope. Two finished, with
-12 findings. The provider's content filter stopped three, with 25 findings, before they had written anything. The other
-five, with 38 findings, were not started. These 63 are
-[not tested](#findings-a-tool-never-tested). With 12 findings left, the comparison with the best non-Lean check on
-Smoke C++ ends as "not enough evidence".
+**Smoke C++ harnesses:** ten sessions were planned for the 75 findings in scope. Two finished, with 12 findings. The
+provider's content filter stopped three, with 25 findings, before they had finished any. The other five, with 38
+findings, had not been started when that happened. These eight run
+[on other models if a model refuses](#if-a-model-refuses).
 
-**On DDNet**, one session starts first. If it is blocked, the others are not started.
+**On DDNet**, one session starts first. The others start when it has finished or every model has refused it.
 
 ## GitHub's code scanning
 
@@ -985,6 +1019,13 @@ version, query version and build differences are recorded with the results. The 
 **UDP code** means files in `src/engine/shared` whose names start with `network`, `packer`,
 `compression`, `huffman`, `snapshot`, `protocol`, `uuid_manager` or `ringbuffer`. Alerts elsewhere
 under `src/engine` are reported as a second, wider group and do not affect the verdict.
+
+**What the scan found.** The coordinator reported on 2026-12-23 that the default suite gives no alert at all on
+DDNet 20.2.1. So question B has nothing to judge there, and under the rules below the
+[verdict on added value over GitHub](#verdict-on-added-value-over-github) is "not enough evidence", whatever the
+pipeline does. The rules stay as they are, and alerts of the wider suite don't fill the gap. They are labelled and
+reported for question C only. Before the report relies on the zero, the evaluator checks that the scan has read the
+UDP code. A scan that missed those files would also report nothing.
 
 **Question A: does GitHub's scan find the known issues?** Each known DDNet issue is checked in a
 snapshot that has it and a later one that does not.
@@ -1215,8 +1256,17 @@ for each finding.
   | `f1a0605ccfdb3aa98688c17e15538888e4bd6ad6` | The second agent was never asked which failures a finding reports, so every finding without a usable rule or CWE ended undecided with `failure_class_not_confirmed` |
   | `8039fe12ef4a8cd52759dc3f742f29ead40ab86a` | The search for names that a library description rules out read the libraries of the tool's own image, not those of the image that built the target. Its result was about the wrong libraries, or there was none |
   | `adb340c6f97ab8343b744fe0bbf1965629fbd342` | Any failure the second agent named was enough, even if the author had named another, so a finding without a usable rule or CWE could be decided about the wrong failure. A finding that reports only a memory error could be confirmed by a run that only returned a wrong result, and a broken variant could count as failing as claimed for the same reason |
+  | `5a77a44433846c4ff4d2ec132475e97b2d07cbfa` | A generated `std::map` has correct links, but its keys can be out of order, and no real program makes such a map. A finding could be confirmed from a failure that only such a map causes. Now it stays undecided with `map_order_not_checked` |
+  | `91296253a130cc80c4e99128bc431775bdf6d246` | The comparison job records when a real call contradicts the description of an outside function, but no code that decides a finding read it. A finding could be refuted from a description already known to be wrong. Now it stays undecided with `description_contradicted`, or with `description_tests_missing` if the record is lost |
+  | `1401fc0de4bdafb8b266685d4d59e0ea60cdf3b4` | A `yes` of the checking agent counted even if code that can decide the question was not shown to it. Now such an answer is stored as `cannot_tell`, with what the agent said beside it. A `no` still counts |
+  | `d3e3aaec0184b06460208f6d91988d4c2a0ee2b0` | Matters only to a run that reads a SARIF scan. A scan that names no commit was taken as a scan of the reviewed source, so an alert from another version could point at other code. It is required of every run, so that nobody has to decide which runs need it |
+  | `df1ba8e2469e19ed068c3c30dcb31b8e7aaef8cc` | Matters only from the second round on. A round that didn't use a description forgot that a real call had contradicted it, so the next round could refute a finding from it. It is required of every run, so that nobody has to decide which runs need it |
+  | `957f7d37eb2c6f7e1893be51185cacbd28f38b2f` | A finding could be refuted because a function is said never to return, although its compiled code can return or nothing shows that it ends the program |
+  | `5096e72707875a72413c0be673493021dcd936d5` | A comparison that passed later could end a contradiction without ever making the call that contradicted the description |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
+  | `db63c7f02d603738b8d62b98717d5f9d41d9c9ad`, `5c5a38d862d752fa6f022038add821dd588aaa8f` | Only for DDNet: the analysis of its compiled C++ never got past one file, and reported neither an error nor a gap. Now it reads that file, and any file that takes too long ends as a gap of its own |
+  | `7b5b2ff234eecfdf8b344395d1e60d258f3713b5` | Only for Smoke C++: the root project compiles the files of `app` and `gameserver` too, but the Dockerfiles build those two on their own, with other macros and headers. A finding could be refuted from the root project's code although one of the other two builds has different code there |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
   script refuses every such run.
@@ -1224,10 +1274,19 @@ for each finding.
     for the build image's libraries are published and have unit tests, but nobody knows yet how many of the limits it
     can show to be met. It may need another commit. A
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
-  - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
-    their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
-    refutation stays undecided, with a reason of its own, if the function's code differs between the builds or can't
-    be compared.
+  - **Every run:** the fix so that a `yes` of a model that stepped in for the checking agent
+    [supports no refutation](#testing-the-checking-agent).
+  - **Every run:** the fixes for comparing functions that call outside code, also where the answers of that code are
+    chosen instead of real. A review found five defects by which a wrong model could pass as tested.
+  - **Every run:** the fix so that a difference between the model and the compiled code that the search finds counts
+    for everything that rests on the function, and is kept for later rounds.
+  - **Every run:** the fix so that a search result that the model never produced (`unmatched`) ends undecided.
+  - **Every run:** the fix so that a refutation needs at least one conclusively compared input that reached the
+    claimed place. Without it, a finding could be refuted from a model that was never tested there.
+  - **DDNet:** the comparison of the models that the two builds give, one with the header that CMake precompiled and
+    one with its text included (`f7f21112f`). The fix itself is contained in the commits that DDNet needs.
+  - **DDNet:** the contract conditions for memory that lines of the log change.
+  - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1238,6 +1297,15 @@ for each finding.
   it was started. It is no result: the registry records why in `no_result`, the report lists it, and a newly named run
   takes its place. This depends only on settings and contracts, never on what a run decided. A run that found
   contracts but got no model from them counts.
+- **A run on Smoke C++ must be able to compare its other projects.** `app` and `gameserver` need packages that the
+  usual compiler image lacks. The registry names the image that has them (`other_projects_image`). It must be set as
+  `other_projects_tool_id` of `job_lean_model_generation` in the configuration file that the run loads, because a
+  profile cannot change that setting. The script reads that file and the host's image pins, and refuses to name a run
+  if either differs. After the run, the scorer checks the setting and the digest of the image that was used. A run
+  with another setting or image is no result, as above. If the run recorded no image, it counts, because the record
+  doesn't say whether the host or the pipeline is to blame. If a function's code differs in another project, or
+  can't be compared, a finding there can be confirmed but not refuted. Otherwise it stays undecided with
+  `other_build_not_covered`.
 - **The contracts must be the ones compared with the entry list.** The registry records the hash of that list
   (`entries_sha256`) and one hash over all contract files and library descriptions (`contracts_sha256`). A run saves
   the same hash of what it read, and the scorer refuses a run where they differ. If a repair changes a contract, the
@@ -1292,7 +1360,9 @@ python scripts/formalization-score.py <manifest.json> --output <folder>
 ```
 
 Before a run starts, `scripts/formalization-name-run.py` compares its contracts with the entry list and names it in
-the registry. `--repair` does the same for a named run that continues with a new commit:
+the registry. `--repair` does the same for a named run that continues with a new commit. `--target` and
+`--contracts-dir` must match the run's configuration file. That is `appsec-review.toml` in the checkout, unless
+`--config` names another:
 
 ```bash
 python scripts/formalization-name-run.py <list_id> <run_id> --snapshot <version> --entries <entry list> \
@@ -1469,3 +1539,10 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: one more commit is required for every run, which makes the search for ruled-out names read the libraries of the image that built the target. The search's result on the real code is still to come. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Registered the final set for the test about ruled-out inputs, and the number of wrong items with a native run. The scorer now takes a planted set with a mark only if it is registered and every item has an answer, and the report says how many items were replaced and how many have a native run. Outcomes, thresholds and the mark are unchanged | As above. The checking agent has seen none of the items |
 | 2026-12-23 | At the coordinator's request: the comparison of the failures that both agents read in a finding, and the rule that a wrong result confirms only a finding that reports one, are published and now required by commit. Two entries are still to come. Wrote down what happens on DDNet if the sessions that write its harnesses stay blocked, and why the review's automatic ESBMC job is not used as a comparison. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: one more fix has to be published before any run is named. A refutation must not rest on a description of an outside function that a real call contradicted. Labels, lists, outcomes and thresholds are unchanged | The comparison job records such contradictions, but no code that decides a finding reads them. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the comparison with the separate builds of `app` and `gameserver` is published and now required by commit for Smoke C++, and so are the setting and the image that it needs. The script that names a run now also compares `target` and `contracts_dir` with the run's configuration file. One more fix has to be published before any run is named: no finding may be confirmed from an input with a `std::map` whose order of keys was not checked. Labels, lists, outcomes and thresholds are unchanged | Without that image the two projects can't be compared, and then no finding in the code they share can be refuted. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix for maps whose order of keys was not checked is published and now required by commit. Six more fixes have to be published before any run is named. Wrote down that a `yes` which the pipeline doesn't count, because source was missing from the question, is no acceptance in a planted test either. Labels, lists, outcomes and thresholds are unchanged | Reviews of the pipeline found gaps by which a finding could be decided from a wrong or untested model. The checking agent has seen none of the planted items. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The fix for descriptions that a real call contradicted is published and now required by commit. Its entry stays open until the coordinator has checked it. The report counts the two new reasons for an undecided finding by name, like all others. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix for a `yes` that was given while source was missing is published and now required by commit, and so are the check that a SARIF scan belongs to the reviewed source and two fixes for the analysis of DDNet's compiled code. The fix for contradicted descriptions stays required, but one part of it is still missing. Three more points are open for DDNet. Labels, lists, outcomes and thresholds are unchanged | The coordinator's check found that a contradiction could be cleared without repeating the call, which the evaluator had not noticed. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The user decided: if a model refuses, `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen` and `claude-opus-5.5` are tried in this order, with the same instructions. This replaces the rule that no other model is used after a block. It holds for the sessions that write harnesses and tests, for the preparation of DDNet and for the pipeline. A `yes` of a model that no planted test covers can't support a refutation, so the planted tests no longer count as not run only because another model answered something. Three fixes are now required by commit: contradictions are kept through every round, nothing that passes later ends one, and "never returns" needs the compiled code to confirm it. One more fix is open: the pipeline has to follow the rule about such a `yes`. Labels, lists, outcomes and thresholds are unchanged | The user's words: "If an agent is denying try Neon, Helium, hydrogen and opus 5.5 as fallbacks in that order". Without it, 63 findings of Smoke C++ and all 37 of DDNet would have had no non-Lean check. Nothing had been scored, and no pipeline or tool result on any finding existed |
+| 2026-12-23 | The coordinator has checked `957f7d37e` and `5096e7270`, so that entry is closed. GitHub's default suite reports no alert on DDNet 20.2.1, so the verdict on added value over GitHub will be "not enough evidence". Alerts of the wider suite don't replace the missing ones. Labels, lists, outcomes and thresholds are unchanged | Without this note, someone could later widen the group of alerts until the question has an answer. No pipeline or tool result on any finding existed |

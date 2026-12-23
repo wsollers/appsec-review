@@ -9,9 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.artifacts import LEAN_DESCRIPTION_TESTS
 from appsec_review.jobs.job_lean_determination import decide
 from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, Precondition
+from appsec_review.lean.determination.counterexample import SearchResult
+from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.vocabulary import DecisionBasis, DependencyKind, FailureClass, UndecidedReason
 from tests.unit.job_lean_determination.run import (
     Calling,
@@ -25,12 +29,22 @@ from tests.unit.job_lean_determination.run import (
     lemma,
     lemmas,
     needs,
+    passes,
     proves,
     run,
     target,
 )
 from tests.unit.job_lean_statement_check import scene
-from tests.unit.lean_determination.examples import RECV, Target, closed, function, sha, throwing
+from tests.unit.lean_determination.examples import (
+    RECV,
+    Target,
+    closed,
+    contradicting,
+    describing,
+    function,
+    sha,
+    throwing,
+)
 from tests.unit.lean_determination.runs import make_run, no_contract
 
 OTHER_PROOF = "by\n  decide"
@@ -152,10 +166,55 @@ class LibraryPin(Target):
             for row in made.assumptions)))
 
 
+def pinned(place: Target) -> LibraryPin:
+    return LibraryPin(**{row.name: getattr(place, row.name) for row in fields(Target)})
+
+
+def test_a_refutation_is_reopened_when_a_real_call_contradicts_a_description_that_it_uses(tmp_path: Path) -> None:
+    """The call is made by a function that the finding has nothing to do with, and only that one changed."""
+    place = pinned(target(scope=("parse", "read_u16", "unrelated"), **describing("parse", "unrelated")))
+    before = first(tmp_path, place)
+    assert before.decided == REFUTED
+    fits = run(tmp_path, kept(before, edited(place, "unrelated")), name="run-2", previous=[before.as_round()])
+    assert fits.decided == REFUTED and fits.results["V-1"].basis is DecisionBasis.CARRIED_OVER
+    done = run(tmp_path, kept(before, edited(place, "unrelated", recorded=(contradicting("unrelated"),))),
+               name="run-3", previous=[before.as_round()])
+    result = done.results["V-1"]
+    assert done.decided == {"V-1": ("undecided", "description_contradicted")} and not done.writer.requests
+    assert result.undecided_subject == RECV.assumption_id
+    assert (result.basis, result.previous.result) == (DecisionBasis.WITHDRAWN, before.results["V-1"].ref)
+
+
+def test_a_refutation_is_reopened_when_a_real_call_of_another_contract_contradicts_its_description(tmp_path: Path) -> None:
+    """Both contracts say the same about ``recv``. The code and the contract of the finding stay as they were."""
+    other = pinned(replace(target(), component="server", scope=("unrelated",), called=("unrelated",),
+                           **describing("unrelated")))
+    place = replace(pinned(target(**describing("parse"))), beside=(other,))
+    before = first(tmp_path, place)
+    assert before.decided == REFUTED
+    after = edited(place, "unrelated")
+    fits = run(tmp_path, kept(before, after), name="run-2", **before.as_run())
+    assert fits.decided == REFUTED and fits.results["V-1"].basis is DecisionBasis.CARRIED_OVER
+    wrong = replace(after, beside=(replace(after.beside[0], recorded=(contradicting("unrelated"),)),))
+    done = run(tmp_path, kept(before, wrong), name="run-3", **before.as_run())
+    result = done.results["V-1"]
+    assert done.decided == {"V-1": ("undecided", "description_contradicted")} and not done.writer.requests
+    assert result.undecided_subject == RECV.assumption_id
+    assert (result.basis, result.previous.result) == (DecisionBasis.WITHDRAWN, before.results["V-1"].ref)
+
+
+def test_nothing_is_refuted_when_the_tests_of_a_description_are_gone(tmp_path: Path) -> None:
+    place = given(target(**describing("parse")))
+    assert run(tmp_path, place).decided == REFUTED
+    done = run(tmp_path, place, name="run-2", without=[LEAN_DESCRIPTION_TESTS])
+    assert done.decided == {"V-1": ("undecided", "description_tests_missing")} and not done.writer.requests
+    gap, = done.unit["gaps"]
+    assert gap["scope_id"] == "packet" and gap["reason"].startswith("packet: 1 record(s)")
+
+
 def test_a_refutation_is_reopened_when_a_function_outside_the_contract_starts_to_catch(tmp_path: Path) -> None:
     """The refutation assumes that an exception from ``recv`` ends the program. Only ``main`` changes."""
-    base = target()
-    place = LibraryPin(**{row.name: getattr(base, row.name) for row in fields(Target)}).changed(
+    place = pinned(target()).changed(
         "one", function("main", 61, "main", ("serve",)), **throwing(("server", True)))
     before = first(tmp_path, place)
     assert before.decided == REFUTED
@@ -168,6 +227,20 @@ def test_a_refutation_is_reopened_when_a_function_outside_the_contract_starts_to
         (DependencyKind.UNCAUGHT_EXCEPTIONS, RECV.assumption_id)]
     assert result.previous.result == before.results["V-1"].ref
     assert not done.writer.requests and not done.used("check")
+
+
+@pytest.mark.parametrize("wrong", ["V-1", "V-2"], ids=["earlier", "now"])
+def test_a_disagreement_of_another_round_or_claim_stops_a_refutation(tmp_path: Path, wrong: str) -> None:
+    """V-2 is new in the second round. The model of ``parse`` is the same in both."""
+    def searched(row: Claim, statement: FrozenProposition) -> SearchResult:
+        found = ("n = 3: the model returned 0 and the code 7",) if row.claim_id == wrong else ()
+        return passes(statement, disagreements=found)
+
+    before = first(tmp_path, searched=searched)
+    place = before.given.target
+    done = run(tmp_path, Given.of(place, finding(place), finding(place, 2)), name="run-2",
+               previous=[before.as_round()], searched=searched)
+    assert {name: outcome for name, (outcome, _) in done.decided.items()} == {"V-1": "undecided", "V-2": "undecided"}
 
 
 def test_a_confirmed_claim_is_not_refuted_while_its_code_is_the_same(tmp_path: Path) -> None:

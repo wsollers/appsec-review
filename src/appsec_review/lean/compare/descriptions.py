@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from appsec_review.lean.determination.expressions import value_types, variables_of
+from appsec_review.lean.determination.expressions import lean, lean_condition, value_types, variables_of
 from appsec_review.lean.determination.helper_module import NAMESPACE, shared_modules
 from appsec_review.lean.determination.outside import Outside as Description
 
@@ -20,6 +20,7 @@ from .judge import (
     Case,
     NotLinked,
     Run,
+    Unclear,
     call_difference,
     ended_itself,
     forbids_null,
@@ -87,7 +88,7 @@ def applying(descriptions: Sequence[Description], externals: Mapping[str, Sequen
                 found.add((name, letters(text)[0]))
             except NotRecorded:
                 continue
-    return [n for n, d in enumerate(descriptions) if (d.symbol, _arguments(d)) in found]
+    return [n for n, d in enumerate(descriptions) if (d.symbol, argument_letters(d)) in found]
 
 
 def without_place(d: Description, known: Container[str]) -> str:
@@ -98,7 +99,7 @@ def without_place(d: Description, known: Container[str]) -> str:
     return f"it names {', '.join(strange)}, which the model of the function does not use" if strange else ""
 
 
-def _arguments(d: Description) -> str:
+def argument_letters(d: Description) -> str:
     return "".join(LETTER[kind] for _, kind in d.signature.parameters)
 
 
@@ -123,8 +124,29 @@ def _result(d: Description) -> tuple[str, str]:
     return f".pair ({parts[0]}) ({parts[1]})", f" ({', '.join(values)})"
 
 
+def _rule(d: Description, taken: str, given: str) -> str:
+    """What ``CxxModel.Choose`` needs to make up answers that fit the description."""
+    ranges = [f"[(({lean(start)}), (({lean(size)} : Int)))]" if when is None else
+              f"(if decide ({lean_condition(when)}) then [(({lean(start)}), (({lean(size)} : Int)))] else [])"
+              for start, size, when in d.changes]
+    numbers = sorted({term.value for term in d.ensures.walk() if term.op == "number"}) if d.ensures else []
+    results = "".join(LETTER[kind] for kind in value_types(d.signature.result))
+    return f"""def rule : CxxModel.Choose.Rule where
+  description := description
+  results := "{results}"
+  changes := fun
+    | {taken}, {BEFORE} => {given}{' ++ '.join(ranges) or '[]'}
+    | _, _ => []
+  released := fun
+    | {taken}, {BEFORE} => {given}{'none' if d.releases is None else f'some ({lean(d.releases)})'}
+    | _, _ => none
+  creates := {str(d.creates).lower()}
+  numbers := [{', '.join(map(str, numbers))}]"""
+
+
 def lean_module(number: int, d: Description, leaves_out_throws: bool = False) -> str:
-    """A Lean module whose ``description`` is what ``Answers.Description.check`` needs to know."""
+    """A Lean module whose ``description`` is what ``Answers.Description.check`` needs to know, and whose
+    ``rule`` is what ``Choose`` needs to make up an answer."""
     size = sum(1 for term in d.terms for _ in term.walk())
     bools = [name for name, kind in d.signature.parameters if kind == "Bool"]
     given = "".join(f"let {name} := {name} == 1#1; " for name in bools)
@@ -141,7 +163,7 @@ def lean_module(number: int, d: Description, leaves_out_throws: bool = False) ->
         f"""def description : CxxModel.Answers.Description where
   number := {number}
   symbol := "{d.symbol}"
-  arguments := "{_arguments(d)}"
+  arguments := "{argument_letters(d)}"
   returns := {str(d.returns).lower()}
   throws := {str(d.throws).lower()}
   leavesOutThrows := {str(leaves_out_throws).lower()}
@@ -155,9 +177,10 @@ def lean_module(number: int, d: Description, leaves_out_throws: bool = False) ->
     | _, _, {BEFORE}, _ => {BEFORE}
   returned := fun{returned}
     | _, _, _, _ => false""",
+        _rule(d, taken, given),
         f"end {module_name(number)}",
     ]
-    needed = ("CxxModel", "CxxModel.Answers", *(name for name, _ in shared_modules(*text)))
+    needed = ("CxxModel", "CxxModel.Choose", *(name for name, _ in shared_modules(*text)))
     return "\n".join(f"import {name}" for name in needed) + "\n\n" + "\n\n".join(text) + "\n"
 
 
@@ -185,7 +208,7 @@ def check_calls(native: Run, model: Run, case: Case) -> Iterator[tuple[int, int,
             try:
                 if call_difference(n, native, model, case):
                     return
-            except NotLinked:
+            except (NotLinked, Unclear):
                 return
         for text in mine.checks:
             number, result, *rest = text.split(" ", 2)

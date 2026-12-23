@@ -18,8 +18,7 @@ from appsec_review.lean.determination.bundle import (
     load_correspondence_part,
     save_bundle,
 )
-from appsec_review.lean.determination.identity import Cost, DocumentRef
-from appsec_review.lean.determination.model import Contradiction, DescriptionTests, NativeBuild
+from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.result import EarlierDecision, ProofPart
 from appsec_review.lean.determination.rounds import RefutationCount, RoundItem, check_round
 from appsec_review.lean.determination.tracing import follow_claim
@@ -27,6 +26,7 @@ from tests.unit.lean_determination.examples import (
     Target,
     agent,
     buffered,
+    called_by,
     claim,
     closed,
     finished,
@@ -35,8 +35,8 @@ from tests.unit.lean_determination.examples import (
     function,
     refuted,
     removed,
+    seen,
     sha,
-    tool,
 )
 
 
@@ -56,15 +56,6 @@ def removal_round(target: Target, previous: RoundBundle, last: Target) -> RoundB
     row = previous.claims.claims[0]
     gone = follow_claim(row, last.graph, target.graph).claim
     return finished(target, (gone,), (), (follows(removed(target, row, last), previous),), previous)
-
-
-def called_by(target: Target, function_id: str) -> DescriptionTests:
-    """Calls of a real function made by ``function_id``, one of which its description rules out."""
-    return closed(DescriptionTests(
-        f"json_at:{function_id}", target.snapshot, DocumentRef("external:json_at", sha("json_at")),
-        NativeBuild(tool("clang"), (), "native-image", sha("binary")), "random", 7, 40, 2,
-        (Contradiction(function_id, "p = 00 01", 3, "result = has(o, key)", "result = 0"),), None, sha("transcript"),
-        Cost(container_ms=5)))
 
 
 def test_round_is_read_back_exactly(tmp_path: Path) -> None:
@@ -156,6 +147,26 @@ def test_tests_of_a_description_are_saved_with_the_round_that_they_count_for(tmp
             with pytest.raises(ValueError, match=message):
                 load(tmp_path, ref.sha256)
     assert removal_round(without_parse(one, "two"), first, one).description_tests == ()
+
+
+def test_records_of_wrong_models_are_saved_with_the_round(tmp_path: Path) -> None:
+    one = Target()
+    without = first_round(one)
+    assert "disagreements" not in without.index.to_dict(), "a round saved before keeps its digest"
+    found = seen(one)
+    first = replace(without, disagreements=(found,))
+    ref = save_bundle(tmp_path, first)
+    closed(first.index)
+    assert load_bundle(tmp_path, ref.sha256) == first
+    assert load_correspondence_part(tmp_path, ref.sha256).disagreements == (found,)
+    foreign = replace(found, model_sha256=sha("another model"))
+    for rows, message in (((foreign,), "a model that the round does not have"), ((found, found), "is there twice")):
+        with pytest.raises(ValueError, match=message):
+            save_bundle(tmp_path / "bundle", replace(without, disagreements=rows))
+    (tmp_path / "documents" / f"{found.ref.sha256}.json").unlink()
+    for load in (load_bundle, load_correspondence_part):
+        with pytest.raises(ValueError, match="is missing"):
+            load(tmp_path, ref.sha256)
 
 
 def test_consistent_bundle_with_another_digest_is_refused(tmp_path: Path) -> None:
