@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_claim_intake", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_proposition_freeze"]
+jobs: ["job_lean_claim_intake", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -45,6 +45,14 @@ The operator diagram above is generated deterministically via
 troubleshooting commands, see the
 [Lean operations runbook](../operations/lean-formalization-verification.md). Historical pre-buildout
 explorations remain archived under [`docs/formal-verification/`](../formal-verification/sast-to-lean-and-proof-directed-fuzzing.md).
+
+## Optional model generation (`job_lean_model_generation`)
+
+[Model generation](../operations/job_lean_model_generation.md) is off by default. It compiles the
+accepted C or C++ build to unoptimized LLVM IR, translates the functions a component contract names,
+and checks that every model compiles in Lean. The translator is in `src/appsec_review/lean/extract/`.
+The job adds this run's snapshot to the contract and compares every model and assumption with the
+previous round through `upkeep.py`.
 
 ## Optional claim intake (`job_lean_claim_intake`)
 
@@ -133,6 +141,7 @@ flowchart LR
   contract["Owner contract and prior digests"] --> history
   history --> metadata["Declaration metadata only"]
   isr["job_inference_security_review"] --> fork["job_lean_finding_verification"]
+  build["job_cpp_compiled_analysis"] -. "Accepted build" .-> models
   isr -. "Findings" .-> intake["job_lean_claim_intake (opt-in)"]
   lists["Vulnerability lists and SARIF files"] --> intake
   models["job_lean_model_generation (opt-in)"] -. "Function inventory" .-> intake

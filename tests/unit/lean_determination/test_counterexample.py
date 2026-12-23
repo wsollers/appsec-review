@@ -99,6 +99,9 @@ some:                                             ; preds = %entry
 """
 #: The model of the source with ``n + 1024`` as the index.
 FAR = IR.replace("  %idxprom = zext i32 %n to i64", "  %far = add i32 %n, 1024, !dbg !20\n  %idxprom = zext i32 %far to i64", 1)
+#: The model of the source with ``peer(row, n)`` as the index. No unit defines ``peer``.
+PEER = IR.replace("  %idxprom = zext i32 %n to i64", "  %m = call i32 @peer(ptr noundef %row, i32 noundef %n), !dbg !20\n"
+                  "  %idxprom = zext i32 %m to i64", 1).replace("!llvm.dbg.cu", "declare i32 @peer(ptr, i32)\n\n!llvm.dbg.cu", 1)
 STATEMENT = LeanStatement("Determination.T", "Determination.T.statement", ("CxxModel", "Model.row"), "-- the statement")
 
 Words = tuple[int, int]  # bytes in the buffer after the pointer, and n
@@ -485,6 +488,18 @@ def test_a_variant_without_the_claimed_failure_gives_no_check(tmp_path: Path, co
     result = sensitivity(question(tmp_path, **{"lean": careful, **settings}), replace(FEW, edits=2))
     assert result.check is None
     assert {a.result for a in result.attempts} == {why}
+
+
+def test_a_function_that_calls_code_outside_the_model_gives_only_reasons(tmp_path: Path, compiled: Any) -> None:
+    compiled(FAR)  # the edit removes the outside call, so the variant itself could be run
+    asked = question(tmp_path)
+    project = Project()
+    project.add_unit(UNIT, PEER)
+    asked.comparer.library = Library(project)
+    found, varied = search(asked, FEW), sensitivity(asked, FEW)
+    assert "calls peer" in found.reason
+    assert (found.counterexample, found.as_claimed, found.satisfiability, varied.check) == (None, False, None, None)
+    assert varied.attempts and all("calls peer" in a.detail for a in varied.attempts)
 
 
 # -- edits

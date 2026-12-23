@@ -2004,7 +2004,8 @@ workers = 1
 
 # Lean models of the components a contract in contracts_dir names for this target. Opt-in; see
 # docs/operations/job_lean_model_generation.md. previous_rounds names the saved round of an earlier
-# run for each contract: contract_id, path and the SHA-256 of its bundle.json.
+# run for each contract: contract_id, path and the SHA-256 of its bundle.json. boundary_functions
+# lists, for a contract, compiled functions (linker names) to describe with an assumption, not a model.
 [jobs.job_lean_model_generation]
 name = "lean_model_generation"
 description = "Generate Lean models from compiled C and C++ for contracted components and keep what did not change."
@@ -2015,6 +2016,7 @@ enabled = false
 contracts_dir = "data/lean/components"
 target = ""
 previous_rounds = []
+boundary_functions = []
 tool_id = "tool-lean"
 memory = "4g"
 memory_swap = "4g"

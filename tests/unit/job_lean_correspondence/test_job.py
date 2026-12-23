@@ -54,7 +54,8 @@ def published(target: Target, folder: str, contract_id: str = "packet") -> Outpu
             (LEAN_SNAPSHOT_INVENTORY, "release/snapshot-inventory.json"): target.graph.inventory.to_dict()}
 
 
-def context(run: Path, outputs: Outputs, inventory: Any = None, **settings: Any) -> JobContext:
+def context(run: Path, outputs: Outputs, inventory: Any = None, generation: Mapping[str, Any] | None = None,
+            **settings: Any) -> JobContext:
     """This job in a run where the generation job has published ``outputs``."""
     instance = instance_root(run, MODEL_JOB_ID, "default")
     attempt_id, attempt = next_attempt_dir(instance)
@@ -74,7 +75,7 @@ def context(run: Path, outputs: Outputs, inventory: Any = None, **settings: Any)
     configuration = run / "data" / "configuration"
     configuration.mkdir(parents=True)
     (configuration / "appsec-review.toml").write_text("# made up\n")
-    atomic_json(configuration / "resolved.json", {"jobs": {MODEL_JOB_ID: {"settings": {"enabled": True}}}})
+    atomic_json(configuration / "resolved.json", {"jobs": {MODEL_JOB_ID: {"settings": {"enabled": True, **(generation or {})}}}})
     resolved = file_sha256(configuration / "resolved.json")
     atomic_json(configuration / "manifest.json", {
         "schema": "appsec-review/run-configuration/2", "resolved_sha256": resolved,
@@ -97,7 +98,7 @@ def execute(job: JobContext) -> dict[str, Any]:
 
 
 def install(monkeypatch: pytest.MonkeyPatch, fake: Fake) -> None:
-    monkeypatch.setattr(correspondence_job, "Program", lambda capture: None)
+    monkeypatch.setattr(correspondence_job, "Program", lambda capture, project: None)
     monkeypatch.setattr(correspondence_job, "start_comparisons", lambda *_: fake)
     fake.comparer = type("Notes", (), {"notes": []})()  # type: ignore[attr-defined]
 
@@ -140,6 +141,26 @@ def test_a_component_that_cannot_be_read_does_not_stop_the_others(tmp_path: Path
     assert [row["contract_id"] for row in result["components"]] == ["packet"]
     gap, = result["gaps"]
     assert gap["scope_id"] == "another" and "no model was generated for this contract" in gap["reason"]
+
+
+def test_each_component_is_compared_with_the_boundary_its_models_were_made_with(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = Target()
+    fake, boundaries = Fake(), []
+    install(monkeypatch, fake)
+
+    def start(state: Any, _harness: Any, _saved: Any, project: Any, *_: Any) -> Fake:
+        boundaries.append((state.contract.contract_id, sorted(project.boundary)))
+        return fake
+
+    monkeypatch.setattr(correspondence_job, "Program", lambda _capture, project: project)
+    monkeypatch.setattr(correspondence_job, "start_comparisons", start)
+    outputs = {**published(target, "a", "another"), **published(target, "p")}
+
+    execute(context(tmp_path / "run", outputs, target.graph.inventory,
+                    {"boundary_functions": [{"contract_id": "packet", "functions": ["_Z4dumpv"]}]}))
+
+    assert boundaries == [("another", []), ("packet", ["_Z4dumpv"])]
 
 
 def test_the_job_fails_when_no_component_can_be_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

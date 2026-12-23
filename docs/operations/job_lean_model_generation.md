@@ -11,11 +11,52 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ## Purpose
 
 `job_lean_model_generation` turns the functions a component contract names into Lean models, so
-that later jobs can prove or disprove statements about them. It is off by default. It publishes
-`NOT_APPLICABLE` when no contract in `contracts_dir` is about the target.
+that later jobs can prove or disprove statements about them. It also lists every assumption the
+models rest on, and says what changed since the previous round. It decides nothing about a finding.
 
-The registered job currently has only its artifacts and settings. With a contract present it
-fails instead of publishing an empty model.
+It is off by default and needs an accepted C or C++ build from `job_cpp_compiled_analysis`. It
+publishes `NOT_APPLICABLE` when no contract in `contracts_dir` is about the target.
+
+## How a model is made
+
+1. Every file of the C++ project that holds the contract's source files is compiled to unoptimized
+   LLVM IR with the build's own flags. Nothing is linked or run.
+2. The contract's functions, and everything they call, are translated from that IR to Lean. Nobody
+   writes a model by hand.
+3. Every module is compiled in the Lean image. A function whose module Lean rejects is listed as not
+   modeled.
+
+An optimized build gets `-O0` after its own flags. The compiler follows the last `-O`, so the
+arguments in the manifest show both levels. The assumption `model:front-end-ir` states that the
+shipped program does what the unoptimized code does.
+
+A function that cannot be translated stays in the manifest with its reason and does not fail the job.
+A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
+`fuel`. The manifest lists the parameters of each model.
+
+## What is kept from an earlier round
+
+`previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row
+for each model and assumption:
+
+| Disposition | Meaning |
+| --- | --- |
+| `reused` | Everything it rests on is unchanged. A function that only moved to other lines is unchanged. |
+| `invalidated` | The text is the same, but something it rests on changed, so its earlier check no longer counts. |
+| `regenerated` | It is different now. |
+| `generated` | The previous round does not have it. |
+| `retired` | It is gone. |
+| `untraceable` | It cannot be matched to one function of this build. |
+
+Models are always generated again and then compared, so a kept record is never out of date. The same
+source, build and tools give a manifest with the same digest. For that reason the time each component
+took is in `summary.json` and not in the manifest.
+
+An assumption about the whole program, such as `model:one-thread`, is invalidated by any code change.
+So is one about the callers of a function that can be reached through a function pointer, because any
+code could be such a caller.
+A file that does not compile has the same effect on everything that rests on code, because the unread
+file could call or replace any of it.
 
 ## Settings
 
@@ -25,7 +66,18 @@ fails instead of publishing an empty model.
 | `contracts_dir` | Folder of component contracts, inside the repository. |
 | `target` | Target name the contracts use, when it differs from the run's own target name. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. |
+| `boundary_functions` | Compiled functions that an assumption describes instead of a model: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
+
+Use `boundary_functions` for a library function that cannot be translated but that contract functions
+call. Its callers can then be modeled, and the assumption `external:<linker name>` records what they
+rely on. For example, `nlohmann::json::dump` in Smoke C++ calls itself, which the translator does not
+support, and `pack_datagram` calls it. A name that the build does not have, or that is a contract
+function, fails the component.
+
+```toml
+boundary_functions = [{ contract_id = "smoke-udp", functions = ["_ZNK8nlohmann4json4dumpB5cxx11Ev"] }]
+```
 
 ## Published files
 
@@ -34,14 +86,31 @@ folder name.
 
 | Artifact | Files |
 | --- | --- |
-| `lean_component_contract` | `<component>/component-contract.json` |
-| `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json` |
-| `lean_source_regions` | `<build profile>/source-regions.json` |
-| `lean_model_manifest` | `<component>/model-manifest.json` |
-| `lean_model_package` | `<component>/**/*.lean` |
-| `lean_model_source_map` | `<component>/model-source-map.json` |
-| `lean_model_round_items` | `<component>/model-round-items.json` |
-| `lean_model_generation_tool_io` | Compiler output, compiled Lean modules and receipts |
+| `lean_component_contract` | `<component>/component-contract.json`: the contract with this run's snapshot, line numbers and dependency digests |
+| `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
+| `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
+| `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
+| `lean_model_package` | `<component>/**/*.lean`: the models and the `CxxModel` library they import |
+| `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
+| `lean_model_round_items` | `<component>/model-round-items.json`: the table above |
+| `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |
+
+`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules.
+`job_lean_correspondence` uses both, so that it tests the published model and not a new one.
+`summary.json` has one row for each component. Its `lines_not_updated` names contract functions whose
+line numbers may be old, because the function is gone or the build has several versions of it.
+
+## When something fails
+
+Each failure loses only its component or build profile. The gap names it, and `failures/` keeps the
+full error.
+
+| Gap code | Cause | What to do |
+| --- | --- | --- |
+| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. A boundary function can help their callers. |
+| `producer_failed` | A file did not compile, or was compiled several times with different arguments. | Fix the build. Until then nothing that rests on code can be kept. |
+| `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
+| `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
 
 <!-- generated:begin job=job_lean_model_generation -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -56,7 +125,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_model_generation/job.py#L48) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L396) |
 
 ### Accepted input declarations
 
@@ -92,7 +161,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_model_generation/test_contract.py` |
+| unit | `tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
 
 ### Dagster placement
 

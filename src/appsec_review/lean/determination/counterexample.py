@@ -1180,6 +1180,10 @@ def attempt(question: Question, edit: Edit, folder: Path, budget: Budget) -> tup
     """Run the unchanged statement on one variant."""
     library, key = question.comparer.library, question.key
     try:
+        # The edit may remove the constant that leads to the interesting inputs, so the original's are run too.
+        same = question.comparer.plan(key, budget.cases, budget.seed, CONTROLS)
+        if isinstance(same, Comparison):
+            raise NotRun("not modeled", same.reason)
         comparer = edited(question, edit, folder)
         translated = comparer.library.translated(key)
         if isinstance(translated, Refused):
@@ -1189,9 +1193,6 @@ def attempt(question: Question, edit: Edit, folder: Path, budget: Budget) -> tup
             return Attempt(edit, "same model"), None
         runs = _Runs(question, comparer, folder / "edited", question.start)
         cases = runs.generate("variant", budget.cases, budget.seed)
-        # The edit may have removed the constant that led to the interesting inputs.
-        same = question.comparer.plan(key, budget.cases, budget.seed, CONTROLS)
-        assert not isinstance(same, Comparison)
         before = {m.name: m.text for m in (library.module(k) for k in library.closure(key))}
         runs.ask(cases | {f"original.{i}": case for i, case in enumerate(same.cases)}, before)
     except NotRun as e:
