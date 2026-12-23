@@ -10,7 +10,7 @@ from appsec_review.lean.compare.descriptions import CallChecks
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles, undecided
 from appsec_review.lean.determination.bundle import RoundBundle, contradicting, load_bundle, save_bundle
-from appsec_review.lean.determination.description_tests import index_tests, still_counting
+from appsec_review.lean.determination.description_tests import description_sha256, index_tests, still_counting
 from appsec_review.lean.determination.model import Contradiction, DescriptionTests
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
 from appsec_review.lean.determination.upkeep import plan_upkeep
@@ -221,3 +221,37 @@ def test_a_contradiction_outlasts_a_round_that_does_not_use_the_description(
     three = Target(name="three", scope=SCOPE, **describing("parse"))
     (known,) = index_tests((three.part,), contradicting(middle)).values()
     assert [row.found.function_id for row in known.contradictions] == ["serve"]
+
+
+def named(assumption_id: str, *callers: str) -> dict[str, Any]:
+    """``describing``, with the ID that the type of ``recv`` gets if another type comes first in the contract."""
+    usual = describing(*callers)
+    return {"facts": tuple(replace(row, assumption_id=assumption_id) for row in usual["facts"]),
+            "generated": tuple((who, replace(row, assumption_id=assumption_id)) for who, row in usual["generated"])}
+
+
+@pytest.mark.parametrize("theirs, ours", [("external:recv", "external:recv/0123456789"),
+                                          ("external:recv/0123456789", "external:recv")], ids=["first", "second"])
+def test_a_contradiction_counts_in_a_contract_that_lists_the_types_in_another_order(theirs: str, ours: str) -> None:
+    other = Target(component="server", scope=("serve",), called=("serve",),
+                   recorded=(examples.contradicting("serve"),), **named(theirs, "serve"))
+    found = reasons(Target(beside=(other,), **named(ours, "parse")))
+    assert [reason for reason, _ in found] == [CONTRADICTED]
+
+
+def test_a_contradiction_counts_after_new_code_changed_the_order_of_the_types() -> None:
+    before = Target(name="one", scope=SCOPE, recorded=(examples.contradicting("serve"),),
+                    **named("external:recv", "parse", "serve"))
+    after = before.changed("two", function("serve", 21, "other", ("parse",)), recorded=(),
+                           **named("external:recv/0123456789", "parse", "serve"))
+    stopped(after, stopped(before))
+    assert [reason for reason, _ in reasons(after)] == [CONTRADICTED]
+
+
+@pytest.mark.parametrize("change, same", [
+    ({"assumption_id": "external:recv/0123456789"}, True), ({"statement": "Other words."}, True),
+    ({"lean_expr": "returns\n  or ends "}, True), ({"lean_expr": "returns"}, False),
+    ({"assumption_id": "external:recvfrom"}, False), ({"ends_by_exception": False}, False),
+], ids=["type", "words", "spacing", "text", "function", "exception"])
+def test_what_makes_two_descriptions_the_same(change: dict[str, Any], same: bool) -> None:
+    assert (description_sha256(replace(RECV, **change)) == description_sha256(RECV)) is same

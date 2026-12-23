@@ -85,8 +85,9 @@ contradicted. The claim is then undecided with `description_contradicted`.
 - **What counts as resting on it:** The claimed function uses the description itself, through a function it calls,
   or through a fact about an object, also one from another contract.
 - **It counts against the description** and not only against the function that made the call. It therefore applies
-  in every contract that describes the same function with the same Lean text. The English words don't matter. A
-  description with another Lean text starts without contradictions.
+  in every contract that describes the same function with the same Lean text. The English words don't matter, and
+  neither does the type that the function is compiled with, because calls with different arguments give one
+  function several types. A description with another Lean text starts without contradictions.
 - **How long it counts:** In all later rounds that continue this one, until the Lean text changes.
   `kept_description_tests` of the round keeps it. A later comparison that passes doesn't end it, because the
   records don't show whether the same call was checked again ([T-5294](../TODO.md)). If the comparison itself was

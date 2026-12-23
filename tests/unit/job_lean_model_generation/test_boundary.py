@@ -10,6 +10,7 @@ import pytest
 
 from appsec_review.lean.determination._fields import LIST_LIMIT, plain
 from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.description_tests import description_sha256
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import (
     BoundaryBody, BoundaryFunction, ModelManifest, ReturnReason, check_manifest,
@@ -332,3 +333,16 @@ def test_a_manifest_has_room_for_more_functions_than_an_ordinary_list(tmp_path: 
     everything, = (row for row in manifest.functions if row.linkage_name == "all")
     assert min(map(len, (manifest.modules, manifest.generated_assumptions, everything.callees))) > LIST_LIMIT
     assert check_manifest(manifest, contract) == ()
+
+
+def test_a_description_is_recognized_whichever_type_of_the_function_comes_first(tmp_path: Path) -> None:
+    call = "ir %r = call i32 (i32, ...) @log(i32 %x, {} 7); ret i32 %r"
+    files = {"a.c": f"above {call.format('i32')}\nbelow {call.format('i64')}\n"}
+
+    def seen(name: str, *entries: str) -> dict[str, str]:
+        code = Code(tmp_path / name, files, entries)
+        return {row.statement: description_sha256(row) for row in code.manifest(code.contract()).generated_assumptions
+                if row.assumption_id.startswith("external:log")}
+
+    both, alone = seen("both", "above", "below"), seen("alone", "below")
+    assert len(both) == 2 and alone.items() <= both.items()
