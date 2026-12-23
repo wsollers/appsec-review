@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from appsec_review.lean.compare.calls import NoGenerator, results
-from appsec_review.lean.extract.library import Library
+from appsec_review.lean.extract import contracts
+from appsec_review.lean.extract.library import SUPPORT, Library
 from appsec_review.lean.extract.translate import Project, Translated
 
 from .programs import project, refusals
@@ -135,3 +138,28 @@ def test_the_registers_of_a_returned_structure(packed: bool, fields: tuple[tuple
     else:
         with pytest.raises(NoGenerator):
             results(ret, lambda t: t)
+
+
+def lean_definitions() -> dict[str, str]:
+    """The text of each definition in the support library, by its name with the namespace."""
+    found = {}
+    for file in sorted(SUPPORT.glob("CxxModel/*.lean")):
+        text = re.sub(r"/-.*?-/|--[^\n]*", "", file.read_text("utf-8"), flags=re.S)
+        space = re.search(r"^namespace CxxModel\.?(\S*)", text, re.M)
+        for part in re.split(r"^(?=[@\w])", text, flags=re.M):
+            if named := re.match(r"(?:@\[[^\]]*\]\s*)?(?:(?:private|partial) )*def (\S+)", part):
+                found[f"{space[1] if space else ''}.{named[1]}"] = part[named.end():]
+    return found
+
+
+def test_every_rule_that_gets_memory_from_operator_new_says_so() -> None:
+    texts = lean_definitions()
+    rules = {rule.op for rule in contracts.LIBC.values()}
+    assert rules <= texts.keys()
+    # An exception of the library has its text in such memory, although ``Libc.throwStd`` leaves that out.
+    allocating = {"Libc.opNew", "Libc.throwStd"}
+    while more := {name for name, text in texts.items() if name not in allocating and any(
+            re.search(rf"(?<![\w.])(?:{re.escape(other)}|{re.escape(other.rpartition('.')[2])})(?![\w'])", text)
+            for other in allocating)}:
+        allocating |= more
+    assert contracts.ALLOCATES == (allocating & rules) - {"Libc.throwStd"}

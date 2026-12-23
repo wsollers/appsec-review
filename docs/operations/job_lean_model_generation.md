@@ -486,6 +486,11 @@ say that. The library file names it under `limits`, and each description that ne
   undecided with `assumption_unconfirmed`, and the text names what was found and where. Confirmed findings are
   not affected.
 
+**The generator's own rules** have limits too. Every rule that gets memory from `operator new` takes for granted
+that nobody calls `std::set_new_handler`, because the function set there would run when memory has run out. The
+manifest then has the assumption `limit:model/no-new-handler`, and the search decides it in the same way. A
+contract that describes such a function in its own words doesn't get this limit from it.
+
 The job searches every program of the contract. The manifest has the result under `searches`, one row for each
 program, with every use found and everything that could not be read. If a limit is not met, the job also
 reports a gap that names the program, the use and the descriptions concerned.

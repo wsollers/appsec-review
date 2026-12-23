@@ -52,6 +52,7 @@ from appsec_review.lean.extract.boundary import blocking_functions, bounded_prog
 from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
 from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.compiled_modules import CompiledModules
+from appsec_review.lean.extract.contracts import names_ruled_out
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, support_modules
 from appsec_review.lean.extract.manifest import (
@@ -356,9 +357,9 @@ class _Generation:
         self.attempt(f"finding the library files for build profile {name}", (),
                      lambda: libraries.extend(native.libraries(project, program, work / "libraries")))
         imports: list[LibraryImports | str] = []
-        if names := names_to_search(row for contract in contracts for row in contract.assumptions):
-            self.attempt(f"reading what the libraries of build profile {name} use", (),
-                         lambda: imports.append(native.imports(project, program, names, work / "imports")))
+        names = {*names_ruled_out(), *names_to_search(row for contract in contracts for row in contract.assumptions)}
+        self.attempt(f"reading what the libraries of build profile {name} use", (),
+                     lambda: imports.append(native.imports(project, program, names, work / "imports")))
         atomic_json(saved / "libraries.json",
                     library_record(project, native.image, libraries, imports[0] if imports else None))
         exceptions = Exceptions(program, graph, origins)
