@@ -52,7 +52,7 @@ from appsec_review.jobs.artifacts import (
     TARGET_ARTIFACT_INPUTS,
     TARGET_DOCUMENTS,
 )
-from appsec_review.jobs.compiler_options import split_code_loading_options
+from appsec_review.jobs.compiler_options import may_carry_macros_or_includes, split_code_loading_options
 from appsec_review.jobs.cpp_index_scopes import container_compile_database, project_prefix, workspace_root
 from appsec_review.jobs.build_bookkeeping import bookkeeping_reason
 from appsec_review.jobs.build_outcome import build_succeeded
@@ -2387,6 +2387,8 @@ def _normalize_compile_db(root: Path, mapping: Mapping[str, Any], *,
                        "command_sha256": hashlib.sha256(canonical_json({
                            "arguments": arguments, "directory": directory})).hexdigest()})
         result[-1]["compile_unit_id"] = _tu_identity(mapping, result[-1])
+        if dropped:
+            result[-1]["dropped_options"] = sorted(set(dropped))
     return (
         sorted(result, key=lambda item: (item["target_path"], item["command_sha256"])),
         sorted(set(skipped_generated)),
@@ -2399,6 +2401,14 @@ def _dropped_options_record(options: Counter[str]) -> dict[str, Any]:
     return {"distinct_options": len(ordered),
             "options": [{"option": option[:_DROPPED_OPTION_CHARS], "compile_units": count}
                         for option, count in ordered[:_DROPPED_OPTIONS_LISTED]]}
+
+
+def lost_context_gaps(commands: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The gap for commands whose replay may lack macros or include paths, because of what was dropped."""
+    rows = list(commands)
+    affected = sum(any(map(may_carry_macros_or_includes, row.get("dropped_options", ()))) for row in rows)
+    return [f"{affected} of {len(rows)} compile command(s) are replayed without an option that can set macros or "
+            "include paths, so their analysis may lack them"] if affected else []
 
 
 def normalize_compile_db(root: Path, mapping: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -2958,7 +2968,7 @@ class _AstLocations:
 
 def _ast_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], execution: Mapping[str, Any],
                failures: Mapping[int, str] | None = None) -> Mapping[str, Any]:
-    gaps: list[str] = []
+    gaps = lost_context_gaps(catalog["compile_commands"])
     failures = dict(failures or {})
     builder, path, fingerprint, shard = _new_builder(unit, "analysis", case_id, "ast",
         [execution["execution"], catalog["compile_database"]], gaps,
@@ -3120,7 +3130,7 @@ def _ir_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], execu
               failures: Mapping[int, str] | None = None, *, cfgs=None, cfg_gaps=(),
               block_limit: int = 4000) -> Mapping[str, Any]:
     root = _case_root(unit, case_id)
-    gaps: list[str] = list(cfg_gaps)
+    gaps = [*lost_context_gaps(catalog["compile_commands"]), *cfg_gaps]
     failures = dict(failures or {})
     commands, mapping = catalog["compile_commands"], catalog["mapping"]
     parsed, locations = [], {}
@@ -3232,7 +3242,7 @@ def _infer_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any],
     root = _case_root(unit, case_id)
     report_path = root / "analysis" / "infer-run" / "infer-out" / "report.json"
     log_path = root / "analysis" / "infer-run" / "infer-out" / "logs"
-    gaps: list[str] = []
+    gaps = lost_context_gaps(catalog["compile_commands"])
     subprocess_signal = execution.get("subprocess_signal")
     if subprocess_signal is None:
         subprocess_signal = _infer_subprocess_signal(root / "analysis" / "infer-run")
@@ -3979,7 +3989,7 @@ def build_job(*, executor_factory=None) -> Job:
                                              "sysroot": compiled.get("sysroot_sha256") or _sysroot_digest(root),
                                              "accepted_compile": compiled["build_receipt"].get("native_compile_database"),
                                              "accepted_links": compiled["build_receipt"].get("link_database"),
-                                             "normalizer": "native-compile-link-normalizer/8"})
+                                             "normalizer": "native-compile-link-normalizer/9"})
             reused = _load_checkpoint(unit, case_id, "catalog", identity)
             if reused is not None:
                 _restore_replay_commands(unit, case_id, reused)
@@ -4045,7 +4055,8 @@ def build_job(*, executor_factory=None) -> Job:
                       "compile_database": compile_artifact, "artifact_catalog": output_artifact,
                       "link_database": link_artifact, "link_commands": link_commands,
                       "outputs": outputs, "image_id": compiled["build_receipt"]["image"]["image_id"],
-                      "build_receipt": compiled["build_receipt"], "gaps": link_gaps,
+                      "build_receipt": compiled["build_receipt"],
+                      "gaps": [*link_gaps, *lost_context_gaps(commands)],
                       "checkpointable": not link_gaps,
                       "terminal_status": "SUCCEEDED",
                       "counts": {"compile_units": len(commands),

@@ -834,6 +834,16 @@ Jobs: `job_lean_finding_verification`.
 }
 ```
 
+## roles lean_proof_writer
+
+Jobs: `job_lean_determination`.
+
+```json
+{
+  "responsibility": "Write a Lean proof of one fixed statement about a generated model for the proof checkers to examine, or say what is missing for one, without judging whether the program has a defect."
+}
+```
+
 ## roles lean_statement_author
 
 Jobs: `job_lean_proposition_freeze`.
@@ -1509,6 +1519,19 @@ Jobs: `job_lean_finding_verification`.
     "job_lean_finding_verification"
   ],
   "path": "pipeline/skills/lean-finding-verification/SKILL.md"
+}
+```
+
+## runtime_skills lean-proof-search
+
+Jobs: `job_lean_determination`.
+
+```json
+{
+  "jobs": [
+    "job_lean_determination"
+  ],
+  "path": "pipeline/skills/lean-proof-search/SKILL.md"
 }
 ```
 

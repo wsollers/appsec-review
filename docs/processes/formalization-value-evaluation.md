@@ -942,15 +942,34 @@ for each finding.
 - **The run that counts is named before it starts**, in the `runs` field of its list in `registry.json`, with its
   `run_id` and `pipeline_commit`. There is one for each list, and for the DDNet list one for each version of the
   code. The scorer refuses a run that is not named there.
-- **If it does not finish, it is continued.** A repair that it needs to finish is allowed. The run that continues it
-  is named in the same way, so both commits are on record.
-- **A run finished** if every job ended, every contract has a saved round, and no claim is undecided because a tool
-  failed. Jobs also report limits as gaps, such as a function without a model. Those don't make a run unfinished,
-  and the report lists them.
-- **If it never finishes**, the decisions it did not reach count as undecided, and a note beside the verdict says so.
+- **The commit is stated, not checked.** A run records what its sources were, but not as a commit.
 - **Any other run is reported beside it**, marked as made after results were known. It never replaces it.
 - **Trial runs of the jobs don't use a registered list.** If one did, the report says so.
-- **The same holds for CBMC, ESBMC and the sanitizers.**
+
+A job is the smallest unit that can be repeated. If it stops halfway, it starts over as a whole and asks the model
+again, without seeing what the stopped attempt had decided.
+
+- **The first attempt of each job that ended counts**, also if it reported gaps. An attempt has not ended if it
+  failed, crashed or was killed.
+- **A job starts again only if its attempt did not end.** What an attempt decided, or has decided so far, is never a
+  reason to repeat or stop it. A gap that might close on a second try is no reason either.
+- **A repair that an unfinished job needs is allowed.** The run keeps its ID, and `repaired_commits` in the registry
+  names the new commit. If the repair makes a job run again that had ended, the later attempt counts, because the jobs
+  after it read that one. A note beside the verdict says so. Once there is a saved round, no repair changes it.
+- **A finding that a failed tool left undecided stays undecided**, with one exception:
+    - *When:* tool failures stopped at least 10% of the findings that a contract covers, counted over all runs on that
+      list. One example is a container that never started.
+    - *What:* the failed jobs and those after them run once more in the same run, and not a third time.
+    - *Which answer counts:* the second one for the findings the failure had stopped, and the first one for all others.
+    - *What is reported:* both attempts, their cost, and every finding they decided differently. A wrong refutation
+      that only the second attempt made on a finding decided before is named beside the verdict.
+- **A run finished if every job ended.** Findings that a tool stopped, contracts without a saved round and other gaps
+  are listed. They don't make a run unfinished, because the attempt counts as it is.
+- **If a run never finishes**, the decisions it did not reach count as undecided, and a note beside the verdict says so.
+- **The report lists every attempt of the Lean jobs**: how it ended, how long it took, its model calls and tokens, and
+  which findings it counts for. The calls of an attempt that did not end come from the run's event log. If that log has
+  none, the report says "none recorded". An attempt that counts for nothing is not part of the cost per decision.
+- **The same holds for CBMC, ESBMC and the sanitizers.** A search that used up its budget has ended.
 
 ### The command
 
@@ -967,15 +986,16 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 
 | Field | Content |
 |---|---|
-| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `runs`: the output folder of `job_lean_round_record` as `path`, and the `sha256` of its run record |
+| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `runs`: the output folder of the attempt of `job_lean_round_record` as `path`, and the `sha256` of its run record. A run that had a second attempt is listed twice, the first attempt first |
 | `planted` | Results of the tests of the checking agent, if they have run: `statements`, `caller_facts` and `descriptions`, each item with its `kind` and `answer`, and a wrong description with its `error` |
 | `causes` | The cause given to each wrong refutation |
 | `corrections` | Labels corrected after results existed. They produce a second result beside the original |
 
 - **Pipeline answers** come straight from the saved runs. A run has one bundle for each contract, and a list of the
   claims that no contract covers. The scorer checks every hash and record again. It refuses a run that is not named
-  in `registry.json`, lacks a bundle, loses a claim or read a different version of the published list. The cost is
-  that of the whole run.
+  in `registry.json`, lacks a bundle, loses a claim or read a different version of the published list. It also refuses
+  a saved round if an earlier attempt at it had ended. The cost covers the whole run. The output must still lie in
+  its run folder. Otherwise the scorer cannot tell which attempts there were, and a note beside the verdict says so.
 - **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
   the outcome, the check answers, where the native failure started, and the cost.
 - **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
@@ -1016,6 +1036,9 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
   before it converted all contracts to the new format on 2026-12-22 and 2026-12-23. The contract authors have not
   read the list and are checking the converted facts. The Smoke C++ result is therefore less blind than the
   DDNet result.
+- **The models can miss a write that runs from one member of a structure into the next.** Such a finding can be
+  confirmed but not refuted, and gets an undecided reason of its own. That limits how many false positives the
+  pipeline can remove. It changes no rule.
 - The test with wrong descriptions is small, and the evaluator writes them. A real mistake in a contract may be harder
   to see than a planted one.
 - Nothing tests the descriptions of third-party code. The checking agent only says whether what it sees contradicts
@@ -1078,3 +1101,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Added a test with planted wrong descriptions of functions as a group of its own, with its size, how the items are made, the mark and what the mark changes. Made at the coordinator's request, after the rule in `3fad59058`, and before any item was written or asked. The limit that nothing measures this is replaced | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | **User decision, made before any pipeline or tool result:** "you can axiom 3rd party software. we may need to model it later for reachabilkity etc. But if there was an issue in 3rd party code we'd upgrade or workaround". Bundled libraries no longer count as part of the target. Descriptions of third-party code count in (a), (b) and (c) and are listed by library. This replaces the sentence that called bundled libraries such as zlib part of the target. None of the registered findings is located in third-party code, so no finding counts differently. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Fixed which run counts: one that is named before it starts. The scorer now reads whole saved runs instead of single bundles, so claims that no contract covers and work that belongs to no single claim are included. It also reads the check of the compiled code for functions that never return, so (b) can now differ from (c). Labels, checks and cost follow a fact into every contract that keeps it. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Made exact which attempt of a job counts, because the pipeline can only repeat whole jobs: the first one that ended. Findings that a tool failure left undecided stay undecided and no longer make a run unfinished. The one exception is a failure that stopped at least 10% of the covered findings. The report lists every attempt and its cost. Said that a run's commit is stated and not checked, and added overruns inside a structure to the limits. Outcomes and verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

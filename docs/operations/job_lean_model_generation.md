@@ -35,6 +35,12 @@ runs every such command. If they all give the same code, the file counts once, a
 same whichever command is kept. Otherwise the file counts as not compiled, and the gap names the options
 that differ.
 
+A model has to describe the program that was built. A file therefore counts as not compiled if a command
+of the build has an option that loads code into the compiler or takes more options from a file, such as
+`-fplugin=`, `-mllvm`, `-specs=`, `--config` or `@file`. The gap shows the option. This includes options
+that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
+if the build capture saved its contents, so a build that uses response files gets no models for those files.
+
 A function that cannot be translated stays in the manifest with its reason and does not fail the job.
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
 `fuel`. The manifest lists the parameters of each model.
@@ -244,7 +250,7 @@ full error.
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
-| `producer_failed` | A file did not compile, or the build compiles it several times with different results. | Fix the build. Until then nothing that rests on code can be kept. |
+| `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
 
