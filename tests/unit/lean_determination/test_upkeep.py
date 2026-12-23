@@ -444,7 +444,7 @@ def test_a_decision_is_not_kept_once_its_statement_is_refused_or_its_checker_rep
     refused = replace(first, statement_checks=(*first.statement_checks, *no))
     for plan, changed in ((plan_upkeep(refused, state), ["statement"]),
                           (plan_upkeep(first, state, statement_checker=newer),
-                           ["assumption:caller-length", "statement"])):
+                           ["assumption:caller-length", "assumption_kind:caller-length", "statement"])):
         row = plan.claims[0]
         assert row.outcome is V.Outcome.UNDECIDED and plan.queue == (row,)
         assert sorted((item.kind, item.subject) for item in row.decision.changes) == [

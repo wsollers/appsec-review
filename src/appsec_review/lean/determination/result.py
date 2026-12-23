@@ -5,7 +5,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from ._fields import Document, Fields, unique_by
+from appsec_review.storage.atomic import canonical_json_sha256
+
+from ..contracts import ALLOWED_STANDARD_AXIOMS
+from ._fields import Document, Fields, plain, unique_by
+from .component import BuildDifference
 from .identity import (
     Cost,
     Dependency,
@@ -20,6 +24,7 @@ from .identity import (
     read_tool,
 )
 from .vocabulary import (
+    AssumptionSupport,
     CheckAnswer,
     CheckSubject,
     ClaimSourceKind,
@@ -27,6 +32,7 @@ from .vocabulary import (
     DecisionBasis,
     ModelErrorKind,
     Outcome,
+    RemainingEffect,
     ReproductionLevel,
     UndecidedReason,
     VariantKind,
@@ -58,15 +64,60 @@ class ProofEvidence:
         read.done()
         return result
 
+    def problems(self, statement_sha256: str, checker: Tool) -> tuple[str, ...]:
+        """Why this is not a proof of that frozen statement by the current checker."""
+        extra = sorted(set(self.axioms) - ALLOWED_STANDARD_AXIOMS)
+        found = {
+            "the proof is not of the frozen statement":
+                self.proposition_sha256 != statement_sha256 or not self.type_is_frozen_statement,
+            "the proof was not replayed by the kernel": not self.kernel_replayed,
+            "the proof was checked by a different checker": self.checker != checker,
+            f"the proof uses axioms that are not allowed: {extra}": bool(extra),
+        }
+        return tuple(text for text, wrong in found.items() if wrong)
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptedAnswer:
+    """One answer of a stand-in for a function outside the target, as the search chose it.
+
+    The contract's assumption about that function allows the answer. That does not show that the
+    real function ever gives it, so the independent check is asked. ``arguments``, ``result`` and
+    ``writes`` are the call in words, with the values of that run.
+    """
+
+    symbol: str
+    arguments: tuple[str, ...]
+    result: str
+    writes: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ScriptedAnswer:
+        read = Fields(raw, where)
+        result = cls(read.symbol("symbol"), read.scalars("arguments", "text", limit=64, unique=False),
+                     read.text("result"), read.scalars("writes", "text", limit=256, unique=False))
+        read.done()
+        return result
+
+    @property
+    def content_sha256(self) -> str:
+        return canonical_json_sha256({"outside_answer": plain(self)})
+
+    @property
+    def answer_id(self) -> str:
+        return f"{self.symbol}:{self.content_sha256[:16]}"
+
 
 @dataclass(frozen=True, slots=True)
 class NativeReproduction:
     """One run of the compiled code.
 
     ``started_at`` is the contract function that was called, or for ``program`` the outside
-    interface the input came through. ``setup`` names the contract assumptions about state,
-    configuration or call order that the run put in place itself. ``reproduced`` also means that
-    the inputs met the preconditions of the function the run started at.
+    interface the input came through. ``setup`` names the contract assumptions about state and
+    configuration that the run put in place itself. Which calls come first is a question of the input
+    limits. ``reproduced`` also means that the inputs met the preconditions of the function the run
+    started at. ``scripted`` lists what stand-ins for outside functions answered in this run. A run of
+    the whole program has none.
     """
 
     level: ReproductionLevel
@@ -76,14 +127,19 @@ class NativeReproduction:
     observation: str
     binary_sha256: str
     log_sha256: str
+    scripted: tuple[ScriptedAnswer, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> NativeReproduction:
         read = Fields(raw, where)
         result = cls(read.enum("level", ReproductionLevel), read.identifier("started_at"),
                      read.scalars("setup", "identifier"), read.boolean("reproduced"), read.text("observation"),
-                     read.sha256("binary_sha256"), read.sha256("log_sha256"))
+                     read.sha256("binary_sha256"), read.sha256("log_sha256"),
+                     read.items("scripted", ScriptedAnswer.from_mapping))
         read.done()
+        unique_by(result.scripted, lambda row: row.content_sha256, f"{where}.scripted")
+        if result.scripted and result.level is ReproductionLevel.PROGRAM:
+            raise ValueError(f"{where} is a run of the whole program, so nothing in it can be a stand-in")
         return result
 
 
@@ -94,13 +150,15 @@ class RunUse:
     entry: str | None = None
     setup: tuple[str, ...] = ()
     program: bool = False
+    scripted: tuple[ScriptedAnswer, ...] = ()
 
     @classmethod
     def of(cls, native: NativeReproduction | None) -> RunUse:
         if native is None or native.level is ReproductionLevel.FUNCTION_HARNESS:
             return cls()
         program = native.level is ReproductionLevel.PROGRAM
-        return cls(None if program else native.started_at, tuple(sorted(native.setup)), program)
+        return cls(None if program else native.started_at, tuple(sorted(native.setup)), program,
+                   tuple(sorted(native.scripted, key=lambda row: row.answer_id)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +167,11 @@ class Counterexample:
 
     ``site`` is the innermost place in target code. A fault inside a system header is recorded at
     the target line that called into it, because that is the line a finding can name.
+
+    ``satisfies_limits`` says whether the native run started with inputs that also keep to the
+    ``confirms_only`` preconditions of the function it started in. It is null when there are none
+    to keep to. ``version`` names the other compiled version that failed,
+    and is null for the statement's own function.
     """
 
     proposition_sha256: str
@@ -118,6 +181,8 @@ class Counterexample:
     site: SourceLocation | None
     log_sha256: str
     native: NativeReproduction | None
+    satisfies_limits: bool | None = None
+    version: str | None = None
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> Counterexample:
@@ -130,6 +195,7 @@ class Counterexample:
             read.sha256("log_sha256"),
             read.optional("native", lambda name: NativeReproduction.from_mapping(
                 read.take(name), f"{where}.{name}")),
+            read.optional("satisfies_limits", read.boolean), read.optional("version", read.identifier),
         )
         read.done()
         return result
@@ -190,17 +256,95 @@ class SensitivityCheck:
 
 
 @dataclass(frozen=True, slots=True)
+class VersionEvidence:
+    """Satisfiability and sensitivity for another compiled version that the statement also covers."""
+
+    function_id: str
+    satisfiability: SatisfiabilityCheck | None
+    sensitivity: SensitivityCheck | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> VersionEvidence:
+        read = Fields(raw, where)
+        result = cls(read.identifier("function_id"),
+                     read.optional("satisfiability", lambda name: SatisfiabilityCheck.from_mapping(
+                         read.take(name), f"{where}.{name}")),
+                     read.optional("sensitivity", lambda name: SensitivityCheck.from_mapping(
+                         read.take(name), f"{where}.{name}")))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class AssumptionUse:
-    """An assumption by ID and content. ``checks`` says whether the source supports it."""
+    """An assumption by ID and content, and what stands behind it besides its text.
+
+    ``callers`` are the functions of the target that call what the assumption is about. Any of them
+    could break a ``judged`` one, and only the independent check in ``checks`` read them.
+    """
 
     assumption_id: str
     content_sha256: str
+    support: AssumptionSupport
+    callers: tuple[str, ...]
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
         read = Fields(raw, where)
-        result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"))
+        result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
+                     read.enum("support", AssumptionSupport), read.keys("callers"))
         read.done()
+        if result.callers and result.support is not AssumptionSupport.JUDGED:
+            raise ValueError(f"{where} names callers, so it is judged")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class FactUse:
+    """One thing that has to be proved for a fact about an object, and what is missing.
+
+    ``function_id`` is null when the problem is about the fact as a whole. ``problem`` is null exactly
+    when ``proof`` proves it.
+    """
+
+    fact: str
+    function_id: str | None
+    proof: DocumentRef | None
+    problem: str | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> FactUse:
+        read = Fields(raw, where)
+        result = cls(read.identifier("fact"), read.optional("function_id", read.identifier),
+                     read.optional("proof", lambda name: read_ref(read, name)),
+                     read.optional("problem", lambda name: read.text(name, 20_000)))
+        read.done()
+        if result.problem is None and None in (result.proof, result.function_id):
+            raise ValueError(f"{where} requires a proof about a function, or the reason why there is none")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class BuildUse:
+    """The build a decision is about, and how the deployed program differs from it.
+
+    ``rests_on`` names the differences that touch code or assumptions this decision uses. A
+    refutation that has any does not carry over to the deployed program.
+    """
+
+    build_profile: str
+    differences: tuple[BuildDifference, ...]
+    rests_on: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BuildUse:
+        read = Fields(raw, where)
+        result = cls(read.identifier("build_profile"),
+                     read.items("differences", BuildDifference.from_mapping, limit=64),
+                     read.scalars("rests_on", "identifier"))
+        read.done()
+        if not set(result.rests_on) <= {row.difference_id for row in result.differences}:
+            raise ValueError(f"{where} rests on a difference it does not list")
         return result
 
 
@@ -320,6 +464,11 @@ class DeterminationResult(Document):
 
     Every outcome is a machine decision. ``checks`` lists what the independent check said, also when
     the claim stays undecided.
+
+    ``facts`` lists what had to be proved about the component's own objects. ``remaining_effects``
+    are what a refutation still allows to happen in place of the claimed failure. With
+    ``may_abort`` the program may stop, a possible denial of service: that is never shown as safe.
+    ``other_versions`` has the evidence for further compiled versions of the function.
     """
 
     SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
@@ -349,6 +498,10 @@ class DeterminationResult(Document):
     previous: EarlierDecision | None
     evidence_from: EarlierDecision | None
     cost: Cost
+    facts: tuple[FactUse, ...] = ()
+    build: BuildUse | None = None
+    remaining_effects: tuple[RemainingEffect, ...] = ()
+    other_versions: tuple[VersionEvidence, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationResult:
@@ -373,9 +526,13 @@ class DeterminationResult(Document):
             part("removal", RemovalEvidence),
             read_dependencies(read, "depends_on", 1), read.enum("basis", DecisionBasis),
             read.text("basis_reason"), part("previous", EarlierDecision), part("evidence_from", EarlierDecision),
-            read_cost(read),
+            read_cost(read), read.items("facts", FactUse.from_mapping, limit=10_000), part("build", BuildUse),
+            read.enums("remaining_effects", RemainingEffect),
+            read.items("other_versions", VersionEvidence.from_mapping, limit=64),
         )
         read.done()
+        unique_by(result.facts, lambda row: f"{row.fact}:{row.function_id}:{row.problem}", "result.facts")
+        unique_by(result.other_versions, lambda row: row.function_id, "result.other_versions")
         unique_by(result.assumptions, lambda row: row.assumption_id, "result.assumptions")
         unique_by(result.correspondence, lambda row: row.function_id, "result.correspondence")
         unique_by(result.checks, lambda row: f"{row.subject.value}:{row.subject_id}", "result.checks")
@@ -398,6 +555,10 @@ class DeterminationResult(Document):
                 or result.counterexample is not None):
             raise ValueError("a refuted result requires proof, satisfiability and sensitivity evidence, "
                              "and no counterexample")
+        if result.remaining_effects and result.outcome is not Outcome.REFUTED:
+            raise ValueError("only a refutation leaves remaining effects")
+        if (result.build is None) != (result.proposition is None):
+            raise ValueError("result requires the analysed build exactly when it has a proposition")
         if result.outcome is Outcome.CONFIRMED and (result.counterexample is None or result.proof is not None):
             raise ValueError("a confirmed result requires a counterexample and no proof")
         return result
@@ -430,6 +591,16 @@ class DeterminationResult(Document):
         if used == RunUse() and self.undecided_reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
             return RunUse(entry=self.undecided_subject)
         return used
+
+    @property
+    def judged(self) -> tuple[AssumptionUse, ...]:
+        """What this decision believes about code in the target without a proof."""
+        return tuple(row for row in self.assumptions if row.support is AssumptionSupport.JUDGED)
+
+    @property
+    def carries_over(self) -> bool:
+        """Whether no stated difference between the builds touches what this decision rests on."""
+        return self.build is not None and not self.build.rests_on
 
     @property
     def level(self) -> CorrespondenceLevel:

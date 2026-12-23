@@ -42,6 +42,7 @@ class CheckSubject(StrEnum):
     INPUT_LIMITS = "input_limits"
     HARNESS_LIMITS = "harness_limits"
     HARNESS_SETUP = "harness_setup"
+    OUTSIDE_ANSWER = "outside_answer"
 
 
 class FactPart(StrEnum):
@@ -241,6 +242,7 @@ class UndecidedReason(StrEnum):
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
     OBJECT_STATE_ASSUMED = "object_state_assumed"
     INTERNAL_FACT_NOT_PROVED = "internal_fact_not_proved"
+    OUTSIDE_ANSWER_NOT_SUPPORTED = "outside_answer_not_supported"
     WAITING_FOR_RECHECK = "waiting_for_recheck"
     AXIOM_NOT_ALLOWED = "axiom_not_allowed"
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"

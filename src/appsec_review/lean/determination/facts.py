@@ -29,13 +29,13 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from ._fields import Document, Fields, plain, read_lines
 from .component import ComponentContract, ExternalAssumption, Precondition, split_name
 from .expressions import ExpressionError, Scope, Term, condition, say, show
-from .identity import Cost, Dependency, DocumentRef, read_cost, read_dependencies, read_ref
+from .identity import Cost, Dependency, DocumentRef, Tool, read_cost, read_dependencies, read_ref
 from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
 from .proposition import LeanStatement, used_assumptions
 from .render import ALLOCATIONS_SUCCEED, NotRendered, fact_question, render_statement
 from .result import ProofEvidence, SatisfiabilityCheck
-from .vocabulary import AssumptionKind, DependencyKind, FactPart, PropertyTemplate
+from .vocabulary import AssumptionKind, DependencyKind, FactPart, PropertyTemplate, UndecidedReason
 
 FACT_STATEMENT_SCHEMA = "appsec-review/lean-fact-statement/1"
 FACT_PROOF_SCHEMA = "appsec-review/lean-fact-proof/1"
@@ -130,13 +130,13 @@ class FactProof(Document):
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.statement.document_id, self)
 
-    def problem(self, lean_checker_sha256: str) -> str | None:
+    def problem(self, checker: Tool) -> str | None:
         """Why this does not prove the statement, or None when it does."""
         if self.proof is None:
             return f"no proof was found: {self.detail}"
         if self.satisfiability is None or not self.satisfiability.satisfiable:
             return "it was not shown that any input is allowed, so the proof may say nothing"
-        return self.proof.problem(self.statement.sha256, lean_checker_sha256)
+        return "; ".join(self.proof.problems(self.statement.sha256, checker)) or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +161,7 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
     part = FactPart.KEPT if function_id in fact.keepers.kept_by else FactPart.ESTABLISHED
     function, scoped = manifest.function(function_id), contract.function(function_id)
     if function is None or scoped is None:
-        raise ValueError(f"{function_id} is not in the contract and its model")
+        raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE, f"{function_id} is not in the contract and its model")
     entry = part is FactPart.KEPT and not any(fact.assumption_id in row.assumption_ids for row in scoped.required)
     extra = (Precondition(fact.assumption_id, fact.statement, fact.lean_expr, (fact.assumption_id,)),) if entry else ()
     question = fact_question(fact, function, contract, manifest, extra)
@@ -226,6 +226,16 @@ def _needs_of(fact: ExternalAssumption, contract: ComponentContract, manifest: M
         except NotRendered as error:
             rows.append(FactNeed(name, item, None, error.explanation))
     return rows
+
+
+def index_facts(rows: Iterable[FactProof], checker: Tool) -> dict[str, FactProof]:
+    """The record that stands for each statement. One that proves it wins, because the kernel checked it."""
+    standing: dict[str, FactProof] = {}
+    for row in rows:
+        known = standing.get(row.statement.sha256)
+        if known is None or known.problem(checker) is not None:
+            standing[row.statement.sha256] = row
+    return standing
 
 
 def relied_assumptions(assumption_ids: Iterable[str], needs: Iterable[FactNeed]) -> tuple[str, ...]:
