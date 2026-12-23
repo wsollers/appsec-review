@@ -4131,6 +4131,24 @@ workers = 2
 workers = 1
 [jobs.job_lean_finding_verification.steps.acceptance.tasks.publish_handoff]
 
+# Collects findings as claims for Lean to decide. Supplied files are named by their path in this
+# repository and their SHA-256. See docs/operations/job_lean_claim_intake.md for the formats.
+[jobs.job_lean_claim_intake]
+name = "lean_claim_intake"
+description = "Turn supplied, scanned, reviewed and earlier findings into one set of claims about this source."
+workers = 1
+
+[jobs.job_lean_claim_intake.settings]
+enabled = false
+run_findings = true
+run_states = []
+lists = []
+sarif = []
+
+[jobs.job_lean_claim_intake.steps.collect]
+workers = 1
+[jobs.job_lean_claim_intake.steps.collect.tasks.claims]
+
 # Confirmed-only remediation proposes inert exact-byte patches and never changes the target. Validation
 # replays only the bounded native syntax adapter; build_checked never means runtime-fixed.
 [jobs.job_remediation_planning]
