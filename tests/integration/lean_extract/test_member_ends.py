@@ -65,8 +65,8 @@ OWN_CASES = [
     ("own_later_element", "(P 0) 0 7", "[bytes 12]", "ok"),
     ("own_later_element", "(P 0) 0 8", "[bytes 12]", "oobWrite"),
     ("own_later_element", "(P 0) 1 0", "[bytes 12]", "ptrArith"),
-    ("own_again", "9 (P 0) 7", "[bytes 12]", "ok"),
-    ("own_again", "9 (P 0) 9", "[bytes 12]", "oobWrite"),
+    ("own_again", "(P 0) 7", "[bytes 12]", "ok"),
+    ("own_again", "(P 0) 9", "[bytes 12]", "oobWrite"),
     ("own_either", "(P 0) (P 1) true 8", "[bytes 12, bytes 24]", "oobWrite"),
     ("own_either", "(P 0) (P 1) false 8", "[bytes 24, bytes 12]", "oobWrite"),
     ("own_second", "(P 0) (P 1) 8", "[bytes 12, bytes 12]", "oobWrite"),
@@ -98,7 +98,7 @@ def test_the_model_stops_at_the_end_of_the_member(tmp_path: Path) -> None:
         modules.update({m.name: m.text for m in used})
         variables = " ++ ".join([f"{m.name}.globals" for m in used]
                                 + [f"{m.name}.state.map Storage.zeroed" for m in used if "def state" in m.text])
-        steps = "99 " if "def run (fuel : Nat)" in used[-1].text else ""
+        steps = "99 " if "run (fuel : Nat)" in used[-1].text else ""
         checks.append(f'#guard says "{end}" ({used[-1].name}.run {steps}{given} {{ mem {objects} with glob := {variables} }})\n')
     imports = "".join(f"import {name}\n" for name in sorted(modules))
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
