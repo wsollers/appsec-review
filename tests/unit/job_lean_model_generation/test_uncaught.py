@@ -167,7 +167,7 @@ def test_the_manifest_has_the_answers_for_its_functions_and_its_assumptions(tmp_
     code = Code(tmp_path, {"a.cpp": f"main {tries('serve', CATCHES)}\nserve call low recv\nlow and 1\nother call low\n"},
                 ("serve", "other"))
     raw = fakes.describing(code.draft, "low", "recv")
-    raw["assumptions"][-1]["ends_by_exception"] = True
+    raw["assumptions"][-1].update(ends_by_exception=True, lean_expr="returns or ends")
     contract = ComponentContract.from_mapping({**raw, "programs": programs("a")})
     manifest = code.manifest(contract)
     item, = manifest.uncaught_exceptions

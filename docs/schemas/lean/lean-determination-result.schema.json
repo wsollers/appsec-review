@@ -90,6 +90,7 @@
         "statement_not_bound",
         "statement_not_accepted",
         "assumption_not_supported",
+        "assumption_unconfirmed",
         "object_state_assumed",
         "internal_fact_not_proved",
         "callers_not_covered",
@@ -471,6 +472,7 @@
             "statement_check",
             "fact_proof",
             "caller_coverage",
+            "uncaught_exceptions",
             "shared_facts",
             "checker",
             "settings"
