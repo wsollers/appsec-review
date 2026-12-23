@@ -45,8 +45,8 @@ class Use:
     def lean_use(self) -> LeanUse:
         """``waited_ms`` is an estimate: the time in which neither this thread nor a container worked.
 
-        Nearly all of it is waiting for the lock that allows one Lean container at a time. The rest is
-        reading and writing files.
+        Nearly all of it is waiting for a free slot, because only a few Lean containers may run on a host
+        at once. The rest is reading and writing files.
         """
         idle = self.wall - self.cpu - self.lean - self.native
         return LeanUse(self.lean_runs, _ms(self.lean, self.lean_runs), _ms(max(0.0, idle), 0) if self.lean_runs else 0)

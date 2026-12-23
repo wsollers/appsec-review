@@ -115,4 +115,9 @@ def loadHeldFilled (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site �
 def loadHeldSet (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
   heldWith (fun i b => if isUsed used i && b == .undef then .val 0 else b) n used
 
+/-- Guards of local statics that skip the first use, or forget it. -/
+def guardAcquireNever (_ : Ptr) (_ : Site) : M (BitVec 32) := pure 0
+def guardTestDone (_ : Ptr) (_ : Site) : M (BitVec 8) := pure 1
+def guardReleaseDropped (_ : Ptr) (_ : Site) : M Unit := pure ()
+
 end CxxModel.Wrong

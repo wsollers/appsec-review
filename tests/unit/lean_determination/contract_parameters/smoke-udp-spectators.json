@@ -1,0 +1,40 @@
+{
+  "sources": [
+    "gameserver/src/spectator.hpp"
+  ],
+  "parameters": {
+    "studio_udp.SpectatorHub.attach:447dfc583b": "this_:Ptr viewer:Ptr name:Ptr",
+    "studio_udp.SpectatorHub.attach:850a17ae2e": "this_:Ptr viewer:Ptr name:Ptr",
+    "studio_udp.SpectatorHub.detach:eb300cac13": "ext:Ext this_:Ptr viewer:Ptr",
+    "studio_udp.SpectatorHub.detach:9967738d72": "ext:Ext this_:Ptr viewer:Ptr",
+    "studio_udp.SpectatorHub.retire:46b0be1264": "ext:Ext this_:Ptr name:Ptr",
+    "studio_udp.SpectatorHub.retire:0fd67003aa": "ext:Ext this_:Ptr name:Ptr",
+    "studio_udp.SpectatorHub.publish:4748328f0a": "this_:Ptr name:Ptr frame:Ptr",
+    "studio_udp.SpectatorHub.publish:2237b850e1": "this_:Ptr name:Ptr frame:Ptr",
+    "studio_udp::SpectatorHub::SpectatorHub": "this_:Ptr",
+    "studio_udp.SpectatorHub.-SpectatorHub:48520396f6": "this_:Ptr",
+    "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67": "this_:Ptr",
+    "studio_udp::SpectatorFeed::SpectatorFeed": "this_:Ptr",
+    "studio_udp::SpectatorFeed::~SpectatorFeed": "this_:Ptr",
+    "studio_udp::SpectatorHub::feed_count": "this_:Ptr",
+    "studio_udp::SpectatorHub::view": "this_:Ptr viewer:Ptr",
+    "studio_udp.SpectatorHub.view_line:9edc52659a": "agg_result:Ptr this_:Ptr viewer:Ptr",
+    "studio_udp.SpectatorHub.view_line:f5225acd79": "agg_result:Ptr this_:Ptr viewer:Ptr"
+  },
+  "outside": {},
+  "in_words": [
+    "studio_udp.SpectatorHub.attach:447dfc583b entries",
+    "studio_udp.SpectatorHub.attach:850a17ae2e entries",
+    "studio_udp.SpectatorHub.detach:eb300cac13 entries",
+    "studio_udp.SpectatorHub.detach:9967738d72 entries",
+    "studio_udp.SpectatorHub.retire:46b0be1264 entries",
+    "studio_udp.SpectatorHub.retire:0fd67003aa entries",
+    "studio_udp.SpectatorHub.publish:4748328f0a entries",
+    "studio_udp.SpectatorHub.publish:2237b850e1 entries",
+    "studio_udp.SpectatorHub.-SpectatorHub:48520396f6 entries",
+    "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67 entries",
+    "studio_udp.SpectatorHub.view:624cfce16a entries",
+    "studio_udp.SpectatorHub.view_line:9edc52659a entries",
+    "studio_udp.SpectatorHub.view_line:f5225acd79 entries"
+  ]
+}

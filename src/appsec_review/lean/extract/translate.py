@@ -87,6 +87,8 @@ class Translated:
     rounds: bool = False
     #: The loads that only move a structure into a register: debug location and size.
     copies: list[tuple[int | None, int]] = field(default_factory=list)
+    #: Variables that the function can reach in the same way. The model does not know what they hold.
+    state: dict[str, Storage] = field(default_factory=dict)
 
 
 class _Tainted(Exception):
@@ -287,6 +289,8 @@ JUMPS = {
     *"longjmp _longjmp siglongjmp __longjmp_chk ____longjmp_chk pthread_exit thrd_exit thr_exit".split(),
     *"_Unwind_Resume _Unwind_ForcedUnwind _Unwind_RaiseException __pthread_unwind_next".split(),
 }
+#: Guards that the compiler gives variables with a first use, by linker symbol.
+GUARDS = ("_ZGV", "__tls_guard")
 #: POSIX and C functions that end the program at once. They cannot throw, but glibc does not say so.
 EXITS = {"_exit", "_Exit", "quick_exit"}
 STD_TYPEINFO = re.compile(r"_ZTISt(\d+)(\w+)$")
@@ -530,6 +534,8 @@ class _Translator:
             e = self.env[v.data]
             if e.op == "tainted":
                 raise _Tainted
+            if e.op == "unknown":
+                raise Refuse("result that the model leaves out", detail=e.data)
             if e.op == "ptrtoint" and allow != "ptrtoint":
                 raise Refuse("pointer converted to an integer")
             if e.op == "tuple" and any(a.op == "hole" for a in e.args) and allow != "hole":
@@ -566,9 +572,10 @@ class _Translator:
     def global_ref(self, symbol: str) -> E:
         at = self.p.statics.place(self.u.name, symbol)
         for x in self.p.statics.reach(at.name):
-            if isinstance(x, Storage):
-                raise x.refusal()
-            self.out.globals[x.name] = x
+            if isinstance(x, GlobalData):
+                self.out.globals[x.name] = x
+            else:
+                self.out.state[x.name] = x
         if at.code:
             self.out.code.add(at.name)
             return E("code", "p", (), at.name)
@@ -576,6 +583,8 @@ class _Translator:
 
     def extent(self, name: str) -> int | None:
         """The size of whole-run storage, if the model describes it."""
+        if name in self.out.state:
+            return self.out.state[name].size
         return len(self.out.globals[name].data) if name in self.out.globals else None
 
     def constant_data(self, e: E) -> tuple[Any, ...]:
@@ -758,7 +767,18 @@ class _Translator:
         if not need <= solid:
             raise Refuse(PADDED, detail=type_text(have))
 
+    def guard(self, ins: Instr) -> E | None:
+        """The guard of a static or thread-local variable, if this load looks at its first byte."""
+        p = ins.args[0] if ins.args else None
+        if ins.ty != ("int", 8) or p is None or p.kind not in ("global", "local"):
+            return None
+        e = self.env.get(p.data) if p.kind == "local" else self.global_ref(p.data)
+        return e if e and e.op == "glob" and e.data[1] == 0 and e.data[0].startswith(GUARDS) else None
+
     def load(self, ins: Instr) -> E:
+        guard = self.guard(ins)
+        if guard is not None:
+            return self.bind(ins.name or "x", "Libc.guardTest", "i8", guard, dbg=ins.dbg)
         if (ins.name or "").startswith("bf."):
             raise Refuse("bit-field")
         assert ins.args and ins.ty
@@ -1028,8 +1048,6 @@ class _Translator:
             return self.contract(name, c, ins)
         if name in ("__cxa_begin_catch", "__cxa_end_catch", "__cxa_rethrow"):
             raise Refuse("exception handler")
-        if name.startswith("__cxa_guard"):
-            raise Refuse("function-local static with dynamic initialization")
         args: list[E] = []
         target = self.p.find(self.u.name, name)
         outside = self.p.outside_name(self.u.name, name)
@@ -1058,6 +1076,7 @@ class _Translator:
                 self.out.callees.append(target)
             if sub is not None:
                 self.out.globals.update(sub.globals)
+                self.out.state.update(sub.state)
             return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
         if isinstance(ret, tuple) and len(ret) != 2:
             raise Refuse("external function returning an aggregate", detail=name)
@@ -1129,6 +1148,8 @@ class _Translator:
             self.out.contracts.append(name)
 
     def result(self, ins: Instr, s: S) -> S:
+        if s.ty == "u" and ins.name:
+            self.env[ins.name] = E("unknown", "u", (), callee_name(ins))
         if s.ty not in ("u", "never"):
             s.dst = self.fresh(ins.name or "ignored")
             if ins.name:
@@ -1174,9 +1195,9 @@ class _Translator:
 
     def is_text(self, v: Value) -> bool:
         """Whether ``v`` points at a constant that holds terminated text."""
-        kept = dict(self.out.globals)
+        kept = dict(self.out.globals), dict(self.out.state)
         data = self.constant_data(self.val(v)) if v.kind != "local" else ()
-        self.out.globals = kept  # Reading the text here needs no constant in the model.
+        self.out.globals, self.out.state = kept  # Reading the text here needs no storage in the model.
         return 0 in data and all(isinstance(b, int) and b < 256 for b in data[: data.index(0)])
 
     def intrinsic(self, name: str, ins: Instr) -> S | None:
@@ -1203,7 +1224,7 @@ class _Translator:
             t = f"i{flow.group(3)}"
             self.env[ins.name or ""] = E("tuple", (t, "b"), (mk(op, t, x, y), E(over, "b", (x, y))))
             return None
-        if name.startswith("llvm.expect."):
+        if name.startswith(("llvm.expect.", "llvm.threadlocal.address.")):
             self.define(ins, self.val(a[0]))
             return None
         if name.startswith("llvm.is.constant."):

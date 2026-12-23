@@ -56,7 +56,7 @@ def test_inputs_leave_unused_bytes_and_some_members_without_a_value(program: Pro
 def test_both_sides_receive_the_members_only(program: Project) -> None:
     library = Library(program)
     entries = [
-        Entry(program.translate(UNIT, name), library.module((UNIT, name)), 9, program.registers(UNIT, name))  # type: ignore[arg-type]
+        Entry(program.translate(UNIT, name), library.module((UNIT, name)), 9, registers=program.registers(UNIT, name))  # type: ignore[arg-type]
         for name in ("take", "make")
     ]
     text = lean_driver(entries, [], 1000)

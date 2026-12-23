@@ -18,15 +18,18 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, Mount
 from appsec_review.lean.extract.capture import Capture, native_request
 from appsec_review.lean.extract.indirect import Table, print_closed
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.library import Key, LeanBuild, Library
+from appsec_review.lean.extract.statics import Storage
 from appsec_review.lean.extract.translate import Refused, Translated
 from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sha256, read_left_file
 
+from . import variables
 from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer
 from .inputs import Case as Input
@@ -249,7 +252,10 @@ class Comparer:
             if isinstance(other, Translated) and k[0] == t.unit:
                 related.append(other.function)
         try:
-            generator = Generator(unit.module, unit.layout, t.function, related, self.heap(key), seed, self.pointees, t.unit, registers)
+            used = variables.variables(project.statics, self.library.state(key))
+            generator = Generator(
+                unit.module, unit.layout, t.function, related, self.heap(key), seed, used, self.pointees, t.unit, registers
+            )
             cases = generator.generate(count)
             native_shims([(t.function, unit.layout, registers)])
         except NoGenerator as e:
@@ -305,12 +311,15 @@ class Comparer:
         captured = self.capture.units[unit]
         extra = self.linked_units(unit, plans)
         symbols = self.symbols(unit, extra, plans)
+        state = self.variables(plans)
+        hidden = variables.shared_names(project.statics, state, [unit, *extra])
+        local = [s for s in state.values() if variables.file_local(s) and s.name not in hidden]
         module = project.units[unit].module
         internal = sorted(
             {p.translated.symbol for p in plans if "internal" in p.translated.function.linkage}
             | {s for name, s in symbols.items() if name[2:] != s}
         )
-        rows = []
+        rows: list[dict[str, Any]] = []
         for n, name in enumerate([unit, *extra]):
             u = self.capture.units[name]
             rows.append(
@@ -319,14 +328,15 @@ class Comparer:
                     "argv": list(u.argv),
                     "cwd": u.cwd,
                     "output": f"unit{n}.o",
-                    "globalize": internal if name == unit else [],
+                    "globalize": sorted({*(internal if name == unit else []), *(s.symbol for s in local if s.unit == name)}),
                 }
             )
         assert captured.ir_path is not None
         layout = project.units[unit].layout
         shims = native_shims([(t.function, layout, project.registers(unit, t.symbol)) for t in (p.translated for p in plans)])
         (folder / CALLS).write_text(
-            f"{shims}{native_symbols(symbols)}const bool lx_signs = {'true' if signs else 'false'};\n")
+            f"{shims}{native_symbols(symbols)}{variables.native_variables(state, hidden)}"
+            f"const bool lx_signs = {'true' if signs else 'false'};\n")
         for file in RUNTIME:
             shutil.copyfile(Path(__file__).resolve().parent / file, folder / file)
         (folder / STRINGS).parent.mkdir(parents=True, exist_ok=True)
@@ -397,13 +407,22 @@ class Comparer:
         found |= {name for p in plans for c in p.cases for name in c.names}
         return {name: statics.home(name[2:]) for name in sorted(found, key=lambda n: (n[0] != "f", n[2:]))}
 
+    def variables(self, plans: Sequence[_Plan]) -> dict[str, Storage]:
+        out: dict[str, Storage] = {}
+        for p in plans:
+            out |= p.library.state(p.result.key)
+        return out
+
     def symbols(self, unit: str, extra: Sequence[str], plans: Sequence[_Plan]) -> dict[str, str]:
         """The linker symbols to look up, by the name in the model.
 
         A file-local symbol has to be made global for that, so it needs a name no other unit uses."""
         units = self.library.project.units
+        state = self.variables(plans)
         out = {}
         for name, (home, symbol) in self.named(plans).items():
+            if name[2:] in state:
+                continue  # The table of variables has these.
             if name[2:] == symbol:
                 out[name] = symbol
             elif home == unit and symbol:
@@ -439,7 +458,7 @@ class Comparer:
             for k, m in enumerate([p.module, *(m for _, m in p.variants)]):
                 modules[m.name] = m.text
                 fn = len(entries)
-                entries.append(Entry(p.translated, m, fuel, registers))
+                entries.append(Entry(p.translated, m, fuel, p.module if k else None, registers))
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Harness"])
@@ -577,7 +596,8 @@ class Comparer:
         for i, case in enumerate(p.cases):
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
-            context = Case(len(case.buffers), private, contracts, locate, *blind, used=used)
+            at = variables.places(case)
+            context = Case(len(case.buffers) - len(at), private, contracts, locate, at, *blind, used)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
                 mine = model.get(f"{n}.{i}.{k}", missing)
@@ -611,7 +631,9 @@ class Comparer:
                 if v.result == "failed":
                     other = False  # The native side did not run, so nothing could tell them apart.
                 w = verdict(k).result if v.result in ("value", "error") else v.result
-                if w == "mismatch" and v.result != "mismatch":
+                # A model that never ends fails its comparison, so that catches the fault as well.
+                endless = w == "failed" and model.get(f"{n}.{i}.{k}", missing).status == "fuel"
+                if v.result in ("value", "error") and (w == "mismatch" or endless):
                     detected[k] = verdict(k).why
                 elif other:
                     (unseen if w == "inconclusive" else differs).add(k)

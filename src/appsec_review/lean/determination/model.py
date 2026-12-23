@@ -108,6 +108,29 @@ class ModelParameter:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelVariable:
+    """Storage that exists for the whole run and that a model uses without knowing what it holds.
+
+    ``name`` is the model's own name for it. ``constant`` storage is never written, but another file
+    says what is in it.
+    """
+
+    name: str
+    qualified_name: str
+    source_type: str
+    size: int
+    constant: bool
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ModelVariable:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 5000), read.text("qualified_name", 5000), read.text("source_type", 5000),
+                     read.integer("size", 1), read.boolean("constant"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class CallPlace:
     """Where a call is written. Both are null when the build has no line for it."""
 
@@ -205,7 +228,7 @@ class ModelFunction:
 
     ``model_sha256`` covers the generated text of the function, everything it calls and the
     support library, so equal digests mean the same executable semantics. The place fields mean what
-    they do in ``FunctionFingerprint``.
+    they do in ``FunctionFingerprint``. ``variables`` includes those of everything it calls.
 
     ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
     was found, and null when nobody looked. ``registers`` has one entry for each parameter or result of
@@ -226,6 +249,7 @@ class ModelFunction:
     model_sha256: str | None
     parameters: tuple[ModelParameter, ...]
     result_type: str | None
+    variables: tuple[ModelVariable, ...]
     callees: tuple[str, ...]
     assumption_ids: tuple[str, ...]
     possible_errors: tuple[ModelErrorKind, ...]
@@ -244,7 +268,8 @@ class ModelFunction:
             read.enum("status", FunctionModelStatus),
             read.optional("model_symbol", read.lean_name), read.optional("model_sha256", read.sha256),
             read.items("parameters", ModelParameter.from_mapping, limit=256),
-            read.optional("result_type", read.text), read.scalars("callees", "identifier"),
+            read.optional("result_type", read.text), read.items("variables", ModelVariable.from_mapping),
+            read.scalars("callees", "identifier"),
             read.scalars("assumption_ids", "identifier"), read.enums("possible_errors", ModelErrorKind),
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
@@ -256,6 +281,7 @@ class ModelFunction:
         expected = [(name, kind) for name, kind in types.items() if kind is not None and _HELD_RE.fullmatch(kind)]
         if sorted(expected, key=str) != sorted(((row.parameter, f"Held {row.size}") for row in result.registers), key=str):
             raise read.fail("registers", "must describe each parameter and result of type Held once, and nothing else")
+        unique_by(result.variables, lambda row: row.name, f"{where}.variables")
         if result.unchecked_limits is not None:
             if not result.modeled:
                 raise read.fail("unchecked_limits", "requires a model")

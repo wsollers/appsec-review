@@ -96,19 +96,15 @@ def test_units_that_disagree_about_a_constant_are_refused() -> None:
 
 
 STORAGE = [
-    ("@v = dso_local global i32 1, align 4", "mutable global variable"),
-    ("@v = internal global i32 1, align 4", "mutable global variable"),
-    ("@v = external global i32, align 4", "external global variable"),
-    ("@v = external constant i32, align 4", "external global variable"),
+    ("@v = external global [0 x i32], align 4", "external global variable"),
+    ("%T = type opaque\n@v = external global %T, align 1", "external global variable"),
     ("@v = extern_weak global i32, align 4", "symbol that may be absent"),
-    ("@v = weak constant i32 1, align 4", "replaceable constant"),
-    ("@v = external thread_local global i32, align 4", "thread-local variable"),
 ]
 
 
 @pytest.mark.parametrize(("line", "construct"), STORAGE, ids=[str(i) for i in range(len(STORAGE))])
 @pytest.mark.parametrize("through", [False, True], ids=["direct", "constant"])
-def test_storage_with_unknown_contents_is_refused(line: str, construct: str, through: bool) -> None:
+def test_storage_without_a_description_is_refused(line: str, construct: str, through: bool) -> None:
     text = line + "\n@k = dso_local constant ptr @v, align 8\n" + read("k" if through else "v")
     assert refusals(project(text), "f") == [(construct, "v")]
 

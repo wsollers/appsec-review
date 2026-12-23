@@ -341,6 +341,41 @@ def terminate (_ : Site) : M α := M.aborted "std::terminate"
 /-- A call to a function outside the model that is assumed to end the program. -/
 def noreturn (name : String) (_ : Site) : M α := M.aborted name
 
+/-! ## Local variables that are set up on first use
+
+The compiler gives such a variable a guard. Byte 0 is set once the variable is ready, and byte 1 while
+it is being set up, as in the C++ library of GCC. Only compiled code and these rules write a guard,
+so an unset byte in one means nothing and counts as zero. -/
+
+def guardByte (bs : List Byte) (i : Nat) : BitVec 8 :=
+  match bs[i]? with
+  | some (.val v) => v
+  | _ => 0#8
+
+/-- The compiled code's own look at byte 0. -/
+def guardTest (g : Ptr) (s : Site) : M (BitVec 8) := do
+  let bs ← readBytes g 1 1 s
+  pure (guardByte bs 0)
+
+def guardWrite (g : Ptr) (ready busy : BitVec 8) (s : Site) : M Unit :=
+  writeBytes g 4 [.val ready, .val busy, .val 0#8, .val 0#8] s
+
+/-- One if the caller has to set the variable up, zero if it is ready. Coming back to a variable
+while it is being set up is undefined behaviour. -/
+def guardAcquire (g : Ptr) (s : Site) : M (BitVec 32) := do
+  let bs ← readBytes g 4 4 s
+  if guardByte bs 0 != 0#8 then pure 0#32
+  else if guardByte bs 1 != 0#8 then M.ub .libPrecondition s
+  else do
+    guardWrite g 0#8 1#8 s
+    pure 1#32
+
+def guardRelease (g : Ptr) (s : Site) : M Unit := guardWrite g 1#8 0#8 s
+def guardAbort (g : Ptr) (s : Site) : M Unit := guardWrite g 0#8 0#8 s
+
+/-- Registering a function to run when the program or the thread ends. The model stops before that. -/
+def atExit (_ : Site) : M Unit := pure ()
+
 /-! ## Exceptions -/
 
 def cxaAllocate (n : BitVec 64) (_ : Site) : M Ptr := fun m =>

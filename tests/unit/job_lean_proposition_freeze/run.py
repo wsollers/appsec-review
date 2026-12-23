@@ -145,12 +145,17 @@ class CompiledTwice:
             *self.one.manifest.modules, LeanModule("Model.t.parse_b", "Model/t/parse_b.lean", digest)))
 
 
+def said(excludes: Mapping[str, bool]) -> list[dict[str, Any]]:
+    """What an answer says of each assumption: whether it excludes what the finding reports."""
+    return [{"assumption_id": name, "excludes_finding": value} for name, value in excludes.items()]
+
+
 def answer(function_id: str = "parse", template: str = "no_undefined_behavior", **changes: Any) -> dict[str, Any]:
     """A usable answer. Expression names, ``may_throw`` and ``may_abort`` go into the property, the rest stays outside."""
     chosen: dict[str, Any] = {"template": template, "ensures": None, "effect": None, "guard": None,
                               "measure": None, "bound": None, "may_throw": False, "may_abort": False}
     outside: dict[str, Any] = {"schema": ANSWER, "answer": "property", "function_id": function_id,
-                               "claimed_failure": None, "error_kinds": [], "disputed_assumption_ids": [],
+                               "claimed_failure": None, "error_kinds": [], "assumptions": said({"caller-length": False}),
                                "rationale": "It is where the failure would show."}
     for name, value in changes.items():
         (chosen if name in chosen else outside)[name] = value

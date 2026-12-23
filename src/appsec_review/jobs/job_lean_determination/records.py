@@ -71,7 +71,7 @@ class TryResult(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class LeanUse:
-    """Use of the one Lean container. ``waited_ms`` was spent waiting for other users of it."""
+    """Use of Lean containers. ``waited_ms`` was spent waiting until one was allowed to start."""
 
     runs: int = 0
     lean_ms: int = 0

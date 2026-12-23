@@ -76,6 +76,14 @@ def test_a_rejected_answer_keeps_its_reported_usage(tmp_path):
     assert metrics["model_tokens"] == {"input_tokens": 12, "output_tokens": 3}
 
 
+@pytest.mark.parametrize("tokens, exceeded", [(1000, False), (1001, True), (None, None)])
+def test_an_answer_longer_than_its_limit_is_marked(tmp_path, tokens, exceeded):
+    dispatch(tmp_path, lambda *args, **kwargs: ModelResult({}, input_tokens=12, output_tokens=tokens))
+    started, done = PipelineLog(tmp_path).read()[0]
+    assert "output_limit_exceeded" not in started["details"]
+    assert (done["details"]["max_output_tokens"], done["details"]["output_limit_exceeded"]) == (1000, exceeded)
+
+
 @pytest.mark.parametrize("invalid", [-1, True, "4"])
 def test_invalid_provider_usage_is_not_aggregated_as_measured_zero(tmp_path, invalid):
     dispatch(tmp_path, lambda *args, **kwargs: ModelResult({}, input_tokens=invalid))

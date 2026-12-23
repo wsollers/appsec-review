@@ -322,3 +322,42 @@ def test_a_boundary_function_of_one_file_keeps_its_name_behind_a_pointer() -> No
     other = lib.table(("1.cpp", "g"))
     assert other is not None and [e.why for e in other.entries] == ["which is described as mine@0.cpp"]
     assert lib.externals(("1.cpp", "g")) == {}
+
+
+VARIABLES = """
+@hook = dso_local global ptr @count, align 8
+@total = dso_local global i32 0, align 4
+@pending = dso_local global i32 0, align 4
+define dso_local void @count() {
+  %n = load i32, ptr @total, align 4
+  store i32 %n, ptr @pending, align 4
+  ret void
+}
+define dso_local void @fire() {
+  %f = load ptr, ptr @hook, align 8
+  call void %f()
+  ret void
+}
+define dso_local void @pass(ptr noundef %f) {
+  call void %f()
+  ret void
+}
+"""
+
+
+def test_a_function_that_a_variable_starts_with_is_listed_and_brings_its_own_variables() -> None:
+    lib, key = library(VARIABLES), ("0.cpp", "fire")
+    assert listed(lib, "fire") == {"count": "model"}
+    assert list(table(lib, "fire").state) == ["pending", "total"]
+    assert list(lib.state(key)) == ["hook", "pending", "total"]
+    module = lib.entry(key)
+    rows = module.text.split(f"def state : List Storage := {lib.module(key).name}.state ++ [", 1)[1].split("]", 1)[0]
+    assert '"pending"' in rows and '"total"' in rows and '"hook"' not in rows
+
+
+def test_a_given_variable_is_part_of_the_state() -> None:
+    lib, key = library(VARIABLES, given=["hook"]), ("0.cpp", "pass")
+    assert listed(lib, "pass") == {"count": "model"}
+    assert list(lib.state(key)) == ["hook", "pending", "total"]
+    assert "def state : List Storage := [\n" in lib.entry(key).text
+    assert "def state" not in library(VARIABLES).entry(key).text

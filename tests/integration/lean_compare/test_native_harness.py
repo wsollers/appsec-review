@@ -95,7 +95,7 @@ extern "C" Answer half_answer(bool ok, signed char n) {
 }
 extern "C" int use_half(bool ok, signed char n) { return half_answer(ok, n).n; }
 extern "C" Answer relay(Answer a) { return a; }
-extern "C" int take(Answer a) { return a.ok ? a.n : 0; }
+extern "C" int take_answer(Answer a) { return a.ok ? a.n : 0; }
 """
 #: Since C++20 the code of std::string is part of the unit, and a part of std::allocator is missing.
 NEWER = "b.cpp"
@@ -119,7 +119,7 @@ NULL_TEXT = ("order_string", "refuse")
 #: The one reason for which a case of these functions may prove nothing.
 UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
 #: Structures in a register, with three bytes that belong to no member.
-HELD = ("answer", "half_answer", "use_half", "relay", "take")
+HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
          NEXT, *HELD)
 IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD)
@@ -225,7 +225,7 @@ def test_a_structure_in_a_register_is_compared(results: dict[str, Comparison], n
     assert r.tested and r.agreed > sum(r.errors.values())
 
 
-@pytest.mark.parametrize("name", ["use_half", "take"])
+@pytest.mark.parametrize("name", ["use_half", "take_answer"])
 def test_a_member_without_a_value_is_reported_where_it_is_used(results: dict[str, Comparison], name: str) -> None:
     assert results[name].errors["uninitRead"] > 0
 

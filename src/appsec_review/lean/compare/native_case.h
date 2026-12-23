@@ -38,6 +38,14 @@ struct LxSymbol {
 
 extern const LxSymbol lx_symbols[];
 
+/// A variable that cases set. The table ends with a null name.
+struct LxVariable {
+  const char *name;
+  void *(*at)();
+};
+
+extern const LxVariable lx_variables[];
+
 /// Whether functions of which C++ only fixes the sign, or only whether it is zero, return -1, 0 or 1.
 extern const bool lx_signs;
 

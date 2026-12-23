@@ -14,10 +14,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from . import contracts
-from .leanprint import LeanModule, argument_type, block_text, lean_string, lean_type
+from .leanprint import LeanModule, argument_type, block_text, lean_string, lean_type, storage_text
 from .llir import Function, IRSyntaxError, type_text
 from .ssa import Refuse
-from .statics import GlobalData, Storage, is_internal
+from .statics import GlobalData, Storage, functions_in, is_internal
 from .translate import JUMPS, Refused, Translated, scalar
 
 if TYPE_CHECKING:
@@ -47,8 +47,9 @@ class Table:
     entries: tuple[Entry, ...] = ()
     #: Functions outside the model, by name: a unit that knows each, and its type.
     outside: dict[str, tuple[str, str]] = field(default_factory=dict)
-    #: Constants that only the listed functions or the given memory reach.
+    #: Constants and variables that only the listed functions or the given memory reach.
     constants: dict[str, GlobalData] = field(default_factory=dict)
+    state: dict[str, Storage] = field(default_factory=dict)
 
     @property
     def functions(self) -> list[Key]:
@@ -120,6 +121,7 @@ def build_table(library: Library, targets: Targets, key: Key) -> Table | None:
     types: set[str] = set()
     names: set[str] = set()
     constants: dict[str, GlobalData] = {}
+    state: dict[str, Storage] = {}
     entries: dict[str, Entry] = {}
     outside: dict[str, tuple[str, str]] = {}
 
@@ -132,33 +134,37 @@ def build_table(library: Library, targets: Targets, key: Key) -> Table | None:
             assert isinstance(t, Translated)
             types.update(t.through)
             names.update(t.code)
-            hold(t.globals.values())
+            hold([*t.globals.values(), *t.state.values()])
 
-    def hold(items: Iterable[GlobalData]) -> None:
+    def hold(items: Iterable[GlobalData | Storage]) -> None:
         for g in items:
-            if g.name not in constants:
+            if isinstance(g, Storage):
+                if g.name not in state:
+                    state[g.name] = g
+                    names.update(statics.starts_with(g))
+            elif g.name not in constants:
                 constants[g.name] = g
-                names.update(x[0].name for x in g.data if isinstance(x, tuple) and x[0].code)
+                names.update(functions_in(g.data))
 
+    statics = library.project.statics
     cover(key)
     if not types:
         return None
-    own = _translated(library, key).globals
-    statics = library.project.statics
+    own = _translated(library, key)
     for name in sorted(library.given(key)):
         names.add(name)
         try:
             unit, symbol = statics.home(name)
             if unit:
                 statics.place(unit, symbol)
-            hold(x for x in statics.reach(name) if not isinstance(x, Storage))
+            hold(statics.reach(name))
         except Refuse:
             continue  # A read through its address is outside the model.
     todo = True
     while todo:
         todo = False
         for name in sorted(names - entries.keys() - outside.keys()):
-            if name in constants:
+            if name in constants or name in state:
                 continue
             target = targets[name]
             if name in NO_BODY:
@@ -175,8 +181,12 @@ def build_table(library: Library, targets: Targets, key: Key) -> Table | None:
             if entry.key:
                 cover(entry.key)
     rows = tuple(entries[name] for name in sorted(entries))
-    extra = {name: constants[name] for name in sorted(constants) if name not in own}
-    return Table(rows, dict(sorted(outside.items())), extra)
+    return Table(
+        rows,
+        dict(sorted(outside.items())),
+        {name: constants[name] for name in sorted(constants) if name not in own.globals},
+        {name: state[name] for name in sorted(state) if name not in own.state},
+    )
 
 
 def _translated(library: Library, key: Key) -> Translated:
@@ -270,5 +280,10 @@ def print_closed(library: Library, key: Key, table: Table, module: LeanModule | 
     lines += [f"  {' '.join([f'{module.name}.run', passed, *(n for n, _ in params)])}", ""]
     lines.append(f"def globals : List (String × Block) := {module.name}.globals ++ [")
     extra_rows = [f"  ({lean_string(g.name)}, {block_text(g)})" for g in table.constants.values()]
-    lines += [",\n".join(extra_rows) + "]" if extra_rows else "]", "", f"end {name}", ""]
+    lines += [",\n".join(extra_rows) + "]" if extra_rows else "]", ""]
+    if t.state or table.state:
+        rows = ",\n".join(f"  {storage_text(s)}" for s in table.state.values())
+        parts = [f"{module.name}.state"] * bool(t.state) + [f"[\n{rows}]"] * bool(rows)
+        lines += [f"def state : List Storage := {' ++ '.join(parts)}", ""]
+    lines += [f"end {name}", ""]
     return LeanModule(name, "\n".join(lines), [], True, open_calls)
