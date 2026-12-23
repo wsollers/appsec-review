@@ -54,7 +54,8 @@ MEANINGS = MappingProxyType(dict(sorted({
     F.DISCLOSURE: "Private data reaches someone who must not have it, or a log or an error message.",
     F.SEVERAL_CALLS: "Each message or call is fine by itself, but several together are not, for example the same message "
                      "accepted twice.",
-    F.OTHER: "Any other failure, for example an object that is used as a type that it does not have.",
+    F.OTHER: "Any other failure, for example an object that is used as a type that it does not have, a function that is "
+             "called through a pointer to another type of function, or a write to an object that was declared const.",
 }.items())))
 HOW_TO_NAME = (
     "Name every kind of failure that the text reports. If events follow from each other, name the first one that is "
