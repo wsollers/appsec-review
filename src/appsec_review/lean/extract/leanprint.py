@@ -7,7 +7,7 @@ library. The comparison tests replace entries to check that a wrong mapping is c
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import groupby
 
@@ -610,17 +610,33 @@ def header(symbols: Iterable[str], imports: Iterable[str]) -> list[str]:
     return [*lines, "set_option linter.unusedVariables false", "set_option maxRecDepth 4096", ""]
 
 
-def constants(data: Iterable[GlobalData]) -> list[str]:
-    rows = []
-    for g in sorted(data, key=lambda g: g.name):
-        rows.append(f"  ({lean_string(g.name)}, {block_text(g)})")
-    return ["def globals : List (String × Block) := [", ",\n".join(rows) + "]"]
+#: Lean gives up on a list literal with some hundred structures ("maximum recursion depth").
+LIST_PART = 64
 
 
-def variables(data: Iterable[Storage]) -> list[str]:
+def listed(name: str, ty: str, rows: Sequence[str], first: Sequence[str] = ()) -> list[str]:
+    """The definition of the list of ``rows``, after the lists that ``first`` names. A long one is joined from parts."""
+    ahead = "".join(f"{f} ++ " for f in first)
+    if len(rows) <= LIST_PART:
+        return [f"def {name} : {ty} := {ahead}[", ",\n".join(rows) + "]"]
+    lines, parts = [], []
+    for at in range(0, len(rows), LIST_PART):
+        parts.append(f"{name}'{len(parts)}")
+        lines += [f"def {parts[-1]} : {ty} := [", ",\n".join(rows[at : at + LIST_PART]) + "]", ""]
+    return [*lines, f"def {name} : {ty} := {ahead}{' ++ '.join(parts)}"]
+
+
+def constants(data: Iterable[GlobalData], first: Sequence[str] = ()) -> list[str]:
+    rows = [f"  ({lean_string(g.name)}, {block_text(g)})" for g in sorted(data, key=lambda g: g.name)]
+    return listed("globals", "List (String × Block)", rows, first)
+
+
+def variables(data: Iterable[Storage], first: Sequence[str] = ()) -> list[str]:
     """The storage that a caller has to supply, or nothing if the code uses none."""
     rows = [f"  {storage_text(s)}" for s in sorted(data, key=lambda s: s.name)]
-    return ["def state : List Storage := [", ",\n".join(rows) + "]", ""] if rows else []
+    if rows:
+        return [*listed("state", "List Storage", rows, first), ""]
+    return [f"def state : List Storage := {' ++ '.join(first)}", ""] if first else []
 
 
 def print_function(

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from . import contracts
-from .leanprint import LeanModule, argument_type, block_text, lean_string, lean_type, storage_text
+from .leanprint import LeanModule, argument_type, constants, lean_string, lean_type, variables
 from .llir import Function, IRSyntaxError, type_text
 from .ssa import Refuse
 from .statics import GlobalData, Storage, functions_in, is_internal
@@ -280,12 +280,7 @@ def print_closed(library: Library, key: Key, table: Table, module: LeanModule | 
     lines += [",\n".join(rows) + "]" if rows else "]", ""]
     lines.append(f"def run{' (ext : Ext)' * open_calls} (fuel : Nat){binders} : M {argument_type(t.program.ret)} :=")
     lines += [f"  {' '.join([f'{module.name}.run', passed, *(n for n, _ in params)])}", ""]
-    lines.append(f"def globals : List (String × Block) := {module.name}.globals ++ [")
-    extra_rows = [f"  ({lean_string(g.name)}, {block_text(g)})" for g in table.constants.values()]
-    lines += [",\n".join(extra_rows) + "]" if extra_rows else "]", ""]
-    if t.state or table.state:
-        rows = ",\n".join(f"  {storage_text(s)}" for s in table.state.values())
-        parts = [f"{module.name}.state"] * bool(t.state) + [f"[\n{rows}]"] * bool(rows)
-        lines += [f"def state : List Storage := {' ++ '.join(parts)}", ""]
+    lines += [*constants(table.constants.values(), [f"{module.name}.globals"]), ""]
+    lines += variables(table.state.values(), [f"{module.name}.state"] * bool(t.state))
     lines += [f"end {name}", ""]
     return LeanModule(name, "\n".join(lines), [], True, open_calls)
