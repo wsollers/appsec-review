@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from appsec_review.inference import ModelRequest, ModelResult
+from appsec_review.jobs.job_lean_statement_check import failure_classes
 from appsec_review.jobs.job_lean_statement_check.asking import ANSWER_SCHEMA, Checker
 from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
 from appsec_review.jobs.job_lean_statement_check.sources import Code, SourceFiles
@@ -116,6 +117,11 @@ def finding(number: int = 1, **changes: Any) -> Claim:
 
 def checker(**settings: Any) -> Checker:
     return Checker.configured(StatementCheckSettings.from_mapping(settings), ROOT)
+
+
+def failure_reader() -> Checker:
+    """The agent that names the failures in a finding."""
+    return failure_classes.configured(StatementCheckSettings.from_mapping({}), ROOT)
 
 
 def configuration() -> Any:
