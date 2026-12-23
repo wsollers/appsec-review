@@ -4167,11 +4167,11 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
       "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
@@ -4215,7 +4215,7 @@
     {
       "assumption_id": "external:dbg_assert_imp",
       "kind": "library_behavior",
-      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process. It never returns.",
+      "statement": "It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and no assertion has failed before. It never returns.",
       "guarantor": "library",
       "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
       "formal_role": "ambient",
@@ -4242,11 +4242,11 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/31e09da002",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
       "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
@@ -4290,11 +4290,11 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/49a2baa95a",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
       "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
@@ -4338,11 +4338,11 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/76a9b58577",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
       "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
@@ -4386,11 +4386,11 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/8507f6c10f",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
       "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
@@ -4434,11 +4434,11 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/984c504674",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
       "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
@@ -4482,11 +4482,11 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/eee389aacf",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
       "guarantor": "library",
       "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
@@ -4530,7 +4530,7 @@
     {
       "assumption_id": "external:dbg_assert_imp/71bc2b9377",
       "kind": "library_behavior",
-      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process. It never returns.",
+      "statement": "It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and no assertion has failed before. It never returns.",
       "guarantor": "library",
       "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
       "formal_role": "ambient",
@@ -4563,6 +4563,10 @@
     {
       "subject": "Limits on arguments that no condition states",
       "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
+    },
+    {
+      "subject": "What the global variables hold that these functions read",
+      "reason": "A condition cannot name a global variable. So no condition says which values the configuration (g_Config) has or whether the two files of the network log are open."
     },
     {
       "subject": "Inline functions of the UDP headers that no compiled file calls",

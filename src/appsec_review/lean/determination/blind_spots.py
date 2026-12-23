@@ -1,9 +1,10 @@
-"""Failures that no model here can show, so that finding none says nothing about them.
+"""Failures that a model does not show, or not where they matter, so that finding none says little about them.
 
-A model reports what goes wrong in the memory and the numbers it describes, and leaves a few things out. A
-claim about one of those must not be answered by a proof that the model reports no error. Whether a claim is
-about one is decided by its rule, and otherwise by its words. Unclear words count. ``about_a_stop`` does the
-same for a claim that an end of the program does not answer.
+A model reports what goes wrong in the memory and the numbers it describes, and leaves a few things out. Data
+that was never set it reports where it is used, not where it is copied. A claim about one of these must not be
+answered by a proof that the model reports no error. Whether a claim is about one is decided by its rule, and
+otherwise by its words. Unclear words count. ``about_a_stop`` does the same for a claim that an end of the
+program does not answer.
 """
 from __future__ import annotations
 
@@ -45,6 +46,27 @@ _UNLIMITED = re.compile(
     r"\bun(?:limited|bounded|controlled|restricted|constrained)\b|\binfinite\w*|\bendless\w*|\bexcessive\w*"
     r"|\btoo (?:deep\w*|large|big|many|much)\b|\b(?:without|no|missing) (?:\w+ ){0,3}(?:limits?|bounds?)\b", re.I)
 
+# Rules about data that was never set, and one that is only about it if the words say so.
+_ABOUT_UNSET = frozenset({"CWE-456", "CWE-457", "CWE-824", "CWE-908", "CWE-909",
+                          "cpp/conditionally-uninitialized-variable", "cpp/uninitialized-local"})
+MAYBE_UNSET = "CWE-665"
+_HOW = (r"(?:(?:be|been|being|get|gets|fully|properly|correctly|always|ever|yet|completely|entirely|explicitly|first|"
+        r"necessarily|all|actually|otherwise|previously|even|itself|securely|safely|the|its|this|that|any|every) )*")
+_SET = r"(?:initiali[sz]\w*|zero(?:e[ds]|ing)?|clear(?:s|ed|ing)?|fill(?:s|ed|ing)?|populat\w+|assign(?:s|ed|ing)?|memset)"
+_UNSET = re.compile("|".join((
+    r"\b(?:un|non)-?init\w*|\bun-?(?:set|written|filled|assigned|populated|zeroed|cleared)\b",
+    rf"(?:\bnot|\bnever|\bcannot|n't) {_HOW}(?:{_SET}|written|writes?|set)\b",
+    rf"\b(?:without|fail(?:s|ed|ing)? to|forg[eo]t(?:s|ting)? to|omit\w*|skip\w*) {_HOW}(?:{_SET}|sett?(?:ing)?|writ(?:e|ing))\b",
+    r"\b(?:before|no|missing|lack\w*|incomplete|partial(?:ly)?) (?:\w+ ){0,3}(?:initiali[sz]\w*|zeroing|memset)\b")), re.I)
+# Memory that was released is called these things as well, and any use of it is an error.
+_GARBAGE = re.compile(r"\bgarbage\b|\bindeterminate\b|\bundefined (?:values?|bytes?|contents?|data|memory)\b", re.I)
+# Data from an earlier use was set once, so being set does not tell it from the right data.
+_LEFT_OVER = re.compile("|".join((
+    r"\b(?:stale|left-?over|residual) (?:(?!pointer|reference|iterator|handle)\w+ ){0,2}"
+    r"(?:data|bytes?|memory|contents?|stack|heap|values?)\b",
+    r"\b(?:previous|earlier|prior) (?:\w+(?:'s|')? ){0,2}(?:data|bytes?|memory|contents?|payload)\b",
+    r"\b(?:from|of) (?:the |an? )?(?:previous|earlier|prior|last) (?:\w+ )?(?:packet|datagram|request|message|call|"
+    r"connection|session|client|user|player|allocation|frame)s?\b")), re.I)
 # Rules about an exception, about how one is handled, or about a program that ends or hangs.
 ABOUT_EXCEPTIONS = frozenset(f"CWE-{number}" for number in (
     248, 390, 391, 392, 393, 394, 395, 396, 397, 400, 404, 405, 431, 455, 460, 544, 600, 606, 617, 636, 674, 696, 703,
@@ -119,6 +141,30 @@ def out_of_stack(claim: Claim, derived_failure: str | None = None) -> str | None
         why = f"the claim says {said[0]!r}, so it could be about running out of stack"
     return (f"{why}. The model assumes that the thread has enough stack for every call, so it can neither show this "
             "failure nor rule it out")
+
+
+def why_unset(claim: Claim, derived_failure: str | None = None) -> str | None:
+    """What makes the claim one about data that was never set, or None."""
+    rule = rule_of(claim)
+    if rule is not None and hint_of(claim) is None and rule not in (*_ABOUT_UNSET, MAYBE_UNSET):
+        return None
+    if about := sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_UNSET):
+        return f"{about[0]} is about data that was never set"
+    text = words_of(claim, derived_failure)
+    said = _UNSET.search(text) or (None if _is_about_released(claim) else _GARBAGE.search(text))
+    return None if said is None else f"the claim says {said[0]!r}, so it could be about data that was never set"
+
+
+def why_left_over(claim: Claim, derived_failure: str | None = None) -> str | None:
+    """What makes the claim one about data that an earlier use left in memory, or None."""
+    said = None if _is_about_released(claim) else _LEFT_OVER.search(words_of(claim, derived_failure))
+    return None if said is None else (
+        f"the claim says {said[0]!r}, so it could be about data that an earlier use left there")
+
+
+def _is_about_released(claim: Claim) -> bool:
+    hint = hint_of(claim)
+    return hint is not None and bool({ModelErrorKind.DANGLING_POINTER, ModelErrorKind.INVALID_FREE} & {*hint.error_kinds})
 
 
 def about_a_stop(claim: Claim, kinds: Iterable[ModelErrorKind], derived_failure: str | None = None) -> str | None:

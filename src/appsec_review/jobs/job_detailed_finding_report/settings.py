@@ -22,7 +22,7 @@ _REQUIRED_KEYS = frozenset({
     "render_timeout_seconds",
     "max_pdf_bytes",
 })
-_ALLOWED_KEYS = _REQUIRED_KEYS | {"image_id"}
+_ALLOWED_KEYS = _REQUIRED_KEYS | {"image_id", "move_refuted_findings"}
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _BOUNDS = {
     "max_fanout_nodes": (3, 64),
@@ -43,6 +43,8 @@ class DetailedFindingReportSettings:
     image_id: str
     render_timeout_seconds: int
     max_pdf_bytes: int
+    move_refuted_findings: bool = False
+    """As in ``job_final_report_publication``: list findings refuted by a Lean proof apart from the others."""
 
     @classmethod
     def defaults(cls) -> "DetailedFindingReportSettings":
@@ -72,8 +74,8 @@ class DetailedFindingReportSettings:
             raise ValueError(
                 f"{prefix} must define its documented keys (unknown: {unknown}, missing: {missing})"
             )
-        for key in ("enabled", "include_backlog", "render_pdf"):
-            if not isinstance(value[key], bool):
+        for key in ("enabled", "include_backlog", "render_pdf", "move_refuted_findings"):
+            if not isinstance(value.get(key, False), bool):
                 raise ValueError(f"{prefix}.{key} must be a boolean")
         for key, (low, high) in _BOUNDS.items():
             if type(value[key]) is not int or not low <= value[key] <= high:
@@ -100,6 +102,7 @@ class DetailedFindingReportSettings:
             image_id=image_id,
             render_timeout_seconds=value["render_timeout_seconds"],
             max_pdf_bytes=value["max_pdf_bytes"],
+            move_refuted_findings=value.get("move_refuted_findings", False),
         )
 
     def identity(self) -> dict[str, Any]:
