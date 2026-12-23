@@ -6,18 +6,23 @@ dismissing a real issue is the failure this pipeline must not make.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ..contracts import ALLOWED_STANDARD_AXIOMS
 from .claims import Claim, ClaimSet
+from .component import ExternalAssumption
 from .dependencies import (
     DecisionState,
+    Grounds,
     compare_dependencies,
     correspondence_dependencies,
     decision_dependencies,
     proposition_dependencies,
+    questions,
 )
+from .facts import entry_problems, misfiled_state
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
 from .model import FunctionCorrespondence, assumption_index
@@ -25,6 +30,7 @@ from .proposition import FrozenProposition, check_coverage, check_proposition
 from .render import describe
 from .result import (
     AssumptionUse,
+    BuildUse,
     CheckUse,
     CorrespondenceUse,
     Counterexample,
@@ -35,6 +41,8 @@ from .result import (
 from .statement_check import has_known_caller, input_limits_sha256, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .vocabulary import (
+    AssumptionKind,
+    AssumptionSupport,
     CheckAnswer,
     CheckSubject,
     CorrespondenceLevel,
@@ -45,6 +53,7 @@ from .vocabulary import (
     ModelGeneration,
     Outcome,
     PropertyTemplate,
+    RemainingEffect,
     TraceStatus,
     UndecidedReason,
 )
@@ -56,7 +65,14 @@ _REFUSED = {
     UndecidedReason.STATEMENT_NOT_ACCEPTED: CheckSubject.LEAN_STATEMENT,
     UndecidedReason.ASSUMPTION_NOT_SUPPORTED: CheckSubject.ASSUMPTION,
     UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED: CheckSubject.INPUT_LIMITS,
+    UndecidedReason.OUTSIDE_ANSWER_NOT_SUPPORTED: CheckSubject.OUTSIDE_ANSWER,
 }
+_REFUSED_BY = {
+    CheckSubject.LEAN_STATEMENT: UndecidedReason.STATEMENT_NOT_ACCEPTED,
+    CheckSubject.ASSUMPTION: UndecidedReason.ASSUMPTION_NOT_SUPPORTED,
+    CheckSubject.ASSUMPTION_KIND: UndecidedReason.OBJECT_STATE_ASSUMED,
+}
+_CALLERS = (DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS)
 
 
 def _within(site: SourceLocation, places: Iterable[SourceLocation]) -> bool:
@@ -104,26 +120,67 @@ def correspondence_use(function_id: str, state: DecisionState) -> Correspondence
     return CorrespondenceUse(function_id, record.level if current else CorrespondenceLevel.NONE, record.ref)
 
 
+def _callers(assumption: ExternalAssumption, ground: Grounds, state: DecisionState) -> tuple[str, ...]:
+    """The target's own functions that have to keep to this assumption when they make a call."""
+    graph = state.graph
+    called = {row.subject for row in assumption.describes if row.kind in _CALLERS}
+    for item in ground.stated:
+        scoped, modeled = state.contract.function(item), state.manifest.function(item)
+        if scoped and modeled and any(assumption.assumption_id in row.assumption_ids for row in scoped.required):
+            called.add(modeled.key)
+    return tuple(sorted({key for item in called if item in graph.rows for key in graph.callers(item)
+                         if graph.rows[key].in_target}))
+
+
+def _support(assumption: ExternalAssumption, ground: Grounds,
+             state: DecisionState) -> tuple[AssumptionSupport, tuple[str, ...]]:
+    """Whether this was proved, is judged from the target's own code, or is about something outside it."""
+    judged, name = AssumptionSupport.JUDGED, assumption.assumption_id
+    kinds, graph = {row.kind for row in assumption.describes}, state.graph
+    if assumption.internal:
+        proved = name not in ground.unproved and any(row.fact == name for row in ground.needs)
+        return AssumptionSupport.PROVED if proved else judged, ()
+    if assumption.kind is AssumptionKind.CALLER_OBLIGATION or not kinds.isdisjoint(_CALLERS):
+        callers = _callers(assumption, ground, state)
+        if callers or DependencyKind.PROGRAM in kinds or graph.inventory.incomplete_units:
+            return judged, callers
+    elif assumption.kind is AssumptionKind.CONCURRENCY or any(
+            row.kind is DependencyKind.FUNCTION_CLOSURE and row.subject in graph.rows
+            and graph.rows[row.subject].in_target for row in assumption.describes):
+        return judged, ()
+    return AssumptionSupport.ASSUMED, ()
+
+
 def assumption_uses(proposition: FrozenProposition, state: DecisionState) -> tuple[AssumptionUse, ...]:
-    known = assumption_index(state.contract, state.manifest)
-    return tuple(AssumptionUse(item, known[item].content_sha256)
-                 for item in sorted(proposition.assumption_ids) if item in known)
+    """Every assumption the decision relies on, also those that only the proof of a fact needs."""
+    known, ground = assumption_index(state.contract, state.manifest), Grounds.of(proposition, state)
+    return tuple(AssumptionUse(item, known[item].content_sha256, *_support(known[item], ground, state))
+                 for item in ground.assumption_ids if item in known)
+
+
+def build_use(proposition: FrozenProposition, state: DecisionState) -> BuildUse:
+    """The build the decision is about, and which stated differences touch what it rests on."""
+    ground, differences = Grounds.of(proposition, state), state.contract.differences
+    paths = {row.source_path for item in ground.functions if (row := state.manifest.function(item))}
+    return BuildUse(state.manifest.build.profile, differences, tuple(
+        row.difference_id for row in differences if row.affects(ground.assumption_ids, paths)))
+
+
+def remaining_effects(proposition: FrozenProposition) -> tuple[RemainingEffect, ...]:
+    """What a refutation of this statement leaves possible in place of the claimed failure."""
+    allowed = ((RemainingEffect.MAY_THROW, proposition.property.may_throw),
+               (RemainingEffect.MAY_ABORT, proposition.property.may_abort))
+    return tuple(effect for effect, possible in allowed if possible)
 
 
 def check_uses(proposition: FrozenProposition, state: DecisionState,
                used: RunUse = RunUse()) -> tuple[CheckUse, ...]:
-    """What the independent check said about the statement, then about each assumption it uses.
+    """What the independent check said about everything in ``questions``, and about input limits.
 
-    A native run adds the assumptions it set up itself and the input limits of the function it
-    started at. A function that nothing is known to call has no limits to compare with, so its
-    answer is ``cannot_tell`` without asking.
+    Input limits count for the function a native run started at. A function that nothing is known to
+    call has no limits to compare with, so its answer is ``cannot_tell`` without asking.
     """
-    known = assumption_index(state.contract, state.manifest)
-    asked = [(CheckSubject.LEAN_STATEMENT, "statement", proposition.reading_sha256)]
-    asked.extend((CheckSubject.ASSUMPTION, item, known[item].content_sha256
-                  if item in known and known[item].pinned else None)
-                 for item in (*sorted(proposition.assumption_ids),
-                              *(name for name in used.setup if name not in proposition.assumption_ids)))
+    asked = list(questions(proposition, state, used))
     unreached = used.entry is not None and not has_known_caller(
         used.entry, state.contract, state.manifest, state.graph)
     if used.entry is not None and not unreached:
@@ -137,52 +194,131 @@ def check_uses(proposition: FrozenProposition, state: DecisionState,
     return tuple(uses)
 
 
+def derived(claim: Claim, proposition: FrozenProposition, state: DecisionState, outcome: Outcome,
+            used: RunUse = RunUse()) -> dict[str, Any]:
+    """The parts of a result that follow from the state, so that no job has to work them out itself."""
+    return {
+        "depends_on": decision_dependencies(claim, proposition, state, used),
+        "assumptions": assumption_uses(proposition, state),
+        "correspondence": tuple(correspondence_use(item, state) for item in Grounds.of(proposition, state).functions),
+        "checks": check_uses(proposition, state, used),
+        "facts": Grounds.of(proposition, state).facts,
+        "build": build_use(proposition, state),
+        "remaining_effects": remaining_effects(proposition) if outcome is Outcome.REFUTED else (),
+    }
+
+
+_DERIVED = {
+    "depends_on": "result does not record its current dependencies",
+    "assumptions": "result does not list exactly the assumptions it uses",
+    "correspondence": "result does not list the current correspondence of every model function",
+    "checks": "result does not list the current independent checks",
+    "facts": "result does not list what is proved about the objects it relies on",
+    "build": "result does not say which build it is about and how the deployed program differs",
+    "remaining_effects": "result does not say what may still happen",
+}
+
+
+def _refused(row: CheckUse) -> str | None:
+    if row.answer is CheckAnswer.YES:
+        return None
+    return (f"the independent check of {row.subject.value} {row.subject_id} "
+            + (f"answered {row.answer.value}" if row.answer else "was not made"))
+
+
 def _not_accepted(result: DeterminationResult, *subjects: CheckSubject) -> tuple[str, ...]:
-    return tuple(f"the independent check of {row.subject.value} {row.subject_id} "
-                 + (f"answered {row.answer.value}" if row.answer else "was not made")
-                 for row in result.checks if row.subject in subjects and row.answer is not CheckAnswer.YES)
+    return tuple(text for row in result.checks if row.subject in subjects and (text := _refused(row)))
+
+
+@dataclass(frozen=True, slots=True)
+class Obstacle:
+    """Why no proof of a statement could be accepted, with the reason an undecided result gives."""
+
+    reason: UndecidedReason
+    subject: str | None
+    text: str
+
+
+def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> tuple[Obstacle, ...]:
+    """What already rules out a refutation, whatever a proof search finds.
+
+    With any of these a search for a proof is wasted. A confirmation stays possible, because a
+    failure that the native code shows does not rest on them.
+    """
+    R, ground = UndecidedReason, Grounds.of(proposition, state)
+    found = []
+    if state.manifest.generation is not ModelGeneration.MECHANICAL:
+        found.append(Obstacle(R.FUNCTION_NOT_MODELED, proposition.function_id,
+                              "refutation needs a mechanically generated model"))
+    found.extend(Obstacle(_REFUSED_BY[row.subject], row.subject_id, text)
+                 for row in check_uses(proposition, state) if (text := _refused(row)))
+    found.extend(Obstacle(R.DISPUTED_ASSUMPTION, item, "the claim disputes an assumption the proof uses")
+                 for item in proposition.disputed_assumption_ids)
+    found.extend(Obstacle(R.OBJECT_STATE_ASSUMED, name, f"{name} is filed as somebody's duty: {text}")
+                 for name, text in misfiled_state(ground.stated, state.contract, state.manifest))
+    found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, row.fact, f"{row.fact} is not proved"
+                          + (f" for {row.function_id}" if row.function_id else "") + f": {row.problem}")
+                 for row in ground.facts if row.problem is not None)
+    found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in entry_problems(
+        proposition.stated_functions, proposition.property.template, proposition.assumption_ids,
+        state.contract, state.manifest, state.graph))
+    if not claim.locations:
+        found.append(Obstacle(R.CODE_NOT_TRACEABLE, None,
+                              "the claim names no location, so nothing shows the proof covers it"))
+    for place in uncovered_locations(claim, proposition, state):
+        reason, subject = _why_uncovered(place, proposition, state)
+        found.append(Obstacle(
+            reason, subject, f"the proof does not cover all code at {place.path}:{place.start_line or place.function}"))
+    for item in ground.functions:
+        if correspondence_use(item, state).level is CorrespondenceLevel.NONE:
+            record = state.correspondences.get(item)
+            found.append(Obstacle(
+                R.CORRESPONDENCE_DISAGREES if record is not None and record.disagrees
+                else R.CORRESPONDENCE_MISSING, item, f"function {item} has no correspondence evidence"))
+    return tuple(found)
+
+
+def _why_uncovered(place: SourceLocation, proposition: FrozenProposition,
+                   state: DecisionState) -> tuple[UndecidedReason, str | None]:
+    """The compiled function at a claimed place that the statement leaves out, and why it probably does."""
+    covered = {row.key for item in proposition.model_functions if (row := state.manifest.function(item))}
+    left = sorted(functions_at(place, state.graph) - covered)
+    if not left:
+        return UndecidedReason.CODE_NOT_TRACEABLE, None
+    modeled = next((row for row in state.manifest.functions if row.key == left[0]), None)
+    if modeled is None or state.contract.function(modeled.function_id) is None:
+        return UndecidedReason.FUNCTION_NOT_IN_SCOPE, left[0]
+    return (UndecidedReason.PROPERTY_NOT_EXPRESSIBLE if modeled.modeled else UndecidedReason.FUNCTION_NOT_MODELED,
+            modeled.function_id)
 
 
 def _refutation_problems(result: DeterminationResult, claim: Claim, proposition: FrozenProposition,
                          state: DecisionState) -> Iterable[str]:
-    proof, satisfiable, sensitive = result.proof, result.satisfiability, result.sensitivity
-    if proof is None or satisfiable is None or sensitive is None:
+    proof = result.proof
+    if proof is None or result.satisfiability is None or result.sensitivity is None:
         yield "refutation lacks proof, satisfiability or sensitivity evidence"
         return
     frozen = proposition.ref.sha256
-    if state.manifest.generation is not ModelGeneration.MECHANICAL:
-        yield "refutation needs a mechanically generated model"
-    if proof.proposition_sha256 != frozen or not proof.type_is_frozen_statement:
-        yield "the proof is not of the frozen statement"
-    if not proof.kernel_replayed:
-        yield "the proof was not replayed by the kernel"
-    if proof.checker != state.checker:
-        yield "the proof was checked by a different checker"
-    extra = sorted(set(proof.axioms) - ALLOWED_STANDARD_AXIOMS)
-    if extra:
-        yield f"the proof uses axioms that are not allowed: {extra}"
-    if satisfiable.proposition_sha256 != frozen or not satisfiable.satisfiable:
-        yield "no input was shown to meet the assumptions"
-    elif not satisfiable.exercised:
-        yield "no allowed input was shown to reach the situation the statement is about"
-    if sensitive.statement_sha256 != proposition.statement_sha256:
-        yield "sensitivity was checked with a different statement"
-    if not (sensitive.statement_fails and sensitive.native.reproduced
-            and _kind_matches(proposition, sensitive.model_error)):
-        yield "the statement was not shown to fail where the claimed issue is real"
-    modeled = state.manifest.function(proposition.function_id)
-    if modeled is not None and sensitive.variant_model_sha256 == modeled.model_sha256:
-        yield "the sensitivity variant is the same model"
-    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT, CheckSubject.ASSUMPTION)
-    if proposition.disputed_assumption_ids:
-        yield "the claim disputes an assumption the proof uses"
-    if not claim.locations:
-        yield "the claim names no location, so nothing shows the proof covers it"
-    for place in uncovered_locations(claim, proposition, state):
-        yield f"the proof does not cover all code at {place.path}:{place.start_line or place.function}"
-    for row in result.correspondence:
-        if row.level is CorrespondenceLevel.NONE:
-            yield f"function {row.function_id} has no correspondence evidence"
+    yield from proof.problems(frozen, state.checker)
+    if {row.function_id for row in result.other_versions} != set(proposition.other_versions):
+        yield "the evidence is not about the compiled versions that the statement covers"
+    for name, satisfiable, sensitive in (
+            (proposition.function_id, result.satisfiability, result.sensitivity),
+            *((row.function_id, row.satisfiability, row.sensitivity) for row in result.other_versions)):
+        where = "" if name == proposition.function_id else f" for {name}"
+        if satisfiable.proposition_sha256 != frozen or not satisfiable.satisfiable:
+            yield f"no input was shown to meet the assumptions{where}"
+        elif not satisfiable.exercised:
+            yield f"no allowed input was shown to reach the situation the statement is about{where}"
+        if sensitive.statement_sha256 != proposition.statement_sha256:
+            yield f"sensitivity was checked with a different statement{where}"
+        if not (sensitive.statement_fails and sensitive.native.reproduced
+                and _kind_matches(proposition, sensitive.model_error)):
+            yield f"the statement was not shown to fail where the claimed issue is real{where}"
+        modeled = state.manifest.function(name)
+        if modeled is not None and sensitive.variant_model_sha256 == modeled.model_sha256:
+            yield f"the sensitivity variant is the same model{where}"
+    yield from (row.text for row in refutation_obstacles(claim, proposition, state))
 
 
 def _confirmation_problems(result: DeterminationResult, claim: Claim, proposition: FrozenProposition,
@@ -191,18 +327,25 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim, propositio
     if example is None:
         yield "confirmation lacks a counterexample"
         return
-    # A failure reproduced in the native code stays real when an assumption turns out to be wrong. It
-    # is an issue only if the target can get there, so where the run started and what it set up count.
-    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT, CheckSubject.INPUT_LIMITS)
+    # A failure that the native code shows stays real when an assumption about its inputs turns out to
+    # be wrong. It is an issue only if the target can get there, so where the run started, what it set
+    # up and what stood in for outside functions count.
+    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT, CheckSubject.INPUT_LIMITS,
+                             CheckSubject.OUTSIDE_ANSWER)
     if example.proposition_sha256 != proposition.ref.sha256:
         yield "the counterexample is for a different statement"
     if not example.satisfies_preconditions:
         yield "the counterexample breaks a precondition"
+    if example.version is not None and example.version not in proposition.other_versions:
+        yield "the counterexample is for a compiled version that the statement does not cover"
     if example.native is None or not example.native.reproduced:
         yield "the counterexample was not reproduced in the native code"
     else:
         if problem := start_problem(example.native, state.contract):
             yield problem
+        start = state.contract.function(example.native.started_at)
+        if start is not None and start.limits and example.satisfies_limits is not True:
+            yield f"the run was not shown to keep to the limits that the contract sets for {start.function_id}"
         supported = {row.subject_id for row in result.checks
                      if row.subject is CheckSubject.ASSUMPTION and row.answer is CheckAnswer.YES}
         for item in example.native.setup:
@@ -214,9 +357,14 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim, propositio
         yield "the counterexample shows a different fault from the one claimed"
 
 
-def _undecided_problems(result: DeterminationResult, state: DecisionState) -> Iterable[str]:
+def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: FrozenProposition,
+                        state: DecisionState) -> Iterable[str]:
     """A reason that names evidence has to be true of that evidence."""
     reason, example = result.undecided_reason, result.counterexample
+    if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED) and not any(
+            (row.reason, row.subject) == (reason, result.undecided_subject)
+            for row in refutation_obstacles(claim, proposition, state)):
+        yield f"nothing shows that {result.undecided_subject} is {reason.value}"
     if (refused := _REFUSED.get(reason) if reason else None) and not _not_accepted(result, refused):
         yield f"the independent check accepted every {refused.value}"
     if reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
@@ -271,26 +419,19 @@ def check_determination(result: DeterminationResult, claim: Claim, proposition: 
         problems.append("result is for a different contract or model")
     if result.snapshot is None or not result.snapshot.same_source(state.manifest.snapshot):
         problems.append("result and model name different snapshots")
-    if state.manifest.function(proposition.function_id) is None:
+    if any(state.manifest.function(item) is None for item in proposition.stated_functions):
         return (*problems, "proposition function is not in the current model")
     if compare_dependencies(proposition.depends_on, proposition_dependencies(
-            claim, proposition.function_id, state.contract, state.manifest, state.graph)):
+            claim, proposition.function_id, state.contract, state.manifest, state.graph, proposition.other_versions)):
         problems.append("something the proposition was frozen from is different or not recorded")
     if result.snapshot is not None and proposition.snapshot.same_source(result.snapshot):
         found = check_proposition(proposition, claim, state.contract, state.manifest)
         problems.extend(found or _reading_problems(proposition, claim, state))
     else:
         problems.extend(check_coverage(proposition, state.contract, state.manifest))
-    if result.depends_on != decision_dependencies(claim, proposition, state, result.run_use):
-        problems.append("result does not record its current dependencies")
-    if result.assumptions != assumption_uses(proposition, state):
-        problems.append("result does not list exactly the assumptions it uses")
-    expected = tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions))
-    if tuple(sorted(result.correspondence, key=lambda row: row.function_id)) != expected:
-        problems.append("result does not list the current correspondence of every model function")
-    if result.checks != check_uses(proposition, state, result.run_use):
-        problems.append("result does not list the current independent checks")
-    problems.extend(_undecided_problems(result, state))
+    expected = derived(claim, proposition, state, result.outcome, result.run_use)
+    problems.extend(_DERIVED[name] for name, value in expected.items() if getattr(result, name) != value)
+    problems.extend(_undecided_problems(result, claim, proposition, state))
     if result.outcome is Outcome.REFUTED:
         problems.extend(_refutation_problems(result, claim, proposition, state))
     elif result.outcome is Outcome.CONFIRMED:

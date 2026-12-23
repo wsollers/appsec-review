@@ -1701,7 +1701,22 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CPacketChunkUnpacker"
+        ],
+        "established_by": [
+          "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
+          "CPacketChunkUnpacker.Reset:c14b50a24e",
+          "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850"
+        ],
+        "kept_by": [
+          "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "CHUNK-CONNECTION",
@@ -1752,7 +1767,23 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConnection",
+          "CPacketChunkUnpacker"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
+          "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
+          "CPacketChunkUnpacker.Reset:c14b50a24e"
+        ],
+        "ended_by": [
+          "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "CHUNK-RESULT",
@@ -2510,7 +2541,23 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CHuffman"
+        ],
+        "established_by": [
+          "CHuffman.ConstructTree:4243f19c73",
+          "CHuffman.Init:dd6b8a581d"
+        ],
+        "kept_by": [
+          "CHuffman.SetBitsRecursive:1c6374a6a3",
+          "CHuffman.Compress:1c679603ed",
+          "CHuffman.Decompress:7cfa02ae1c"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "HUFFMAN-NODE",
@@ -2738,7 +2785,29 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CNetTokenCache"
+        ],
+        "established_by": [
+          "CNetTokenCache.CNetTokenCache:94a3d1fab8"
+        ],
+        "kept_by": [
+          "CNetTokenCache.Init:34d8992647",
+          "CNetTokenCache.SendPacketConnless:42844c5a33",
+          "CNetTokenCache.FetchToken:d527c3ff33",
+          "CNetTokenCache.AddToken:214713f4cf",
+          "CNetTokenCache.GetToken:5aa7c12ed0",
+          "CNetTokenCache.GenerateToken:32d920ea87",
+          "CNetTokenCache.Update:6b570a8462",
+          "CNetTokenCache.operator:4b018d8a0f"
+        ],
+        "ended_by": [
+          "CNetTokenCache.-CNetTokenCache:c169737e30"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "TOKEN-CACHE-MEMORY",
@@ -2759,7 +2828,29 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CNetTokenCache"
+        ],
+        "established_by": [
+          "CNetTokenCache.CNetTokenCache:94a3d1fab8"
+        ],
+        "kept_by": [
+          "CNetTokenCache.Init:34d8992647",
+          "CNetTokenCache.SendPacketConnless:42844c5a33",
+          "CNetTokenCache.FetchToken:d527c3ff33",
+          "CNetTokenCache.AddToken:214713f4cf",
+          "CNetTokenCache.GetToken:5aa7c12ed0",
+          "CNetTokenCache.GenerateToken:32d920ea87",
+          "CNetTokenCache.Update:6b570a8462",
+          "CNetTokenCache.operator:4b018d8a0f"
+        ],
+        "ended_by": [
+          "CNetTokenCache.-CNetTokenCache:c169737e30"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "TOKEN-CACHE-SAVING",
@@ -2780,7 +2871,18 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CNetTokenCache::SendPacketConnless::(unnamed)"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "CNetTokenCache.SendPacketConnless.-unnamed-.operator:f00aaff1cf"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "TOKEN-CACHE-NEW",
@@ -3389,5 +3491,6 @@
       "subject": "Pointer arithmetic that leaves a buffer without reading or writing there",
       "reason": "The compiled code marks additions to a pointer as in bounds, and the model checks that. This contract leaves open whether such an addition alone counts as a failure."
     }
-  ]
+  ],
+  "differences": []
 }
