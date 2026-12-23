@@ -378,6 +378,7 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
             shown.note("This is about the whole program. Only the functions it lists, those that rely on it, and "
                        "what can reach them were chosen to be shown.")
     shown.functions(relying, "which relies on this")
+    shown.declarations()
     return shown.result()
 
 
