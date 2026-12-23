@@ -20,11 +20,13 @@ struct Outer { Inner in; int next; };
 union Either { Inner small; char wide[32]; };
 struct Opaque;
 struct Holder { char *text; Base *base; };
+struct Task { char kept[16]; void (*manage)(char *); int (*check)(const char *); };
 
 extern "C" void outside(char *p);
 extern "C" char *through(char *p);
 extern "C" void look(Holder *h);
 extern "C" void watch(Opaque *o);
+extern "C" int note(const char *format, ...);
 
 static void clear(char *p, size_t n) {
     memset(p, 0, n); // unchecked
@@ -380,7 +382,36 @@ void wrong_longer_inside(Outer *o) { clear_more(&o->in, sizeof(Inner)); }
 void wrong_repeated(Row *r, size_t n) { clear_again(r->name, n, 1); }
 void wrong_through_a_pointer(Row *r, size_t n, bool any) {
     void (*how)(char *, size_t) = any ? clear : clear_next;
-    how(r->name, n); // unchecked
+    how(r->name, n);
+}
+void wrong_left_through_a_pointer(Task *t, bool any) {
+    t->manage = any ? outside : nullptr;
+    t->manage(t->kept); // unchecked
+}
+void wrong_left_like_a_call_by_name(Task *t) {
+    outside(nullptr);
+    t->manage(t->kept); // unchecked
+}
+void wrong_left_like_a_call_in_another(Task *t) {
+    right_outside(nullptr);
+    t->manage(t->kept); // unchecked
+}
+void wrong_left_like_one_with_more(Task *t) {
+    note(nullptr);
+    t->check(t->kept); // unchecked
+}
+void wrong_rule_through_a_pointer(Row *r, bool any) {
+    size_t (*measure)(const char *) = any ? strlen : nullptr;
+    measure(r->name); // unchecked
+}
+// No function with a described behavior has the type of the pointer.
+void right_through_a_pointer(Task *t) {
+    if (t->manage) t->manage(t->kept);
+}
+void right_other_type_by_name(Task *t) {
+    note("%d", 1);
+    look(nullptr);
+    t->check(t->kept);
 }
 
 // -- fine, but listed

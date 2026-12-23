@@ -10,6 +10,11 @@ formed from. Everything the analysis cannot follow counts as having none.
 
 A library access through a parameter as it came in is decided where the function is called. There the
 length may be known, and the model gets the end of the member if the argument names it.
+
+A call out of the model can use everything around a pointer that it gets. A call through a pointer is
+one only if a function that an assumption describes, or a library rule, can be behind it. A modeled
+function there has places of its own. At every other address the model may do anything at all, so no
+proof covers a call that can reach one.
 """
 
 from __future__ import annotations
@@ -706,6 +711,7 @@ class Limits:
     _reached: dict[tuple[Key, Key | None], dict[Key, None]] = field(default_factory=dict)
     _globals: dict[Key, Reach] = field(default_factory=dict)
     _deferred: dict[Key, tuple[Deferred, ...]] = field(default_factory=dict)
+    _leaving: dict[Key, frozenset[str]] = field(default_factory=dict)
 
     @cached_property
     def types(self) -> Types:
@@ -726,6 +732,24 @@ class Limits:
         if step.target is not None:
             return [step.target]
         return self.library.behind(root, step.type) if step.op == "through" else []
+
+    def leaving(self, root: Key) -> frozenset[str]:
+        """The types of the calls through pointers that count as calls out of the model while ``root`` runs.
+
+        They are those of all functions that the manifest has an assumption for, however they are called,
+        because a condition may say that a pointer leads to one. An assumption is about calls of its type
+        only. A library rule in the table is told no limits."""
+        if root not in self._leaving:
+            found: set[str] = set()
+            if (table := self.library.table(root)) is not None:
+                found.update(self.library.targets[e.name].signature for e in table.entries if e.contract is not None)
+                for k in self.library.closure(root):
+                    t, own = self.library.translated(k), self.library.table(k)
+                    assert isinstance(t, Translated)
+                    found.update(ty for types in t.externals.values() for ty in types)
+                    found.update(ty for _, ty in (own.outside.values() if own else ()))
+            self._leaving[root] = frozenset(found)
+        return self._leaving[root]
 
     def reached(self, key: Key, root: Key) -> dict[Key, None]:
         """The function and everything that it calls directly or through others while ``root`` runs."""
@@ -809,9 +833,11 @@ class Limits:
     ) -> _Outcome:
         steps = self.body(key)
         returned = [reduce(Reach.join, (results[k].value for k in self.targets(s, root)), NOTHING) for s in steps]
-        known = (key, loose, params, memory, text, tuple(x for s, x in zip(steps, returned, strict=True) if s.op in ("call", "through")))
+        away = [s.op == "outside" or (s.op == "through" and s.type in self.leaving(root)) for s in steps]
+        inside = tuple((x, out) for s, x, out in zip(steps, returned, away, strict=True) if s.op in ("call", "through"))
+        known = (key, loose, params, memory, text, inside)
         if known not in self._known:
-            self._known[known] = self._run(key, steps, params, memory, text, returned, loose)
+            self._known[known] = self._run(key, steps, params, memory, text, returned, away, loose)
         return self._known[known]
 
     def _run(
@@ -822,6 +848,7 @@ class Limits:
         memory: Reach,
         text: Reach,
         returned: list[Reach],
+        away: list[bool],
         loose: bool,
     ) -> _Outcome:
         cells: dict[str, _Cell] = {name: _Cell(x) for name, x in zip(self.params(key), params, strict=True)}
@@ -839,7 +866,7 @@ class Limits:
         changed = True
         while changed:
             changed = False
-            for s, back in zip(steps, returned, strict=True):
+            for s, back, out in zip(steps, returned, away, strict=True):
                 new: Reach | None = None
                 values = [value(x) for x in s.src]
                 if s.op in ("join", "give"):
@@ -857,7 +884,7 @@ class Limits:
                     new = back
                 elif s.op in ("outside", "through"):
                     new = OUTSIDE.join(back)
-                    if exposed(values):
+                    if out and exposed(values):
                         new = UNKNOWN
                         stored.add(UNKNOWN)
                 if s.dst is not None and new is not None:
@@ -866,11 +893,11 @@ class Limits:
         touched: list[tuple[int | None, str]] = []
         left: list[tuple[Deferred, int | None]] = []
         later = () if loose else self.deferred(key)
-        for s in steps:
+        for s, out in zip(steps, away, strict=True):
             values = [value(x) for x in s.src]
             if s.op == "touch" and s.deferred not in later and not values[0].covers(s.size):
                 touched.append((s.dbg, s.kind))
-            elif s.op in ("outside", "through") and exposed(values):
+            elif out and exposed(values):
                 touched.append((s.dbg, "outside_call"))
             elif s.op == "call":
                 assert s.target is not None

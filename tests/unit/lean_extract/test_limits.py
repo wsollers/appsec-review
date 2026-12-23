@@ -208,9 +208,9 @@ define dso_local void @above(ptr noundef %r, i1 zeroext %b) {{
 @pytest.mark.parametrize(
     ("name", "found"),
     [
-        ("returned", [("returned", "outside_call"), ("returned", "library_call")]),
-        ("passed", [("passed", "outside_call"), ("clear", "library_call")]),
-        ("above", [("passed", "outside_call"), ("clear", "library_call")]),
+        ("returned", [("returned", "library_call")]),
+        ("passed", [("clear", "library_call")]),
+        ("above", [("clear", "library_call")]),
     ],
 )
 def test_a_function_behind_a_pointer_counts_like_one_called_by_name(name: str, found: list[tuple[str, str]]) -> None:
@@ -296,8 +296,7 @@ define dso_local void @run(ptr noundef %p) {
 def test_a_function_behind_a_pointer_may_get_a_part_of_any_length() -> None:
     limits = Limits(Library(project(HANDLER)))
     assert limits.places(("0.cpp", "fill")) == []
-    outside, found = limits.places(("0.cpp", "run"))
-    assert outside.access == "outside_call"
+    (found,) = limits.places(("0.cpp", "run"))
     (call,) = [s for s in limits.body(("0.cpp", "run")) if s.op == "through"]
     assert (found.function, found.access) == (("0.cpp", "fill"), "write") and found.called_from == (call.dbg,)
 
