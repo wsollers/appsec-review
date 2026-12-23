@@ -716,9 +716,11 @@ class _Builder:
         return tuple(rows)
 
     def linked(self, libraries: Iterable[LinkedLibrary], used: Iterable[str]) -> tuple[LinkedLibrary, ...]:
-        """``libraries`` with only the functions that a model takes from the image. ``used`` as in ``boundary``."""
+        """``libraries`` with only the functions that a model, or code that the contract describes, takes from the
+        image. ``used`` as in ``boundary``."""
         image = self.chain.image.sha256
-        taken = {pin.subject for name in used for pin in self.assumptions[name].describes
+        taken = {pin.subject for row in (*(self.assumptions[name] for name in used), *self.contract.assumptions)
+                 for pin in row.describes
                  if pin.kind is DependencyKind.LIBRARY and pin.sha256 == image}
         rows = (replace(row, symbols=tuple(symbol for symbol in row.symbols if symbol in taken)) for row in libraries)
         return tuple(row for row in rows if row.symbols)
