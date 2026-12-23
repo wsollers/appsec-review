@@ -155,6 +155,20 @@ extern "C" int inside(unsigned char n) {
   }
   return 0;
 }
+static int chosen(unsigned n) {
+  if (n % 4 == 0) throw Low{4};
+  return static_cast<int>(n);
+}
+extern "C" int first_use(unsigned char n) {
+  for (unsigned i = 0; i < 2; i++) {
+    try {
+      static int value = chosen(n + i);
+      return value;
+    } catch (const Low &) {
+    }
+  }
+  return 0;
+}
 """
 #: Since C++20 the code of std::string is part of the unit, and a part of std::allocator is missing.
 NEWER = "b.cpp"
@@ -170,7 +184,8 @@ NEXT = "_ZN3Box4nextEm"
 SIGNS = ("order", "order_text", "digit", "order_string")
 #: Answers that C++ leaves open. A run of the model picks "no" for each.
 OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_known")
-CAUGHT = ("by_type", "again", "inside")
+#: ``first_use`` sets a static variable up again after an exception kept it from being set up.
+CAUGHT = ("by_type", "again", "inside", "first_use")
 #: Those that the memory build can answer with "yes", because it places blocks closer together and gives
 #: freed storage out again. It then ran other code than the rest, and the case proves nothing.
 PLACES = ("freed_block", "block_end", "array_end", "two_texts")
