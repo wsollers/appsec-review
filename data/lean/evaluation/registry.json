@@ -31,10 +31,14 @@
       "target": "appsec-review-smoke-cpp",
       "source": "harder_cases",
       "round": 0,
-      "list_path": "data/lean/evaluation/smoke-cpp-hard-r0.json",
+      "list_path": null,
+      "findings": 36,
       "list_sha256": "941ca1de2eccff7a02fec082d8677689183c5def192973d0406956aa38f43e5a",
       "labels_sha256": "4f10f2a82936759fad826d0e0e26b33aa0588ce501e03dbd309f3a3b3b14bfd1",
-      "second_labels_sha256": "74d52f45499be89dda8f2eab01e735a06de58ba6c591e28d069f7e519fe12b46"
+      "second_labels_sha256": "74d52f45499be89dda8f2eab01e735a06de58ba6c591e28d069f7e519fe12b46",
+      "answers_sha256": {
+        "model_reading": "5af128aba4f6e6ed616dd7e5f8bc282d50782d090352413d8fa03227c38e0dfe"
+      }
     }
   ],
   "case_rules": [
