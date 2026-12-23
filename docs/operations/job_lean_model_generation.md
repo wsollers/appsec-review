@@ -184,6 +184,22 @@ A long name is shortened in the ID. To get the ID of a function, take `assumptio
 `blocked_by`, or name the function in the `boundary_functions` setting once and copy the ID from its row
 in the manifest.
 
+### Which variables such a function can change
+
+A call of a function that is not in the model can change variables of the program. For a compiled one the
+job finds out which. It reads the function's code and everything that code calls, and follows the addresses
+of variables that are passed on or stored.
+
+- `changed_variables` in its row of `boundary_functions` lists those of the model's variables that it can
+  write. A statement takes every other variable to stay the same.
+- If that cannot be told, `changed_variables` is null and `changed_reason` says why, for example because the
+  function calls through a pointer or a file did not compile. A statement then lets every variable change
+  that is not constant.
+
+A description that knows more says so in its formal text, for example
+`ensures unchanged(variable(<name>), 4)`. Only the job's own analysis can say that a variable stays without
+such a text.
+
 ### Functions that are said to end the program
 
 A model stops at the call of a function that never returns, such as DDNet's `dbg_assert_imp`, so nothing
