@@ -26,6 +26,8 @@ from appsec_review.jobs.artifacts import (
     CODE_GRAPH_SUMMARY,
     DETAILED_FINDING_REPORTS,
     LANGUAGE_BUILD_RECEIPTS,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.job_detailed_finding_report import JOB_ID, build_job
@@ -592,7 +594,9 @@ def test_end_to_end_detailed_finding_report_publishes_3a_3b_3c_svg_md_html_tex_p
         lambda _ctx: {},
         produces=(LANGUAGE_BUILD_RECEIPTS,),
     )
-    planner = ResumePlanner(config, run_root, (ctx["gate_job"], ctx["cpg_job"], lang_stub, job), "none")
+    lean_stub = Job("job_lean_coverage_indexing", "lean_coverage_indexing", lambda _ctx: {},
+                    produces=(LEAN_COVERAGE_INDEX, LEAN_COVERAGE_MANIFEST))
+    planner = ResumePlanner(config, run_root, (ctx["gate_job"], ctx["cpg_job"], lang_stub, lean_stub, job), "none")
     reasons, reused_attempt = planner.accepted(job)
     assert reasons == ()
     assert reused_attempt == "attempt_0001"
