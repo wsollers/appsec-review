@@ -6847,7 +6847,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** open
 - **Area:** pipeline
-- **Why:** These registered jobs have no page in `docs/jobs/`: `job_esbmc_analysis`, `job_lean_claim_intake`, `job_lean_model_generation`, `job_lean_correspondence`, `job_lean_proposition_freeze`, `job_lean_statement_check`, `job_lean_determination` and `job_lean_round_record`. The PDF pages need a browser, which the Linux checkout does not have. The developer guide therefore has no dossier for these jobs.
+- **Why:** These registered jobs have no page in `docs/jobs/`: `job_esbmc_analysis`, `job_lean_claim_intake`, `job_lean_model_generation`, `job_lean_correspondence`, `job_lean_proposition_freeze`, `job_lean_statement_check`, `job_lean_determination`, `job_lean_round_record` and `job_lean_coverage_indexing`. The PDF pages need a browser, which the Linux checkout does not have. The developer guide therefore has no dossier for these jobs.
 - **Scope:** Run `scripts/generate-job-dossiers.py` for all jobs where a browser is available, then rebuild the developer guide. CBMC's dossier changes too, because it now shares its engine with ESBMC.
 - **Done when:** every registered job has a Markdown page and a PDF, and the developer guide includes them.
 - **Refs:** `scripts/generate-job-dossiers.py`, `scripts/build-developer-guide.sh`, `docs/generated/developer-guide-jobs.tex`

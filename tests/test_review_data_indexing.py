@@ -15,6 +15,7 @@ import pytest
 
 from tests.container_fixture import copy_containers
 from tests.handoff_fixture import _normalize_configuration_manifest
+from appsec_review import private_index
 from appsec_review.graph.contract import GRAPH_INDEX, Family
 from appsec_review.indexing import fts_worker, input_matrix, inventory, matrix, products
 from appsec_review.indexing.build_facts import classify_command, classify_environment
@@ -40,8 +41,8 @@ FOLLOW_UP_SETS = ("hotspot_context", "review_package", "redacted_secret_exposure
                   "deployment_exposure", "test_intent")
 TOOL = ROOT / "containers" / "tools" / "sqlite-fts" / "sqlite_fts.py"
 SNAPSHOT = "target-sha256:" + "7" * 64
-DOWNSTREAM = ("job_lean_finding_verification", "job_lean_claim_intake", "job_lean_proposition_freeze",
-              "job_lean_statement_check", "job_lean_determination", "job_lean_round_record", "job_poc_generation",
+DOWNSTREAM = ("job_lean_claim_intake", "job_lean_proposition_freeze", "job_lean_statement_check",
+              "job_lean_determination", "job_lean_finding_verification", "job_lean_round_record", "job_poc_generation",
               "job_remediation_planning", "job_remediation_validation", "job_dossier_publication", "job_final_publication_gate",
               "job_openvex_export", "job_final_report_publication", "job_detailed_finding_report")
 
@@ -286,7 +287,7 @@ def test_input_source_matrix_matches_design_document_and_registry() -> None:
     section = document.split("### Input-source and retrieval matrix", 1)[1].split("\n\n")
     table = next(part for part in section if part.lstrip().startswith("| Input source"))
     rows = [line for line in table.splitlines() if line.startswith("| ") and not line.startswith("| Input source")
-            and not line.startswith("|---")]
+            and not line.startswith("|---") and not any(f"`{job}`" in line for job in private_index.PRIVATE_JOBS)]
     club_rows = sum(1 for item in input_matrix.INPUT_SOURCES if item[1] == ('job_independent_review_club',))
     assert len(rows) in {len(input_matrix.INPUT_SOURCES), len(input_matrix.INPUT_SOURCES) - club_rows}
     from appsec_review.runtime.registry import builtin_registry
@@ -294,7 +295,7 @@ def test_input_source_matrix_matches_design_document_and_registry() -> None:
     named = {input_matrix.resolve_producer(producer, registered)
              for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers}
     assert input_matrix.INTERNAL_PRODUCERS == frozenset({"job_build_iteration"})
-    assert registered - input_matrix.INTERNAL_PRODUCERS - {
+    assert registered - input_matrix.INTERNAL_PRODUCERS - private_index.PRIVATE_JOBS - {
         "job_review_data_indexing", "job_review_package_assembly", "job_document_issue_analysis"} <= named
     assert {producer for producer in named if producer.startswith("job_")} <= registered
 
@@ -587,6 +588,7 @@ def test_inventory_reports_shard_conflicts_repairs_and_upstream_warnings(tmp_pat
 
 def test_downstream_review_consumers_preserve_certified_completion_order() -> None:
     from appsec_review.orchestration.topology import wave1_dependencies
+    from appsec_review.private_index import PRIVATE_JOBS
     from appsec_review.runtime.registry import builtin_jobs, builtin_registry
 
     planned = {producer for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers
@@ -594,7 +596,9 @@ def test_downstream_review_consumers_preserve_certified_completion_order() -> No
     assert not {f"planned:{job}" for job in DOWNSTREAM} & planned
     named = {producer for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers}
     assert set(DOWNSTREAM) <= named
-    projected = input_matrix.downstream_consumers()
+    # The matrix is review evidence, so it leaves out the index that reviewers must not learn of.
+    assert not PRIVATE_JOBS & named
+    projected = [item for item in input_matrix.downstream_consumers() if item[0] not in PRIVATE_JOBS]
     assert [consumer for consumer, _ in projected] == list(DOWNSTREAM)
     graph = wave1_dependencies(set(builtin_jobs()))
     pre_downstream = set(graph) - set(DOWNSTREAM)

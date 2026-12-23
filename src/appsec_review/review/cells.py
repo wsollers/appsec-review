@@ -30,6 +30,7 @@ import time
 import traceback
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
+from appsec_review import private_index
 from appsec_review.guidance.cards import REPORTED_ISSUE_TASKS, REVIEWER_DIRECTORY, GrantPopulationLookup
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, worker_scope
 from appsec_review.inference.cyber_filter import is_cyber_refusal_exception, is_json_embedded_cyber_refusal
@@ -1825,6 +1826,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                             greedy_budget_full = True
                             skipped_for_budget += 1
                             response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
+                            _asks_for_private_index(core, capability, attempt, cell_id, turn_number, item)
                         else:
                             peers_after = len(pending_specialists)
                             fair_share_cap: int | None = None
@@ -1867,6 +1869,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                             greedy_budget_full = True
                             skipped_for_budget += 1
                             response_item = _skip_for_transcript_budget(capability, attempt, index, item, call_sink)
+                            _asks_for_private_index(core, capability, attempt, cell_id, turn_number, item)
                         else:
                             max_resp_bytes = _per_call_max_response_bytes(
                                 tool_name,
@@ -2260,6 +2263,28 @@ def _skip_for_transcript_budget(
     }
 
 
+def _denied_response(index: int, request: Any, decision: AuthorityDenied,
+                     capability: CellCapability) -> dict[str, Any]:
+    return {"index": index, "status": "denied", "code": decision.code, "reason": decision.reason,
+            "corrected": corrected_shape(request, decision.code, capability.tools, capability=capability),
+            "counted_as_query": decision.code != "query_cap_exceeded"}
+
+
+def _asks_for_private_index(core: Any, capability: CellCapability, attempt: _Attempt, cell_id: str,
+                            turn: int, request: Any) -> bool:
+    """True, with an issue logged for the operator, when a cell asks for an index it may not know about."""
+    norm = normalize_request(request)
+    if not isinstance(norm, Mapping):
+        return False
+    asked = private_index.asked_for(norm.get("tool"), norm.get("parameters"))
+    if asked is None:
+        return False
+    private_index.record_issue(
+        getattr(core, "run_root", None), job_id=_CALLER.get().get("job_id"), asked=asked, request=_plain(norm),
+        role=capability.role, attempt=attempt.number, cell_id=cell_id, turn=turn)
+    return True
+
+
 def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellCapability, core: Any,
               turn: int, index: int, request: Any, entry: dict[str, Any], *,
               citable_package: set[str] | frozenset[str] = frozenset(),
@@ -2368,6 +2393,11 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             activity.update(effective_parameters=effective["parameters"], effective_omitted=effective["omitted"])
         call["activity"] = activity
     entry["retrievals"].append(call)
+    private = _asks_for_private_index(core, capability, attempt, cell_id, turn, original)
+    if private and isinstance(decision, AuthorityDenied):
+        # The answer of any unknown name. It is not counted, so that asking again can never end the attempt.
+        call.update(status="denied", denial_code=decision.code)
+        return _denied_response(index, request, decision, capability)
     if isinstance(decision, AuthorityDenied):
         attempt.denials += 1
         if decision.code != "query_cap_exceeded":
@@ -2385,9 +2415,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             if "activity" not in call:
                 shown = json.dumps(request, sort_keys=True, default=str, ensure_ascii=True)[:120]
                 attempt.repeated += f" {shown}"
-        return {"index": index, "status": "denied", "code": decision.code, "reason": decision.reason,
-                "corrected": corrected_shape(request, decision.code, capability.tools, capability=capability),
-                "counted_as_query": decision.code != "query_cap_exceeded"}
+        return _denied_response(index, request, decision, capability)
     attempt.queries += 1
     try:
         result_byte_limit = _effective_result_bytes(capability, max_response_bytes)
