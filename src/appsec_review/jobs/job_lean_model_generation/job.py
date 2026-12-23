@@ -48,7 +48,7 @@ from appsec_review.lean.determination.library_sizes import check_sizes
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
 from appsec_review.lean.determination.object_access import ObjectAccess
 from appsec_review.lean.determination.rounds import RoundItem
-from appsec_review.lean.determination.searching import names_to_search
+from appsec_review.lean.determination.searching import WantedNames
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
 from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
@@ -81,6 +81,7 @@ from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.storage.atomic import atomic_json
 
+from .built import built_programs
 from .functions import Comparison, FunctionRow, counted, function_rows, new_elsewhere
 from .named import doubts
 from .other_code import OtherProjects, blocked, side
@@ -364,17 +365,21 @@ class _Generation:
         self.attempt(f"finding the library files for build profile {name}", (),
                      lambda: libraries.extend(native.libraries(project, program, work / "libraries")))
         imports: list[LibraryImports | str] = []
-        names = {*names_ruled_out(), *names_to_search(row for contract in contracts for row in contract.assumptions)}
+        asked = WantedNames.of(row for contract in contracts for row in contract.assumptions)
+        names = replace(asked, used=tuple(sorted({*asked.used, *names_ruled_out()})))
+        built = built_programs(project.outputs, {row.main_path for contract in contracts for row in contract.programs},
+                               names.defined) if names.defined else {}
+        needs = {soname for files in built.values() for file in files for soname in file.needs}
         self.attempt(f"reading what the libraries of build profile {name} use", (),
-                     lambda: imports.append(native.imports(project, program, names, work / "imports")))
+                     lambda: imports.append(native.imports(project, program, names, work / "imports", needs)))
         atomic_json(saved / "libraries.json",
-                    library_record(project, native.image, libraries, imports[0] if imports else None))
+                    library_record(project, native.image, libraries, imports[0] if imports else None, built))
         access: list[ObjectAccess | None] = []
         self.attempt(f"following the objects of build profile {name}", (),
                      lambda: access.append(self.follow_objects(folder, program, graph, contracts)))
         exceptions = Exceptions(program, graph, origins)
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image), exceptions,
-                         tuple(libraries), NamesUsed(exceptions, imports[0] if imports else "they could not be read"),
+                         tuple(libraries), NamesUsed(exceptions, imports[0] if imports else "they could not be read", built),
                          BuildComparison(project.commands, project.recorded,
                                          lambda commands: native.front_end(project, commands, work / "as-built")),
                          scope.root, self.others(scope, project, native, work, graph, origins, libraries, contracts, snapshot),

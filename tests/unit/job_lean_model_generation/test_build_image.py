@@ -14,6 +14,7 @@ import pytest
 from appsec_review.jobs.job_lean_model_generation import project as jobs
 from appsec_review.jobs.job_lean_model_generation.project import ContainerTools, library_record, open_project
 from appsec_review.lean.determination.model import LinkedLibrary, Package
+from appsec_review.lean.determination.searching import WantedNames
 from appsec_review.lean.extract.build_image import BuildImageError, build_image_request
 from appsec_review.lean.extract.harness import libraries as inside
 from appsec_review.lean.extract.names_used import LibraryImports, NamesUsed
@@ -22,13 +23,14 @@ from tests.unit.job_lean_model_generation.test_names_used import NAMES, contract
 
 BUILT_IN, OTHER = f"sha256:{'b' * 64}", f"sha256:{'e' * 64}"
 LIBC, LIBZ = "/usr/lib/libc.so.6", "/usr/lib/libz.so.1"
+WANTED = WantedNames(NAMES)
 FILES = {"a.cpp": "main call puts\nparse and 1\n"}
 
 
 def imports(*files: tuple[str, Mapping[str, Any]], homes: Mapping[str, list[str]] | None = None) -> dict[str, Any]:
     """What the image answers to a search. Each file imports none of the names and needs nothing else."""
-    return {"always": [LIBC], "homes": {"puts": [LIBC]} if homes is None else homes,
-            "files": {path: {"sha256": "c" * 64, "imports": [], "needs": [], "missing": [], **row}
+    return {"always": [LIBC], "homes": {"puts": [LIBC]} if homes is None else homes, "sonames": {},
+            "files": {path: {"sha256": "c" * 64, "imports": [], "needs": [], "missing": [], "defines": [], **row}
                       for path, row in files}}
 
 
@@ -83,7 +85,7 @@ def opened(folder: Path, image: Mapping[str, Any] | None = None, *, sysroot: boo
 def searched(program: Any, graph: Any, found: LibraryImports | str) -> tuple[str, ...]:
     """What the search of the program could not find out."""
     contract, code, keys = contract_of(program, graph, {"parse"})
-    row, = NamesUsed(code, found).searches(contract, NAMES, keys)
+    row, = NamesUsed(code, found).searches(contract, WANTED, keys)
     assert not row.uses
     return row.missing
 
@@ -103,14 +105,14 @@ def test_the_libraries_are_read_in_the_image_that_the_receipt_names(
     libraries = tools(docker).libraries(project, program, tmp_path / "libraries")
     assert libraries == (LinkedLibrary(LIBC, "c" * 64, package, ("puts",)),)
     docker.answer = imports((LIBC, {}))
-    found = tools(docker).imports(project, program, NAMES, tmp_path / "imports")
+    found = tools(docker).imports(project, program, WANTED, tmp_path / "imports")
     assert searched(program, graph, found) == ()
     assert [row["operation"] for row in docker.asked] == ["libraries", "imports"]
     for command in docker.ran:
         assert BUILT_IN in command and command[command.index("--network") + 1] == "none" and "--read-only" in command
     record = library_record(project, fakes.IMAGE, libraries, found)
     assert record["image"] == {"tag": "project-build:local", "image_id": BUILT_IN, "role": "build image"}
-    assert record["searched_files"] == {LIBC: {"sha256": "c" * 64, "missing": []}}
+    assert record["searched_files"] == {LIBC: {"sha256": "c" * 64, "missing": [], "defines": []}}
 
 
 @pytest.mark.parametrize(("answer", "says"), [
@@ -122,7 +124,7 @@ def test_a_library_that_the_image_does_not_have_leaves_the_search_open(
     tmp_path: Path, tools: Callable[[Docker], ContainerTools], answer: dict[str, Any], says: str,
 ) -> None:
     project, program, graph = opened(tmp_path)
-    missing, = searched(program, graph, tools(Docker(answer)).imports(project, program, NAMES, tmp_path / "imports"))
+    missing, = searched(program, graph, tools(Docker(answer)).imports(project, program, WANTED, tmp_path / "imports"))
     assert says in missing
 
 
@@ -142,7 +144,7 @@ def test_without_the_image_nothing_is_known_about_the_libraries(
     project, program, graph = opened(tmp_path, image)
     with pytest.raises(BuildImageError, match=says):
         tools(docker).libraries(project, program, tmp_path / "libraries")
-    found = tools(docker).imports(project, program, NAMES, tmp_path / "imports")
+    found = tools(docker).imports(project, program, WANTED, tmp_path / "imports")
     missing, = searched(program, graph, found)
     assert missing.startswith("The libraries of the program were not searched: ") and says in missing
     assert says in library_record(project, fakes.IMAGE, (), found)["not_searched"]
@@ -151,8 +153,8 @@ def test_without_the_image_nothing_is_known_about_the_libraries(
 def test_an_old_answer_does_not_count(tmp_path: Path, tools: Callable[[Docker], ContainerTools]) -> None:
     project, program, _ = opened(tmp_path)
     work = tmp_path / "imports"
-    assert isinstance(tools(Docker(imports((LIBC, {})))).imports(project, program, NAMES, work), LibraryImports)
-    assert isinstance(tools(Docker()).imports(project, program, NAMES, work), str)
+    assert isinstance(tools(Docker(imports((LIBC, {})))).imports(project, program, WANTED, work), LibraryImports)
+    assert isinstance(tools(Docker()).imports(project, program, WANTED, work), str)
 
 
 def test_a_project_built_without_its_own_image_uses_the_tool_image(
@@ -161,7 +163,7 @@ def test_a_project_built_without_its_own_image_uses_the_tool_image(
     project, program, _ = opened(tmp_path, {}, sysroot=False)
     made = tools(Docker())
     monkeypatch.setattr(jobs, "native_request", lambda executor, root, work, request: imports((LIBC, {})))
-    found = made.imports(project, program, NAMES, tmp_path / "imports")
+    found = made.imports(project, program, WANTED, tmp_path / "imports")
     assert isinstance(found, LibraryImports)
     assert library_record(project, fakes.IMAGE, (), found)["image"]["role"] == "tool image"
 
