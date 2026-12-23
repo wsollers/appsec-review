@@ -16,7 +16,7 @@ from typing import Any, ClassVar
 
 from appsec_review.interchange import GapCode, ProducerStatus
 
-from ._fields import Document, Fields, unique_by
+from ._fields import Document, Fields, optional_field, unique_by
 from .bundle import (
     ClaimHistory,
     RoundBundle,
@@ -234,12 +234,42 @@ class JobState:
 
 
 @dataclass(frozen=True, slots=True)
+class BuildState:
+    """How much of one build could be read. Nothing that rests on code can be decided while a file is missing."""
+
+    build_profile: str
+    files: int
+    unread_files: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BuildState:
+        read = Fields(raw, where)
+        result = cls(read.identifier("build_profile"), read.integer("files"), read.integer("unread_files"))
+        read.done()
+        if result.unread_files > result.files:
+            raise ValueError(f"{where} has more unread files than files")
+        return result
+
+    @property
+    def mostly_unread(self) -> bool:
+        """The build itself went wrong, so the decisions of the run say little about the claims."""
+        return 2 * self.unread_files > self.files
+
+
+def build_states(inventories: Iterable[SnapshotInventory]) -> tuple[BuildState, ...]:
+    """Those of all builds whose number of files is known."""
+    return tuple(BuildState(row.build_profile, row.unit_count, len(row.incomplete_units))
+                 for row in sorted(inventories, key=lambda row: row.build_profile) if row.unit_count is not None)
+
+
+@dataclass(frozen=True, slots=True)
 class RunRecord(Document):
     """The list of files of a saved run, and of the bundles that belong to it.
 
     ``claims`` is the full claim set. Each of its claims is in one bundle or in ``uncovered``.
     ``complete`` is false when a job failed, left a gap or did not run, when a contract has no saved
-    round, or when a claim is undecided because of a tool. It says nothing about how much is decided.
+    round, when most files of a build could not be read, or when a claim is undecided because of a tool.
+    It says nothing about how much is decided. ``builds`` is empty in records from before it was added.
     """
 
     SCHEMA: ClassVar[str] = RUN_RECORD_SCHEMA
@@ -258,6 +288,7 @@ class RunRecord(Document):
     jobs: tuple[JobState, ...]
     cost: Cost
     complete: bool
+    builds: tuple[BuildState, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> RunRecord:
@@ -270,8 +301,10 @@ class RunRecord(Document):
             UncoveredIndex.from_mapping(read.take("uncovered"), "run.uncovered"), read.integer("uncovered_count"),
             read.optional("previous_run", lambda name: read_ref(read, name)),
             read.items("follows", EarlierPart.from_mapping), read.items("jobs", JobState.from_mapping, minimum=1),
-            read_cost(read), read.boolean("complete"))
+            read_cost(read), read.boolean("complete"),
+            read.optional("builds", lambda name: read.items(name, BuildState.from_mapping)) or ())
         read.done()
+        unique_by(result.builds, lambda row: row.build_profile, "run.builds")
         unique_by(result.contracts, lambda row: row.id, "run contracts")
         unique_by((*(row.round_id for row in result.rounds), result.uncovered.round_id,
                    *(row.round_id for row in result.follows)), lambda row: row, "run round IDs")
@@ -331,8 +364,9 @@ def run_cost(rounds: Iterable[SavedRound], items: Iterable[RoundItem], jobs: Ite
 
 
 def is_complete(without_round: Iterable[ContractWithoutRound], jobs: Iterable[JobState],
-                results: Iterable[DeterminationResult]) -> bool:
+                results: Iterable[DeterminationResult], builds: Iterable[BuildState] = ()) -> bool:
     return (not tuple(without_round) and all(row.finished for row in jobs)
+            and not any(row.mostly_unread for row in builds)
             and not any(row.undecided_reason in UNFINISHED for row in results))
 
 
@@ -354,13 +388,14 @@ def record_run(run_id: str, snapshot: SnapshotRef, claims: ClaimSet, bundles: It
                previous_run: DocumentRef | None = None) -> SavedRun:
     """The record of these finished parts. Nothing is checked before ``check_run`` or ``save_run``."""
     parts, states, missing = tuple(bundles), tuple(jobs), tuple(without_round)
-    rounds = tuple(SavedRound.of(row) for row in parts)
+    rounds, builds = tuple(SavedRound.of(row) for row in parts), build_states(uncovered.inventories)
     results = (row for part in (*parts, uncovered) for row in part.results)
     return SavedRun(RunRecord(
         run_id, claims.target, snapshot, claims.ref, len(claims.claims), rounds, missing, uncovered.index,
         len(uncovered.claims.claims), previous_run,
         tuple(EarlierPart(row.contract_id, row.round_id) for row in previous), states,
-        run_cost(rounds, uncovered.items, states), is_complete(missing, states, results)), claims, uncovered)
+        run_cost(rounds, uncovered.items, states), is_complete(missing, states, results, builds), builds),
+        claims, uncovered)
 
 
 def _uncovered_problems(run: SavedRun) -> Iterable[str]:
@@ -373,6 +408,8 @@ def _uncovered_problems(run: SavedRun) -> Iterable[str]:
                 if count != 1)
     if any(not row.snapshot.same_source(record.snapshot) for row in part.inventories):
         yield "an inventory of the run is about another snapshot"
+    if record.builds != build_states(part.inventories):
+        yield "the record miscounts the files of a build"
     without = {row.contract for row in record.without_round}
     for row in part.results:
         if row.outcome not in (Outcome.UNDECIDED, Outcome.CODE_REMOVED):
@@ -494,7 +531,7 @@ def check_run(run: SavedRun, bundles: Iterable[RoundBundle]) -> tuple[str, ...]:
     results = [row for part in parts for row in part.results]
     problems = [*_round_problems(run, rounds), *_uncovered_problems(run), *_claim_problems(run, parts),
                 *_move_problems(run, parts), *_removal_problems(run, results), *shared_problems(rounds)]
-    if run.record.complete != is_complete(run.record.without_round, run.record.jobs, results):
+    if run.record.complete != is_complete(run.record.without_round, run.record.jobs, results, run.record.builds):
         problems.append("the record does not say correctly whether the run is complete")
     return tuple(problems)
 

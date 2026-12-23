@@ -347,9 +347,13 @@ class _Generation:
         project = open_project(scope, saved)
         captured = compile_project(native, project, work)
         program, origins = Program(captured), origins_of(project, native.image)
-        for path, reason in sorted(program.incomplete.items()):
-            self.gap(f"{path} did not compile for build profile {name}, so nothing that rests on code can be kept "
-                     f"this round: {reason}", path, GapCode.PRODUCER_FAILED)
+        if program.incomplete:
+            (path, reason), *others = sorted(program.incomplete.items())
+            more = (f". The {len(others)} other{'s' * (len(others) > 1)} are in incomplete_units of "
+                    f"{LEAN_SNAPSHOT_INVENTORY.name}/{folder}/snapshot-inventory.json") if others else ""
+            self.gap(f"{len(program.incomplete)} of {len(captured.units)} files did not compile for build profile {name}, "
+                     f"so nothing that rests on code can be kept this round. {path}: {reason}{more}", name,
+                     GapCode.PRODUCER_FAILED)
         snapshot = snapshot_of(contracts[0].snapshot.target, self.identity)
         inventory = build_inventory(program, snapshot, name, origins,
                                     f"inventory:{snapshot.target}:{name}:{snapshot.snapshot_id[:12]}")
