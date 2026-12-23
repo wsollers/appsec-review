@@ -57,7 +57,10 @@ flowchart LR
 ## How a function is checked
 
 1. **List the file.** ESBMC parses the original file with its accepted compile options. Its listing gives
-   each function's location, branches, parameters and callees.
+   each function's location, branches, parameters and callees. A file that fails on a missing header, such
+   as OpenSSL's, is listed once more with the build image's headers searched last. Its checks then use the
+   same options, and the result shows them as `--idirafter`. They aren't used for other files, because
+   they bring a C library that ESBMC models itself.
 2. **Build a harness.** The harness includes the original file, creates symbolic arguments and calls the
    function once.
    - A pointer gets a buffer of up to the input limit. An integer length next to it sets the buffer's
@@ -117,7 +120,9 @@ this list in `false_safe_conditions`:
 
 - **C++ libraries:** nlohmann-json and cpp-httplib don't parse, because ESBMC's own `<utility>`, `<map>`
   and `<mutex>` models lack what they use. Files that include them get `parse_error`. `<ranges>`,
-  `<format>`, coroutines and `std::thread` with a capturing lambda have no model either.
+  `<format>`, coroutines and `std::thread` with a capturing lambda have no model either. Neither do
+  `std::static_pointer_cast`, the conversion from `std::unique_ptr` to `std::shared_ptr`, and
+  `std::this_thread::sleep_for`.
 - **Functions without a harness:** constructors, destructors, overloaded functions, templates, lambdas
   and `main`.
 - **Old C:** files built as C89 or C90 are checked as `gnu99`, and the result lists the original flag.

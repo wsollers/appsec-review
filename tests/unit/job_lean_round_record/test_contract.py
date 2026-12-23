@@ -14,8 +14,8 @@ from appsec_review.orchestration.topology import wave1_dependencies
 from appsec_review.runtime.registry import builtin_registry
 
 ROOT = Path(__file__).resolve().parents[3]
-UPSTREAM = {"job_lean_claim_intake", "job_lean_correspondence", "job_lean_determination", "job_lean_model_generation",
-            "job_lean_proposition_freeze", "job_lean_statement_check"}
+UPSTREAM = {"job_lean_claim_intake", "job_lean_correspondence", "job_lean_determination", "job_lean_fact_proof",
+            "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_statement_check"}
 
 
 def _enable(tmp_path: Path, *jobs: str) -> Path:

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import (
@@ -74,8 +75,9 @@ def test_the_contract_decides_and_the_setting_only_adds(tmp_path: Path) -> None:
 
     assert modeled(manifest) == {"next": True}
     assert manifest.boundary_functions == (
-        BoundaryFunction.of("high", BoundarySource.SETTING, ("external:high",), (body("high", "a.c", 2),)),
-        BoundaryFunction.of("low", BoundarySource.CONTRACT, ("external:low",), (body("low", "a.c", 1),)),
+        BoundaryFunction.of("high", BoundarySource.SETTING, ("external:high",), (body("high", "a.c", 2),),
+                            changed=()),
+        BoundaryFunction.of("low", BoundarySource.CONTRACT, ("external:low",), (body("low", "a.c", 1),), changed=()),
     ), "the build lacks puts"
     assert check_manifest(manifest, code.contract("low", "puts")) == ()
     unknown = replace(manifest, boundary_functions=(replace(manifest.boundary_functions[1], assumption_ids=("external:lwo",)),))
@@ -173,7 +175,7 @@ def test_functions_of_one_name_that_only_their_own_files_can_call_stay_apart(tmp
     assert modeled(manifest) == {"next": True, "far": True, "low": True} and rows["low"].unit == "b.c"
     assert "external:low@a.c" in rows["next"].assumption_ids and rows["far"].callees == (rows["low"].function_id,)
     assert row == BoundaryFunction.of("low", BoundarySource.CONTRACT, ("external:low@a.c",),
-                                      (body("low@a.c", "a.c", 1),), (), "a.c")
+                                      (body("low@a.c", "a.c", 1),), (), "a.c", ())
     assert row.key == "low@a.c" and check_manifest(manifest, contract) == () and closed(manifest) == manifest
     texts = code.package.modules
     assert '"low@a.c"' in texts["Model.a_c.next"] and '"low' not in texts["Model.b_c.far"]
@@ -294,3 +296,30 @@ def test_several_different_definitions_of_one_name_can_be_described(tmp_path: Pa
 
     assert code.blocked() == {"next": ["low"]}
     assert modeled(code.manifest(code.contract("low"))) == {"next": True}
+
+
+def test_the_variables_that_a_described_function_can_write_are_listed(tmp_path: Path) -> None:
+    code = Code(tmp_path, {"a.c": "\n".join((
+        "count top internal global i32 0", "total top global i32 0", "unused top global i32 0",
+        "note ir store i32 1, ptr @count ; store i32 1, ptr @unused ; ret i32 0",
+        "ask ir %f = inttoptr i32 %x to ptr ; %r = call i32 %f(i32 1) ; ret i32 0", "high and 2",
+        "next ir %a = load i32, ptr @count ; %b = load i32, ptr @total ; %c = call i32 @note(i32 %a) ; "
+        "%d = call i32 @ask(i32 %b) ; %e = call i32 @high(i32 %x) ; ret i32 0", ""))}, ("next",))
+    manifest = code.manifest(code.contract("note", "ask", "high"))
+    ask, high, note = manifest.boundary_functions
+
+    row, = (row for row in manifest.functions if row.linkage_name == "next")
+    assert {item.name for item in row.variables} == {"count@a.c", "total"}
+    assert note.changed_variables == ("count@a.c",), "no model has the variable unused"
+    assert high.changed_variables == () and high.changed_reason is None
+    assert ask.changed_variables is None and "ask" in str(ask.changed_reason) and "pointer" in str(ask.changed_reason)
+    assert closed(manifest) == manifest
+
+
+def test_a_row_says_which_variables_change_or_why_that_is_not_known() -> None:
+    row = BoundaryFunction.of("low", BoundarySource.CONTRACT, (), (body("low", "a.c", 1),))
+    mapping = plain(row)
+    assert mapping["changed_variables"] is None and mapping["changed_reason"]
+    for wrong in ({"changed_variables": []}, {"changed_reason": None}):
+        with pytest.raises(ValueError, match="given exactly if"):
+            BoundaryFunction.from_mapping({**mapping, **wrong}, "row")

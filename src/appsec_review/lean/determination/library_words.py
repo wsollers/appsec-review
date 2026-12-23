@@ -147,8 +147,9 @@ class LibraryWords:
                                             "asks for one")
         return rows
 
-    def scope(self, parameters: tuple[tuple[str, str], ...], result: str | None = None) -> Scope:
-        return Scope(parameters, result, self.readers)
+    def scope(self, parameters: tuple[tuple[str, str], ...], result: str | None = None,
+              variables: tuple[str, ...] = ()) -> Scope:
+        return Scope(parameters, result, self.readers, variables)
 
     # Reading
 
