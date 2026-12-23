@@ -62,7 +62,7 @@
   "program": {
     "units": 139,
     "incomplete_units": 0,
-    "functions": 10402,
+    "functions": 10261,
     "boundary_functions": [
       "_Z10str_formatPciPKcz",
       "_Z12net_addr_strPK7NETADDRPcib",
@@ -90,7 +90,7 @@
       "dbg_assert_imp"
     ],
     "normalization": "clang-front-end-ir/1",
-    "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+    "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
   },
   "generated_files": [
     {"path": "src/generated/data_types.h", "sha256": "9e1f0336b3b00d450bb292d30170f6b03769b80190f6be54b4c2bf1a4fc77524"},
@@ -280,7 +280,7 @@
     {"path": "src/engine/server/databases/connection_pool.cpp", "command": "command-1", "modeled": true, "source_sha256": "75af2021ef3db3a2e6d8b4f58a326b098b8acdedc687cf89d0c06bc7805c2858", "representation_sha256": "5ed2638858b9b5706fdc8015b36a070880917555a4340733491a5d51d52c10fc"},
     {"path": "src/engine/server/databases/mysql.cpp", "command": "command-1", "modeled": false, "source_sha256": "c2804222d139e442471b48e6d9eb5bd607ba55a7b23ac5ed9ca1fcd194b24370", "representation_sha256": "461203bca34a811ced3de4207c72af1e980fd5bcde0785f7deb840d78a5e7b9f"},
     {"path": "src/engine/server/databases/sqlite.cpp", "command": "command-1", "modeled": false, "source_sha256": "42ab514c1d712c0436c167381707917397255fed60e780098a8aaff78a499a22", "representation_sha256": "4c7e76b81e203fc8332d351f521838e669e991410c046f28ec81bfab52a3069a"},
-    {"path": "src/engine/server/main.cpp", "command": "command-3", "modeled": false, "source_sha256": "4d4e15aff72e1b2afd96f2a3b067a8fe1438236dcd8d7324dfa437ba93e9da0a", "representation_sha256": "512d914cc6a55944391c1f04086b8f072e2da72f0f98dc51b25489221d8a199d"},
+    {"path": "src/engine/server/main.cpp", "command": "command-3", "modeled": true, "source_sha256": "4d4e15aff72e1b2afd96f2a3b067a8fe1438236dcd8d7324dfa437ba93e9da0a", "representation_sha256": "512d914cc6a55944391c1f04086b8f072e2da72f0f98dc51b25489221d8a199d"},
     {"path": "src/engine/server/name_ban.cpp", "command": "command-1", "modeled": false, "source_sha256": "5342e43485ff4be7835d232bf18b542d69c5e192aa4bdca496125991c7e52e52", "representation_sha256": "ba37b4f402f508f36a8955d475445a2b2b8a81524a6a82099a20ffb5b5971b6c"},
     {"path": "src/engine/server/register.cpp", "command": "command-1", "modeled": true, "source_sha256": "6b596497123f146ad45d1363e8ca352ed9f119a8933b3fd427070573c732ecf8", "representation_sha256": "4fdf455888d961975c7bc56c058432a462e23ec8ca2ea87da691219af90705a5"},
     {"path": "src/engine/server/server.cpp", "command": "command-1", "modeled": true, "source_sha256": "54c4ff364517ee75320fcfeb06063018034843a2c1f0ae594851d773d16ac1a1", "representation_sha256": "c09a91d2f347a075be09bef877432cb154b6521d2710cb862aaa969198ae2b24"},

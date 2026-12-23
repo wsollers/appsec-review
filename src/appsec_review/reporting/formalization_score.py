@@ -61,6 +61,7 @@ REAL, NOT_REAL, CANNOT_TELL, NOT_APPLICABLE = "real", "not_real", "cannot_tell",
 COMBINED = "best_non_lean"
 FIX_HISTORY, GITHUB, HARDER = "fix_history", "github_default", "harder_cases"
 READING = "model_reading"
+JUDGED = {"callers": (True, False), "threads": (False, True), "both": (True, True), "neither": (False, False)}
 _RIVALS = {COMBINED: "the best non-Lean check", READING: "a model reading the source",
            "existing_review": "the existing AI review"}
 CAUSES = ("wrong_statement_accepted", "false_assumption_accepted", "model_differs_from_code",
@@ -371,12 +372,12 @@ def cost_summary(item: FindingSet, method: str) -> dict[str, Any]:
 
 
 def refutation_errors(cases: Iterable[Case], method: str) -> dict[str, Any]:
-    """How many refutations were of real issues, for those that rest on judged callers and for the others."""
+    """How many refutations were of real issues, by what an agent judged for them about callers and threads."""
     rows = [(case, answer) for case in cases if case.label.scored
             and (answer := case.answers.get(method)) is not None and answer.outcome == REFUTED]
     return {name: _rate(sum(case.label.label == REAL for case, _ in part), len(part)) for name, part in (
-        ("judged_callers", [row for row in rows if row[1].judged_callers]),
-        ("others", [row for row in rows if not row[1].judged_callers]))}
+        (kind, [row for row in rows if (row[1].judged_callers, row[1].judged_threads) == flags])
+        for kind, flags in JUDGED.items())}
 
 
 def without_judged_callers(item: FindingSet) -> FindingSet:
@@ -748,12 +749,13 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
         {"list_id": item.list_id, "round": item.round, "finding_id": case.label.finding_id,
          "certain": case.label.certain,
          "accepted_by_check": _refutation_state(case.answers[PIPELINE]) == "accepted",
-         "judged_callers": case.answers[PIPELINE].judged_callers,
+         "judged": next(kind for kind, flags in JUDGED.items() if flags == (
+             case.answers[PIPELINE].judged_callers, case.answers[PIPELINE].judged_threads)),
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
         for item in sets for case in item.cases if wrongly_dismissed(case, PIPELINE)]
     result["refutations"] = _refutations(sets)
     result["verdicts"] = _verdicts(sets, tested["wrong"])
-    judged = any(row["all"]["judged_callers"]["of"] for row in result["refutations"])
+    judged = any(row["all"][kind]["of"] for row in result["refutations"] for kind in ("callers", "both"))
     without = _verdicts([without_judged_callers(item) for item in sets], tested["wrong"]) if judged else {}
     for name, row in result["verdicts"].items():
         row["without_judged_callers"] = without.get(name)
@@ -783,8 +785,8 @@ def apply_second_labels(labels: Mapping[str, Label], raw: Mapping[str, Any]) -> 
 
 def _read_labels(entry: Mapping[str, Any], known: Mapping[str, Any], folder: Path,
                  root: Path) -> tuple[dict[str, Label], int | None]:
-    """The registered labels of one list, in the order of the published list."""
-    listed, list_sha = _load(root / known["list_path"])
+    """The registered labels of one list, in its order. The manifest names the list if it is not published yet."""
+    listed, list_sha = _load(root / known["list_path"] if known["list_path"] else folder / entry["list"])
     raw, labels_sha = _load(folder / entry["labels"])
     if (list_sha, labels_sha) != (known["list_sha256"], known["labels_sha256"]):
         raise ValueError(f"the list or label file of {entry['list_id']} is not the registered one")
