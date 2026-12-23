@@ -9,8 +9,8 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 # Container packaging
 
 `catalog.toml` is the inventory for every image built by `build.py`. For the legacy audit it
-accounts for all 42 audited legacy image variants. The current enabled inventory contains 53
-images: 38 tool images, four shared runtime bases, and eleven build environments including the
+accounts for all 42 audited legacy image variants. The current enabled inventory contains 54
+images: 39 tool images, four shared runtime bases, and eleven build environments including the
 [manual Windows MSVC build environment](buildenv/msvc/README.md). An
 entry is always `enabled`, `deferred`, `replaced`, or `retired`; absence is not a decision.
 
@@ -40,6 +40,11 @@ not block a host that has not built it; the job records a gap there instead.
 
 [`tool-klee`](tools/klee/README.md) runs LLVM bitcode of C and C++17 harnesses with symbolic inputs. No
 job uses it. It is `manual = true` too, so nothing builds or requires it unless you ask for it.
+
+[`tool-native-cpp-packages`](tools/native-cpp-packages/README.md) is `tool-native-cpp` with more library
+packages. [`job_lean_model_generation`](../docs/operations/job_lean_model_generation.md) configures C++
+projects in it that the review did not build, if its setting `other_projects_tool_id` names the image. It is
+`manual = true` as well.
 
 [`tool-lean`](tools/lean/README.md) packages Lean 4 (`v4.37.1`, `lake`, `lean`, `leanchecker`,
 and the read-only `/opt/lean-cache/mathlib4` `.olean` cache) for offline formalization build

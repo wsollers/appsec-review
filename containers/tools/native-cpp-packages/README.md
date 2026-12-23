@@ -33,9 +33,9 @@ library of the base image changes. `assets.lock.json` pins size and SHA-256 of e
 
 | Package | Version | Found by |
 | --- | --- | --- |
-| `libcpp-httplib-dev`, `libcpp-httplib0.14t64` | 0.14.3+ds-1.1build2 | `pkg-config`, CMake |
+| `libcpp-httplib-dev`, `libcpp-httplib0.14t64` | 0.14.3+ds-1.1build2 | `pkg-config` |
 | `nlohmann-json3-dev` | 3.11.3-1 | `pkg-config`, CMake |
-| `libturbojpeg0-dev`, `libturbojpeg` | 1:2.1.5-2ubuntu2 | `pkg-config` |
+| `libturbojpeg0-dev`, `libturbojpeg` | 1:2.1.5-2ubuntu2 | `pkg-config`, CMake |
 | `libzip-dev`, `libzip4t64` | 1.7.3-1.1ubuntu2 | `pkg-config`, CMake |
 | `libbrotli-dev` | 1.1.0-2build2 | needed by `cpp-httplib` |
 | `libssl-dev` | 3.0.13-0ubuntu3.16 | already in the base image |
