@@ -1,0 +1,676 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-archive",
+  "title": "Smoke C++ edge daemon: bundle files, the signature check and stage snapshots",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.allowed_key_token:a07a515f70",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::allowed_key_token",
+      "linkage_name": "_ZN12_GLOBAL__N_117allowed_key_tokenEPKc",
+      "unit": "src/archive.cpp",
+      "source_path": "src/archive.cpp",
+      "start_line": 61,
+      "end_line": 70,
+      "preconditions": [
+        {
+          "precondition_id": "key-token",
+          "statement": "s is a zero-terminated string of at most 1014 bytes.",
+          "lean_expr": "terminated(s) ∧ strlen(s) ≤ 1014",
+          "assumption_ids": [
+            "key-token"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.collapse_lexical_dots:d78c35c83c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::collapse_lexical_dots",
+      "linkage_name": "_ZN12_GLOBAL__N_121collapse_lexical_dotsEPKcPcm",
+      "unit": "src/archive.cpp",
+      "source_path": "src/archive.cpp",
+      "start_line": 21,
+      "end_line": 59,
+      "preconditions": [
+        {
+          "precondition_id": "relative-path",
+          "statement": "rel is a zero-terminated string of at most 1012 bytes.",
+          "lean_expr": "terminated(rel) ∧ strlen(rel) ≤ 1012",
+          "assumption_ids": [
+            "relative-path"
+          ]
+        },
+        {
+          "precondition_id": "normalized-output",
+          "statement": "out has 512 writable bytes apart from rel, and out_cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(rel, strlen(rel) + 1, out, 512)",
+          "assumption_ids": [
+            "normalized-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.simple_snap_token:61339acf3f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::simple_snap_token",
+      "linkage_name": "_ZN12_GLOBAL__N_117simple_snap_tokenEPKc",
+      "unit": "src/archive.cpp",
+      "source_path": "src/archive.cpp",
+      "start_line": 72,
+      "end_line": 81,
+      "preconditions": [
+        {
+          "precondition_id": "snapshot-token",
+          "statement": "s is a zero-terminated string of at most 1013 bytes and contains no colon.",
+          "lean_expr": "terminated(s) ∧ strlen(s) ≤ 1013 ∧ lacks(s, 0x3a)",
+          "assumption_ids": [
+            "snapshot-token"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "load_bundle_index:afd76a500d",
+      "role": "entry",
+      "qualified_name": "load_bundle_index",
+      "linkage_name": "_Z17load_bundle_indexPKcPcm",
+      "source_path": "src/archive.cpp",
+      "start_line": 105,
+      "end_line": 131,
+      "preconditions": [
+        {
+          "precondition_id": "index-text",
+          "statement": "bundle_id is a zero-terminated string of at most 1012 bytes.",
+          "lean_expr": "terminated(bundle_id) ∧ strlen(bundle_id) ≤ 1012",
+          "assumption_ids": [
+            "index-text"
+          ]
+        },
+        {
+          "precondition_id": "index-output",
+          "statement": "out has 512 writable bytes apart from bundle_id, and out_cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(bundle_id, strlen(bundle_id) + 1, out, 512)",
+          "assumption_ids": [
+            "index-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "open_bundle_entry:2168776ac1",
+      "role": "entry",
+      "qualified_name": "open_bundle_entry",
+      "linkage_name": "_Z17open_bundle_entryPKcPcm",
+      "source_path": "src/archive.cpp",
+      "start_line": 85,
+      "end_line": 103,
+      "preconditions": [
+        {
+          "precondition_id": "entry-text",
+          "statement": "rel_entry is a zero-terminated string of at most 1012 bytes.",
+          "lean_expr": "terminated(rel_entry) ∧ strlen(rel_entry) ≤ 1012",
+          "assumption_ids": [
+            "entry-text"
+          ]
+        },
+        {
+          "precondition_id": "entry-output",
+          "statement": "out has 512 writable bytes apart from rel_entry, and out_cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(rel_entry, strlen(rel_entry) + 1, out, 512)",
+          "assumption_ids": [
+            "entry-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "verify_bundle_signature:ed8725ff28",
+      "role": "entry",
+      "qualified_name": "verify_bundle_signature",
+      "linkage_name": "_Z23verify_bundle_signaturePKc",
+      "source_path": "src/archive.cpp",
+      "start_line": 133,
+      "end_line": 160,
+      "preconditions": [
+        {
+          "precondition_id": "selector-text",
+          "statement": "key_selector is a zero-terminated string of at most 1014 bytes.",
+          "lean_expr": "terminated(key_selector) ∧ strlen(key_selector) ≤ 1014",
+          "assumption_ids": [
+            "selector-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "write_stage_snapshot:9063b0546c",
+      "role": "entry",
+      "qualified_name": "write_stage_snapshot",
+      "linkage_name": "_Z20write_stage_snapshotPKcS0_m",
+      "source_path": "src/archive.cpp",
+      "start_line": 162,
+      "end_line": 181,
+      "preconditions": [
+        {
+          "precondition_id": "snapshot-text",
+          "statement": "snap_name and payload are zero-terminated strings of at most 1013 bytes together that do not overlap, snap_name contains no colon, and payload_len is the length of payload.",
+          "lean_expr": "terminated(snap_name) ∧ terminated(payload) ∧ strlen(snap_name) + strlen(payload) ≤ 1013 ∧ lacks(snap_name, 0x3a) ∧ strlen(payload) = payload_len.toNat ∧ separate(snap_name, strlen(snap_name) + 1, payload, strlen(payload) + 1)",
+          "assumption_ids": [
+            "snapshot-text"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "entry-text",
+      "kind": "caller_obligation",
+      "statement": "rel_entry is a zero-terminated string of at most 1012 bytes. handle_request passes the argument of the BUNDLE_GET command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 11. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(rel_entry) ∧ strlen(rel_entry) ≤ 1012",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: BUNDLE_GET branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17open_bundle_entryPKcPcm",
+          "sha256": "8332e8af2e0d161bfcca1bac3b2a4df8cc89121f1dc16b1c07657b8ec39eb3c5"
+        }
+      ]
+    },
+    {
+      "assumption_id": "entry-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 512 writable bytes that do not overlap rel_entry, and out_cap is 512. handle_request passes its local array reply with sizeof(reply). rel_entry lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(rel_entry, strlen(rel_entry) + 1, out, 512)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: reply and BUNDLE_GET branch",
+        "src/request.cpp serve_once: static char line"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17open_bundle_entryPKcPcm",
+          "sha256": "8332e8af2e0d161bfcca1bac3b2a4df8cc89121f1dc16b1c07657b8ec39eb3c5"
+        }
+      ]
+    },
+    {
+      "assumption_id": "index-text",
+      "kind": "caller_obligation",
+      "statement": "bundle_id is a zero-terminated string of at most 1012 bytes. handle_request passes the argument of the BUNDLE_IDX command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 11. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(bundle_id) ∧ strlen(bundle_id) ≤ 1012",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: BUNDLE_IDX branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17load_bundle_indexPKcPcm",
+          "sha256": "b15ad8a6bcb0fb5a28d132eed52fae5ae58647b2f9ac7a1755ca4912aedd99f0"
+        }
+      ]
+    },
+    {
+      "assumption_id": "index-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 512 writable bytes that do not overlap bundle_id, and out_cap is 512. handle_request passes its local array reply with sizeof(reply). bundle_id lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(bundle_id, strlen(bundle_id) + 1, out, 512)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: reply and BUNDLE_IDX branch",
+        "src/request.cpp serve_once: static char line"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17load_bundle_indexPKcPcm",
+          "sha256": "b15ad8a6bcb0fb5a28d132eed52fae5ae58647b2f9ac7a1755ca4912aedd99f0"
+        }
+      ]
+    },
+    {
+      "assumption_id": "selector-text",
+      "kind": "caller_obligation",
+      "statement": "key_selector is a zero-terminated string of at most 1014 bytes. handle_request passes the argument of the SIGCHECK command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 9. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(key_selector) ∧ strlen(key_selector) ≤ 1014",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: SIGCHECK branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z23verify_bundle_signaturePKc",
+          "sha256": "10c6040992420030631c0b91f3b822d118c6c4955d398b0669e172ee4dd8b382"
+        }
+      ]
+    },
+    {
+      "assumption_id": "snapshot-text",
+      "kind": "caller_obligation",
+      "statement": "snap_name and payload are zero-terminated strings of at most 1013 bytes together that do not overlap, and payload_len is the strlen of payload. handle_request splits the argument of the SNAPSHOT command at its first colon. It passes a copy of the part before the colon, which it keeps in a local std::string, and the part after it, so snap_name contains no colon. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 9. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(snap_name) ∧ terminated(payload) ∧ strlen(snap_name) + strlen(payload) ≤ 1013 ∧ lacks(snap_name, 0x3a) ∧ strlen(payload) = payload_len.toNat ∧ separate(snap_name, strlen(snap_name) + 1, payload, strlen(payload) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: SNAPSHOT branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z20write_stage_snapshotPKcS0_m",
+          "sha256": "822c21bdfa9042928ae2d8cd860405e10f0731abf173aa453b8b8e9767cbf6e1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "relative-path",
+      "kind": "caller_obligation",
+      "statement": "rel is a zero-terminated string of at most 1012 bytes. open_bundle_entry is the only caller and passes on its own argument. handle_request passes it the argument of the BUNDLE_GET command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 11. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it. open_bundle_entry passes it on",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(rel) ∧ strlen(rel) ≤ 1012",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp open_bundle_entry: collapse_lexical_dots",
+        "src/request.cpp handle_request: BUNDLE_GET branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_121collapse_lexical_dotsEPKcPcm@src/archive.cpp",
+          "sha256": "24098bda62fb2e4a3a724b5c1a1c3aa997d833f89a4b6b2d3d4976345633dcd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "normalized-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 512 writable bytes that do not overlap rel, and out_cap is 512. open_bundle_entry passes its local array normalized with its size. Nothing has written to that array before. rel lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "open_bundle_entry, which passes normalized and sizeof(normalized)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(rel, strlen(rel) + 1, out, 512)",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp open_bundle_entry: normalized, collapse_lexical_dots",
+        "src/request.cpp serve_once: static char line"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_121collapse_lexical_dotsEPKcPcm@src/archive.cpp",
+          "sha256": "24098bda62fb2e4a3a724b5c1a1c3aa997d833f89a4b6b2d3d4976345633dcd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "key-token",
+      "kind": "caller_obligation",
+      "statement": "s is a zero-terminated string of at most 1014 bytes. verify_bundle_signature is the only caller and passes on its own argument. handle_request passes it the argument of the SIGCHECK command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 9. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it. verify_bundle_signature passes it on",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(s) ∧ strlen(s) ≤ 1014",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp verify_bundle_signature: allowed_key_token",
+        "src/request.cpp handle_request: SIGCHECK branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_117allowed_key_tokenEPKc@src/archive.cpp",
+          "sha256": "5072c96ce8b6aeb19ee0dcc5710659b7fef0f76311215cd17d671c5b80993863"
+        }
+      ]
+    },
+    {
+      "assumption_id": "snapshot-token",
+      "kind": "caller_obligation",
+      "statement": "s is a zero-terminated string of at most 1013 bytes. write_stage_snapshot is the only caller and passes on its snap_name. handle_request passes it a copy of the part before the first colon in the argument of the SNAPSHOT command, so s contains no colon. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 9. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it. write_stage_snapshot passes it on",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(s) ∧ strlen(s) ≤ 1013 ∧ lacks(s, 0x3a)",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp write_stage_snapshot: simple_snap_token",
+        "src/request.cpp handle_request: SNAPSHOT branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_117simple_snap_tokenEPKc@src/archive.cpp",
+          "sha256": "581289b3ac894ace575fb25dbbb6d2d2824dfff5e292bbbb24115e03ef711a83"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:open",
+      "kind": "library_behavior",
+      "statement": "open opens the file that the path names, which has to be a zero-terminated string. It returns a file number, which is 0 or more, or -1 if it did not open anything. It changes no memory except errno. This covers opening for reading with O_CLOEXEC, with or without O_DIRECTORY. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ (arg2.toNat = 0x80000 ∨ arg2.toNat = 0x90000); ensures result.toInt ≥ -1",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp open_bundle_entry: open",
+        "src/archive.cpp load_bundle_index: open",
+        "open(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "open",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:openat",
+      "kind": "library_behavior",
+      "statement": "openat opens the file that the path names, starting in the folder that arg1 stands for. The path has to be a zero-terminated string, and arg1 can be any number. It returns a file number, which is 0 or more, or -1 if it did not open anything. It changes no memory except errno. This covers opening for reading with O_NOFOLLOW and O_CLOEXEC. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg2) ∧ arg3.toNat = 0xA0000; ensures result.toInt ≥ -1",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp load_bundle_index: openat",
+        "open(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "openat",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:read",
+      "kind": "library_behavior",
+      "statement": "read puts at most arg3 bytes from an open file into the buffer, which has to have room for all of them. It returns how many bytes it read, which can be fewer and can be 0, and those bytes are set. If it fails, for example because arg1 is not an open file, it returns -1. The rest of the buffer can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0 ≤ arg3.toInt; changes arg2, arg3.toNat; ensures result.toInt = -1 ∨ (0 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt ∧ plain(arg2, result.toNat))",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp open_bundle_entry: read",
+        "src/archive.cpp load_bundle_index: read",
+        "read(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "read",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:close",
+      "kind": "library_behavior",
+      "statement": "close gives up a file number and returns 0 or -1. arg1 can be any number, because a call with one that is not open only returns -1. It changes no memory except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; ensures result.toInt = 0 ∨ result.toInt = -1",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp open_bundle_entry: close",
+        "src/archive.cpp load_bundle_index: close",
+        "close(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "close",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fstat",
+      "kind": "library_behavior",
+      "statement": "fstat describes an open file in a struct stat and returns 0, or it returns -1, for example because arg1 is not an open file. A struct stat takes 144 bytes on x86-64 Linux, and its st_mode is the 4 bytes that start at byte 24. After a 0, st_mode is set and can be any number. After a -1, the struct can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; changes arg2, 144; ensures result.toInt = -1 ∨ (result.toInt = 0 ∧ plain(arg2 + 24, 4))",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp load_bundle_index: fstat",
+        "stat(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fstat",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:lstat",
+      "kind": "library_behavior",
+      "statement": "lstat describes the file or the link that the path names in a struct stat and returns 0, or it returns -1. The path has to be a zero-terminated string apart from the struct. A struct stat takes 144 bytes on x86-64 Linux, and its st_mode is the 4 bytes that start at byte 24. After a 0, st_mode is set and can be any number. After a -1, the struct can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ separate(arg1, strlen(arg1) + 1, arg2, 144); changes arg2, 144; ensures result.toInt = -1 ∨ (result.toInt = 0 ∧ plain(arg2 + 24, 4))",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp write_stage_snapshot: lstat",
+        "stat(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "lstat",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fwrite",
+      "kind": "library_behavior",
+      "statement": "fwrite writes arg3 items of arg2 bytes to an open FILE. The items have to be set and must not overlap the FILE. It returns how many whole items it wrote. It changes only the FILE and errno, and the FILE stays open. The first call can also allocate a buffer that belongs to the stream. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file behind the stream",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ initialized(arg1, arg2.toNat * arg3.toNat) ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp write_stage_snapshot: fwrite",
+        "C11 7.21.8.2, and fwrite(3), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fwrite",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fopen",
+      "kind": "library_behavior",
+      "statement": "fopen reads the path and the mode, which have to be zero-terminated strings, and returns null or a new open FILE. It changes no memory the program can already reach, except errno. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_malloc(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp write_stage_snapshot: fopen"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fopen",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fclose",
+      "kind": "library_behavior",
+      "statement": "fclose ends a stream that is still open, releases its FILE and returns 0 or EOF, which is -1. The FILE is gone even if it returns EOF. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file behind the stream",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires from_malloc(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp write_stage_snapshot: fclose"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fclose",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:strncmp",
+      "kind": "library_behavior",
+      "statement": "strncmp compares two zero-terminated strings up to their end or up to arg3 bytes, whichever comes first, and changes no memory. It returns 0 exactly when they agree that far. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures ((arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))) → result.toInt = 0) ∧ (result.toInt = 0 → (arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))))",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp open_bundle_entry: strncmp",
+        "C11 7.24.4.4, and strncmp(3), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "strncmp",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fork",
+      "kind": "library_behavior",
+      "statement": "fork starts a second process that is a copy of this one, and both go on after the call with their own memory. The result says which one a run of the model follows: 0 for the new process and a positive number for the old one. -1 means that there is no new process. It changes no memory except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the process handling of Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; ensures result.toInt ≥ -1",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp verify_bundle_signature: fork",
+        "fork(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fork",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:waitpid",
+      "kind": "library_behavior",
+      "statement": "waitpid waits until the process with the number arg1 has ended, stores its wait status in the 4 bytes at arg2 and returns arg1, or it returns -1. The status can be any number. After a -1, the 4 bytes can hold anything. It changes nothing else except errno. This covers waiting for one process without options. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the process handling of Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0 < arg1.toInt ∧ arg3.toNat = 0; changes arg2, 4; ensures result.toInt = -1 ∨ (result.toInt = arg1.toInt ∧ plain(arg2, 4))",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp verify_bundle_signature: waitpid",
+        "wait(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "waitpid",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "files on the host (/var/lib/smoke/bundles and /var/tmp/smoke-stage)",
+      "reason": "open_bundle_entry, load_bundle_index and write_stage_snapshot rely on the file system of the host. Which files and links exist there, what they contain and whether another program changes them between two calls is not described, so identical requests can have different results."
+    },
+    {
+      "subject": "open files",
+      "reason": "The model has no list of open files, and no expression can say that a file number is open. The assumptions allow every call with a file number to fail. Whether each file is closed exactly once cannot be asked here."
+    },
+    {
+      "subject": "the program that checks the signature (/usr/bin/gpgv)",
+      "reason": "verify_bundle_signature starts it as a new process and uses only its wait status. What it decides and what its key file holds is not described, so every wait status is possible."
+    },
+    {
+      "subject": "signals and waiting",
+      "reason": "The assumptions about C library functions describe calls that return. A call can wait for as long as a file or another process takes. Nothing here says how long."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    },
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    }
+  ]
+}
