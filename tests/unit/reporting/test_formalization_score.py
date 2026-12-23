@@ -46,7 +46,7 @@ from appsec_review.reporting.formalization_score import (
     views,
     wrongly_dismissed,
 )
-from tests.unit.lean_determination.examples import Target, claim, confirmed, finished, freeze, refuted, sha
+from tests.unit.lean_determination.examples import Target, claim, confirmed, finished, freeze, native, refuted, sha
 
 YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
@@ -287,9 +287,11 @@ def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:
     target = Target()
     row = claim(target)
     proposition = freeze(target, row)
-    bundle = finished(target, (row,), (proposition,), (confirmed(target, row, proposition),))
+    run = native(level=V.ReproductionLevel.FUNCTION_HARNESS)
+    bundle = finished(target, (row,), (proposition,), (confirmed(target, row, proposition, run=run),))
     found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
-    assert (found.started_at, found.problems) == ("internal", ())
+    assert found.started_at == "internal"
+    assert ["calling a function of the target directly" in item for item in found.problems] == [True]
     assert settle(found, unasked=True) == "undecided"
 
 

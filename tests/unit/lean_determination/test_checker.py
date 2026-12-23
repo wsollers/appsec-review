@@ -29,6 +29,7 @@ from appsec_review.lean.runner import LeanCommandOutcome
 from .examples import ROOT, Target, claim, freeze, function, sha
 from .tiny_environment import STATEMENT, THEOREM, Tiny, proved, reference, world
 
+FROZEN = LeanStatement("Frozen.V1", "Frozen.V1.statement", ("Model.t.parse",), "def statement : Prop := True")
 SOURCE = "theorem Proof.holds : Frozen.V1.statement := trivial\n"
 
 
@@ -197,7 +198,7 @@ def lean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[FakeLean, C.P
 
 def question(root: Path) -> C.Question:
     target = Target()
-    return C.Question(freeze(target, claim(target)), C.CompiledModel(target.manifest, root), root, reference())
+    return C.Question(freeze(target, claim(target), statement=FROZEN), C.CompiledModel(target.manifest, root), root, reference())
 
 
 def test_an_accepted_proof_gives_evidence_that_matches_its_log(lean: tuple[FakeLean, C.ProofChecker],
@@ -292,16 +293,16 @@ def test_a_statement_is_ready_only_if_both_kernels_can_tell_true_from_false(
         checker.prepare(asked.model, asked.proposition)
 
 
-@pytest.mark.parametrize("repeats", ["", "import Model.Packet\n"])
+@pytest.mark.parametrize("repeats", ["", "import Model.t.parse\n"])
 def test_only_the_declared_imports_come_before_the_first_command(
         repeats: str, lean: tuple[FakeLean, C.ProofChecker], tmp_path: Path) -> None:
     fake, checker = lean
     target = Target()
     checker.prepare(C.CompiledModel(target.manifest, tmp_path), freeze(target, claim(target), statement=LeanStatement(
-        "Frozen.V1", "Frozen.V1.statement", ("Model.Packet",), f"{repeats}import Other\ndef x := 0")))
+        "Frozen.V1", "Frozen.V1.statement", ("Model.t.parse",), f"{repeats}import Other\ndef x := 0")))
     imports, _, rest = fake.compiled[0].partition("set_option")
-    assert imports.split("\n") == ["import Model.Packet", "", ""]
-    assert "import Model.Packet" not in rest and "import Other\ndef x := 0" in rest
+    assert imports.split("\n") == ["import Model.t.parse", "", ""]
+    assert "import Model.t.parse" not in rest and "import Other\ndef x := 0" in rest
 
 
 # The model and the statement must belong together
@@ -320,7 +321,7 @@ def test_a_proposition_frozen_against_another_model_is_unusable() -> None:
 def test_a_statement_module_that_hides_another_package_is_unusable(module: str) -> None:
     target = Target()
     asked = freeze(target, claim(target), statement=LeanStatement(
-        module, f"{module}.statement", ("Model.Packet",), "def statement : Prop := True"))
+        module, f"{module}.statement", ("Model.t.parse",), "def statement : Prop := True"))
     with pytest.raises(C.UnusableQuestion, match="another package"):
         C._check_model(target.manifest, asked)
 

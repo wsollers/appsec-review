@@ -6,6 +6,7 @@ the decisions that the planner kept or withdrew. It also asks ``plan_corresponde
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -13,7 +14,8 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.identity import OutsideSource, SourceLocation
+from appsec_review.lean.determination.component import ExternalAssumption
+from appsec_review.lean.determination.identity import Dependency, OutsideSource, SourceLocation
 from appsec_review.lean.determination.inventory import FunctionFingerprint, IncompleteUnit
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
 from appsec_review.lean.determination.rounds import RoundItem
@@ -132,19 +134,22 @@ def test_caller_reopens_assumptions_about_calls_and_their_decisions(caller: Func
     assert [item.kind for item in assumption.changes] == [K.DIRECT_CALLERS]
     # The code itself did not change, so its models and their tests stay.
     assert {item.action for item in plan.items if item.kind is not I.ASSUMPTION} == {A.KEEP}
-    assert (row.decision.action, row.reopened) == (A.REDO, ("caller-length",))
-    assert (row.outcome, row.evidence, plan.queue) == (V.Outcome.UNDECIDED, None, (row,))
+    # The old proof is run again once the assumption is supported, with no new search.
+    assert (row.decision.action, row.reopened) == (A.RECHECK, ("caller-length",))
+    assert row.evidence == EarlierDecision.of(first.results[0], "round-one")
+    assert (row.outcome, plan.queue) == (V.Outcome.UNDECIDED, (row,))
 
 
-@pytest.mark.parametrize("describes, changed", [
-    (K.FUNCTION_CLOSURE, function("read_u16", 1, "read again")), (K.TRANSITIVE_CALLERS, SERVE_ALONE),
-    (K.PROGRAM, function("unrelated", 31, "unrelated"))], ids=["callee", "callers", "program"])
-def test_changed_described_code_ends_the_check(describes: K, changed: FunctionFingerprint) -> None:
+@pytest.mark.parametrize("describes, changed, action", [
+    (K.FUNCTION_CLOSURE, function("read_u16", 1, "read again"), A.REDO),
+    (K.TRANSITIVE_CALLERS, function("serve", 21, "serve alone", ("read_u16",)), A.RECHECK),
+    (K.PROGRAM, function("unrelated", 31, "unrelated"), A.RECHECK)], ids=["callee", "callers", "program"])
+def test_changed_described_code_ends_the_check(describes: K, changed: FunctionFingerprint, action: A) -> None:
     one = Target(describes=describes)
     plan = planned(decided(one), one.changed("two", changed))
     item = plan.item(I.ASSUMPTION, "caller-length")
     assert item and item.action is A.RECHECK and item.reason.startswith("its earlier check no longer applies")
-    assert plan.claims[0].reopened == ("caller-length",) and plan.claims[0].decision.action is A.REDO
+    assert (plan.claims[0].reopened, plan.claims[0].decision.action) == (("caller-length",), action)
 
 
 def test_assumption_that_names_no_code_is_never_kept() -> None:
@@ -284,14 +289,15 @@ def test_caller_that_now_comes_from_outside_the_target_reopens_assumptions_about
     plan = planned(decided(one), one.changed("two", replace(SERVE, outside=IMAGE)))
     item, row = plan.item(I.ASSUMPTION, "caller-length"), plan.claims[0]
     assert item and item.action is A.RECHECK
-    assert (row.decision.action, row.reopened, row.evidence) == (A.REDO, ("caller-length",), None)
+    assert (row.decision.action, row.reopened, row.outcome) == (
+        A.RECHECK, ("caller-length",), V.Outcome.UNDECIDED)
 
 
 def test_changed_contract_or_lost_proof_leaves_no_evidence_to_run_again() -> None:
     one = Target()
     first, state = decided(one), replace(one.changed("two").state, correspondences={})
     entry, *rest = state.contract.functions
-    needs = tuple(replace(item, lean_expr="length <= buffer.size") for item in entry.preconditions)
+    needs = tuple(replace(item, lean_expr="n.toNat ? 1") for item in entry.preconditions)
     contract = replace(state.contract, functions=(replace(entry, preconditions=needs), *rest))
     row = plan_upkeep(first, replace(
         state, contract=contract, manifest=replace(state.manifest, contract=contract.ref))).claims[0]
@@ -301,6 +307,63 @@ def test_changed_contract_or_lost_proof_leaves_no_evidence_to_run_again() -> Non
     row = plan_for(replace(first, sources={}), one.changed("two", checker=tool("checker", "2"))).claims[0]
     assert [item.kind for item in row.decision.changes] == [K.CHECKER]
     assert (row.decision.action, row.evidence) == (A.REDO, None)
+
+
+def generated(text: str = "std::cout is not modeled.", digest: str = "library") -> ExternalAssumption:
+    return ExternalAssumption(
+        "library:cout", V.AssumptionKind.LIBRARY_BEHAVIOR, text, V.Guarantor.LIBRARY, "libstdc++",
+        V.FormalRole.AMBIENT, None, V.AuthorKind.DETERMINISTIC, (), (Dependency(K.LIBRARY, "cout", sha(digest)),))
+
+
+NEW_TRANSLATOR = {"translator": tool("translator", "2")}
+
+
+def test_an_edited_translator_with_the_same_output_keeps_every_decision() -> None:
+    one = Target(generated=(("read_u16", generated()),))
+    first = decided(one)
+    plan = planned(first, one.changed("two", **NEW_TRANSLATOR))
+    row = plan.claims[0]
+    assert (row.decision.action, row.outcome) == (A.KEEP, V.Outcome.REFUTED)
+    assert row.result and row.result.basis is V.DecisionBasis.CARRIED_OVER
+    assert actions(plan)[I.MODEL, "parse"] is not A.KEEP
+
+
+@pytest.mark.parametrize("settings", [
+    {"rewritten": ("read_u16",)},
+    {"not_modeled": frozenset({"read_u16", "parse"})},
+    {"generated": (("read_u16", generated("std::cout is modeled as doing nothing.")),)},
+    {"generated": (("read_u16", generated()), ("parse", replace(generated(), assumption_id="library:cerr")))},
+    {"generated": (("read_u16", generated(digest="newer library")),)},
+    {"support": tool("support", "2")},
+], ids=["model", "not-modeled", "assumption-text", "new-assumption", "library", "support-library"])
+def test_an_edited_translator_with_other_output_reopens_the_decision(settings: dict[str, Any]) -> None:
+    one = Target(generated=(("read_u16", generated()),))
+    first = decided(one)
+    row = planned(first, one.changed("two", **NEW_TRANSLATOR, **settings)).claims[0]
+    assert (row.decision.kept, row.outcome) == (False, V.Outcome.UNDECIDED)
+
+
+def test_another_compiled_version_at_the_claimed_place_reopens_the_decision() -> None:
+    one = Target()
+    first = decided(one)
+    second = function("parse_int", 11, "parse for int", qualified_name="parse")
+    row = planned(first, one.changed("two", second, **NEW_TRANSLATOR)).claims[0]
+    assert (row.decision.kept, row.outcome) == (False, V.Outcome.UNDECIDED)
+
+
+def test_a_comparison_that_did_not_finish_is_done_again_though_nothing_changed() -> None:
+    one = Target()
+    row, record = claim(one), one.state.correspondences["parse"]
+    stopped = replace(record, level=V.CorrespondenceLevel.NONE, reason="The time limit was reached.",
+                      unfinished=True, native_build=None, tested=None)
+    lasting = replace(stopped, reason="It calls code that only an assumption describes.", unfinished=False)
+    for kept, action in ((closed(stopped), A.REDO), (closed(lasting), A.KEEP)):
+        partial = replace(one, kept=(kept,))
+        first = finished(partial, (row,), (), (undecided(row, V.UndecidedReason.CORRESPONDENCE_MISSING, "None."),))
+        assert actions(plan_for(first, one.changed("two")))[I.CORRESPONDENCE, "parse"] is action
+    for wrong in (replace(record, unfinished=True), replace(stopped, tested=record.tested)):
+        with pytest.raises(ValueError):
+            closed(wrong)
 
 
 def test_code_moved_into_a_new_function_cannot_be_traced() -> None:

@@ -440,6 +440,18 @@
       ]
     }
   ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    },
+    {
+      "interface_id": "command-line",
+      "description": "The arguments the program is started with. main passes the first one to frame_fill and reads the second one as the socket number. Whoever starts the process chooses them.",
+      "calls": []
+    }
+  ],
   "assumptions": [
     {
       "assumption_id": "assembler-storage",

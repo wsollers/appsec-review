@@ -114,7 +114,8 @@ def test_a_changed_image_rechecks_only_the_assumptions_that_rest_on_it(bench: Be
     said = got.dispositions(NAME, "assumption")
     assert said["external:puts"] == "regenerated", "its text names the image"
     assert said["model:front-end-ir"] == "invalidated"
-    assert said["model:one-thread"] == said["model:stack-depth"] == "reused"
+    assert said["model:stack-depth"] == "reused"
+    assert {row for name, row in said.items() if name.startswith("model:one-thread:")} == {"reused"}
     assert set(got.dispositions(NAME).values()) == {"reused"}
 
 

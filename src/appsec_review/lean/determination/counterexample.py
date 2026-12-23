@@ -46,7 +46,14 @@ from .identity import NamedValue, SourceLocation, lines_sha256
 from .model import ModelFunction
 from .proposition import FrozenProposition, LeanStatement
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck
-from .vocabulary import FunctionRole, ModelErrorKind, PropertyTemplate, ReproductionLevel, VariantKind
+from .vocabulary import (
+    AssumptionKind,
+    FunctionRole,
+    ModelErrorKind,
+    PropertyTemplate,
+    ReproductionLevel,
+    VariantKind,
+)
 
 SUPPORT = Path(__file__).resolve().parent / "Counterexample.lean"
 TARGET = "/target/"
@@ -440,6 +447,14 @@ class Question:
         entered = row is not None and row.role is FunctionRole.ENTRY and row.linkage_name in (None, start.key[1])
         return ReproductionLevel.COMPONENT_ENTRY if entered else ReproductionLevel.FUNCTION_HARNESS
 
+    def setup(self, start: Entry) -> tuple[str, ...]:
+        """The assumptions about configuration and stored state that every input for a function meets."""
+        row = self.contract.function(start.function_id)
+        needed = {name for need in row.preconditions for name in need.assumption_ids} if row is not None else set()
+        kinds = (AssumptionKind.ENVIRONMENT, AssumptionKind.DATA_INVARIANT)
+        return tuple(sorted(item.assumption_id for item in self.contract.assumptions
+                            if item.assumption_id in needed and item.kind in kinds))
+
     @property
     def claimed(self) -> frozenset[ModelErrorKind]:
         """The kinds the claim is about, which are all kinds when it is about any undefined behaviour."""
@@ -590,7 +605,8 @@ class _Runs:
         level = self.question.level(self.start)
         direct = " The function was called directly, not from an entry function of the component."
         how = direct if level is ReproductionLevel.FUNCTION_HARNESS else ""
-        return NativeReproduction(level, failure.reproduced, failure.observation[:1900] + how,
+        return NativeReproduction(level, self.start.function_id, self.question.setup(self.start),
+                                  failure.reproduced, failure.observation[:1900] + how,
                                   _digest(self.folder / name), _digest(self.folder / f"{name}.out"))
 
     @property
@@ -685,11 +701,9 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         assumptions = Assumptions.CONTRADICTORY if proved else Assumptions.NOT_FOUND
     else:
         assumptions = Assumptions.SATISFIED if len(seen) == len(wanted) else Assumptions.SITUATION_NOT_REACHED
-    witnesses: tuple[NamedValue, ...] = ()
-    if assumptions is Assumptions.SATISFIED:
-        chosen = dict.fromkeys(seen[name] for name in wanted)
-        rows = [runs.values(cid, f"input {n}: " if len(chosen) > 1 else "") for n, cid in enumerate(chosen, 1)]
-        witnesses = tuple(v for row in rows for v in row)[:256]
+    chosen = list(dict.fromkeys(seen[name] for name in wanted if name in seen)) or list(islice(allowed, 1))
+    rows = [runs.values(cid, f"input {n}: " if len(chosen) > 1 else "") for n, cid in enumerate(chosen, 1)]
+    witnesses = tuple(v for row in rows for v in row)[:256]
 
     failures = {cid: runs.failure(cid) for cid in answered if runs.answers[cid].broken}
     example, as_claimed = _best(runs, failures, log_sha256)
@@ -706,7 +720,7 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         if verdict.result in ("mismatch", "failed"):
             disagreements.append(f"case {cid}: {verdict.why}")
     return SearchResult(
-        example, as_claimed, SatisfiabilityCheck(frozen, assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
+        example, as_claimed, SatisfiabilityCheck(frozen, bool(allowed), assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
         {name: runs.values(seen[name]) for name in wanted if name in seen}, assumptions,
         len(runs.answers), len(allowed), len(failures),
         dict(Counter(a.run.status for a in allowed.values() if a.run.status not in ANSWERED)),

@@ -87,6 +87,8 @@
         "axiom_not_allowed",
         "sensitivity_not_shown",
         "counterexample_not_reproduced",
+        "counterexample_not_from_entry",
+        "input_limits_not_accepted",
         "counterexample_outside_claim",
         "conflicting_evidence",
         "tool_failure",
@@ -391,6 +393,7 @@
             "assumption",
             "model",
             "function_closure",
+            "claimed_code",
             "direct_callers",
             "transitive_callers",
             "program",
@@ -583,7 +586,10 @@
             "lean_statement",
             "assumption",
             "harness",
-            "harness_condition"
+            "harness_condition",
+            "input_limits",
+            "harness_limits",
+            "harness_setup"
           ]
         },
         "subject_id": {
@@ -622,6 +628,7 @@
       "required": [
         "proposition_sha256",
         "satisfiable",
+        "exercised",
         "inputs",
         "log_sha256"
       ],
@@ -632,6 +639,10 @@
         },
         "satisfiable": {
           "type": "boolean"
+        },
+        "exercised": {
+          "type": "boolean",
+          "description": "An allowed input reaches the situation the statement is about."
         },
         "inputs": {
           "type": "array",
@@ -704,6 +715,8 @@
       "additionalProperties": false,
       "required": [
         "level",
+        "started_at",
+        "setup",
         "reproduced",
         "observation",
         "binary_sha256",
@@ -717,6 +730,21 @@
             "component_entry",
             "program"
           ]
+        },
+        "started_at": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+          "description": "The contract function the run called, or for program the outside interface its input came through."
+        },
+        "setup": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "Contract assumptions about state, configuration or call order that the run set up itself."
         },
         "reproduced": {
           "type": "boolean"

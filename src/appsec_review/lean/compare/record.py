@@ -19,6 +19,7 @@ from appsec_review.lean.determination.dependencies import (
 )
 from appsec_review.lean.determination.identity import Cost, OutsideSource, Tool
 from appsec_review.lean.determination.model import (
+    AgreedErrors,
     Coverage,
     FunctionCorrespondence,
     InconclusiveCases,
@@ -26,7 +27,7 @@ from appsec_review.lean.determination.model import (
     NativeBuild,
     TestedEvidence,
 )
-from appsec_review.lean.determination.vocabulary import CorrespondenceLevel
+from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, ModelErrorKind, ModelLimitKind
 from appsec_review.lean.extract.inventory import Program, digest, printable, tool
 from appsec_review.lean.extract.manifest import model_digest
 from appsec_review.lean.extract.outcomes import ERROR_KINDS
@@ -79,34 +80,47 @@ def still_valid(
         if not row.modeled:
             continue
         old = previous.get(row.function_id)
-        if old is None or compare_dependencies(old.depends_on, correspondence_dependencies(row.function_id, state)):
+        if old is None or old.unfinished or compare_dependencies(
+                old.depends_on, correspondence_dependencies(row.function_id, state)):
             redo.append(row)
         else:
             kept[row.function_id] = old
     return kept, tuple(redo)
 
 
-def _inconclusive(result: Comparison) -> tuple[tuple[InconclusiveCases, ...], int]:
-    """The rows of a record, and how many cases have no model error kind and so cannot be a row."""
+#: How the judge begins the reason of a case that ended at a limit of the model.
+LIMITS = {
+    "the model does not describe this step": ModelLimitKind.UNSUPPORTED_OPERATION,
+    "neither side finished": ModelLimitKind.STEP_LIMIT,
+}
+
+
+def _inconclusive(result: Comparison) -> tuple[InconclusiveCases, ...]:
+    """The rows of a record. A case with neither a fault nor a limit of the model has no kind."""
     rows: Counter[tuple] = Counter()
-    unnamed = 0
     for (kind, reason), cases in result.undecided.items():
         kinds = sorted(ERROR_KINDS.get(kind, ()))
         if not kinds:
-            unnamed += cases
+            limit = next((v for k, v in LIMITS.items() if reason.startswith(k)), None)
+            rows[limit, printable(reason, 2000)] += cases
             continue
         also = f" (also possible: {', '.join(kinds[1:])})" if len(kinds) > 1 else ""
         rows[kinds[0], printable(f"{kind}: {reason}{also}", 2000)] += cases
-    return tuple(InconclusiveCases(kind, n, reason) for (kind, reason), n in sorted(rows.items())), unnamed
+    ordered = sorted(rows.items(), key=lambda item: (item[0][0] or "", item[0][1]))
+    return tuple(InconclusiveCases(kind, n, reason) for (kind, reason), n in ordered)
+
+
+def _agreed_errors(result: Comparison) -> tuple[AgreedErrors, ...]:
+    """An agreed abort is not undefined behaviour and has no kind."""
+    rows: Counter[ModelErrorKind] = Counter()
+    for (kind, _), cases in result.kinds.items():
+        if kind:
+            rows[min(ERROR_KINDS[kind])] += cases
+    return tuple(AgreedErrors(kind, n) for kind, n in sorted(rows.items()))
 
 
 def tested_evidence(result: Comparison) -> TestedEvidence:
-    """The evidence of a comparison that ran.
-
-    The format has no row for an inconclusive case without a model error kind, for example when the
-    model has no rule for a step. Those count as failed, which keeps the function from being tested.
-    """
-    inconclusive, unnamed = _inconclusive(result)
+    """The evidence of a comparison that ran."""
     wrong = result.wrong_models
     missed = result.regions - result.covered
     return TestedEvidence(
@@ -115,15 +129,16 @@ def tested_evidence(result: Comparison) -> TestedEvidence:
         compared=result.compared,
         agreed=result.agreed,
         disagreed=result.mismatch_count,
-        failed=sum(result.failed.values()) + unnamed,
-        # An agreed abort is not undefined behaviour and has no kind.
-        error_agreements=sum(n for (kind, _), n in result.kinds.items() if kind),
-        inconclusive=inconclusive,
+        failed=sum(result.failed.values()),
+        agreed_errors=_agreed_errors(result),
+        inconclusive=_inconclusive(result),
         coverage=Coverage(
             "basic-blocks", result.covered, max(1, result.regions), tuple(f"line {n}" for n in result.lines_missed[:missed])
         ),
         negative_controls=len(wrong),
         negative_controls_detected=sum(c.detected for c in wrong),
+        undetected_controls=tuple(c.name for c in wrong if not c.detected),
+        unexercised_controls=tuple(result.unexercised),
         transcript_sha256=result.transcript_sha256,
     )
 
@@ -133,7 +148,6 @@ def shortfall(result: Comparison, evidence: TestedEvidence) -> str:
     if evidence.passed:
         return ""
     some = Counter(result.failed)
-    some.update({why: n for (kind, why), n in result.undecided.items() if not ERROR_KINDS.get(kind)})
     missed = [c.name for c in result.wrong_models if not c.detected]
     if evidence.disagreed:
         why = f"{evidence.disagreed} of {evidence.compared} inputs disagree, for example: {result.mismatches[0][1]}"
@@ -154,9 +168,17 @@ def shortfall(result: Comparison, evidence: TestedEvidence) -> str:
 
 
 def correspondence(
-    state: DecisionState, function_id: str, result: Comparison | None, harness: Harness, reason: str = ""
+    state: DecisionState,
+    function_id: str,
+    result: Comparison | None,
+    harness: Harness,
+    reason: str = "",
+    unfinished: bool = False,
 ) -> FunctionCorrespondence:
-    """The record for one modeled function. ``reason`` explains a missing ``result``."""
+    """The record for one modeled function. ``reason`` explains a missing ``result``.
+
+    ``unfinished`` says that the comparison did not run to its end, so the next round tries again.
+    """
     row = state.manifest.function(function_id)
     if row is None or not row.modeled:
         raise ValueError(f"{function_id} is not modeled")
@@ -180,6 +202,7 @@ def correspondence(
         model_sha256=row.model_sha256,
         level=CorrespondenceLevel.NONE if reason else CorrespondenceLevel.TESTED,
         reason=printable(reason, 2000) if reason else None,
+        unfinished=unfinished,
         native_build=build,
         tested=evidence,
         bounded=None,
@@ -209,7 +232,9 @@ def correspondences(
     batches: dict[str, dict[str, str]] = {}
     for row in redo:
         if chosen is not None and row.function_id not in chosen:
-            out.records[row.function_id] = correspondence(state, row.function_id, None, harness, "not compared yet")
+            out.records[row.function_id] = correspondence(
+                state, row.function_id, None, harness, "not compared yet", unfinished=True
+            )
             continue
         key = unit, symbol = program.by_key[row.key]
         if model_digest(comparer.library, key, state.manifest.support_library.sha256) != row.model_sha256:

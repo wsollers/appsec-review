@@ -37,9 +37,10 @@ PLACES = {"read_u16": (3, 5, ()), "parse": (6, 8, ("read_u16",)), "serve": (9, 1
           "unrelated": (12, 14, ())}
 
 
-def target() -> Target:
+def target(called: tuple[str, ...] = ()) -> Target:
+    """``called`` names what the network calls. Without it nothing is known to call ``parse``."""
     content = SOURCE.encode()
-    return Target(functions=tuple(
+    return Target(called=called, functions=tuple(
         function(name, first, name, callees, end_line=last, source_text_sha256=lines_sha256(content, first, last))
         for name, (first, last, callees) in PLACES.items()))
 
@@ -50,8 +51,8 @@ def write_source(root: Path, text: str = SOURCE) -> Path:
     return root
 
 
-def code(root: Path, *, text: str = SOURCE, limit: int = 60_000) -> Code:
-    scene = target()
+def code(root: Path, *, text: str = SOURCE, limit: int = 60_000, called: tuple[str, ...] = ()) -> Code:
+    scene = target(called)
     return Code(scene.contract, scene.manifest, scene.graph, SourceFiles(write_source(root, text)), limit)
 
 

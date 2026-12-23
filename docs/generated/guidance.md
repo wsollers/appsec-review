@@ -850,7 +850,7 @@ Jobs: `job_lean_statement_check`.
 
 ```json
 {
-  "responsibility": "Answer whether one frozen Lean statement, harness or assumption matches its finding and the supplied source, without deciding whether the finding is a defect."
+  "responsibility": "Answer whether one frozen Lean statement, harness, assumption or list of input limits matches its finding and the supplied source, without deciding whether the finding is a defect."
 }
 ```
 
