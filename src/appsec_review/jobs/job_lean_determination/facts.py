@@ -29,7 +29,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .decide import Store, common_folder, not_modeled
 from .inputs import EarlierRound, Ground, Inputs, connected
 from .measure import Meter, Preparation
-from .proving import Attempt, KnownProof, single_source
+from .proving import Attempt, KnownProof
 from .records import FactRow, LeanUse, Step, StepKind, StepResult
 
 _NOTHING = Cost(cost_microusd=0)
@@ -193,7 +193,7 @@ class FactProver:
             attempt = self.search(fact.ground, fact.statement, fact.known, f"{fact_folder(fact)}/proof", self.deadline)
             fact.steps.extend(attempt.steps)
             last = attempt.steps[-1]
-            if attempt.checked is not None and last.result in (StepResult.FOUND, StepResult.SPENT):
+            if attempt.evidence is not None:
                 fact.record = self.tools[fact.ground.contract_id].fact_proof(
                     fact.statement, attempt.checked, fact.allowed, fact.ground.state.settings_sha256, fact.cost)
             else:
@@ -234,10 +234,10 @@ def _look_back(fact: Fact, earlier: EarlierRound) -> None:
     if fact.planned is None or fact.kept:
         return
     before = next((row for row in earlier.bundle.fact_proofs if row.ref == fact.planned.previous), None)
-    source = single_source(before.proof, earlier.bundle.sources) if before and before.proof else None
-    if source is not None:
+    if before is not None and before.proof is not None:
         proved = next((row for row in earlier.bundle.fact_statements if row.ref == before.statement), None)
-        fact.known = (KnownProof(before.proof.theorem, source, proved and proved.statement_sha256),)
+        known = KnownProof.of(before.proof, earlier.bundle.sources, proved and proved.statement_sha256)
+        fact.known = (known,) if known is not None else ()
 
 
 def _not_run(text: str) -> Step:
