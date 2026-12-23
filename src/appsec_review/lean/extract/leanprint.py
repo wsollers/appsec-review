@@ -407,8 +407,9 @@ class FunctionPrinter:
     def action(self, s: S) -> str:
         """The monadic term of a statement."""
         if s.op == "call":
-            if s.ty == "u" and self.pr.ops.get("call", "call") != "call":
-                return "pure ()"  # Only in a deliberately wrong model.
+            rule = "call" if s.ty == "u" else "call.result"
+            if self.pr.ops.get(rule, rule) != rule:  # Only in a deliberately wrong model.
+                return "pure ()" if s.ty == "u" else "pure default"
             args = [self.expr(a) for a in s.args[1:]]
             if peer := self.peer(s.args[0].data):
                 return " ".join([peer[0], *args])
@@ -424,7 +425,8 @@ class FunctionPrinter:
             w = f" {s.ty[1:]}" if s.op in ("ext.int", "ext.fp") else ""
             if s.op == "ext.pair":
                 w = "".join(f" {part_of(t)}" for t in s.ty)
-            return f"{s.op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
+            op = self.pr.ops.get("ext", "ext") + s.op.removeprefix("ext")
+            return f"{op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
         if s.op == "ptrRel":
             rel, x, y = s.args
             return f"{self.pr.ops['ptrRel']} {REL[rel.data]} {self.expr(x)} {self.expr(y)} {self.site(s)}"
