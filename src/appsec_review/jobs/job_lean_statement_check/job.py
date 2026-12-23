@@ -331,7 +331,8 @@ def _request_sha256(document: Mapping[str, Any]) -> str:
 def _says(answer: Mapping[str, Any], check: StatementCheck) -> bool:
     if check.subject is CheckSubject.FAILURE_CLASS:
         return set(answer["failure_classes"]) == set(check.failure_classes)
-    return answer["answer"] == (check.said or check.answer)
+    return (answer["answer"] == (check.said or check.answer)
+            and (check.passes_on is None or answer.get("passes_on") == check.passes_on))
 
 
 def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> None:

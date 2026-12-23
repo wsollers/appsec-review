@@ -110,6 +110,13 @@
       "items": {
         "$ref": "#/$defs/source_list"
       }
+    },
+    "caller_question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "\\S",
+      "description": "A second question, about what the direct callers hand on. Only when the code that calls them is not shown."
     }
   },
   "$defs": {
