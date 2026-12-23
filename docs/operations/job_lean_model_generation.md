@@ -594,7 +594,7 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
 
-The third row holds only while the contract says nothing about bytes outside that one object. So `own_objects`
+The rule for the last member holds only while the contract says nothing about bytes outside that one object. So `own_objects`
 in the manifest names each such parameter with the size of its class. If the contract does describe other bytes there, or
 an amount that is not known, no out-of-bounds finding about the function can be refuted either.
 
