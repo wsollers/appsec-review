@@ -44,6 +44,9 @@ DROPPED = {"-c", "-MD", "-MMD", "-MP", "-S", "-emit-llvm"}
 INCLUDED_HEADER = re.compile(r"(?:-include(?!-pch$)|--include=)(.+)", re.S)
 PRECOMPILED = "-include-pch"
 SHOWN_OPTIONS = 5
+#: A container run begins no other file after this time. Each command in it may take another 300 seconds,
+#: and ``tool.toml`` of the image ends the run after 600.
+START_SECONDS = 240
 
 
 class CaptureError(Exception):
@@ -196,6 +199,39 @@ def native_request(
     return json.loads(read_left_file(result))
 
 
+def native_units(
+    executor: ContainerExecutor,
+    source_root: Path,
+    work: Path,
+    operation: str,
+    units: Sequence[Mapping[str, Any]],
+    mounts: Sequence[Mount] = (),
+    memory: str | None = None,
+) -> dict[str, Any]:
+    """Run ``operation`` on each unit, in as many container runs as the time limit of one makes necessary.
+
+    The files of an earlier run get its number in front, so ``work`` has the receipt of each.
+    """
+    made: list[dict[str, Any]] = []
+    compilers: dict[str, str] = {}
+    left, runs = list(units), 0
+    while True:
+        part = native_request(executor, source_root, work,
+                              {"operation": operation, "units": left, "seconds": START_SECONDS}, mounts, memory)
+        made += part["units"]
+        compilers |= part.get("compilers", {})
+        names = {row["name"] for row in part["units"]}
+        rest = [row for row in left if row["name"] not in names]
+        if not rest:
+            return {"compilers": compilers, "units": made}
+        if len(rest) == len(left):
+            raise CaptureError(f"native tool run did none of the {len(left)} files that it was given")
+        left, runs = rest, runs + 1
+        for name in ("request.json", "result.json", "execution.json"):
+            if os.path.lexists(work / name):
+                (work / name).rename(work / f"{runs}-{name}")
+
+
 def capture(
     executor: ContainerExecutor,
     source_root: Path,
@@ -228,7 +264,7 @@ def capture(
             continue
         base[u.path] = (argv, cwd, f"{n:04d}.ll")
         rows.append({"name": u.path, "argv": [*argv, *CAPTURE_FLAGS], "cwd": cwd, "output": f"{n:04d}.ll"})
-    result = native_request(executor, source_root, work, {"operation": "capture", "units": rows}, extra)
+    result = native_units(executor, source_root, work, "capture", rows, extra)
     out = Capture(source_root, result["compilers"], failed, {str(m.source): m.target for m in extra})
     for r in result["units"]:
         argv, cwd, name = base[r["name"]]

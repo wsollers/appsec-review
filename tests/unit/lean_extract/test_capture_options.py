@@ -1,14 +1,17 @@
 """Which compile commands may be used for a model."""
 from __future__ import annotations
 
+import importlib
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from appsec_review.lean.extract.capture import CaptureError, CompileUnit, base_arguments, capture
+from appsec_review.lean.extract.capture import HARNESS, CaptureError, CompileUnit, base_arguments, capture
 
 
 def unit(*options: str, path: str = "a.cpp", removed: tuple[str, ...] = ()) -> CompileUnit:
@@ -74,6 +77,53 @@ def test_included_headers_keep_their_order() -> None:
 def test_a_command_that_loads_a_precompiled_header_is_refused(options: tuple[str, ...]) -> None:
     with pytest.raises(CaptureError, match="a.cpp: .*not used here: -include-pch$"):
         base_arguments(unit(*options), {})
+
+
+class InPart:
+    """A tool image that does only the first ``many`` units it is asked for."""
+
+    def __init__(self, many: int) -> None:
+        self.many, self.asked = many, []
+
+    def execute(self, request: Any) -> Any:
+        work = request.scratch_root
+        asked = json.loads((work / "request.json").read_text())
+        self.asked.append([row["name"] for row in asked["units"]])
+        for row in asked["units"][:self.many]:
+            (work / row["output"]).write_text(row["name"])
+        (work / "execution.json").write_text(str(len(self.asked)))
+        (work / "result.json").write_text(json.dumps({"compilers": {"clang++-18": "18"}, "units": [
+            {"name": row["name"], "ok": True, "sha256": "a" * 64, "error": ""} for row in asked["units"][:self.many]]}))
+        return SimpleNamespace(terminal_status="COMPLETED", exit_code=0)
+
+
+def test_files_that_do_not_fit_into_one_container_run_get_another(tmp_path: Path) -> None:
+    names, work, native = [f"{letter}.cpp" for letter in "abcde"], tmp_path / "work", InPart(2)
+    done = capture(native, tmp_path, [unit(path=name) for name in names], work)  # type: ignore[arg-type]
+    assert native.asked == [names, names[2:], names[4:]]
+    assert {name: row.ir_path.read_text() for name, row in done.units.items() if row.ir_path} == {n: n for n in names}
+    assert [(work / f"{run}execution.json").read_text() for run in ("1-", "2-", "")] == ["1", "2", "3"]
+
+
+def test_a_container_run_that_does_nothing_is_not_repeated_forever(tmp_path: Path) -> None:
+    native = InPart(0)
+    with pytest.raises(CaptureError, match="did none of the 1 files"):
+        capture(native, tmp_path, [unit()], tmp_path / "work")  # type: ignore[arg-type]
+    assert len(native.asked) == 1
+
+
+def test_a_container_run_begins_no_file_that_it_may_not_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(HARNESS)
+    in_time = importlib.import_module("batches").in_time
+    end = threading.Event()
+
+    def work(item: dict[str, int]) -> dict[str, int]:
+        if item["n"]:
+            assert end.wait(5)
+        return item
+
+    threading.Timer(0.2, end.set).start()
+    assert in_time(ThreadPoolExecutor(1), work, [{"n": n} for n in range(4)], 0.05) == [{"n": 0}, {"n": 1}]
 
 
 def test_a_refused_file_is_never_given_to_the_compiler(tmp_path: Path) -> None:

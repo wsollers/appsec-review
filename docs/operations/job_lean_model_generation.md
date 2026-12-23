@@ -174,6 +174,9 @@ reason in the gap, if its command loads a precompiled header without naming the 
 For every other header that a command includes with `-include`, Clang gets the text too, even if a precompiled
 file (`.pch` or `.gch`) lies next to it.
 
+The files of a project are compiled in as many container runs as they need. The image ends a run after 600
+seconds, so a run begins no other file after 240, and the next run does the files that are left.
+
 ### Whether the build has the same code
 
 An option can change the source text and not only how it is optimized. `-O2` defines `__OPTIMIZE__`, and the
