@@ -777,7 +777,7 @@
         }
       ],
       "statement": "get<std::string>() returns a copy of the string in the value at arg2. arg1 is where the result goes. It throws if that value is of another kind, or if memory runs out.",
-      "lean_expr": "returns or throws; makes string(arg1); requires json(arg2); ensures kind(arg2) = string ∧ (bytes(arg2) < 18446744073709551616 → u64(arg1 + 8) = bytes(arg2) ∧ (zero_free(arg2) → strlen(ptr(arg1)) = bytes(arg2)))",
+      "lean_expr": "returns or throws; makes string(arg1); requires json(arg2); ensures old(kind(arg2)) = string ∧ (bytes(arg2) < 18446744073709551616 → u64(arg1 + 8) = bytes(arg2) ∧ (zero_free(arg2) → strlen(ptr(arg1)) = bytes(arg2)))",
       "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17174 and line 266 of the analysed header."
     },
     {
