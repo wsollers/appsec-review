@@ -75,8 +75,14 @@ rely on. For example, `nlohmann::json::dump` in Smoke C++ calls itself, which th
 support, and `pack_datagram` calls it. A name that the build does not have, or that is a contract
 function, fails the component.
 
+`smoke-edge-codec` describes `uncompress` of zlib. Without this setting, `inflate_frame_block` has no
+model.
+
 ```toml
-boundary_functions = [{ contract_id = "smoke-udp", functions = ["_ZNK8nlohmann4json4dumpB5cxx11Ev"] }]
+boundary_functions = [
+  { contract_id = "smoke-udp", functions = ["_ZNK8nlohmann4json4dumpB5cxx11Ev"] },
+  { contract_id = "smoke-edge-codec", functions = ["uncompress"] },
+]
 ```
 
 ## Published files

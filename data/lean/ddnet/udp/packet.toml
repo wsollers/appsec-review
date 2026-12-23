@@ -1,0 +1,1 @@
+code = '/(network\.cpp|huffman\.|protocolglue\.)|/network\.h (CNetBase|CNetChunkHeader|CPacketChunkUnpacker|CNetPacketConstruct|CNetChunk|CNetTokenCache)\b'

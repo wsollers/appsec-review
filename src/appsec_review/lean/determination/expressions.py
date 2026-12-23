@@ -158,6 +158,12 @@ def length' (m : {MEM}) (p : {POINTER}) : Option Nat :=
   match object' m p with
   | some (o, i) => if 0 ≤ i then untilZero' 0 (o.data.toList.drop i.toNat) else none
   | none => none""", ("object'", "untilZero'")),
+    "lacks'": (f"""\
+/-- Whether a zero byte ends the bytes at `p` and none of those before it has the value `c`. -/
+def lacks' (m : {MEM}) (p : {POINTER}) (c : Int) : Bool :=
+  match length' m p with
+  | some n => (bytes' m p n).all fun | .val v => (v.toNat : Int) != c | _ => false
+  | none => false""", ("bytes'", "length'")),
     "same'": (f"""\
 def same' (m : {MEM}) (p q : {POINTER}) (n : Int) : Bool := bytes' m p n == bytes' m q n""", ("bytes'",)),
     "separate'": (f"""\
@@ -173,6 +179,15 @@ def owned' (k : {KIND}) (m : {MEM}) (p : {POINTER}) : Bool :=
   match object' m p with
   | some (o, i) => o.kind == k && i == 0
   | none => false""", ("object'",)),
+    "heap'": (f"""\
+def heap' (m : {MEM}) (p : {POINTER}) : Bool :=
+  owned' .malloc m p || owned' .new m p || owned' .newArray m p""", ("owned'",)),
+    "created'": (f"""\
+/-- Whether `p` is the start of an object that is live in `a` and that `m` does not have. -/
+def created' (m a : {MEM}) (p : {POINTER}) : Bool :=
+  match p, object' a p with
+  | .loc (.dyn n) i, some _ => decide (m.dyn.size ≤ n) && i == 0
+  | _, _ => false""", ("object'",)),
     "allocated'": (f"""\
 /-- The total size of the heap objects created between two memories, also if released since. -/
 def allocated' (m a : {MEM}) : Nat :=
@@ -184,6 +199,12 @@ def taken' (m a : {MEM}) (p : {POINTER}) (n : Int) : {MEM} :=
   match p with
   | .null => m
   | .loc b i => m.write b i.toNat (bytes' a p n)""", ("bytes'",)),
+    "released'": (f"""\
+/-- `m` without the object `p` points into: it can no longer be used or released. -/
+def released' (m : {MEM}) (p : {POINTER}) : {MEM} :=
+  match p with
+  | .null => m
+  | .loc b _ => m.modifyBlock b fun o => {{ o with live := false }}""", ()),
     "grown'": (f"""\
 /-- `m` with the objects that `a` has beyond those of `m`. -/
 def grown' (m a : {MEM}) : {MEM} := {{ m with dyn := m.dyn ++ a.dyn.extract m.dyn.size a.dyn.size }}""", ()),
@@ -225,6 +246,11 @@ FACTS = MappingProxyType({
     "strlen": Fact((P,), N, "(((length' {m} {0}).getD 0 : Nat) : Int)", "the length of the string at {0}",
                    "the number of bytes before the first zero byte. terminated(p) has to hold.",
                    "((length' {m} {0}).isSome = true)", ("length'",), low=0),
+    "lacks": Fact((P, N), C, "(lacks' {m} {0} {1} = true)",
+                  "the zero-terminated string at {0} contains no byte with the value {1}",
+                  "none of the bytes before the first zero byte has the value n, which has to be written as a number "
+                  "from 1 to 255. terminated(p) has to hold. If it does not, the condition is false.",
+                  "((length' {m} {0}).isSome = true)", ("length'", "lacks'")),
     **{f"{'i' if signed else 'u'}{8 * size}": _number(size, signed)
        for signed in (False, True) for size in (1, 2, 4, 8)},
     "ptr": Fact((P,), P, "((pointer' {m} {0}).getD .null)", "the pointer stored at {0}",
@@ -250,9 +276,18 @@ FACTS = MappingProxyType({
     "allocated": Fact((), N, "((allocated' {before} {m} : Nat) : Int)", "the heap memory the call allocated, in bytes",
                       "the total size of all heap objects the call created, including those it released again.",
                       needs=("allocated'",), low=0, after_only=True),
+    "created": Fact((P,), C, "(created' {before} {m} {0} = true)",
+                    "{0} is the start of a live object that did not exist before the call",
+                    "p points to the first byte of an object that the call created and that has not been released. So it "
+                    "shares no memory with anything the caller already had. What kind of object it is stays open.",
+                    needs=("created'",), after_only=True),
     "from_malloc": _owned("malloc", "malloc"),
     "from_new": _owned("new", "new"),
     "from_new_array": _owned("newArray", "new[]"),
+    "from_heap": Fact((P,), C, "(heap' {m} {0} = true)", "{0} is the start of a live heap object",
+                      "p points to the first byte of an object from malloc, new or new[] that has not been released. "
+                      "Which of the three it came from is open, so it cannot be released with free or delete.",
+                      needs=("heap'",)),
 })
 
 
@@ -445,6 +480,8 @@ class _Parser:
         self.need(")")
         if name == "aligned" and not (args[1].op == "number" and args[1].value in (1, 2, 4, 8, 16, 32, 64)):
             raise ExpressionError("the alignment has to be 1, 2, 4, 8, 16, 32 or 64")
+        if name == "lacks" and not (args[1].op == "number" and 1 <= args[1].value <= 255):
+            raise ExpressionError("the byte that lacks(p, n) rules out has to be a number from 1 to 255")
         if name == "distance":
             self.informative(*args)
         return self.make("fact", fact.gives, tuple(args), name=name, before=self.before or not fact.memory,
@@ -524,6 +561,14 @@ def amount(text: str, scope: Scope) -> Term:
     return term
 
 
+def place(text: str, scope: Scope) -> Term:
+    """The pointer the text stands for."""
+    term = parse(text, scope)
+    if term.sort is not P:
+        raise ExpressionError(f"{show(term)!r} is {term.sort.value}, not {P.value}")
+    return term
+
+
 def region(text: str, scope: Scope) -> tuple[Term, Term]:
     """The place and the number of bytes that ``P, N`` stands for."""
     parser = _Parser(text, scope)
@@ -580,6 +625,10 @@ def negated(term: Term) -> Term:
 
 def writable(start: Term, size: Term) -> Term:
     return Term("fact", C, (start, size), name="writable")
+
+
+def from_heap(start: Term) -> Term:
+    return Term("fact", C, (start,), name="from_heap")
 
 
 def at_most(left: Term, right: Term) -> Term:

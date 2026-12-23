@@ -19,7 +19,8 @@ the source it names. When that source changes, the assumption has to be checked 
 
 | File | What it holds |
 |---|---|
-| [`udp-components.toml`](../../data/lean/ddnet/udp-components.toml) | The hand-written part: components, entries, assumptions, conditions |
+| [`udp-components.toml`](../../data/lean/ddnet/udp-components.toml) | The hand-written part that all components share: build options, functions outside the UDP code, named conditions |
+| [`udp/`](../../data/lean/ddnet/udp) | The hand-written part of each component: entries, assumptions, conditions |
 | [`udp-build-20.2.1.json`](../../data/lean/ddnet/udp-build-20.2.1.json) | Every compiled file with its exact command and hashes |
 | [`udp-functions-20.2.1.json`](../../data/lean/ddnet/udp-functions-20.2.1.json) | Every function: whether it has a model Lean accepts, or what prevents one |
 | `data/lean/components/ddnet-udp-<component>-20.2.1.json` | The generated contracts |

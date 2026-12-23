@@ -121,7 +121,8 @@ def Model.t.ends.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M
 EVERY_FACT = " ∧ ".join((
     "readable(p, 1)", "writable(p, 1)", "initialized(p, 1)", "plain(p, 1)", "aligned(p, 4)", "terminated(p)",
     "strlen(p) < 9", *(f"{kind}{size}(p) > 0" for kind in "ui" for size in (8, 16, 32, 64)), "ptr(p) ≠ null",
-    "same(p, out, 4)", "separate(p, 1, out, 1)", "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)", "from_new_array(out + 4 - n.toInt)"))
+    "same(p, out, 4)", "separate(p, 1, out, 1)", "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)",
+    "lacks(p, 0x25)", "from_heap(p)", "from_new_array(out + 4 - n.toInt)"))
 TWO = (("token", "const void *", "Ptr"), ("want", "const void *", "Ptr"))
 FUELED = (("fuel", "", "Nat"), *COPY)
 THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
@@ -161,6 +162,12 @@ STATEMENTS = {
     "MOVED": reader("writable(r, 16)", "aligned(r, 8)", f"plain(ptr(r), {LEFT})", f"{LEFT} > 0").statement(
         ensures(f"distance(old(ptr(r)), ptr(r)) = 1 ∧ {LEFT} = old({LEFT}) - 1")),
     "NOTNEG": reader(f"¬({LEFT} < 0)").statement(NO_UB),
+    "NEW": Scene.of(parameters=(("Allowed", "size_t", "BitVec 64"),), result="(Ptr × Bool)", model="Model.t.grab").statement(
+        ensures("result.1 = null ∨ created(result.1)")),
+    "LACKS": reader("lacks(r, 0x25)").statement(NO_UB),
+    "HAS": reader("¬lacks(r, 0x25)").statement(NO_UB),
+    "LACKSHIGH": reader("lacks(r, 255)").statement(NO_UB),
+    "OWNED": Scene.of("from_heap(p)", model="Model.t.checked").statement(NO_UB),
     "BACK": reader(f"{LEFT} = -2").statement(NO_UB),
     "ENDSNOT": ASSERTS.statement(NO_UB),
     "ENDS": ASSERTS.statement(STOPS),
@@ -263,6 +270,34 @@ example : ¬ NOTNEG.Allowed (ends (P 1 1) (P 1 4)) (P 0) := by decide
 example : ¬ NOTNEG.Allowed (ends (P 1 (-1)) (P 1 1)) (P 0) := by decide
 example : ¬ NOTNEG.Allowed (ends .null (P 1 1)) (P 0) := by decide
 example : ¬ NOTNEG.Allowed (ends .null .null) (P 0) := by decide
+
+-- A string lacks a byte only if it ends, and what follows its end does not count.
+example : LACKS.Allowed (mem [bytes [36, 38, 0, 37]]) (P 0) := by decide
+example : LACKS.Allowed (mem [bytes [37, 0]]) (P 0 1) := by decide
+example : ¬ LACKS.Allowed (mem [bytes [36, 37, 0]]) (P 0) := by decide
+example : ¬ LACKS.Allowed (mem [bytes [37, 0]]) (P 0) := by decide
+example : HAS.Allowed (mem [bytes [36, 37, 0]]) (P 0) := by decide
+example : ¬ HAS.Allowed (mem [bytes [36, 0, 37]]) (P 0) := by decide
+example : ∀ m ∈ [mem [bytes [37, 36]], mem [{ kind := .malloc, data := #[.undef, .val 0] }],
+    mem [{ bytes [36, 0] with live := false }], mem []], ¬ LACKS.Allowed m (P 0) ∧ ¬ HAS.Allowed m (P 0) := by decide
+example : ¬ LACKS.Allowed (mem [bytes [0]]) .null := by decide
+example : LACKSHIGH.Allowed (mem [bytes [127, 0]]) (P 0) := by decide
+example : ¬ LACKSHIGH.Allowed (mem [bytes [255, 0]]) (P 0) := by decide
+
+-- An object is new if the memory before the call does not have it.
+example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1) = true := by decide
+example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1 1) = false := by decide
+example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], { bytes [2] .malloc with live := false }]) (P 1) = false := by decide
+example : ∀ p ∈ [P 0, P 2, .null, .loc (.glob "c") 0], NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2]]) p = false := by
+  decide
+
+-- Any live object from the heap counts, but only its first byte does.
+def kept (k : Kind) (live : Bool := true) : Mem := mem [{ bytes [1, 2] k with live := live }] tab
+example : ∀ k ∈ [Kind.malloc, .new, .newArray], OWNED.Allowed (kept k) (P 0) 0#64 (P 0) 0#64 := by decide
+example : ∀ k ∈ [Kind.stack, .const, .global, .exn "int"], ¬ OWNED.Allowed (kept k) (P 0) 0#64 (P 0) 0#64 := by decide
+example : ¬ OWNED.Allowed (kept .malloc) (P 0 1) 0#64 (P 0) 0#64 := by decide
+example : ¬ OWNED.Allowed (kept .malloc false) (P 0) 0#64 (P 0) 0#64 := by decide
+example : ¬ OWNED.Allowed (kept .malloc) .null 0#64 (P 0) 0#64 := by decide
 
 -- A function that always throws meets the statement, so the check for a normal return has to fail.
 example : NEVER.statement := fun _ _ _ _ _ _ => ⟨0, trivial⟩

@@ -61,6 +61,8 @@ def test_only_what_is_named_may_change() -> None:
     assert kept("returns; changes arg2, arg3.toNat; creates; changes arg2, 1") == (
         f"{{ (grown' (taken' (taken' mem' after' arg2 {size}) after' arg2 (1 : Int)) after')"
         " with calls := after'.calls }")
+    assert kept("returns; creates; releases arg2; changes arg2, 1") == (
+        "{ (grown' (released' (taken' mem' after' arg2 (1 : Int)) arg2) after') with calls := after'.calls }")
 
 
 @pytest.mark.parametrize(("text", "accepted"), [("returns", False), ("returns or throws", True)])
@@ -74,6 +76,20 @@ def test_range_that_may_change_has_to_be_writable() -> None:
     covered = definition(calling("returns; requires arg3.toNat < 9; changes arg2, arg3.toNat").statement(NO_UB).source,
                          "Covered0")
     assert "writable' mem' arg2 (BitVec.toNat arg3 : Int)" in covered and "< (9 : Int)" in covered
+
+
+def test_only_the_start_of_a_live_heap_object_can_be_released() -> None:
+    source = calling("returns or throws; releases arg2").statement(NO_UB).source
+    assert "(heap' mem' arg2 = true)" in definition(source, "Covered0")
+    assert definition(source, "Answer0").count("(released' mem' arg2)") == 2
+
+
+def test_a_new_object_is_compared_with_the_memory_before_the_call() -> None:
+    row = claim(Target())
+    scene = Scene.of(outside={"open": ("ptr ()", "returns; creates; ensures result = null ∨ created(result)")})
+    assert "(created' mem' after' result' = true)" in definition(scene.statement(NO_UB).source, "Returned0")
+    assert any("is the start of a live object that did not exist before the call" in line
+               for line in scene.reading(row, scene.frozen(row)).lines)
 
 
 def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
@@ -94,6 +110,11 @@ def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
     ("returns; ensures arg3.toNat > 2", "mentions neither the result nor memory after the call"),
     ("returns; changes arg2, 0 - 1", "changes: 0 - 1 is never more than 0 bytes"),
     ("returns; changes arg2", "changes: "),
+    ("returns; releases", "'releases' is not a clause"),
+    ("returns; releases arg3.toNat", "releases: 'arg3.toNat' is a number, not a pointer"),
+    ("returns; ensures result.toInt = 0 → created(arg2)", "created(...) needs the clause 'creates'"),
+    ("returns; requires created(arg2)", "requires: created(...) describes the call"),
+    ("returns; releases arg2; releases arg2", "releases is given twice; two pointers could name the same object"),
     ("returns; requires n.toNat > 0", "requires: "),
     ("returns; requires result.toInt > 0", "requires: "),
 ], ids=lambda row: re.sub(r"\W+", "-", row)[:40])
@@ -184,6 +205,21 @@ def test_reading_says_what_is_assumed_about_each_function() -> None:
     assert not any("of recv" in line for line in reading.warnings)
 
 
+@pytest.mark.parametrize(("needs", "warned"), [
+    ("", True), ("; requires from_malloc(arg1)", False), ("; requires readable(arg1, 9) ∧ from_new(arg1)", False),
+    ("; requires from_malloc(arg1) ∨ readable(arg1, 9)", True),
+], ids=["open", "malloc", "new", "one-of-two"])
+def test_reading_says_what_a_function_releases(needs: str, warned: bool) -> None:
+    row = claim(Target())
+    scene = Scene.of(outside={"close": ("i32 (ptr)", f"returns{needs}; releases arg1"), "log": ("void (ptr)", "returns")})
+    reading = scene.reading(row, scene.frozen(row))
+    text = "\n".join(reading.lines)
+    assert "always releases the heap object that starts at arg1, and no other. Any later use or release of that " in text
+    assert "false, and so does this call if the pointer is null, was already released or is not the start of" in text
+    assert "It creates no new objects and releases none." in text
+    assert any("where the object that close releases comes from" in line for line in reading.warnings) is warned
+
+
 def test_reading_does_not_list_functions_that_cannot_be_called() -> None:
     scene = Scene.of(target=Target(scope=("parse", "read_u16", "serve")), assumption_ids=("external:recv",),
                      outside={"recv": (RECV_TYPE, RECV), "getpid": ("i32 ()", None)})
@@ -220,6 +256,11 @@ def test_reading_warns_about_an_answer_that_never_varies(text: str, warned: bool
     ("CWE-787", "returns; requires readable(arg2, arg3.toNat)", False),
     ("CWE-787", "returns", False),
     ("CWE-908", "returns; requires plain(arg2, arg3.toNat)", True),
+    ("CWE-908", "returns; requires lacks(arg2, 0x25)", True),
+    ("CWE-415", "returns; releases arg2", True),
+    ("CWE-416", "returns; releases arg2", True),
+    ("CWE-416", "returns; requires from_malloc(arg2)", True),
+    ("CWE-415", "returns; requires writable(arg2, 1)", False),
 ])
 def test_fault_can_be_a_call_that_the_assumption_does_not_cover(rule: str, text: str, possible: bool) -> None:
     result = calling(text).freeze(claim(Target(), cwe=rule, hint=None))
