@@ -54,7 +54,7 @@ def test_a_function_that_fails_is_tried_alone_and_costs_no_other_its_record(faul
     done = run(WHOLE, fake)
 
     assert levels(done) == {"parse": "none", "read_u16": "tested", "serve": "tested"}
-    assert fake.calls[0] == ("parse", "read_u16", "serve") and fake.calls[-1] == ("parse",)
+    assert fake.calls[0] == ("parse", "read_u16", "serve") and ("parse",) in fake.calls
     assert done.unfinished == ("parse",) and reason in (done.records["parse"].reason or "")
     assert done.records["parse"].tested is None
     assert gaps(done) == [("PRODUCER_FAILED", "parse")]
@@ -68,15 +68,34 @@ def test_time_lost_in_a_failed_attempt_is_part_of_the_cost() -> None:
     assert sum(row.cost.wall_ms for row in done.records.values()) >= 18_000
 
 
-def test_functions_of_the_contract_go_first_and_those_not_reached_say_so() -> None:
+def test_functions_not_reached_say_so() -> None:
     fake = Fake(seconds=10)
     done = run(WHOLE, fake, total=15, size=1)
 
-    assert fake.calls[0] == ("serve",) and len(fake.calls) == 2
+    assert len(fake.calls) == 2
     assert len(done.not_reached) == 1 and done.unfinished == done.not_reached
     late = done.records[done.not_reached[0]]
     assert late.level is CorrespondenceLevel.NONE and "not reached within the 15 s" in (late.reason or "")
     assert gaps(done) == [("TRUNCATED", "packet")]
+
+
+def test_named_functions_are_completed_one_after_the_other_and_the_nearest_to_complete_goes_first() -> None:
+    # No model needs ``alone``, because its caller has none.
+    target = Target(scope=("assembly", "broad", "small"), not_modeled=frozenset({"assembly"}), functions=(
+        function("alone", 1, "alone"),
+        function("assembly", 6, "assembly", ("alone",)),
+        function("broad", 11, "broad", ("part", "piece")),
+        function("part", 21, "part"),
+        function("piece", 31, "piece"),
+        function("small", 41, "small", ("tail",)),
+        function("tail", 51, "tail")))
+    fake = Fake({"small": BOOM, "tail": BOOM, "piece": BOOM})
+    first = run(target, fake, size=1)
+
+    assert [name for name, in fake.calls] == ["small", "tail", "broad", "part", "piece", "alone"]
+    fake = Fake()
+    run(target.changed("two"), fake, saved(target, first), size=1)
+    assert [name for name, in fake.calls] == ["piece", "small", "tail"], "records that are kept are not left to do"
 
 
 def test_nothing_starts_when_no_time_is_left() -> None:
