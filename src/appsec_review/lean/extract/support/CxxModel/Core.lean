@@ -534,13 +534,13 @@ inductive Val where
   | pair (a b : Val)
 deriving Repr, Inhabited
 
-def Val.int? (w : Nat) : Val ? Option (BitVec w)
-  | .int w' v => if h : w' = w then some (h ? v) else none
+def Val.int? (w : Nat) : Val → Option (BitVec w)
+  | .int w' v => if h : w' = w then some (h ▸ v) else none
   | _ => none
 
-def Val.bool? (v : Val) : Option Bool := (v.int? 1).map (? == 1#1)
+def Val.bool? (v : Val) : Option Bool := (v.int? 1).map (· == 1#1)
 
-def Val.ptr? : Val ? Option Ptr
+def Val.ptr? : Val → Option Ptr
   | .ptr p => some p
   | _ => none
 
@@ -580,9 +580,9 @@ def Ext.ptr (e : Ext) (f : String) (args : List Val) (s : Site) : M Ptr := do
   | _ => M.stuck ("result type of " ++ f) s
 
 /-- A call that returns a structure in two registers. `a` and `b` say which types the parts have. -/
-def Ext.pair {? ? : Type} (e : Ext) (a : Val ? Option ?) (b : Val ? Option ?) (f : String)
-    (args : List Val) (s : Site) : M (? ? ?) := do
-  match ? e.call f args s with
+def Ext.pair {α β : Type} (e : Ext) (a : Val → Option α) (b : Val → Option β) (f : String)
+    (args : List Val) (s : Site) : M (α × β) := do
+  match ← e.call f args s with
   | .pair x y =>
     match a x, b y with
     | some x, some y => pure (x, y)

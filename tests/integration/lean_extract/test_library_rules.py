@@ -135,7 +135,7 @@ def refuses : Ext := fun _ _ => M.ub .libPrecondition default
 
 -- A structure in two registers. A part of another type is no answer.
 def finds (v : Val) : Ext := fun _ _ => pure v
-def found (v : Val) : Option (Ptr ? BitVec 8) :=
+def found (v : Val) : Option (Ptr × BitVec 8) :=
   match (finds v).pair Val.ptr? (Val.int? 8) "f" [] at' {} with
   | .ok r _ => some r
   | _ => none
