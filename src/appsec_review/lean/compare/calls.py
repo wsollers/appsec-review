@@ -12,6 +12,10 @@ from appsec_review.lean.extract.translate import Translated
 from .inputs import NoGenerator
 
 REGISTER_ARGUMENTS = 6
+#: Loop iterations that a wrong model gets on a case which the right model finishes within as many.
+#: A wrong model often never ends. With the ordinary limit it would fill Lean's stack or use up the time,
+#: which ends the run of every function in the file.
+SHORT_FUEL = 500
 
 
 @dataclass(frozen=True)
@@ -20,6 +24,8 @@ class Entry:
 
     translated: Translated
     module: LeanModule
+    #: The right model, when ``module`` is a deliberately wrong one.
+    right: LeanModule | None = None
 
 
 def c_type(ty: Type, signed: bool) -> str:
@@ -125,16 +131,24 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], fuel: int, lim
             else:
                 names.append(f".int _ x{i}")
                 args.append(f"(BitVec.getLsbD x{i} 0)" if ty == "b" else f"(BitVec.setWidth {ty[1:]} x{i})")
-        head = f"{e.module.name}.run" + " Ext.none" * e.module.needs_ext + f" {fuel}" * e.module.needs_fuel
+        right = e.right if e.right and e.right.needs_fuel and e.module.needs_fuel else None
+        head = f"{e.module.name}.run" + " Ext.none" * e.module.needs_ext
+        head += f" {'limit' if right else fuel}" * e.module.needs_fuel
         ret = e.translated.program.ret
         parts = ret if isinstance(ret, tuple) else () if ret == "u" else (ret,)
         shown = []
         for k, ty in enumerate(parts):
             v = "r" if len(parts) == 1 else f"r.{k + 1}"
             shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
-        out.append(f"  | {n}, [{', '.join(names)}] => do")
-        out.append(f"    let {'r' if parts else '_'} ← {' '.join([head, *args])}")
-        out.append(f"    pure [{', '.join(shown)}]")
+        body = [f"    let {'r' if parts else '_'} ← {' '.join([head, *args])}", f"    pure [{', '.join(shown)}]"]
+        if right:
+            known = " ".join([f"{right.name}.run" + " Ext.none" * right.needs_ext, str(SHORT_FUEL), *args])
+            out.append(f"  | {n}, [{', '.join(names)}] => fun m =>")
+            out.append(f"    let limit := (match {known} m with | .outOfFuel => {fuel} | _ => {SHORT_FUEL});")
+            out += ["    (do", *(f"  {x}" for x in body)]
+            out[-1] += " : M (List Val)) m"
+        else:
+            out += [f"  | {n}, [{', '.join(names)}] => do", *body]
     out.append('  | _, _ => M.stuck "case does not fit the function" default')
     out += ["", "def constants : List (String × Block) :="]
     out.append("  " + (" ++ ".join(f"{m}.globals" for m in sorted(set(imports))) or "[]"))

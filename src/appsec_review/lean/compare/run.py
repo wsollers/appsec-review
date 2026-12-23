@@ -352,7 +352,7 @@ class Comparer:
             for k, m in enumerate([p.module, *(m for _, m in p.variants)]):
                 modules[m.name] = m.text
                 fn = len(entries)
-                entries.append(Entry(p.translated, m))
+                entries.append(Entry(p.translated, m, p.module if k else None))
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Harness"])
@@ -501,7 +501,9 @@ class Comparer:
                 if v.result == "failed":
                     other = False  # The native side did not run, so nothing could tell them apart.
                 w = verdict(k).result if v.result in ("value", "error") else v.result
-                if w == "mismatch" and v.result != "mismatch":
+                # A model that never ends fails its comparison, so that catches the fault as well.
+                endless = w == "failed" and model.get(f"{n}.{i}.{k}", missing).status == "fuel"
+                if v.result in ("value", "error") and (w == "mismatch" or endless):
                     detected[k] = verdict(k).why
                 elif other:
                     (unseen if w == "inconclusive" else differs).add(k)
