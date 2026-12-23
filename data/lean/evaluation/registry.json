@@ -151,6 +151,9 @@
       "commit": "5a77a44433846c4ff4d2ec132475e97b2d07cbfa"
     },
     {
+      "commit": "91296253a130cc80c4e99128bc431775bdf6d246"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -180,7 +183,7 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that no refutation rests on a description of an outside function that a real call contradicted"
+      "still_missing": "the coordinator's check of 91296253a, the fix so that no refutation rests on a description of an outside function that a real call contradicted"
     },
     {
       "commit": null,
