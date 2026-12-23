@@ -79,6 +79,7 @@ from .expressions import (
     has_output,
     implies,
     indices,
+    is_long,
     lean_condition,
     negated,
     openings,
@@ -629,10 +630,6 @@ _COPIES = frozenset({"fork", "vfork", "_Fork"})
 
 # The Lean file
 
-# With more parts than this in all its conditions, a statement helps Lean to see that they are decidable.
-_LONG = 200
-
-
 def render_statement(question: Question, *others: Question) -> LeanStatement:
     """The same questions always give the same bytes, and the name is taken from those bytes.
 
@@ -738,7 +735,7 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
     counts = f"(which' : Nat){given_world} ({_FUEL} : Nat){inputs}" if world else f"(which' {_FUEL} : Nat){inputs}"
     limits, terms = [term for _, term in question.limits], _terms(question)
     variables = question.function.variables
-    long = sum(1 for term in terms for _ in term.walk()) > _LONG
+    long = is_long(terms)
     needs = list(map(lean_condition, question.allowed))
     allowed = [_STRICT, f"constants' {BEFORE} = true", *([f"variables' {BEFORE} = true"] if variables else []),
                *([f"{use(f'Allowed{number}')}{on}" for number, _ in enumerate(needs)] if long else needs)]
