@@ -122,24 +122,66 @@ static size_t judged(size_t n) {
   static const size_t LONGEST = size_t(1) << 26;
   return n > LONGEST && (LX_MEMORY || n < size_t(1) << 47) ? LONGEST : n;
 }
-#define LX_RANGE(result, name, other)                                     \
+#define LX_RANGE(result, name, other, value)                              \
   extern "C" result __real_##name(void *, other, size_t);                 \
   extern "C" result __wrap_##name(void *to, other from, size_t n) {       \
     result out = __real_##name(to, from, judged(n));                      \
     if (judged(n) != n) lx_bad("a range of many gigabytes was readable"); \
-    return out;                                                           \
+    return value;                                                         \
   }
-LX_RANGE(int, memcmp, const void *)
-LX_RANGE(int, bcmp, const void *)
 #if LX_MEMORY
-LX_RANGE(void *, __msan_memcpy, const void *)
-LX_RANGE(void *, __msan_memmove, const void *)
-LX_RANGE(void *, __msan_memset, int)
+LX_RANGE(void *, __msan_memcpy, const void *, out)
+LX_RANGE(void *, __msan_memmove, const void *, out)
+LX_RANGE(void *, __msan_memset, int, out)
 #else
-LX_RANGE(void *, __asan_memcpy, const void *)
-LX_RANGE(void *, __asan_memmove, const void *)
-LX_RANGE(void *, __asan_memset, int)
+LX_RANGE(void *, __asan_memcpy, const void *, out)
+LX_RANGE(void *, __asan_memmove, const void *, out)
+LX_RANGE(void *, __asan_memset, int, out)
 #endif
+
+// ---- results that C++ leaves open
+//
+// Only the sign of these results is specified, or only whether they are zero. The model allows every
+// such value and runs with the smallest, so a comparison makes the native functions return it too. A
+// replay of a finding does not: the finding must not depend on a value that was put there.
+//
+// The memory build compiles the functions of std::string into the unit, where --wrap has no effect.
+// There a comparison of strings can still return the difference of their lengths.
+static int sign(int r) { return lx_signs ? (r > 0) - (r < 0) : r; }
+LX_RANGE(int, memcmp, const void *, sign(out))
+LX_RANGE(int, bcmp, const void *, lx_signs ? out != 0 : out)
+
+#define LX_SIGN(name, value, parameters, ...) \
+  extern "C" int __real_##name parameters;    \
+  extern "C" int __wrap_##name parameters {   \
+    int out = __real_##name(__VA_ARGS__);     \
+    return value;                             \
+  }
+LX_SIGN(strcmp, sign(out), (const char *a, const char *b), a, b)
+LX_SIGN(isdigit, lx_signs ? out != 0 : out, (int c), c)
+
+// std::string::compare(string), (const char *), (at, n, string) and (at, n, const char *)
+#define LX_COMPARE(tail, parameters, ...) \
+  LX_SIGN(_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compare##tail, sign(out), parameters, __VA_ARGS__)
+LX_COMPARE(ERKS4_, (const void *s, const void *t), s, t)
+LX_COMPARE(EPKc, (const void *s, const char *t), s, t)
+LX_COMPARE(EmmRKS4_, (const void *s, size_t at, size_t n, const void *t), s, at, n, t)
+LX_COMPARE(EmmPKc, (const void *s, size_t at, size_t n, const char *t), s, at, n, t)
+
+// ---- functions that nothing else provides
+//
+// run.OWN_CODE gives always-inline functions code of their own. These two members of std::string and
+// std::wstring are used by its inline functions, but its library does not export them. The local buffer
+// follows the pointer and the length.
+#define LX_LOCAL(c)                                                                                       \
+  extern "C" __attribute__((weak)) void                                                                   \
+      _ZNSt7__cxx1112basic_stringI##c##St11char_traitsI##c##ESaI##c##EE17_M_init_local_bufEv(void *) {}   \
+  extern "C" __attribute__((weak)) void *                                                                 \
+      _ZNSt7__cxx1112basic_stringI##c##St11char_traitsI##c##ESaI##c##EE17_M_use_local_dataEv(char *s) {   \
+    return s + sizeof(void *) + sizeof(size_t);                                                           \
+  }
+LX_LOCAL(c)
+LX_LOCAL(w)
 
 // ---- heap layout
 //

@@ -33,6 +33,27 @@ that evidence is.
 `unfinished` is true when the comparison did not run to its end: it failed, the time ran out, or it
 could not start. Such a record says nothing about the function, and the next round compares it again.
 
+### Which build is compared
+
+The native side is an unoptimized test build and never the shipped program. Both sides come from the same
+source and the same compiler arguments, those of the project's own build. If these optimize, `-O0` is added
+after them, for the model and for the native side. The comparison then adds:
+
+- AddressSanitizer and UndefinedBehaviorSanitizer in one build, and MemorySanitizer in a second one.
+- `-D__always_inline__=__unused__`, which gives functions of the C++ library code of their own when the
+  library asks for them to be compiled into their callers only.
+- In the MemorySanitizer build, a changed setting of the C++ library that compiles `std::string` into the
+  program, so that uninitialized reads inside it are seen.
+
+`native_build` in each record holds the compiler, all arguments, the image and the hash of the
+AddressSanitizer binary. A `tested` record therefore says that the model does what the unoptimized code
+does. That an optimized program does the same is the separate assumption `model:front-end-ir`, and this job
+does not test it.
+
+Where C and C++ fix only the sign of a result, or only whether it is zero, as for `memcmp` and `isdigit`,
+the model allows every such value. The model runs with -1, 0 or 1, and the native functions are made to
+return the same.
+
 ## What is kept from an earlier round
 
 `previous_rounds` in the settings of `job_lean_model_generation` names the saved round of each contract.
