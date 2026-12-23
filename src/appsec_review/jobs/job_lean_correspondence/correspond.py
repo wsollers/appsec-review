@@ -56,6 +56,10 @@ class Budget:
     def used_up(self) -> bool:
         return self.clock() >= self.deadline
 
+    @property
+    def not_reached(self) -> str:
+        return f"not reached within the {self.total_seconds} s this job may take"
+
 
 @dataclass
 class ComponentRound:
@@ -156,7 +160,7 @@ class _Comparing:
                 queue.extend(self.run(group))
                 continue
             for name in group.functions.values():
-                why = f"not reached within the {self.budget.total_seconds} s this job may take"
+                why = self.budget.not_reached
                 if name in self.why:
                     why += f"; an earlier attempt together with other functions failed: {self.why[name]}"
                 self.not_reached.append(name)
@@ -207,7 +211,7 @@ def update_component(state: DecisionState, harness: Harness, start: Callable[[],
                      previous: CorrespondencePart | None = None) -> ComponentRound:
     """A record for every modeled function of the manifest.
 
-    ``start`` prepares the comparison. It is called only when some function needs one.
+    ``start`` prepares the comparison. It is called only when some function needs one and time is left.
     """
     if state.native_environment_sha256 != harness.sha256:
         raise ValueError("the decision state names a different native environment")
@@ -221,7 +225,12 @@ def update_component(state: DecisionState, harness: Harness, start: Callable[[],
         planned = {item.subject: item for item in items}
     out = ComponentRound(records=dict(kept), kept=tuple(sorted(kept)))
     todo = _order(state, (row for row in state.manifest.functions if row.modeled and row.function_id not in kept))
-    if todo:
+    if todo and budget.used_up:
+        # Preparing the comparison takes minutes, and nothing could be compared afterwards.
+        out.not_reached = out.unfinished = tuple(sorted(row.function_id for row in todo))
+        for name in out.unfinished:
+            out.records[name] = unfinished(state, name, harness, budget.not_reached)
+    elif todo:
         try:
             comparisons = start()
         except Exception as e:  # noqa: BLE001 - kept records are still good
