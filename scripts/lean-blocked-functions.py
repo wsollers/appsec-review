@@ -30,7 +30,7 @@ Key = tuple[str, str]
 
 #: The first feature whose text occurs in the refused construct. Anything else is its own feature.
 FEATURES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("calls through pointers", ("indirect call", "function pointer value", "constant that contains an address")),
+    ("calls through pointers", ("indirect call", "constant that contains an address")),
     ("exceptions", ("exception handler", "exception specification", "llvm.eh.")),
     ("recursion", ("recursion",)),
     ("thread-local variables", ("thread-local", "llvm.threadlocal")),

@@ -41,10 +41,15 @@ def _price(cost: Mapping[str, Any]) -> str:
     return "unknown" if cost["cost_microusd"] is None else f"${cost['cost_microusd'] / 1e6:.2f}"
 
 
+def _headline(row: Mapping[str, Any], mark: str = "") -> str:
+    """The result with the one limit that must never be read apart from it."""
+    return (f"{mark}{row['verdict']}{mark}" + (f" (rule {row['rule']})" if row["rule"] else "")
+            + (f". {row['caveat']}" if row["caveat"] else ""))
+
+
 def _verdict(name: str, row: Mapping[str, Any]) -> list[str]:
     wider = row["with_judgment_calls"]["verdict"]
-    lines = [f"## {_QUESTIONS[name]}", "", f"**{row['verdict']}**" + (f" (rule {row['rule']})" if row["rule"] else ""),
-             "", *(f"- {note}" for note in row["notes"]),
+    lines = [f"## {_QUESTIONS[name]}", "", _headline(row, "**"), "", *(f"- {note}" for note in row["notes"]),
              f"- With judgment-call labels included, the result is: {wider}."]
     if row["without_judged_callers"]:
         lines.append("- If every refutation that rests on judged callers were left undecided, the result would be: "
@@ -151,6 +156,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     (output / "score.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (output / "score.md").write_text(render(result), encoding="utf-8")
     for name, row in result["verdicts"].items():
-        print(f"{name}: {row['verdict']}")
+        print(f"{name}: {_headline(row)}")
     print(f"Wrote {output / 'score.md'}")
     return 0
