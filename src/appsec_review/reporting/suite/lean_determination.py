@@ -28,6 +28,7 @@ from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
+    ClaimGap,
     DependencyKind,
     Guarantor,
     ModelErrorKind,
@@ -139,6 +140,11 @@ class FindingDecision:
     @property
     def limits(self) -> tuple[str, ...]:
         return limits_of(self.result)
+
+    @property
+    def source_unconfirmed(self) -> bool:
+        """Whether nothing showed that the finding was reported for this version of the source."""
+        return ClaimGap.SOURCE_VERSION_NOT_CONFIRMED in self.claim.gaps
 
     @property
     def programs(self) -> frozenset[str]:
@@ -457,6 +463,10 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.COUNTEREXAMPLE_NOT_FROM_ENTRY: ReasonText(
         "The failure was seen only below an entry",
         "It happened when an inner function was called directly. Nothing shows that the program gets there."),
+    _R.MAP_ORDER_NOT_CHECKED: ReasonText(
+        "The order of a map was not checked",
+        "The failing input contains a std::map. Nothing shows that its keys are in order, as they are in every map that "
+        "a program builds."),
     _R.EXCEPTION_MAY_BE_CAUGHT: ReasonText(
         "The exception may be handled",
         "The function throws on an allowed input. Nothing shows that this ends one of the programs."),

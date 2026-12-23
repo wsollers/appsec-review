@@ -22,6 +22,10 @@ from .pointees import Handler, Pointees, is_polymorphic, template_types
 SIZES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 20, 24, 31, 32, 33, 40, 48, 63, 64, 65, 80, 100)
 COUNT_WORDS = {"len", "length", "size", "n", "num", "count", "cnt", "cap", "capacity", "bytes", "max", "limit", "sz"}
 INDEX_WORDS = {"idx", "index", "pos", "offset", "off", "i", "j", "slot", "at", "start", "end"}
+#: Words in the name of the pointer inside an iterator, such as ``_M_current``. It can stand anywhere in its sequence.
+PLACE_WORDS = {"current", "cur", "cursor", "it", "iter", "iterator"}
+#: Words in the name of a pointer that ends what the pointer before it starts, such as ``_M_finish``.
+END_WORDS = {"finish", "last", "end"}
 MAX_BUFFERS = 48
 #: Bytes in front of the value of a std::map or std::set node: color, parent and two children.
 NODE_LINKS = 32
@@ -53,6 +57,8 @@ class Buffer:
 class Case:
     buffers: list[Buffer] = field(default_factory=list)
     args: list[tuple[str, Target, int]] = field(default_factory=list)
+    #: What functions outside the model answer, in the form of ``answers.py``. Only a model reads them.
+    answers: str = ""
 
     @property
     def names(self) -> set[str]:
@@ -75,6 +81,8 @@ class Case:
                 out += ["h", str(x)]
             else:
                 out += ["n"] if kind == "n" else ["i", f"{x:x}"] if kind == "i" else ["p", shown(x), str(y)]
+        if self.answers:
+            out.append(self.answers)
         return " ".join(out)
 
 
@@ -124,6 +132,17 @@ class _Scope:
     pointers: dict[int | None, tuple[int, int, int]] = field(default_factory=dict)
 
 
+@dataclass
+class _Sequence:
+    """The elements of a vector or string, or what an iterator goes through."""
+
+    buffer: int
+    start: int
+    end: int
+    #: Where the last iterator into it stands.
+    at: int
+
+
 class Generator:
     """Cases for one function. The same seed and code always give the same cases."""
 
@@ -147,7 +166,11 @@ class Generator:
         self.strings = sorted({s for f in (fn, *related) for s in string_constants(module, f)})
         self.numbers = floats.constants((fn, *related))
         self.scalars = [p for p in self.params if p.role == "value" and self.is_integer(p.type)]
+        self._members: dict[tuple[Module, int | None], list[dict[str, Any]]] = {}
         self.case = Case()
+        #: The sequences of a case by the type of their elements, and the words in the name of the parameter being made.
+        self.sequences: dict[int | None, list[_Sequence]] = {}
+        self.parameter: set[str] = set()
         self.rng = random.Random(0)
         self.friendly = True
         #: From this many buffers on, a case follows no more pointers inside its objects. A linked structure
@@ -182,12 +205,13 @@ class Generator:
         return len(self.case.buffers) >= self.enough
 
     def attempt(self) -> Case:
-        self.case = Case()
+        self.case, self.sequences, self.parameter = Case(), {}, set()
         scope = _Scope()
         variables.add(self, self.variables, scope)
         slots: list[tuple[str, Target, int] | None] = [None] * len(self.params)
         whole: dict[str, int] = {}
         for i, p in enumerate(self.params):
+            self.parameter = words(p.name)
             if p.role == "result":
                 slots[i] = ("p", self.buffer(self.heap, [None] * p.size), 0)
             elif p.role == "object":
@@ -229,7 +253,7 @@ class Generator:
 
     def scramble(self) -> None:
         """Leave a few bytes indeterminate."""
-        full = [b for b in self.case.buffers if b.data and not variables.is_guard(b)]
+        full = [b for b in self.case.buffers if b.data and not variables.always_set(b)]
         for b in self.rng.sample(full, min(len(full), 1)):
             for _ in range(self.rng.randint(1, 4)):
                 k = self.rng.randrange(len(b.data))
@@ -266,6 +290,8 @@ class Generator:
                 return make(x)
             except NoGenerator:
                 del self.case.buffers[len(saved) :]
+                for known in self.sequences.values():
+                    known[:] = [q for q in known if q.buffer < len(saved)]
                 for b, data, links in saved:
                     b.data, b.links = data, links
                 if not left:
@@ -318,11 +344,14 @@ class Generator:
             return (f"f:{rng.choice(found)}", 0) if found else None
         if not is_reference and name != "this" and depth and self.full():
             return None
+        place = not is_reference and bool(words(name) & PLACE_WORDS)
+        unit = max(1, sizeof(self.m, base)) if t else 1
         seen = scope.pointers.get(base)
-        if seen and not is_reference and rng.random() < 0.6:
+        if seen and not is_reference and rng.random() < (0.9 if words(name) & END_WORDS else 0.6):
             b, lo, hi = seen
-            unit = max(1, sizeof(self.m, base)) if t else 1
             return b, lo + unit * rng.randint(0, max(0, (hi - lo) // unit))
+        if place and (known := self.sequence(base)):
+            return known.buffer, self.step(known, unit)
         if t is None or (t["tag_"] == "DIBasicType" and int(t.get("size", 8)) == 8 and t.get("encoding") != "DW_ATE_boolean"):
             text = t is not None and str(t.get("name")) == "char"
             if is_reference:
@@ -332,11 +361,11 @@ class Generator:
                 b, n = self.buffer(self.heap, raw), len(raw)
             scope.sizes.append((words(name), n))
             scope.pointers[base] = (b, 0, n)
-            return b, 0
+            return b, self.step(self.elements(base, b, 0, n), unit) if place else 0
         single = is_reference or name == "this" or t["tag_"] == "DICompositeType"
         if depth > 2 and not is_reference:
             return None
-        if single and (is_reference or name == "this" or is_polymorphic(self.m, t) or rng.random() < 0.7):
+        if single and (is_reference or name == "this" or is_polymorphic(self.m, t) or rng.random() < (0.3 if place else 0.7)):
             b = self.object(base, depth + 1)
             scope.sizes.append((words(name), 1))
             scope.pointers[base] = (b, 0, len(self.case.buffers[b].data))
@@ -349,7 +378,31 @@ class Generator:
             self.fill(base, "", b, i * size, None, depth + 1)
         scope.sizes.append((words(name), n))
         scope.pointers[base] = (b, 0, size * n)
-        return b, 0
+        return b, self.step(self.elements(base, b, 0, size * n), unit) if place else 0
+
+    def elements(self, base: int | None, b: int, start: int, n: int) -> _Sequence:
+        """Let the iterators of this case point into ``n`` bytes of a buffer."""
+        out = _Sequence(b, start, start + n, start)
+        self.sequences.setdefault(base, []).append(out)
+        return out
+
+    def sequence(self, base: int | None) -> _Sequence | None:
+        """A sequence that the next iterator shares with another object, or None for one of its own.
+
+        Two iterators can only be compared or subtracted in the same sequence. A range that is copied into a vector
+        comes from somewhere else, so its first iterator starts a sequence more often and its last one stays there."""
+        known = self.sequences.get(base)
+        if not known or self.rng.random() >= (0.3 if "first" in self.parameter else 0.8):
+            return None
+        return known[-1] if "last" in self.parameter else self.rng.choice(known)
+
+    def step(self, s: _Sequence, unit: int) -> int:
+        """Where an iterator stands: at the start, at the end or between, and the end of a range mostly not before its start."""
+        rng = self.rng
+        low = s.at if "last" in self.parameter and rng.random() < 0.8 else s.start
+        n = max(0, (s.end - low) // unit)
+        s.at = low + unit * rng.choice((0, n, rng.randint(0, n), rng.randint(0, n)))
+        return s.at
 
     def settle(self, scope: _Scope) -> None:
         """Choose the integers of a scope, now that the sizes of its buffers are known."""
@@ -455,7 +508,6 @@ class Generator:
     def composite(self, d: dict[str, Any], b: int, off: int, depth: int, whole: dict[str, Any]) -> None:
         name = str(d.get("name", ""))
         tag = d.get("tag")
-        elements = [self.m.di(e) or {} for e in self.m.di_list(d.get("elements"))]
         if tag == "DW_TAG_array_type":
             base = d.get("baseType")
             size = sizeof(self.m, base)
@@ -470,7 +522,7 @@ class Generator:
             return
         if tag == "DW_TAG_union_type":
             size = int(d.get("size", 0)) // 8
-            first = [e for e in elements if e.get("tag") == "DW_TAG_member" and e.get("name") != "_M_empty"]
+            first = [e for e in self.members(d) if e.get("tag") == "DW_TAG_member" and e.get("name") != "_M_empty"]
             if first:
                 self.fill(first[0].get("baseType"), str(first[0].get("name", "")), b, off, None, depth)
             for i in range(off, off + size):
@@ -478,9 +530,10 @@ class Generator:
                     self.case.buffers[b].data[i] = 0
             return
         if name.startswith("basic_string<char"):
-            self.std_string(b, off)
+            self.std_string(d, b, off)
             return
-        if name.startswith("vector<") and not name.startswith("vector<bool"):
+        base_only = name.startswith("_Vector_base<") and self.rng.random() < 0.85
+        if (name.startswith("vector<") and not name.startswith("vector<bool")) or base_only:
             self.std_vector(d, b, off, depth)
             return
         if name.startswith("_Rb_tree<"):
@@ -494,12 +547,12 @@ class Generator:
             return
         if name.startswith(UNSUPPORTED):
             raise NoGenerator(f"std::{name.split('<')[0]}")
-        if "size" not in d or (not elements and int(d["size"]) > 8):
+        if "size" not in d or (not self.m.di_list(d.get("elements")) and int(d["size"]) > 8):
             raise NoGenerator(f"type {name or '?'} is incomplete")
         scope = _Scope()
-        for e in elements:
+        for e in self.members(d):
             flags = str(e.get("flags", ""))
-            if e.get("tag") not in ("DW_TAG_member", "DW_TAG_inheritance") or "DIFlagStaticMember" in flags:
+            if "DIFlagStaticMember" in flags:
                 continue
             at = int(e.get("offset", 0))
             if str(e.get("name", "")).startswith("_vptr"):
@@ -521,11 +574,18 @@ class Generator:
                 self.fill(e.get("baseType"), str(e.get("name", "")), b, off + at // 8, scope, depth, whole if base and not at else None)
         self.settle(scope)
 
+    def members(self, d: dict[str, Any]) -> list[dict[str, Any]]:
+        """The data members and base classes. A class of the standard library also has hundreds of functions."""
+        at = self.m, d.get("elements")
+        if at not in self._members:
+            nodes = (self.m.di(e) or {} for e in self.m.di_list(at[1]))
+            self._members[at] = [e for e in nodes if e.get("tag") in ("DW_TAG_member", "DW_TAG_inheritance")]
+        return self._members[at]
+
     def is_empty(self, d: dict[str, Any]) -> bool:
         if d.get("tag") not in ("DW_TAG_structure_type", "DW_TAG_class_type"):
             return False
-        for e in self.m.di_list(d.get("elements")):
-            x = self.m.di(e) or {}
+        for x in self.members(d):
             if x.get("tag") == "DW_TAG_member" and "DIFlagStaticMember" not in str(x.get("flags", "")):
                 return False
             if x.get("tag") == "DW_TAG_inheritance" and not self.is_empty(strip(self.m, x.get("baseType"))[1] or {}):
@@ -571,16 +631,19 @@ class Generator:
         except NoGenerator:
             pass  # Every callable holds a type without a generator, so the object stays empty.
 
-    def std_string(self, b: int, off: int) -> None:
+    def std_string(self, d: dict[str, Any], b: int, off: int) -> None:
         raw = self.text()
         n = len(raw)
         self.write(b, off + 8, n, 8)
+        element = strip(self.m, self.type_parameter(d, 0))[0] if d.get("templateParams") is not None else None
         if n < 16:
             self.point(b, off, b, off + 16)
             self.case.buffers[b].data[off + 16 : off + 17 + n] = [*raw, 0]
+            self.elements(element, b, off + 16, n)
             return
         cap = n + self.rng.choice((0, 0, 1, 14))
         to = self.buffer("n", [*raw, 0, *[None] * (cap - n)])
+        self.elements(element, to, 0, n)
         self.point(b, off, to)
         self.write(b, off + 16, cap, 8)
 
@@ -598,6 +661,7 @@ class Generator:
                 self.point(b, off + k, None)
             return
         to = self.buffer("n", raw + [None] * spare)
+        self.elements(strip(self.m, ref)[0], to, 0, len(raw))
         if size != 1:
             for i in range(len(raw) // size):
                 self.fill(ref, "", to, i * size, None, depth + 1)

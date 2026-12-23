@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from posixpath import normpath
 from types import MappingProxyType
 
 from appsec_review.lean.extract.exceptions import thrown_type
@@ -52,6 +53,8 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "missingReturn": ("execution reached the end of a value-returning function",),
     "unreachable": ("execution reached an unreachable program point",),
     "writeConst": ("SEGV",),
+    # ``__builtin_trap``. AddressSanitizer names the signal it raises.
+    "trap": ("ILL ", "TRAP "),
     # libstdc++ marks what cannot happen in a valid std::string this way.
     "libPrecondition": ("execution reached an unreachable program point", "which is not a valid argument"),
 }
@@ -79,10 +82,12 @@ UNFINISHED = "the run that looks for indeterminate values ended before the funct
 
 OTHER_PATH = "the run that looks for indeterminate values ended or answered differently"
 
+OUTSIDE_READ = "the check for indeterminate values reports a function outside the model"
+
 UNREADABLE = "the program ended in a way that left no memory to read"
 
 #: Source files of the comparison itself. No report blames them.
-HARNESS = ("native_runtime.cpp", "native_tree.h", "native_calls.cpp")
+HARNESS = ("native_runtime.cpp", "native_outside.h", "native_tree.h", "native_calls.cpp")
 
 #: Exit codes of a native run that was stopped from outside: the KILL, ALRM and XCPU signals.
 LIMITS = (1009, 1014, 1024)
@@ -99,6 +104,7 @@ class Region:
     #: Storage of a constant, as the model prints it.
     constant: bool = False
     links: dict[int, tuple[str, int]] = field(default_factory=dict)
+    stack: bool = False
 
 
 @dataclass
@@ -122,6 +128,12 @@ class Run:
     symbols: Mapping[str, int] = field(default_factory=dict)
     #: Natively, the address in each returned pointer that is not null, by its position in ``values``.
     held: dict[int, int] = field(default_factory=dict)
+    #: The calls of functions outside the model, in order. Each is a run that stopped at the call.
+    calls: list[Run] = field(default_factory=list)
+    #: Of such a call natively: a run with status ``answer`` or ``lost``. None if it never came back.
+    answer: Run | None = None
+    #: Of such a call in the model: how it fits each description of the function, as ``Answers.lean`` prints it.
+    checks: list[str] = field(default_factory=list)
     #: The size and region of each live block from ``operator new``. None if that is not known, as after
     #: a call to a function outside the model.
     left: tuple[tuple[int, str], ...] | None = None
@@ -150,6 +162,10 @@ class Case:
     unwatched: Callable[[tuple[str, int]], str] = lambda site: ""
     prints: Callable[[tuple[str, int]], bool] = lambda site: False
     used: frozenset[int] = frozenset()
+    #: Functions outside the model whose calls the native build records.
+    outside: Set[str] = frozenset()
+    #: Why the model chose no answer for its last call, if the case brings its answers along.
+    unanswered: str = ""
 
 
 @dataclass(frozen=True)
@@ -167,7 +183,7 @@ def _regions(words: list[str]) -> dict[str, Region]:
     while at < len(words):
         _, name, kind, size, live, data = words[at : at + 6]
         at += 6
-        region = found[name] = Region(int(size), live == "1", "" if data == "-" else data, kind == "c")
+        region = found[name] = Region(int(size), live == "1", "" if data == "-" else data, kind == "c", stack=kind == "s")
         while words[at] != "]":
             region.links[int(words[at])] = (words[at + 1], int(words[at + 2]))
             at += 3
@@ -200,7 +216,11 @@ def parse(line: str) -> tuple[str, Run]:
     if status == "addresses":
         rows = [x.rpartition("=") for x in text.split()]
         return cid, Run(status, symbols={name: int(at, 16) for name, _, at in rows})
-    if status not in ("ok", "threw"):
+    if status == "answer":
+        symbol, shape, end, *more = text.split(" ", 3)
+        if end.startswith("t:"):
+            text = " ".join((symbol, shape, f"t:{thrown_type(end[2:])}", *more))
+    if status not in ("ok", "threw", "call"):
         return cid, Run(status, text)
     text, _, left = text.partition(" L ")
     words = text.split()
@@ -209,6 +229,8 @@ def parse(line: str) -> tuple[str, Run]:
     at = 0
     if status == "threw":
         run.detail, at = thrown_type(words[0]), 1
+    if status == "call":
+        run.detail, at = f"{words[0]} {words[1]}", 2
     while at < len(words) and words[at] != "R":
         k = words[at]
         if k == "i":
@@ -303,7 +325,11 @@ def same_memory(
             elif start == 0 or name[0] == "f":
                 raise NotLinked(name[2:])
         elif name not in model.regions:
-            return None  # A stack or exception block, which neither side prints.
+            # The model prints no stack or exception block. Natively, a stack address is in no block.
+            there = native.regions.get(n[0]) if n else None
+            if there is None or there.stack or not there.live:
+                return None
+            return f"{where}: native has a block for this pointer, the model does not"
         if n is None:
             return f"{where}: model has a pointer, native does not"
         if off != n[1]:
@@ -343,7 +369,7 @@ def same_memory(
     while at < len(queue):
         name = queue[at]
         at += 1
-        if name.isdigit() and int(name) in private:
+        if (name.isdigit() or name in variables) and int(pair[name]) in private:
             continue
         m, n = model.regions.get(name), native.regions.get(pair[name])
         if m is None and name in variables:
@@ -374,8 +400,10 @@ def same_memory(
                 skip = k + n_nan
             if k < skip or b in ("pp", "nn", "n4", "n8"):
                 continue
-            if b == "??" and m.constant:
-                continue  # Padding, which the compiler fills as it likes.
+            if b == "**":
+                continue  # Belongs to a library. A model that uses it is stuck.
+            if b == "??" and (m.constant or n.stack):
+                continue  # Padding, which the compiler fills as it likes, or a temporary object.
             if b == "??":
                 b = FILL  # The native side fills indeterminate storage, so a missed write shows.
             if b != n.data[2 * k : 2 * k + 2]:
@@ -393,9 +421,16 @@ def same_memory(
 
 def same_outcome(a: Run, b: Run, locate: Callable[[tuple[str, int]], tuple[str, int] | None]) -> bool:
     """Whether two model runs ended the same way. A native report names a line, so sites on one line are equal."""
-    sa, sb = a.site and locate(a.site), b.site and locate(b.site)
-    x = (a.status, a.detail, a.message, a.values, a.regions, a.handling, a.kind, sa)
-    return x == (b.status, b.detail, b.message, b.values, b.regions, b.handling, b.kind, sb)
+    ends = [
+        (r.status, r.detail, r.message, r.values, r.regions, r.handling, r.kind, r.site and locate(r.site))
+        for r in (a, b)
+    ]
+    return ends[0] == ends[1] and [*map(_asked, a.calls)] == [*map(_asked, b.calls)]
+
+
+def _asked(call: Run) -> tuple:
+    """What a call to a function outside the model passed, and the memory it saw."""
+    return call.detail, call.values, call.regions
 
 
 def visible(model: Run, relaxed: Run | None) -> Run:
@@ -404,7 +439,8 @@ def visible(model: Run, relaxed: Run | None) -> Run:
     The model stops where a bad pointer is formed. No sanitizer checks that, so natively only what
     follows counts. The memory build does check reads of indeterminate values."""
     hidden = model.status == "ub" and model.kind in UNOBSERVED and model.kind != "uninitRead"
-    return relaxed if hidden and relaxed is not None else model
+    # Calls to code outside the model are printed only for the strict run, which stops first.
+    return replace(relaxed, calls=model.calls) if hidden and relaxed is not None else model
 
 
 _ADDRESS = re.compile(r"0x[0-9a-f]+")
@@ -412,6 +448,7 @@ _ADDRESS = re.compile(r"0x[0-9a-f]+")
 _STOPPED = re.compile(r"(?:ABRT|ILL|TRAP) ")
 #: A jump to address 0. The comparison build links only the units it needs, and a missing one is 0.
 _UNLINKED = re.compile(r"^SEGV .*\(pc 0x0+ ")
+_NOT_NULL = re.compile(r"null pointer passed as argument (\d+), which is declared to never be null")
 NOT_BUILT = "native called a function that is not part of the comparison build"
 _KIND_END = re.compile(r" on (?:unknown )?address\b|: | \(")
 
@@ -448,11 +485,14 @@ def native_kind(run: Run) -> str:
 def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None:
     """The source line a report blames. Frames of code that a contract stands in for are skipped.
 
-    The harness has a ``main`` of its own below every frame of the target, which may also have one."""
+    The harness has a ``main`` of its own below every frame of the target, which may also have one.
+    UndefinedBehaviorSanitizer spells a file as the compile command or the ``#include`` does, for example
+    ``../src/a.c``. The frames have its full name."""
     frames = [f for f in report.get("frames", []) if not f[1].endswith(HARNESS)]
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
     if report.get("file") and not inner:
-        return report["file"], int(report["line"])
+        name = "".join(f"/{part}" for part in normpath(report["file"]).split("/") if part not in ("", ".", ".."))
+        return next((f[1] for f in frames if f[1].endswith(name)), report["file"]), int(report["line"])
     for _, file, line in frames[inner:]:
         if file and line and "compiler-rt" not in file and file != "??":
             return file, line
@@ -481,10 +521,16 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
             return Verdict("inconclusive", "the model ran out of steps, native ran out of stack")
         why = "the model ran out of steps" if model.status == "fuel" else "native reached its time or memory limit"
         return Verdict("failed", why)
+    if native.calls or model.calls:
+        found = judge_calls(native, model, case)
+        if found:
+            return found
     if model.status == "stuck":
         return Verdict("inconclusive", f"the model does not describe this step: {model.detail[:200]}")
     if model.status == "ub":
         return judge_error(native, model, relaxed, case)
+    if native.status == "refused":
+        return Verdict("mismatch", f"native calls {native.detail}, the model does not")
     if native.status == "report":
         if model.status == "aborted" and ended_itself(native.report):
             return judge_stop(native, model, case)
@@ -502,6 +548,63 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     if why:
         return Verdict("mismatch", why)
     return judge_quiet(native, case) or Verdict("value")
+
+
+def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
+    """Compare the calls that leave the model: the function, its arguments, and memory at that point.
+
+    None if they agree and every answer is known, so that the rest of the two runs can be compared. A call
+    through a pointer can lead to a function that is not recorded, so nothing after it can be compared."""
+    for n, there in enumerate(native.calls):
+        if unknown := unrecorded(model, n, case):
+            return unknown
+        name = there.detail.split()[0]
+        if n >= len(model.calls):
+            if model.status in ("ub", "stuck"):
+                return None
+            return Verdict("mismatch", f"native calls {name} (call {n}), the model does not")
+        why = call_difference(n, native, model, case)
+        if why:
+            return Verdict("mismatch", why)
+        if there.answer is None:
+            return Verdict("inconclusive", case.unanswered or f"{name} did not come back from the call")
+        if there.answer.status == "lost":
+            return Verdict("inconclusive", f"no answer can hold what {name} did: {there.answer.detail}")
+    if unknown := unrecorded(model, len(native.calls), case):
+        return unknown
+    if len(model.calls) > len(native.calls) and model.status not in ("ub", "stuck"):
+        extra = model.calls[len(native.calls)]
+        name = extra.detail.split()[0]
+        if forbids_null(native.report, extra):
+            return Verdict("inconclusive", f"{name} must not get this null pointer, which only the assumption about it can say")
+        return Verdict("mismatch", f"the model calls {name} (call {len(native.calls)}), native does not")
+    return None
+
+
+def unrecorded(model: Run, n: int, case: Case) -> Verdict | None:
+    """The verdict if the model's call number ``n`` leads to a function whose calls are not recorded."""
+    name = model.calls[n].detail.split()[0] if n < len(model.calls) else ""
+    if not name or name in case.outside:
+        return None
+    return Verdict("inconclusive", f"the answer of {name} is not recorded")
+
+
+def call_difference(n: int, native: Run, model: Run, case: Case) -> str | None:
+    """How call number ``n`` differs on the two sides that both make it, or None."""
+    there, mine = native.calls[n], model.calls[n]
+    if mine.detail != there.detail:
+        return f"call {n} is {mine.detail} in the model, {there.detail} in native"
+    why = same_memory(replace(there, symbols=native.symbols), mine, case.buffers, case.private, case.variables)
+    return f"at the call of {there.detail.split()[0]} (call {n}), {why}" if why else None
+
+
+def forbids_null(report: dict, call: Run) -> bool:
+    """Whether the native program stopped at this call because the function is declared to take no null there.
+
+    The check runs before the call. The model leaves the function outside, so it does not make it."""
+    found = _NOT_NULL.match(report.get("message", ""))
+    at = int(found[1]) - 1 if found else -1
+    return 0 <= at < len(call.values) and call.values[at][0] == "n"
 
 
 def same_path(native: Run, memory: Run) -> bool:
@@ -534,6 +637,8 @@ def judge_quiet(native: Run, case: Case, stops: bool = False) -> Verdict | None:
         return None if same_path(native, memory) else Verdict("inconclusive", OTHER_PATH)
     if memory.report.get("tool") != "memory":
         return None if stops and ended_itself(memory.report) else Verdict("inconclusive", UNFINISHED)
+    if any(f[0] in case.outside for f in memory.report.get("frames", [])):
+        return Verdict("inconclusive", OUTSIDE_READ)
     there = report_location(memory.report, case.contracts)
     if there is None:
         return Verdict("inconclusive", ELSEWHERE)
@@ -619,6 +724,11 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
         # The model checks bounds first and the sanitizer checks overlap first; the call breaks both.
         if report_location(native.report, case.contracts) == case.locate(model.site):
             return Verdict("error", f"{kind}, reported as overlap")
+    if native.status == "report" and kind == "nonnullArg" and any(x in native.report["message"] for x in WILD):
+        # The model checks for null first and the sanitizer checks bounds first; one argument is null and
+        # another range is too short.
+        if report_location(native.report, case.contracts) == case.locate(model.site):
+            return Verdict("error", f"{kind}, reported as out of bounds")
     if kind == "overlap" and case.prints(model.site):
         return Verdict("inconclusive", PRINTED)
     said = _said(native.report) if native.status == "report" else "no error"

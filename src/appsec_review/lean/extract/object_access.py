@@ -7,9 +7,10 @@ object.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -21,6 +22,9 @@ from .inventory import Places, Program
 from .manifest import scoped_functions
 from .object_facts import Changes, Found, Listed
 from .objects import Key, Objects, Thing, TooLarge
+
+#: What to do with a followed program, or with None and the reason why it could not be followed.
+Followed = Callable[[Objects | None, str], None]
 
 #: Assembly outside functions that only makes a symbol visible, or not. ``<iostream>`` has one such line.
 _VISIBLE = re.compile(r"\s*\.(?:globl|global|hidden)\s+[\w$.]+\s*")
@@ -60,18 +64,35 @@ class _Fact:
 
 
 def object_access(program: Program, graph: CallGraph, contracts: Sequence[ComponentContract], access_id: str,
-                  target: str = "/target") -> ObjectAccess | None:
-    """Who can change what the facts of these contracts speak of, or None if they state none."""
+                  target: str = "/target", *, also: Mapping[str, Followed] | None = None) -> ObjectAccess | None:
+    """Who can change what the facts of these contracts speak of, or None if they state none.
+
+    ``also`` has something to do with the result of each program, by the file with its ``main``, so that the
+    program is followed only once. It needs what the functions read, too."""
+    also = also or {}
     facts = list(_facts(contracts, graph))
-    if not facts:
-        return None
     for path in sorted(program.incomplete):
         for fact in facts:
             fact.obstacles[f"{path} did not compile, so what it does is not known"] = None
-    for main_path in dict.fromkeys(name for fact in facts for name in fact.programs):
+    for main_path in dict.fromkeys([*(name for fact in facts for name in fact.programs), *also]):
         here = [fact for fact in facts if main_path in fact.programs and not fact.obstacles]
-        if here:
-            _follow(program, graph.inventory, main_path, here, target)
+        more = also.get(main_path) if main_path is not None else None
+        if not here and more is None:
+            continue
+        objects, reason = None, ""
+        try:
+            objects = follow(program, graph.inventory, main_path, {row.key for fact in here for row in fact.rows}, target,
+                             reads=more is not None)
+        except Unfollowed as error:
+            reason = str(error)
+            for fact in here:
+                fact.obstacles[reason] = None
+        else:
+            _add(objects, graph.inventory, main_path, here, Names(objects, target))
+        if more is not None:
+            more(objects, reason)
+    if not facts:
+        return None
     return ObjectAccess(access_id, graph.inventory.ref, tuple(fact.answer() for fact in facts))
 
 
@@ -111,31 +132,36 @@ def _facts(contracts: Sequence[ComponentContract], graph: CallGraph) -> Iterator
             yield fact
 
 
-def _follow(program: Program, inventory: SnapshotInventory, main_path: str | None, facts: Sequence[_Fact],
-            target: str) -> None:
-    """Add what one program does to the facts."""
+class Unfollowed(ValueError):
+    """Why the pointers of a program could not be followed."""
+
+
+def follow(program: Program, inventory: SnapshotInventory, main_path: str | None, asked: Collection[str], target: str,
+           *, reads: bool = False) -> Objects:
+    """Follow every pointer in one program, or in the whole build if ``main_path`` is None."""
     where = "the build" if main_path is None else f"the program of {main_path}"
-
-    def stop(reason: str) -> None:
-        for fact in facts:
-            fact.obstacles[reason] = None
-
     mains: list[Key] | None = None
     if main_path is not None:
         mains = [program.by_key[row.key] for row in inventory.functions
                  if row.linkage_name == "main" and row.in_target and row.source_path == main_path]
         if not mains:
-            return stop(f"the build has no main in {main_path}")
+            raise Unfollowed(f"the build has no main in {main_path}")
     try:
-        objects = Objects(program, {row.key for fact in facts for row in fact.rows}, target, mains=mains)
+        objects = Objects(program, asked, target, mains=mains, reads=reads)
         if doubt := _doubt(program, objects.units):
-            return stop(doubt)
+            raise Unfollowed(doubt)
         objects.solve()
     except TooLarge as error:
-        return stop(f"{where} is too large to follow every pointer in it: {error}")
-    except RecursionError:
-        return stop(f"{where} has expressions that are nested too deeply")
-    changes, names = Changes(objects), _Names(objects, target)
+        raise Unfollowed(f"{where} is too large to follow every pointer in it: {error}") from error
+    except RecursionError as error:
+        raise Unfollowed(f"{where} has expressions that are nested too deeply") from error
+    return objects
+
+
+def _add(objects: Objects, inventory: SnapshotInventory, main_path: str | None, facts: Sequence[_Fact], names: Names) -> None:
+    """Add what one program does to the facts."""
+    where = "the build" if main_path is None else f"the program of {main_path}"
+    changes = Changes(objects)
     running = {key for _, key in objects.instances}
     for fact in facts:
         rows = [row for row in fact.rows if row.key in running]
@@ -157,14 +183,14 @@ def inventory_name(inventory: SnapshotInventory, key: str) -> str:
     return next((row.qualified_name for row in inventory.functions if row.key == key), key)
 
 
-def _note(fact: _Fact, found: Found, names: _Names) -> None:
+def _note(fact: _Fact, found: Found, names: Names) -> None:
     for thing in found.things:
         fact.objects[names.object(thing)] = None
     for key, ways in found.changes.items():
         fact.ways[key] |= {AccessWay(way) for way in ways}
     for key, reasons in found.unclear.items():
         fact.ways[key].add(AccessWay.UNCLEAR)
-        fact.reasons[key] |= {_line(reason) for reason in reasons}
+        fact.reasons[key] |= {one_line(reason) for reason in reasons}
 
 
 def _doubt(program: Program, units: Iterable[str]) -> str:
@@ -181,10 +207,10 @@ def _doubt(program: Program, units: Iterable[str]) -> str:
     return ""
 
 
-class _Names:
+class Names:
     def __init__(self, objects: Objects, target: str) -> None:
         self.program, self.homes, self.target = objects.program, objects.homes, PurePosixPath(target)
-        self.variables: Mapping[str, str] = {}
+        self.variables: dict[str, str] = {}
 
     def object(self, thing: Thing) -> FoundObject:
         kind = _KINDS.get(thing.kind)
@@ -196,18 +222,21 @@ class _Names:
         """Where the object is made, if that is in the function itself and not in library code it uses."""
         made = thing.made
         key = thing.name.rpartition("#")[0]
-        if made is None or made.ins is None or key != thing.owner:
-            return None
-        place = self.program.digests[self.homes[key][0]].m.location(made.ins.dbg)
-        return place[1] or None if place is not None else None
+        return None if made is None or key != thing.owner else self.number(key, made.line)
+
+    def number(self, key: str, reference: int | None) -> int | None:
+        """The line of code in this function, if it was not written elsewhere, such as in a header."""
+        m = self.program.digests[self.homes[key][0]].m
+        place, own = m.location(reference), m.location(m.function(self.homes[key][1]).dbg)
+        return place[1] or None if place and own and posixpath.normpath(place[0]) == posixpath.normpath(own[0]) else None
 
     def variable(self, name: str) -> str:
-        for digests in self.program.digests.values():
-            if digests.m.defines_global(name):
-                return variable_text(digests.m, name, Places(digests.m).scope)[0]
-        return name
+        if name not in self.variables:
+            m = next((d.m for d in self.program.digests.values() if d.m.defines_global(name)), None)
+            self.variables[name] = name if m is None else variable_text(m, name, Places(m).scope)[0]
+        return self.variables[name]
 
 
-def _line(reason: str) -> str:
+def one_line(reason: str) -> str:
     text = " ".join(reason.split())
     return "".join(ch if ch.isprintable() else "?" for ch in text)[:1000]

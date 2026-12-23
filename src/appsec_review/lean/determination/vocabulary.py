@@ -390,6 +390,7 @@ class UndecidedReason(StrEnum):
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
     COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
     COUNTEREXAMPLE_NOT_FROM_ENTRY = "counterexample_not_from_entry"
+    MAP_ORDER_NOT_CHECKED = "map_order_not_checked"
     EXCEPTION_MAY_BE_CAUGHT = "exception_may_be_caught"
     INPUT_LIMITS_NOT_ACCEPTED = "input_limits_not_accepted"
     COUNTEREXAMPLE_OUTSIDE_CLAIM = "counterexample_outside_claim"
@@ -524,6 +525,7 @@ class ClaimGap(StrEnum):
     NO_STATEMENT = "no_statement"
     LOCATION_NOT_IN_SNAPSHOT = "location_not_in_snapshot"
     RULE_NOT_MAPPED = "rule_not_mapped"
+    SOURCE_VERSION_NOT_CONFIRMED = "source_version_not_confirmed"  # only a remark: it stops no decision
 
 
 class ExclusionReason(StrEnum):

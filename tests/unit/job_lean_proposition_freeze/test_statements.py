@@ -27,7 +27,13 @@ from appsec_review.lean.determination.claims import Alert, Claim
 from appsec_review.lean.determination.identity import DocumentRef, NamedValue, SourceLocation
 from appsec_review.lean.determination.model import RegisterLayout, RegisterMember
 from appsec_review.lean.determination.render import NotRendered, describe
-from appsec_review.lean.determination.vocabulary import AssumptionKind, ClaimSourceKind, FailureClass, FormalRole
+from appsec_review.lean.determination.vocabulary import (
+    AssumptionKind,
+    ClaimSourceKind,
+    FailureClass,
+    FormalRole,
+    RunEnding,
+)
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, PATH, claim, lead, sha
 
 from .run import NOTHING_FITS, Bench, Lean, Model, Outcome, answer, said
@@ -326,6 +332,21 @@ def test_a_finding_without_a_known_rule_is_stated_for_the_failures_that_the_auth
     asked = model.asked[0].summary["failure_classes"]
     assert {row["failure_class"] for row in asked["choose_from"]} == set(FailureClass)
     assert asked["how_to_name"] and all(row["means"] for row in asked["choose_from"])
+
+
+@pytest.mark.parametrize("cwe, given", [
+    (None, answer(failure_classes=["endless_loop"])),
+    ("CWE-835", answer()),
+], ids=["named", "rule"])
+def test_a_finding_about_a_call_that_never_ends_gets_a_statement_that_can_only_dismiss_it(
+        repository: Bench, cwe: str | None, given: dict[str, Any]) -> None:
+    target, model = repository.target(), Model([given])
+    row = claim(target, cwe=cwe, hint=None, title="A call may not end", statement="parse never returns for some packets.")
+    outcome = repository.freeze(target, [row], model)
+    frozen = outcome.frozen["V-1"]
+    assert (frozen.claimed_error_kinds, frozen.claimed_endings) == ((), (RunEnding.NEVER_ENDS,))
+    assert any("dismiss the finding, but not confirm it" in line for line in frozen.reading)
+    assert "A proof can then dismiss the finding, but no run can confirm it." in model.asked[0].guidance
 
 
 @pytest.mark.parametrize("given, result, reason, said", [

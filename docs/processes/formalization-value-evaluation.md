@@ -420,6 +420,10 @@ measure how often that happens.
 **The planted tests hold only for the version of the agent that was asked**: its model, settings and instructions. If
 another version checked any of the pipeline's decisions, the tests count as not run, and the report says so.
 
+**An answer in a planted test counts as the pipeline would count it.** If source was missing from a question, the
+pipeline doesn't count a `yes` to it, so that isn't an acceptance in a planted test either. This holds for wrong and for
+correct items. The report says how many such answers there were of each kind.
+
 **No planted test covers the agent that names a finding's failures.** It reads the text of findings whose rule and CWE
 don't say what failure they report. It has the checking agent's model but instructions of its own, so it doesn't count
 as another version of the checking agent. Its answer is needed in addition to the author's and the checking agent's,
@@ -1215,8 +1219,10 @@ for each finding.
   | `f1a0605ccfdb3aa98688c17e15538888e4bd6ad6` | The second agent was never asked which failures a finding reports, so every finding without a usable rule or CWE ended undecided with `failure_class_not_confirmed` |
   | `8039fe12ef4a8cd52759dc3f742f29ead40ab86a` | The search for names that a library description rules out read the libraries of the tool's own image, not those of the image that built the target. Its result was about the wrong libraries, or there was none |
   | `adb340c6f97ab8343b744fe0bbf1965629fbd342` | Any failure the second agent named was enough, even if the author had named another, so a finding without a usable rule or CWE could be decided about the wrong failure. A finding that reports only a memory error could be confirmed by a run that only returned a wrong result, and a broken variant could count as failing as claimed for the same reason |
+  | `5a77a44433846c4ff4d2ec132475e97b2d07cbfa` | A generated `std::map` has correct links, but its keys can be out of order, and no real program makes such a map. A finding could be confirmed from a failure that only such a map causes. Now it stays undecided with `map_order_not_checked` |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
+  | `7b5b2ff234eecfdf8b344395d1e60d258f3713b5` | Only for Smoke C++: the root project compiles the files of `app` and `gameserver` too, but the Dockerfiles build those two on their own, with other macros and headers. A finding could be refuted from the root project's code although one of the other two builds has different code there |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
   script refuses every such run.
@@ -1224,10 +1230,20 @@ for each finding.
     for the build image's libraries are published and have unit tests, but nobody knows yet how many of the limits it
     can show to be met. It may need another commit. A
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
-  - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
-    their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
-    refutation stays undecided, with a reason of its own, if the function's code differs between the builds or can't
-    be compared.
+  - **Every run:** the fix so that no refutation rests on a description of an outside function that a real call
+    contradicted. The comparison job calls such functions and records the result in `lean_description_tests`, but
+    no code that decides a finding reads it yet. Without the fix, a finding could be refuted from a description
+    already known to be wrong.
+  - **Every run:** the fixes for comparing functions that call outside code, also where the answers of that code are
+    chosen instead of real. A review found five defects by which a wrong model could pass as tested.
+  - **Every run:** the fix so that a difference between the model and the compiled code that the search finds counts
+    for everything that rests on the function, and is kept for later rounds.
+  - **Every run:** the fix so that a search result that the model never produced (`unmatched`) ends undecided.
+  - **Every run:** the fix so that a `yes` of the checking agent doesn't count if source was missing from the
+    question.
+  - **Every run:** the fix so that no refutation rests on a function never returning if its compiled code can return.
+  - **Every run:** the fix so that a refutation needs at least one conclusively compared input that reached the
+    claimed place. Without it, a finding could be refuted from a model that was never tested there.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1238,6 +1254,15 @@ for each finding.
   it was started. It is no result: the registry records why in `no_result`, the report lists it, and a newly named run
   takes its place. This depends only on settings and contracts, never on what a run decided. A run that found
   contracts but got no model from them counts.
+- **A run on Smoke C++ must be able to compare its other projects.** `app` and `gameserver` need packages that the
+  usual compiler image lacks. The registry names the image that has them (`other_projects_image`). It must be set as
+  `other_projects_tool_id` of `job_lean_model_generation` in the configuration file that the run loads, because a
+  profile cannot change that setting. The script reads that file and the host's image pins, and refuses to name a run
+  if either differs. After the run, the scorer checks the setting and the digest of the image that was used. A run
+  with another setting or image is no result, as above. If the run recorded no image, it counts, because the record
+  doesn't say whether the host or the pipeline is to blame. If a function's code differs in another project, or
+  can't be compared, a finding there can be confirmed but not refuted. Otherwise it stays undecided with
+  `other_build_not_covered`.
 - **The contracts must be the ones compared with the entry list.** The registry records the hash of that list
   (`entries_sha256`) and one hash over all contract files and library descriptions (`contracts_sha256`). A run saves
   the same hash of what it read, and the scorer refuses a run where they differ. If a repair changes a contract, the
@@ -1292,7 +1317,9 @@ python scripts/formalization-score.py <manifest.json> --output <folder>
 ```
 
 Before a run starts, `scripts/formalization-name-run.py` compares its contracts with the entry list and names it in
-the registry. `--repair` does the same for a named run that continues with a new commit:
+the registry. `--repair` does the same for a named run that continues with a new commit. `--target` and
+`--contracts-dir` must match the run's configuration file. That is `appsec-review.toml` in the checkout, unless
+`--config` names another:
 
 ```bash
 python scripts/formalization-name-run.py <list_id> <run_id> --snapshot <version> --entries <entry list> \
@@ -1469,3 +1496,6 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: one more commit is required for every run, which makes the search for ruled-out names read the libraries of the image that built the target. The search's result on the real code is still to come. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Registered the final set for the test about ruled-out inputs, and the number of wrong items with a native run. The scorer now takes a planted set with a mark only if it is registered and every item has an answer, and the report says how many items were replaced and how many have a native run. Outcomes, thresholds and the mark are unchanged | As above. The checking agent has seen none of the items |
 | 2026-12-23 | At the coordinator's request: the comparison of the failures that both agents read in a finding, and the rule that a wrong result confirms only a finding that reports one, are published and now required by commit. Two entries are still to come. Wrote down what happens on DDNet if the sessions that write its harnesses stay blocked, and why the review's automatic ESBMC job is not used as a comparison. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: one more fix has to be published before any run is named. A refutation must not rest on a description of an outside function that a real call contradicted. Labels, lists, outcomes and thresholds are unchanged | The comparison job records such contradictions, but no code that decides a finding reads them. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the comparison with the separate builds of `app` and `gameserver` is published and now required by commit for Smoke C++, and so are the setting and the image that it needs. The script that names a run now also compares `target` and `contracts_dir` with the run's configuration file. One more fix has to be published before any run is named: no finding may be confirmed from an input with a `std::map` whose order of keys was not checked. Labels, lists, outcomes and thresholds are unchanged | Without that image the two projects can't be compared, and then no finding in the code they share can be refuted. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix for maps whose order of keys was not checked is published and now required by commit. Six more fixes have to be published before any run is named. Wrote down that a `yes` which the pipeline doesn't count, because source was missing from the question, is no acceptance in a planted test either. Labels, lists, outcomes and thresholds are unchanged | Reviews of the pipeline found gaps by which a finding could be decided from a wrong or untested model. The checking agent has seen none of the planted items. No pipeline or tool result on any finding existed |

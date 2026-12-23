@@ -20,7 +20,7 @@ from appsec_review.lean.determination.inventory import FunctionFingerprint, Inco
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision, ProofPart
 from appsec_review.lean.determination.reuse import check_basis
 from appsec_review.lean.determination.rounds import RoundItem
-from appsec_review.lean.determination.searching import NameUse
+from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch
 from appsec_review.lean.determination.statement_check import checking_agents
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
 from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_correspondences, plan_upkeep
@@ -145,6 +145,22 @@ def test_a_use_added_outside_the_contract_reopens_what_took_for_granted_that_the
     main = replace(MAIN, representation_sha256=sha("main that sets a hook"))
     rows = [planned(first, one.changed("two", main, **searching(("server", (found,))))).claims[0]
             for found in (use(0, sha("libtls")), use(205))]
+    assert [(K.ASSUMPTION, "limit:libc/no-hook") in {(item.kind, item.subject) for item in row.decision.changes}
+            for row in rows] == [False, True]
+    assert rows[1].outcome is V.Outcome.UNDECIDED
+
+
+def test_a_definition_added_outside_the_contract_reopens_what_took_for_granted_that_there_is_none() -> None:
+    def settings(*found: NameUse) -> dict[str, Any]:
+        base = searching(("server", ()))
+        return {**base, "facts": (base["facts"][0], replace(base["facts"][1], not_used=(), not_defined=("recv_pool",))),
+                "searches": (ProgramSearch("server", PATH, (), (), (), DefinitionSearch(("recv_pool",), found, ())),)}
+
+    one = Target(**settings())
+    first = decided(one)
+    main = replace(MAIN, representation_sha256=sha("main of a program with a pool"))
+    rows = [planned(first, one.changed("two", main, **settings(*found))).claims[0]
+            for found in ((), (NameUse("recv_pool", "build/server", None, None, sha("server")),))]
     assert [(K.ASSUMPTION, "limit:libc/no-hook") in {(item.kind, item.subject) for item in row.decision.changes}
             for row in rows] == [False, True]
     assert rows[1].outcome is V.Outcome.UNDECIDED

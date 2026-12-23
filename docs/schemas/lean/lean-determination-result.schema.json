@@ -108,6 +108,7 @@
         "sensitivity_not_shown",
         "counterexample_not_reproduced",
         "counterexample_not_from_entry",
+        "map_order_not_checked",
         "exception_may_be_caught",
         "input_limits_not_accepted",
         "outside_answer_not_supported",

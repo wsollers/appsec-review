@@ -124,8 +124,33 @@ two only when the run shows that its files match a commit:
 Otherwise the commit is reported as not established, and claims that name only a commit stay
 separate from this source.
 
-A SARIF file that names another commit keeps its alerts, but not as claims about this source. One
-that names no commit is taken to be about this source, which is reported as a gap.
+A scan in a SARIF file that names another commit keeps its alerts, but not as claims about this source.
+
+### Scans that name no commit
+
+Such a scan may have been made of another version, where a line number means other code. The job
+compares what the scan carries with this source: the hash of the file, and the text of `snippet` in
+`region` and `contextRegion`. The claim's `source_check` has the result as its `basis`:
+
+| Basis | What was found | What happens to the claim |
+| --- | --- | --- |
+| `file_hash` | The file has the hash that the scan names. | Accepted. |
+| `text` | The text at every place is the same. | Accepted. |
+| `text_in_changed_file` | The text at every place is the same, but the file has another hash. | Accepted with a remark. |
+| `nothing_to_compare` | At least one of its places has neither. | Accepted with a remark. |
+| `differs` | A place or a step of the data flow has other text or another hash, or doesn't exist. | Not attached to the code there. |
+
+- The remark is `source_version_not_confirmed` in the claim's `gaps`. The report shows it with the decision. It
+  stays with the claim in later runs until a scan confirms the source.
+- A claim that differs has `location_not_in_snapshot` in its `gaps`, and `differs` lists the places. Later jobs
+  leave it undecided, also when code at that line could be proved safe.
+- Text is compared line by line, without the spaces around each line. The text itself is not published.
+- `commit` means that the scan names this commit, and nothing was compared. `source_check` is null for lists, for
+  this run's findings and for claims about another source.
+- An earlier claim keeps the place it was followed to, also when the same file is supplied again and its text no
+  longer matches the changed source. If a different file has such an alert, both claims are kept.
+- Claims saved before this check existed were never compared. If they came from a scan that names no commit, start
+  once without the previous run.
 
 ## Earlier claims
 
@@ -164,7 +189,8 @@ Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-
   published.
 - **B. Independent comparison:** take a few records of each source and look for them in the claim set by hand. Path,
   line, function and text have to be those of the record. For an earlier claim whose code moved, open the new
-  location in the source and check that it is the same code.
+  location in the source and check that it is the same code. For a scan that names no commit, do this for a claim of
+  each `source_check` basis.
 - **C. Gaps:** match each gap to a source or claim. For each source, `new`, `continued` and `excluded` together
   have to explain its `records`. A source with far fewer claims than expected is a finding about the job, even
   without a gap.
@@ -189,7 +215,7 @@ after it.
 | File | Contents |
 | --- | --- |
 | `lean_claim_set/lean-claim-set.json` | Claims, sources and excluded records. This is what later jobs read. |
-| `lean_claim_intake/lean-claim-intake.json` | For each claim: its source, whether it is new, continued or carried, what changed and where it is compiled. Also the commit, source counts and searches for removed code. |
+| `lean_claim_intake/lean-claim-intake.json` | For each claim: its source, whether it is new, continued or carried, what changed, where it is compiled and how its source version was checked. Also the commit, source counts and searches for removed code. |
 
 ## Gaps
 
@@ -198,7 +224,7 @@ The job completes with gaps, and still publishes every claim, when:
 - the commit isn't established
 - no function inventory was published
 - a list has fields outside the format, or records that can't be read
-- a scan doesn't name its commit
+- a scan names no commit, and its text or file hash differs from this source or can't confirm it
 - claims are about another source, or name a place this source doesn't have
 - an earlier claim can't be matched to compiled code, or its uncompiled code may still be in the source
 - a previous round's build profile has no inventory in this run
@@ -225,7 +251,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L246) |
+| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L264) |
 
 ### Accepted input declarations
 
@@ -351,7 +377,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_claim_intake/test_claim_intake.py`<br>`tests/unit/lean_determination/test_continuity.py`<br>`tests/unit/lean_determination/test_source_search.py` |
+| unit | `tests/unit/job_lean_claim_intake/test_claim_intake.py`<br>`tests/unit/job_lean_claim_intake/test_scan_source.py`<br>`tests/unit/lean_determination/test_continuity.py`<br>`tests/unit/lean_determination/test_source_search.py` |
 
 ### Dagster placement
 

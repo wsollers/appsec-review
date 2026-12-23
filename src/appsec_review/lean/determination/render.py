@@ -107,7 +107,7 @@ from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .libraries import outside_id, without_type
 from .library_calls import LibraryCall
-from .library_module import OBJECTS, LibraryModule, described_libraries, lean_modules, scope_with
+from .library_module import MAPS, LibraryModule, described_libraries, lean_modules, scope_with, shared_imports
 from .library_words import needs_objects, shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, assumption_index
@@ -562,14 +562,14 @@ def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumpt
     callers = tuple(sorted({row.qualified_name for row in functions if generated.assumption_id in row.assumption_ids}))
     signature, text = Signature.read(generated.statement), str(assumption.lean_expr)
     variables = tuple(variables)
-    code = _behind(generated, variables, manifest)
+    code = code_behind(generated, variables, manifest)
     for row in libraries:
         if assumption.library is not None and row.words.library_id == assumption.library.library_id:
             return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words, variables, code)
     return Outside.read(assumption.assumption_id, signature, callers, text, variables, code, manifest.function_names)
 
 
-def _behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], manifest: ModelManifest) -> Code:
+def code_behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], manifest: ModelManifest) -> Code:
     """What the build shows about the code behind the calls that this assumption is about.
 
     A program that was not linked completely can have any code there, and then no digest is recorded.
@@ -686,10 +686,14 @@ _COPIES = frozenset({"fork", "vfork", "_Fork"})
 
 _LATER = frozenset({"library:__cxa_atexit", "library:__cxa_thread_atexit"})
 # Functions with a rule in the model whose real code leaves errno alone. glibc's free restores it.
-_LEAVES_ERRNO = frozenset({
+LEAVES_ERRNO = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "strcmp", "strcpy", "strchr", "isdigit", "crc32", "free",
     "_ZdlPv", "_ZdaPv", "_ZdlPvm", "_ZdaPvm", "abort", "_ZSt9terminatev", "__clang_call_terminate", "__cxa_guard_acquire",
-    "__cxa_guard_release", "__cxa_guard_abort", "__cxa_free_exception",
+    "__cxa_guard_release", "__cxa_guard_abort", "__cxa_free_exception", "strncmp", "strncat", "isalnum", "tolower",
+    "_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base", "_ZSt18_Rb_tree_incrementPKSt18_Rb_tree_node_base",
+    "_ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base", "_ZSt18_Rb_tree_decrementPKSt18_Rb_tree_node_base",
+    "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_",
+    "_ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_",
 })
 _NEW = {"_Znwm": "operator new", "_Znam": "operator new[]"}
 _STRING = re.compile(r"_ZNK?St7__cxx1112basic_string|_ZN9__gnu_cxx12__to_xstring")
@@ -702,17 +706,18 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     namespace, ``Version0`` and so on, with the names that a file about a single one has.
     """
     questions = (question, *others)
-    shared = shared_modules(*_blocks(questions, "@"))
+    blocks = tuple(_blocks(questions, "@"))
+    shared, own = shared_modules(*blocks), shared_imports(_only_shared(questions), *blocks)
     imports = tuple(dict.fromkeys((
         "CxxModel", *(row for row, _ in shared), *(row.module for row in questions),
-        *((OBJECTS,) if _only_shared(questions) else ()), *(row.name for item in questions for row in item.libraries))))
+        *own, *(row.name for item in questions for row in item.libraries))))
     text = _source(questions, "@", imports)
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
         statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports), (
             *(StatementModule(*row) for row in shared),
-            *lean_modules(_libraries(questions), shared=_only_shared(questions))))
+            *lean_modules(_libraries(questions), shared=_only_shared(questions), maps=MAPS in own)))
         if len(with_definitions(statement)) > LONGEST:
             raise ValueError("it is too long to be read by the independent check")
         return statement
@@ -1349,7 +1354,7 @@ def _sets_errno(function_id: str, manifest: ModelManifest) -> list[str]:
     ids = {without_type(item) for row in manifest.closure(function_id) for item in row.assumption_ids}
     found = sorted(item.removeprefix("library:") for item in ids if item.startswith("library:"))
     return [*dict.fromkeys("functions of std::string" if _STRING.match(name) else _NEW.get(name, name)
-                           for name in found if name not in _LEAVES_ERRNO)]
+                           for name in found if name not in LEAVES_ERRNO)]
 
 
 def _warnings(question: Question, proposition: FrozenProposition, unset: bool, leaves_array: bool,

@@ -47,7 +47,7 @@
         {
           "precondition_id": "session-unused",
           "statement": "No command has used the session yet.",
-          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ u8(ptr(session + 40)) = 0)))",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ different_objects(session, ptr(session + 40)) ∧ u8(ptr(session + 40)) = 0)))",
           "assumption_ids": [
             "session-unused"
           ],
@@ -110,7 +110,7 @@
         {
           "precondition_id": "session-scratch",
           "statement": "The scratch pointer is null or the start of a live malloc block of 64 bytes apart from the session.",
-          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ different_objects(session, ptr(session + 40)))",
           "assumption_ids": [
             "session-scratch"
           ]
@@ -165,7 +165,7 @@
         {
           "precondition_id": "session-scratch",
           "statement": "The scratch pointer is null or the start of a live malloc block of 64 bytes apart from the session.",
-          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ different_objects(session, ptr(session + 40)))",
           "assumption_ids": [
             "session-scratch"
           ]
@@ -173,7 +173,7 @@
         {
           "precondition_id": "session-unused",
           "statement": "No command has used the session yet.",
-          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ u8(ptr(session + 40)) = 0)))",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ different_objects(session, ptr(session + 40)) ∧ u8(ptr(session + 40)) = 0)))",
           "assumption_ids": [
             "session-unused"
           ],
@@ -182,7 +182,7 @@
         {
           "precondition_id": "rekey-text",
           "statement": "seed is a zero-terminated string of at most 1017 bytes, apart from the session, and seed_len is its length.",
-          "lean_expr": "terminated(seed) ∧ strlen(seed) ≤ 1017 ∧ strlen(seed) = seed_len.toNat ∧ (session = null ∨ (separate(seed, strlen(seed) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(seed, strlen(seed) + 1, ptr(session + 40), 64))))",
+          "lean_expr": "terminated(seed) ∧ strlen(seed) ≤ 1017 ∧ strlen(seed) = seed_len.toNat ∧ (session = null ∨ (separate(seed, strlen(seed) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ (separate(seed, strlen(seed) + 1, ptr(session + 40), 64) ∧ different_objects(seed, ptr(session + 40))))))",
           "assumption_ids": [
             "rekey-text"
           ]
@@ -209,7 +209,7 @@
         {
           "precondition_id": "session-unused",
           "statement": "No command has used the session yet.",
-          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ u8(ptr(session + 40)) = 0)))",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ different_objects(session, ptr(session + 40)) ∧ u8(ptr(session + 40)) = 0)))",
           "assumption_ids": [
             "session-unused"
           ],
@@ -245,7 +245,7 @@
         {
           "precondition_id": "session-scratch",
           "statement": "The scratch pointer is null or the start of a live malloc block of 64 bytes apart from the session.",
-          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+          "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ different_objects(session, ptr(session + 40)))",
           "assumption_ids": [
             "session-scratch"
           ]
@@ -261,7 +261,7 @@
         {
           "precondition_id": "session-unused",
           "statement": "No command has used the session yet.",
-          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ u8(ptr(session + 40)) = 0)))",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ different_objects(session, ptr(session + 40)) ∧ u8(ptr(session + 40)) = 0)))",
           "assumption_ids": [
             "session-unused"
           ],
@@ -270,7 +270,7 @@
         {
           "precondition_id": "touch-text",
           "statement": "arg is null or a zero-terminated string of at most 1015 bytes, apart from the session.",
-          "lean_expr": "arg = null ∨ (terminated(arg) ∧ strlen(arg) ≤ 1015 ∧ (session = null ∨ (separate(arg, strlen(arg) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(arg, strlen(arg) + 1, ptr(session + 40), 64)))))",
+          "lean_expr": "arg = null ∨ (terminated(arg) ∧ strlen(arg) ≤ 1015 ∧ (session = null ∨ (separate(arg, strlen(arg) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ (separate(arg, strlen(arg) + 1, ptr(session + 40), 64) ∧ different_objects(arg, ptr(session + 40)))))))",
           "assumption_ids": [
             "touch-text"
           ]
@@ -377,11 +377,11 @@
     {
       "assumption_id": "session-scratch",
       "kind": "data_invariant",
-      "statement": "Between calls, the scratch pointer of an open session is null or the start of a live malloc block of at least 64 bytes that is separate from the session. session_open makes this true. session_touch, session_set_tag, session_rekey and emit_session_audit have to keep it. session_touch, for the text reset, and session_rekey release the old block and store a new one, and in between it is not true. session_close ends it by releasing both blocks. In this build, only session_open, session_touch and session_rekey write Session.scratch.",
+      "statement": "Between calls, the scratch pointer of an open session is null or the start of a live malloc block of at least 64 bytes that is separate from the session and was allocated on its own. session_open makes this true. session_touch, session_set_tag, session_rekey and emit_session_audit have to keep it. session_touch, for the text reset, and session_rekey release the old block and store a new one, and in between it is not true. session_close ends it by releasing both blocks. In this build, only session_open, session_touch and session_rekey write Session.scratch.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
       "formal_role": "hypothesis",
-      "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))",
+      "lean_expr": "session = null ∨ ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ different_objects(session, ptr(session + 40)))",
       "origin": "model",
       "source_refs": [
         "src/session.cpp session_open",
@@ -439,7 +439,7 @@
         "wordings": [
           {
             "function_id": "session_open:46cf0a4467",
-            "lean_expr": "result = null ∨ ptr(result + 40) = null ∨ (from_malloc(ptr(result + 40)) ∧ writable(ptr(result + 40), 64) ∧ separate(result, 96, ptr(result + 40), 64))"
+            "lean_expr": "result = null ∨ ptr(result + 40) = null ∨ (from_malloc(ptr(result + 40)) ∧ writable(ptr(result + 40), 64) ∧ separate(result, 96, ptr(result + 40), 64) ∧ different_objects(result, ptr(result + 40)))"
           }
         ],
         "contracts": [
@@ -684,11 +684,11 @@
     {
       "assumption_id": "session-unused",
       "kind": "caller_obligation",
-      "statement": "The session still holds what session_open wrote, because handle_request runs exactly one command with each session. The name is \"default\", there are no hits, and the audit tag is empty. The scratch pointer is null or the start of a live malloc block of 64 bytes, apart from the session, with an empty text in it.",
+      "statement": "The session still holds what session_open wrote, because handle_request runs exactly one command with each session. The name is \"default\", there are no hits, and the audit tag is empty. The scratch pointer is null or the start of a live malloc block of 64 bytes, allocated on its own and apart from the session, with an empty text in it.",
       "guarantor": "caller",
       "guarantor_detail": "serve_once, which opens a session for each request, and handle_request, which runs one command with it",
       "formal_role": "hypothesis",
-      "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ u8(ptr(session + 40)) = 0)))",
+      "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ different_objects(session, ptr(session + 40)) ∧ u8(ptr(session + 40)) = 0)))",
       "origin": "model",
       "source_refs": [
         "src/request.cpp serve_once: session_open, handle_request, session_close",
@@ -774,11 +774,11 @@
     {
       "assumption_id": "touch-text",
       "kind": "caller_obligation",
-      "statement": "arg is null or a zero-terminated string of at most 1015 bytes that overlaps neither the session nor its scratch block. handle_request passes the argument of the SESSION command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 8. It is null when the command has no argument. The session and its scratch block are malloc blocks, and the argument lies in the static request line of serve_once, so they do not overlap. The client chooses the text.",
+      "statement": "arg is null or a zero-terminated string of at most 1015 bytes that overlaps neither the session nor its scratch block. handle_request passes the argument of the SESSION command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 8. It is null when the command has no argument. The session and its scratch block are malloc blocks, and the argument lies in the static request line of serve_once, so they do not overlap and releasing the scratch block leaves the argument alone. The client chooses the text.",
       "guarantor": "caller",
       "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
       "formal_role": "hypothesis",
-      "lean_expr": "arg = null ∨ (terminated(arg) ∧ strlen(arg) ≤ 1015 ∧ (session = null ∨ (separate(arg, strlen(arg) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(arg, strlen(arg) + 1, ptr(session + 40), 64)))))",
+      "lean_expr": "arg = null ∨ (terminated(arg) ∧ strlen(arg) ≤ 1015 ∧ (session = null ∨ (separate(arg, strlen(arg) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ (separate(arg, strlen(arg) + 1, ptr(session + 40), 64) ∧ different_objects(arg, ptr(session + 40)))))))",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: SESSION branch",
@@ -826,11 +826,11 @@
     {
       "assumption_id": "rekey-text",
       "kind": "caller_obligation",
-      "statement": "seed is a zero-terminated string of at most 1017 bytes that overlaps neither the session nor its scratch block. handle_request passes the argument of the REKEY command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 6. seed_len is the strlen of the argument. The session and its scratch block are malloc blocks, and the argument lies in the static request line of serve_once, so they do not overlap. The client chooses the text.",
+      "statement": "seed is a zero-terminated string of at most 1017 bytes that overlaps neither the session nor its scratch block. handle_request passes the argument of the REKEY command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 6. seed_len is the strlen of the argument. The session and its scratch block are malloc blocks, and the argument lies in the static request line of serve_once, so they do not overlap and releasing the scratch block leaves the argument alone. The client chooses the text.",
       "guarantor": "caller",
       "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
       "formal_role": "hypothesis",
-      "lean_expr": "terminated(seed) ∧ strlen(seed) ≤ 1017 ∧ strlen(seed) = seed_len.toNat ∧ (session = null ∨ (separate(seed, strlen(seed) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(seed, strlen(seed) + 1, ptr(session + 40), 64))))",
+      "lean_expr": "terminated(seed) ∧ strlen(seed) ≤ 1017 ∧ strlen(seed) = seed_len.toNat ∧ (session = null ∨ (separate(seed, strlen(seed) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ (separate(seed, strlen(seed) + 1, ptr(session + 40), 64) ∧ different_objects(seed, ptr(session + 40))))))",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: REKEY branch",
@@ -966,7 +966,7 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "83468d044374b4478bd4fba011d9314c3306e59120f799a063b0c7c84a459bb2",
+      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
       "sizes": []
     }
   ]

@@ -7,7 +7,7 @@ values.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from hashlib import sha256
 import json
@@ -31,6 +31,7 @@ from appsec_review.lean.determination.intake import (
     read_sarif,
     read_vulnerability_list,
 )
+from appsec_review.lean.determination.scan_check import SourceBasis, SourceCheck, check_scan
 from appsec_review.lean.determination.vocabulary import ExclusionReason
 
 _LIST_FIELDS = frozenset({"schema", *(row.name for row in fields(VulnerabilityList))})
@@ -54,6 +55,12 @@ class SourceReading:
     file: str | None = None
     ignored_fields: tuple[str, ...] = ()
     scanned_commit: ScannedCommit | None = None
+    checks: Mapping[str, SourceCheck] = field(default_factory=dict)
+    """For a scan, how each claim about the run's source was matched to it, by claim ID."""
+
+    def checked(self, *basis: SourceBasis) -> int:
+        """How many claims were matched in one of these ways."""
+        return sum(row.basis in basis for row in self.checks.values())
 
 
 def outside_target(repository_root: Path, target_root: Path, path: str) -> Path:
@@ -143,12 +150,16 @@ def read_scan(content: bytes, settings: SarifFile, *, target: str, snapshot: Sna
               tree: SourceTree) -> SourceReading:
     """One claim per alert. Alerts of a scan of another commit keep that commit as their snapshot.
 
-    A file that names no commit is taken to be about the run's source, as its configuration says,
-    and every place it names is still checked against that source.
+    A file that names no commit is taken to be about the run's source, as its configuration says. The
+    text and hashes it has are then compared with that source, and a finding that was made of other
+    text does not get a place in it.
     """
-    commit = _scanned_commit(_revisions(json.loads(content)), snapshot)
+    document = json.loads(content)
+    commit = _scanned_commit(_revisions(document), snapshot)
     is_here = commit in (ScannedCommit.THIS_COMMIT, ScannedCommit.NOT_STATED)
     part = read_sarif(content, source_id=settings.source_id, target=target, query_suite=settings.query_suite,
                       snapshot=snapshot if is_here else None, tree=tree if is_here else None)
-    return SourceReading(replace(part, claims=_about_this_source(part.claims, snapshot, tree)),
-                         settings.file.path, scanned_commit=commit)
+    claims = _about_this_source(part.claims, snapshot, tree)
+    checks = check_scan(document, claims, snapshot, tree)
+    claims = tuple(checks[claim.claim_id].applied(claim) if claim.claim_id in checks else claim for claim in claims)
+    return SourceReading(replace(part, claims=claims), settings.file.path, scanned_commit=commit, checks=checks)

@@ -32,7 +32,7 @@
         {
           "precondition_id": "lease-slots",
           "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
-          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ different_objects(ptr(this_ + 8 * i), this_) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
           "assumption_ids": [
             "lease-slots"
           ]
@@ -88,7 +88,7 @@
         {
           "precondition_id": "lease-slots",
           "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
-          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ different_objects(ptr(this_ + 8 * i), this_) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
           "assumption_ids": [
             "lease-slots"
           ]
@@ -141,7 +141,7 @@
         {
           "precondition_id": "lease-slots",
           "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
-          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ different_objects(ptr(this_ + 8 * i), this_) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
           "assumption_ids": [
             "lease-slots"
           ]
@@ -193,7 +193,7 @@
         {
           "precondition_id": "lease-slots",
           "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
-          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ different_objects(ptr(this_ + 8 * i), this_) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
           "assumption_ids": [
             "lease-slots"
           ]
@@ -229,7 +229,7 @@
         {
           "precondition_id": "lease-slots",
           "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
-          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ different_objects(ptr(this_ + 8 * i), this_) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
           "assumption_ids": [
             "lease-slots"
           ]
@@ -257,7 +257,7 @@
         {
           "precondition_id": "lease-slots",
           "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
-          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ different_objects(ptr(this_ + 8 * i), this_) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
           "assumption_ids": [
             "lease-slots"
           ]
@@ -310,7 +310,7 @@
         {
           "precondition_id": "lease-slots",
           "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
-          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ different_objects(ptr(this_ + 8 * i), this_) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
           "assumption_ids": [
             "lease-slots"
           ]
@@ -427,11 +427,11 @@
     {
       "assumption_id": "lease-slots",
       "kind": "data_invariant",
-      "statement": "Each of the eight slots is null or points to a lease of its own from new, a live block of 24 bytes apart from the table. The number, the remaining time and the use count of the lease are set, and the time is between 1 and 600. tick lowers the time first and then deletes a lease that has none left, so this does not hold in between. The constructor makes an empty table. open, close, tick and back have to keep this, live and current_id only read, and the destructor deletes the leases and ends it.",
+      "statement": "Each of the eight slots is null or points to a lease of its own from new, a live block of 24 bytes that is apart from the table and not part of it. The number, the remaining time and the use count of the lease are set, and the time is between 1 and 600. tick lowers the time first and then deletes a lease that has none left, so this does not hold in between. The constructor makes an empty table. open, close, tick and back have to keep this, live and current_id only read, and the destructor deletes the leases and ends it.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of LeaseTable, whose fields are private",
       "formal_role": "hypothesis",
-      "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+      "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ different_objects(ptr(this_ + 8 * i), this_) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
       "origin": "model",
       "source_refs": [
         "src/leases.cpp class LeaseTable"
@@ -874,12 +874,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "83468d044374b4478bd4fba011d9314c3306e59120f799a063b0c7c84a459bb2",
+      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "df6dab7eaecda3548d2bbe3f8659be7637fb61568c8ae10bb66382c16716e89b",
+      "sha256": "101f0175e24a0785beb045f2ba7fdc33bc592ea46db585ff77e84a3b102de9ab",
       "sizes": []
     }
   ]

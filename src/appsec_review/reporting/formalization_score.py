@@ -52,6 +52,7 @@ from appsec_review.reporting.formalization_answers import (
     require_schema,
     unique_by_finding,
 )
+from appsec_review.reporting.formalization_attempts import OTHER_PROJECTS_IMAGE
 
 SCORE_SCHEMA = "appsec-review/formalization-score/1"
 MANIFEST_SCHEMA = "appsec-review/formalization-scoring/1"
@@ -1164,6 +1165,7 @@ def load_sets(manifest: Mapping[str, Any], folder: Path, root: Path,
     for entry in sorted(manifest["sets"], key=lambda row: registry[row["list_id"]]["round"]):
         list_id = entry["list_id"]
         known = registry[list_id]
+        known = {**known, OTHER_PROJECTS_IMAGE: published.get(OTHER_PROJECTS_IMAGE, {}).get(known["target"])}
         for row in known.get("runs", ()):
             if "no_result" not in row and (list_id, row["snapshot_id"], row["entries_sha256"]) not in entries:
                 raise ValueError(f"{row['run_id']} was not compared with the registered entry list")

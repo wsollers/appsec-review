@@ -32,6 +32,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_OBJECT_ACCESS,
     LEAN_SNAPSHOT_INVENTORY,
     LEAN_SOURCE_REGIONS,
+    LEAN_THREAD_ACCESS,
     REVIEW_INTAKE,
 )
 from appsec_review.jobs.cpp_index_scopes import IndexScope, accepted_cpp_scopes, project_prefix
@@ -48,12 +49,14 @@ from appsec_review.lean.determination.library_sizes import check_sizes
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
 from appsec_review.lean.determination.object_access import ObjectAccess
 from appsec_review.lean.determination.rounds import RoundItem
-from appsec_review.lean.determination.searching import names_to_search
+from appsec_review.lean.determination.searching import WantedNames
+from appsec_review.lean.determination.thread_access import ThreadAccess
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
 from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
 from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.compiled_modules import CompiledModules
+from appsec_review.lean.extract.contracts import names_ruled_out
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, support_modules
 from appsec_review.lean.extract.manifest import (
@@ -67,8 +70,8 @@ from appsec_review.lean.extract.manifest import (
     scoped_functions,
 )
 from appsec_review.lean.extract.names_used import LibraryImports, NamesUsed, unmet
-from appsec_review.lean.extract.object_access import object_access
 from appsec_review.lean.extract.returning import doubt
+from appsec_review.lean.extract.thread_access import program_access
 from appsec_review.lean.extract.uncaught import Exceptions, caught
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
 from appsec_review.lean.images import lean_toolchain
@@ -80,6 +83,7 @@ from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.storage.atomic import atomic_json
 
+from .built import built_programs
 from .functions import Comparison, FunctionRow, counted, function_rows, new_elsewhere
 from .named import doubts
 from .other_code import OtherProjects, blocked, side
@@ -110,6 +114,7 @@ PRODUCES = (
     LEAN_CONTRACT_CHOICE,
     LEAN_SNAPSHOT_INVENTORY,
     LEAN_OBJECT_ACCESS,
+    LEAN_THREAD_ACCESS,
     LEAN_SOURCE_REGIONS,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_PACKAGE,
@@ -205,6 +210,7 @@ class _Generation:
     plan: Mapping[str, Any] = field(default_factory=dict)
     other_projects: dict[str, dict[str, Any]] = field(default_factory=dict)
     object_facts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    thread_facts: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def job(self) -> JobContext:
@@ -363,17 +369,21 @@ class _Generation:
         self.attempt(f"finding the library files for build profile {name}", (),
                      lambda: libraries.extend(native.libraries(project, program, work / "libraries")))
         imports: list[LibraryImports | str] = []
-        if names := names_to_search(row for contract in contracts for row in contract.assumptions):
-            self.attempt(f"reading what the libraries of build profile {name} use", (),
-                         lambda: imports.append(native.imports(project, program, names, work / "imports")))
+        asked = WantedNames.of(row for contract in contracts for row in contract.assumptions)
+        names = replace(asked, used=tuple(sorted({*asked.used, *names_ruled_out()})))
+        built = built_programs(project.outputs, {row.main_path for contract in contracts for row in contract.programs},
+                               names.defined) if names.defined else {}
+        needs = {soname for files in built.values() for file in files for soname in file.needs}
+        self.attempt(f"reading what the libraries of build profile {name} use", (),
+                     lambda: imports.append(native.imports(project, program, names, work / "imports", needs)))
         atomic_json(saved / "libraries.json",
-                    library_record(project, native.image, libraries, imports[0] if imports else None))
+                    library_record(project, native.image, libraries, imports[0] if imports else None, built))
         access: list[ObjectAccess | None] = []
         self.attempt(f"following the objects of build profile {name}", (),
                      lambda: access.append(self.follow_objects(folder, program, graph, contracts)))
         exceptions = Exceptions(program, graph, origins)
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image), exceptions,
-                         tuple(libraries), NamesUsed(exceptions, imports[0] if imports else "they could not be read"),
+                         tuple(libraries), NamesUsed(exceptions, imports[0] if imports else "they could not be read", built),
                          BuildComparison(project.commands, project.recorded,
                                          lambda commands: native.front_end(project, commands, work / "as-built")),
                          scope.root, self.others(scope, project, native, work, graph, origins, libraries, contracts, snapshot),
@@ -399,18 +409,29 @@ class _Generation:
 
     def follow_objects(self, folder: str, program: Program, graph: CallGraph,
                        contracts: Sequence[ComponentContract]) -> ObjectAccess | None:
-        """Publish which functions can change what the facts of these contracts say about an object."""
+        """Publish who can change what the facts of these contracts say about an object, and what other threads can write."""
         # An answer counts only for the text of a fact as published. Later pinning changes only library functions,
         # and a fact about an object does not rest on those.
         moved = [rebind_contract(contract, graph, {}).contract for contract in contracts]
-        found = object_access(program, graph, moved, graph.inventory.inventory_id.replace("inventory:", "object-access:", 1))
+        found, threads = program_access(program, graph, moved, graph.inventory.inventory_id.removeprefix("inventory:"))
+        profile = graph.inventory.build_profile
         if found is not None:
             document = found.to_dict()
             ObjectAccess.from_mapping(document)
             self.job.write_json(LEAN_OBJECT_ACCESS, f"{folder}/object-access.json", document)
-            self.object_facts[graph.inventory.build_profile] = {
+            self.object_facts[profile] = {
                 "facts": len(found.facts), "answered": sum(not row.obstacles for row in found.facts),
                 "obstacles": dict(Counter(reason for row in found.facts for reason in row.obstacles))}
+        if threads is not None:
+            document = threads.to_dict()
+            ThreadAccess.from_mapping(document)
+            self.job.write_json(LEAN_THREAD_ACCESS, f"{folder}/thread-access.json", document)
+            asked = [(program, row) for program in threads.programs for row in program.functions]
+            self.thread_facts[profile] = {
+                "programs": len(threads.programs), "followed": sum(not row.obstacles for row in threads.programs),
+                "obstacles": dict(Counter(reason for row in threads.programs for reason in row.obstacles)),
+                "functions": len(asked), "without_writes_by_others": sum(
+                    not (row.contested or row.unknown or program.unknown) for program, row in asked)}
         return found
 
     def report_new_functions(self, name: str, profile: _Profile) -> None:
@@ -644,6 +665,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
         "new_functions_outside_components": run.new_functions,
         "other_projects": run.other_projects,
         "object_facts": run.object_facts,
+        "thread_facts": run.thread_facts,
         "gaps": run.gaps,
     }
     unit.job.write_json(LEAN_MODEL_GENERATION_TOOL_IO, "summary.json", result)
@@ -654,7 +676,8 @@ def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
     return {"run_target_names": [], "contract_target_names": [], "no_contract": None,
             "components": [], "not_applicable": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
             "unused_boundary_functions": [], "contract_choice": None, "new_functions_outside_components": {}, "other_projects": {},
-            "object_facts": {}}
+            "object_facts": {},
+            "thread_facts": {}}
 
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,

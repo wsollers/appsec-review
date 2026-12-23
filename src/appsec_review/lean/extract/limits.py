@@ -134,6 +134,9 @@ LEAVES_TEXT = {
     "back", "begin_", "capacityOf", "copyChars", "createAt", "ctorCstr", "ctorCstrN", "ctorFill", "data", "dtor", "empty",
     "end_", "getAllocator", "index", "init", "localData", "setCapacity", "setData", "size", "toText", "view",
 }  # fmt: skip
+#: Other rules that follow a pointer kept in memory. Exceptions of the library count the owners of their text,
+#: and the end of a handler may destroy one of them.
+FOLLOWS = {"Exn.dropOutOfRange", "Exn.dropRuntimeError", "Exn.endCatch", "Exn.outOfRangeStr"}
 #: Rules that return a pointer into the text of a string, and how far from its start.
 TEXT = {"data": 0, "view": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
 
@@ -666,7 +669,7 @@ class _Reader:
                 self.add("put", self.operand(v), kind="text")
             else:
                 self.library_access(v, a[lengths[i]] if i in lengths else inf, ins.dbg, code in "df")
-        if kind == "StdString" and short not in LEAVES_TEXT:
+        if op in FOLLOWS or kind == "StdString" and short not in LEAVES_TEXT:
             self.add("touch", self.held(), size=1, kind="library_call", dbg=ins.dbg)
         if op == "Exn.endCatch":
             this = self.library.translated(self.key)
