@@ -70,6 +70,11 @@
       "list_id": "ddnet-fix-history-r0",
       "snapshot_id": "ddnet-c97e72",
       "sha256": "bef951ff96f788c37d3672b52f2bbe76d82cd3727f0adc183a1d91f2a7ccbc93"
+    },
+    {
+      "list_id": "smoke-cpp-r0",
+      "snapshot_id": "smoke-cpp-r0",
+      "sha256": "e46e6bcc2cf692ea731b6c17ab697dc5c2b4ca15400c5c075d72a12e2ae233dd"
     }
   ],
   "exposures": [
