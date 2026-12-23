@@ -284,8 +284,8 @@ The job decides this before it opens the build:
 If several files have the same contract ID, only the one written for the commit of this run is used. If there
 is no such file or more than one, none of them is used.
 
-`job_lean_proposition_freeze` does not read `contract-choice.json` yet. It still uses the first contract, by
-ID, that has a model of the function.
+`job_lean_proposition_freeze` follows this file. See
+[Which contract a claim goes to](job_lean_proposition_freeze.md#which-contract-a-claim-goes-to).
 
 ### Functions whose exceptions end the program
 
@@ -508,7 +508,7 @@ full error.
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
-| `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function should stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
+| `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
@@ -579,7 +579,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L538) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L530) |
 
 ### Accepted input declarations
 

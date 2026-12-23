@@ -6,7 +6,7 @@ one for the commit of the run may answer for it. If that is not exactly one cont
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -103,11 +103,25 @@ class ContractChoice(Document):
 
         A contract that is not in ``contracts`` belongs to another choice, so nothing is known about it.
         """
+        row = self.shared(contract_id, function_id)
+        return row is None or row.answered_by == contract_id
+
+    def shared(self, contract_id: str, function_id: str) -> SharedFunction | None:
+        """The function a contract lists under this ID, if other contracts list it too."""
         if all(row.contract_id != contract_id for row in self.contracts):
             raise ValueError(f"contract {contract_id} is not one of those this choice was made from")
-        return all(row.answered_by == contract_id for row in self.shared_functions
-                   if any(item.contract_id == contract_id and function_id in item.function_ids
-                          for item in row.listed_by))
+        return next((row for row in self.shared_functions for item in row.listed_by
+                     if item.contract_id == contract_id and function_id in item.function_ids), None)
+
+    def no_answer(self, contract_ids: Collection[str]) -> str:
+        """Why none of these contracts, which list the same function, answers for it."""
+        commits = {row.contract_id: row.git_sha for row in self.contracts}
+        reason = "the commit of this run is unknown"
+        if self.commit is not None:
+            several = any(commits[name] == self.commit for name in contract_ids)
+            reason = f"{'more than one' if several else 'none'} of them is for the commit of this run, {self.commit[:12]}"
+        named = ", ".join(f"{name} ({(commits[name] or 'no commit')[:12]})" for name in contract_ids)
+        return f"{reason}. Contracts: {named}"
 
 
 def _chosen(commit: str | None, contracts: Sequence[WrittenFor]) -> str | None:
