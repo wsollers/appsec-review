@@ -47,7 +47,7 @@ from .vocabulary import AnswerKind, TypeForm
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
 _OBJECTS, _MAPS = "CxxObjects", "CxxMaps"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_TAKEN = frozenset({*FACTS, *KEYWORDS, IS_SET, "every", "total", "chained", "if", "format"})
+_TAKEN = frozenset({*FACTS, *KEYWORDS, IS_SET, "every", "total", "chained", "if", "format", "scan"})
 _OWN = ("at", "inside", "apart", "owned", "distinct", "text", "c_text", "has_text", "has_c_text", "string", "map", "entry", "size",
         "each")
 # The types of objects that every library has. The compiled code of the target lays them out in this way.

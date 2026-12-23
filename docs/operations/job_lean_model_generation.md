@@ -321,6 +321,10 @@ A description that knows more says so in its formal text, for example
 `ensures unchanged(variable(<name>), 4)`. Only the job's own analysis can say that a variable stays without
 such a text.
 
+Such a text is often needed for functions that write a log line. DDNet's logger calls through a pointer, so
+`dbg_msg`, `net_udp_send` and every other function that can log may change every variable. A proof that needs
+the value of a variable after such a call fails unless the description says that the variable stays.
+
 ### What variables hold when the program starts
 
 A model never says what a variable holds, because other code may have run before. What it holds before any
@@ -831,6 +835,8 @@ parameter, a variable, or memory that the code creates itself. When in doubt it 
 
 - a pointer that the code kept in memory itself and reads back, unless the compiler's `mem2reg` step removes that
 - text of a `std::string`, except when the string is only built, measured or released
+- the text of a `std::runtime_error` or `std::out_of_range` that is destroyed, and the end of any `catch` block, because
+  the library counts the owners of that text in front of it
 - any call out of the model that gets a pointer, and any function that a pointer can lead to
 - a function with an entry in `unchecked_limits`
 
