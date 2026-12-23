@@ -59,6 +59,10 @@ class Fields:
             return None
         return read(name)
 
+    def expression(self, name: str) -> str:
+        """A condition in the notation of ``expressions``. The names of functions in one can be long."""
+        return self.text(name, 8000)
+
     def text(self, name: str, limit: int = 2000) -> str:
         value = self.take(name)
         if (not isinstance(value, str) or not value.strip() or len(value) > limit
@@ -203,4 +207,4 @@ class Document:
 
 def read_lines(read: Fields, name: str, minimum: int = 0) -> tuple[str, ...]:
     """Lines of text, which may be long and may repeat."""
-    return read.items(name, lambda item, at: Fields({"line": item}, at).text("line", 10_000), minimum=minimum)
+    return read.items(name, lambda item, at: Fields({"line": item}, at).text("line", 40_000), minimum=minimum)

@@ -261,7 +261,7 @@
             "null"
           ],
           "minLength": 1,
-          "maxLength": 2000,
+          "maxLength": 8000,
           "pattern": "\\S"
         },
         "origin": {
@@ -370,7 +370,7 @@
             "null"
           ],
           "minLength": 1,
-          "maxLength": 2000,
+          "maxLength": 8000,
           "pattern": "\\S"
         },
         "assumption_ids": {
@@ -587,7 +587,7 @@
               "lean_expr": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 2000,
+                "maxLength": 8000,
                 "pattern": "\\S"
               },
               "object": {

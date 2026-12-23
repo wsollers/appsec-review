@@ -40,6 +40,7 @@ from appsec_review.lean.determination.model import (
     RegisterMember,
     TranslationUnit,
     UncheckedLimit,
+    VariableStart,
 )
 from appsec_review.lean.determination.outside import ends_program
 from appsec_review.lean.determination.vocabulary import (
@@ -67,6 +68,7 @@ from .library import Key, Library, support_digest
 from .limits import Limits
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
+from .starts import variable_starts
 from .statics import Storage
 from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
@@ -96,6 +98,7 @@ class Toolchain:
 class ModelPackage:
     """A manifest, the Lean text of its modules and the source position of each model step.
 
+    ``starts`` are the modules with the start contents of variables, which no model needs.
     ``sites`` maps a function ID to ``(path, line, column)`` for each step number, or None for a
     step the compiler added. Positions are kept apart from the Lean text so that moving a function
     changes neither the model nor its digest.
@@ -103,6 +106,7 @@ class ModelPackage:
 
     manifest: ModelManifest
     modules: dict[str, str]
+    starts: dict[str, str]
     sites: dict[str, tuple[tuple[str, int, int] | None, ...]]
 
     def source_map(self) -> str:
@@ -721,14 +725,19 @@ class _Builder:
         )  # fmt: skip
 
     def variables(self, key: Key) -> tuple[ModelVariable, ...]:
-        rows = []
-        for _, s in sorted(self.library.state(key).items()):
-            module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
-            name, text = variable_text(module, s.symbol, scope)
-            guard = s.symbol.startswith("_ZGV")  # made by the compiler, without debug information
-            rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant,
-                                      False if guard else declared_const(module, s.symbol)))
-        return tuple(rows)
+        return tuple(self.variable(s) for _, s in sorted(self.library.state(key).items()))
+
+    def variable(self, s: Storage) -> ModelVariable:
+        module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
+        name, text = variable_text(module, s.symbol, scope)
+        guard = s.symbol.startswith("_ZGV")  # made by the compiler, without debug information
+        return ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant,
+                             False if guard else declared_const(module, s.symbol))
+
+    def starts(self, code: Exceptions, rows: Iterable[ModelFunction]) -> tuple[tuple[VariableStart, ...], dict[str, str]]:
+        names = {variable.name for row in rows for variable in row.variables if not variable.constant}
+        return variable_starts(code, self.program.project.statics, names,
+                               lambda s: not s.defined or in_library(self.variable(s)), self.called)
 
     def row(self, key: str, ids: Mapping[str, str]) -> ModelFunction:
         place = self.graph.rows[key]
@@ -880,9 +889,9 @@ def build_manifest(
     """Model the functions of a contract and everything the modeled ones call.
 
     ``graph`` must come from the inventory of ``program``. ``also`` names further inventory keys to
-    report on. ``library`` is what ``component_library`` returned. ``rejected`` is what ``LeanBuild.compile`` returned for the modules of this library: a
-    function that needs one of them is reported as not modeled. Without it, nothing here shows that
-    Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
+    report on. ``library`` is what ``component_library`` returned. ``rejected`` is what ``LeanBuild.compile``
+    returned for the modules of this library: a function that needs one of them is reported as not modeled.
+    Without it, nothing here shows that Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
     adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
     code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked`` returned.
     ``different`` has the functions for which the build has other code than a model would describe, with the
@@ -925,6 +934,8 @@ def build_manifest(
         program.digests[units[0]].m.header.get("triple", "unknown"),
         tuple(TranslationUnit(u, (*captured[u].argv, *CAPTURE_FLAGS), str(captured[u].ir_sha256)) for u in units),
     )
+    exceptions = exceptions or Exceptions(program, graph, origins)
+    starts, start_modules = make.starts(exceptions, rows)
     manifest = ModelManifest(
         manifest_id=manifest_id,
         snapshot=graph.inventory.snapshot,
@@ -945,7 +956,9 @@ def build_manifest(
         cost=cost,
         boundary_functions=make.boundary(boundary, used, (variable for row in rows for variable in row.variables)),
         linked_libraries=make.linked(libraries, used),
-        uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
+        uncaught_exceptions=make.uncaught(exceptions, rows, used),
+        variable_starts=starts,
         named_functions=named,
     )
-    return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})
+    return ModelPackage(manifest, dict(sorted(modules.items())), start_modules,
+                        {ids[key]: make.sites(key) for key in sorted(modeled)})

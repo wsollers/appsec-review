@@ -605,11 +605,78 @@ class ProgramExceptions:
 
 
 @dataclass(frozen=True, slots=True)
+class StartWriter:
+    """A function that writes a variable before ``main``, by its key in the inventory.
+
+    ``by_loader`` says that the program loader starts it itself. ``called_by`` are the functions that can run
+    before ``main`` and that call it or take its address, as in the inventory.
+    """
+
+    key: str
+    by_loader: bool
+    called_by: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> StartWriter:
+        read = Fields(raw, where)
+        result = cls(read.text("key", 5000), read.boolean("by_loader"), _names(read, "called_by"))
+        read.done()
+        return result
+
+
+def _names(read: Fields, name: str) -> tuple[str, ...]:
+    found = read.items(name, lambda item, where: Fields({"value": item}, where).text("value", 5000), limit=100_000)
+    unique_by(found, str, f"{read.where}.{name}")
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class VariableStart:
+    """What a variable holds before any code of the program runs. ``name`` is the one in ``ModelFunction.variables``.
+
+    ``lean_name`` is a ``Block`` in ``module``, which is not one of the modules of the manifest because no model needs it.
+    Both are null if the contents are not known, and ``reason`` then says why. No model may assume them: a function can run
+    at any time. ``refers_to`` are the variables whose address is in the contents. ``written_before_main`` are the functions
+    that write the variable by its name before ``main``, or that pass its address to a library function that does. A
+    function can be among them that does not run then. They are None if other code could write it too, and
+    ``writers_reason`` then says why.
+    """
+
+    name: str
+    module: LeanModule | None
+    lean_name: str | None
+    reason: str | None
+    refers_to: tuple[str, ...]
+    written_before_main: tuple[StartWriter, ...] | None
+    writers_reason: str | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> VariableStart:
+        read = Fields(raw, where)
+        result = cls(
+            read.text("name", 5000),
+            read.optional("module", lambda name: LeanModule.from_mapping(read.take(name), f"{where}.{name}")),
+            read.optional("lean_name", read.lean_name), read.optional("reason", lambda name: read.text(name, 5000)),
+            _names(read, "refers_to"),
+            read.optional("written_before_main", lambda name: read.items(name, StartWriter.from_mapping, limit=100_000)),
+            read.optional("writers_reason", lambda name: read.text(name, 5000)))
+        read.done()
+        unknown = result.reason is not None
+        if (result.module is None) != unknown or (result.lean_name is None) != unknown:
+            raise read.fail("reason", "is given exactly if module and lean_name are null")
+        if (result.written_before_main is None) == (result.writers_reason is None):
+            raise read.fail("writers_reason", "is given exactly if written_before_main is null")
+        unique_by(result.written_before_main or (), lambda row: row.key, f"{where}.written_before_main")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelManifest(Document):
     """What one translator run produced for one contract, snapshot and build.
 
     ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
-    ``uncaught_exceptions`` has a row for each program of the contract.
+    ``uncaught_exceptions`` has a row for each program of the contract. ``variable_starts`` has one for each
+    variable of a model that is not constant, and for those that the contents of another row lead to.
     ``named_functions`` are the only functions whose address a condition or statement may name.
     """
 
@@ -633,6 +700,7 @@ class ModelManifest(Document):
     linked_libraries: tuple[LinkedLibrary, ...] = optional_field(())
     uncaught_exceptions: tuple[ProgramExceptions, ...] = optional_field(())
     named_functions: tuple[NamedFunction, ...] = optional_field(())
+    variable_starts: tuple[VariableStart, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -651,6 +719,7 @@ class ModelManifest(Document):
             read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
             read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),
             read.optional("named_functions", lambda name: read.items(name, NamedFunction.from_mapping)) or (),
+            read.optional("variable_starts", lambda name: read.items(name, VariableStart.from_mapping, limit=100_000)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
@@ -661,6 +730,7 @@ class ModelManifest(Document):
         unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
         unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
         unique_by(result.named_functions, lambda row: row.name, "manifest.named_functions")
+        _check_starts(result)
         linked: set[str] = set()
         for library in result.linked_libraries:
             if twice := sorted(linked.intersection(library.symbols)):
@@ -697,6 +767,19 @@ class ModelManifest(Document):
                     seen.add(callee)
                     pending.append(callee)
         return tuple(rows[key] for key in sorted(seen))
+
+
+def _check_starts(manifest: ModelManifest) -> None:
+    starts = unique_by(manifest.variable_starts, lambda row: row.name, "manifest.variable_starts")
+    unique_by((*manifest.modules, *(row.module for row in starts.values() if row.module)), lambda row: row.module,
+              "manifest.variable_starts")
+    if not starts:
+        return
+    named = {name: f"variable {row.name} refers to" for row in starts.values() for name in row.refers_to}
+    named |= {v.name: f"function {row.function_id} uses" for row in manifest.functions for v in row.variables if not v.constant}
+    for name, user in named.items():
+        if name not in starts:
+            raise ValueError(f"manifest.variable_starts has no row for {name}, which {user}")
 
 
 def assumption_index(contract: ComponentContract, manifest: ModelManifest) -> dict[str, ExternalAssumption]:

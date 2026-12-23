@@ -368,7 +368,7 @@ class _Generation:
         items, functions = self.compare(rebound.contract, manifest, profile)
 
         job = self.job
-        for module, text in sorted({**support_modules(), **package.modules}.items()):
+        for module, text in sorted({**support_modules(), **package.modules, **package.starts}.items()):
             job.write_text(LEAN_MODEL_PACKAGE, f"{folder}/{module.replace('.', '/')}.lean", text)
         job.write_json(LEAN_COMPONENT_CONTRACT, f"{folder}/component-contract.json", rebound.contract.to_dict())
         job.write_json(LEAN_MODEL_SOURCE_MAP, f"{folder}/model-source-map.json", {
