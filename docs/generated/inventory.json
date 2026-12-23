@@ -53039,7 +53039,7 @@
     "src/appsec_review/reporting/findings_summary.py": "07cd5412435d309b86ca73e52f5fb09df401cd75b18b239cf4b499d7e1ff9148",
     "src/appsec_review/reporting/formalization_answers.py": "e11bb0c2f81ab582d8ddb3274d5d6866a1ed981b19d92d5fb196e08b15afc951",
     "src/appsec_review/reporting/formalization_attempts.py": "1887d49a9daf1b72ad2dfd4f801311be61d7ee607eab8b251b87b437c10dd9be",
-    "src/appsec_review/reporting/formalization_entries.py": "226de9ee7550e0538d67582c7f70335add947ab3b2d3e649b79a76dffd59be63",
+    "src/appsec_review/reporting/formalization_entries.py": "7983c83f8490ee6aaf3d36fc58a345f71bcea12f3cb989b7674b4bebd87d7a18",
     "src/appsec_review/reporting/formalization_report.py": "8a4f6920037d08a7b765f4052281a7ee2cc5bd179af2425c210beee0770fba0b",
     "src/appsec_review/reporting/formalization_score.py": "e0d6e5cad418647c7a813fbdbcbb6e316c1ba6799fd77069e3105356ba53fde6",
     "src/appsec_review/reporting/github_export.py": "b373e5521cc9135df3b8294b16096c5c4d66e17886321d34f1be1dbfcd565f6e",
