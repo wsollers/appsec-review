@@ -60,7 +60,7 @@ def about_assumption(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
     assumption = assumption_index(code.contract, code.manifest).get(assumption_id)
     if assumption is None:
         raise ValueError(f"assumption {assumption_id} is not in the contract or the manifest")
-    return _checked((assumption_task(assumption, *for_assumption(code, assumption)),))
+    return _checked((assumption_task(assumption, *for_assumption(code, assumption), manifest=code.manifest),))
 
 
 def about_input_limits(code: Code, function_id: str) -> tuple[CheckTask, ...]:

@@ -145,7 +145,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     claimed = _claimed_functions(claim, graph)
     _check_reached(claimed, function, contract, manifest, graph)
     if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
-        _check_reportable(kinds, claimed, manifest)
+        _check_reportable(kinds, claimed, manifest, question)
     if question.template is PropertyTemplate.POSTCONDITION:
         _check_postcondition(rule_of(claim), question)
     try:
@@ -303,11 +303,18 @@ def _check_reached(claimed: frozenset[str], function: ModelFunction, contract: C
                               f"direct_callers of {key} to a precondition", key)
 
 
-def _check_reportable(kinds: tuple[ModelErrorKind, ...], claimed: frozenset[str], manifest: ModelManifest) -> None:
-    """Compiled code can lack an operation the source has. The model then has no such fault to find."""
+def _check_reportable(kinds: tuple[ModelErrorKind, ...], claimed: frozenset[str], manifest: ModelManifest,
+                      question: Question) -> None:
+    """Compiled code can lack an operation the source has. The model then has no such fault to find.
+
+    A call to a function outside the model also counts, if what is required of the call rules the fault out.
+    """
     for row in manifest.functions:
         if row.key in claimed:
-            possible = {kind for item in manifest.closure(row.function_id) for kind in item.possible_errors}
+            covered = manifest.closure(row.function_id)
+            called = {item for part in covered for item in part.assumption_ids}
+            possible = {kind for item in covered for kind in item.possible_errors}.union(
+                *(outside.detects for outside in question.outside if outside.assumption_id in called))
             if not possible & set(kinds):
                 raise NotRendered(
                     UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,

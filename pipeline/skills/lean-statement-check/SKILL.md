@@ -46,6 +46,8 @@ The question takes one of three forms.
 - Is the condition about something outside the source? Library behavior, compiler behavior, the operating system and callers outside this code are outside. If the condition describes what this code itself does, it is a `no`. If something shown contradicts it, it is a `no`. You are not asked to prove that the outside party keeps its promise.
 - Do the source and what it calls outside together make the condition true? This is asked about a function of this code that wraps an outside call. Read the function's body line by line. Take the documented behavior of the outside call as given, and check that everything the function adds before and after the call fits the condition. What the function returns or changes when the outside call fails has to fit too.
 
+If `reading` is given, it is what the condition's `lean_expr` says about an outside function, and it is what the statement uses. Judge that text, not only the words in `statement`. Answer `no` if it promises something that the function's documentation does not, such as a narrower result, less changed memory, or a return where the function can fail to return.
+
 A condition that no shown code depends on can still be a fair description of something outside. That alone is not a reason for `no` or `cannot_tell`.
 
 ## When the Subject Is `input_limits` or `harness_limits`

@@ -26,7 +26,7 @@ from .identity import Agent, Cost, Dependency, DocumentRef, SourceLocation, read
 from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
 from .proposition import FrozenProposition
-from .render import describe
+from .render import describe, describe_outside
 from .result import NativeReproduction
 from .vocabulary import (
     AssumptionKind,
@@ -237,8 +237,8 @@ class ConditionText:
 class StatementCheckRequest(Document):
     """Everything the checking agent is given, besides its fixed prompt.
 
-    ``reading`` is the statement in words, or what the function is called with, worked out by code from
-    the records. ``formal_text`` is what counts. ``conditions`` are what the statement relies on, the
+    ``reading`` is the statement in words, what the function is called with, or what is assumed about a
+    function outside the model, worked out by code from the records. ``formal_text`` is what counts. ``conditions`` are what the statement relies on, the
     one that is asked about, or for input limits all that are listed. ``omitted`` names source that
     was too large to show.
     """
@@ -392,19 +392,23 @@ def _question(assumption: ExternalAssumption) -> str:
 
 
 def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt], omitted: Iterable[str] = (),
-                    author: Agent | None = None) -> CheckTask:
+                    author: Agent | None = None, *, manifest: ModelManifest | None = None) -> CheckTask:
     """Ask about one assumption, once for every finding that relies on it.
 
     A condition the target has to establish must follow from its source. One about a library, the
     toolchain or the environment cannot, so it must only not be contradicted. One that describes a
     function of the target around a library call must follow from that function and the library.
+
+    With the ``manifest``, an assumption about a function outside the model also gets a reading of its
+    formal text, because its author's words may promise less than a statement takes from it.
     """
     if not assumption.pinned:
         raise ValueError(f"assumption {assumption.assumption_id} does not name the code it is about")
     return CheckTask(
         CheckSubject.ASSUMPTION, assumption.assumption_id, assumption.content_sha256, None,
         author or Agent(assumption.origin, "assumption-author"), StatementCheckRequest(
-            CheckSubject.ASSUMPTION, _question(assumption), None, None, (), (),
+            CheckSubject.ASSUMPTION, _question(assumption), None, None, (),
+            describe_outside(assumption, manifest) if manifest is not None else (),
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
 
 

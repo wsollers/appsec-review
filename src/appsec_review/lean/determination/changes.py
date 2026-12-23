@@ -95,6 +95,7 @@ class ReboundContract:
     contract: ComponentContract
     changed_assumptions: tuple[ChangedAssumption, ...]
     missing_functions: tuple[str, ...]
+    several_versions: tuple[str, ...]
 
 
 def rebind_contract(contract: ComponentContract, graph: CallGraph,
@@ -104,6 +105,8 @@ def rebind_contract(contract: ComponentContract, graph: CallGraph,
     ``measured`` gives current digests of dependencies outside the code, such as a library,
     keyed by ``Dependency.key``. Anything not measured is unknown, which counts as changed. A
     function that is gone, no longer target code, or without lines is reported as missing.
+    One that the program has in several compiled versions is reported apart when the contract does
+    not say which unit it means. It keeps its old lines only if the versions are at different ones.
     """
     changed, assumptions = [], []
     for row in contract.assumptions:
@@ -119,19 +122,22 @@ def rebind_contract(contract: ComponentContract, graph: CallGraph,
     by_name = {}
     for found in graph.inventory.functions:
         by_name.setdefault(found.linkage_name, []).append(found)
-    functions, missing = [], []
+    functions, missing, several = [], [], []
     for item in contract.functions:
         matches = [found for found in by_name.get(item.linkage_name or "", ())
                    if (found.unit == item.unit if item.unit
                        else found.unit is None or found.source_path == item.source_path)]
-        found = matches[0] if len(matches) == 1 else None
-        if (found is not None and found.in_target and found.source_path is not None
-                and found.start_line is not None and found.end_line is not None):
-            item = replace(item, source_path=found.source_path, start_line=found.start_line,
-                           end_line=found.end_line)
-        else:
+        matches = [found for found in matches if found.in_target and None not in (
+            found.source_path, found.start_line, found.end_line)]
+        places = {(found.source_path, found.start_line, found.end_line) for found in matches}
+        if len(places) == 1:
+            path, start, end = places.pop()
+            item = replace(item, source_path=path, start_line=start, end_line=end)
+        if not matches:
             missing.append(item.function_id)
+        elif len(matches) > 1:
+            several.append(item.function_id)
         functions.append(item)
     moved = replace(contract, snapshot=graph.inventory.snapshot, functions=tuple(functions),
                     assumptions=tuple(assumptions))
-    return ReboundContract(moved, tuple(changed), tuple(missing))
+    return ReboundContract(moved, tuple(changed), tuple(missing), tuple(several))

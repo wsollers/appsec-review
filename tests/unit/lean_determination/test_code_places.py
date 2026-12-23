@@ -74,6 +74,16 @@ def test_target_code_that_moves_outside_is_neither_present_nor_removed() -> None
         assert rebind_contract(old.contract, new.graph, {}).missing_functions == ("parse",)
 
 
+def test_function_in_two_compiled_versions_is_reported_as_present() -> None:
+    old = Target()
+    versions = tuple(function("parse", 12, "parse", ("read_u16",), unit=unit) for unit in ("src/a.cpp", "src/b.cpp"))
+    new = Target(functions=(FUNCTIONS[0], *versions, function("serve", 22, "serve", (versions[0].key,))))
+    moved = rebind_contract(old.contract, new.graph, {})
+    assert (moved.missing_functions, moved.several_versions) == ((), ("parse",))
+    found = moved.contract.function("parse")
+    assert found is not None and found.start_line == 12
+
+
 def test_outside_code_cannot_be_in_a_contract() -> None:
     target = Target()
     rows = tuple(replace(row, outside=IMAGE) if row.function_id == "parse" else row for row in target.manifest.functions)
