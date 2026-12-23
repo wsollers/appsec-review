@@ -1,0 +1,161 @@
+"""Statements about functions that use the objects of a described library."""
+from __future__ import annotations
+
+from dataclasses import replace
+import re
+
+import pytest
+
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.facts import misfiled_state
+from appsec_review.lean.determination.libraries import LibraryDescriptions
+from appsec_review.lean.determination.library_module import library_module, stand_in_statement
+from appsec_review.lean.determination.render import NotRendered, describe_outside
+from appsec_review.lean.determination.statement_check import assumption_task
+from tests.unit.lean_determination.boxes import COMPILED, box, described
+from tests.unit.lean_determination.examples import Target, claim
+from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
+from tests.unit.lean_determination.test_outside import definition
+
+BOX = (("b", "Box *", "Ptr"), ("q", "Box *", "Ptr"), ("n", "size_t", "BitVec 64"))
+LIB = "library_box_1'"
+CLAIM = claim(Target())
+MODULE = library_module(box()[1]).name
+WORLD = f"({LIB} : {MODULE}.Meaning) (ext' : CxxModel.Ext)"
+
+
+def calling(*needs: str, calls: tuple[str, ...] = ("add",), library=box(), **more) -> Scene:
+    return Scene.of(*needs, parameters=BOX, outside={name: (COMPILED[name], None) for name in calls}, **more).using(library)
+
+
+def without_calls(*needs: str) -> Scene:
+    return Scene.of(*needs, parameters=BOX).using(box())
+
+
+def test_statement_is_about_every_meaning_and_behaviour_that_fit_the_descriptions() -> None:
+    statement = calling("box(b)", "box(q)", "apart(box(b), box(q))", calls=("add", "empty")).statement(ensures("count(b) ≤ 9"))
+    source = statement.source
+    assert statement.imports == ("CxxModel", "Model.t.parse", MODULE)
+    assert definition(source, "statement").splitlines()[1:] == [
+        f"  ∀ {WORLD}, Outside {LIB} ext' → ∀ (mem' : CxxModel.Mem) (b : CxxModel.Ptr) (q : CxxModel.Ptr) (n : BitVec 64), "
+        f"Allowed {LIB} mem' b q n →",
+        f"    ∃ fuel' : Nat, Holds {LIB} ext' fuel' mem' b q n"]
+    assert definition(source, "Outside").endswith(f"{MODULE}.Lawful {LIB} ∧ Outside0 {LIB} ext' ∧ Outside1 {LIB} ext'")
+    assert LIB not in definition(source, "outcome")
+    assert f"(Claimed {LIB} mem' b q n)" in definition(source, "Holds")
+
+
+def test_one_meaning_behaviour_and_input_have_to_fit_together() -> None:
+    source = calling("box(b)", "box(q)").statement(NO_UB).source
+    assert f"∃ {WORLD} (mem' : CxxModel.Mem)" in definition(source, "satisfiable")
+    assert f"Outside {LIB} ext' ∧ Allowed {LIB} mem' b q n" in definition(source, "satisfiable")
+    assert f"∃ {WORLD} (fuel' : Nat) (mem' : CxxModel.Mem)" in definition(source, "exercised")
+    assert f"Outside {LIB} ext' ∧ Allowed {LIB} mem' b q n ∧ Occurs which' {LIB} ext' fuel' mem' b q n" in definition(
+        source, "exercised")
+
+
+@pytest.mark.parametrize("need", ["box(b)", "count(b) = 0", "apart(box(b), q, n.toNat)", "inside(box(b), box(q))"])
+def test_library_named_only_in_a_condition_is_part_of_the_statement(need: str) -> None:
+    statement = without_calls(need).statement(NO_UB)
+    assert statement.imports[-1] == MODULE
+    assert f"∀ ({LIB} : {MODULE}.Meaning), Outside {LIB} → ∀ (mem' : CxxModel.Mem)" in definition(statement.source, "statement")
+    assert definition(statement.source, "Outside").endswith(f"  {MODULE}.Lawful {LIB}")
+    assert "ext'" not in statement.source
+
+
+def test_library_that_nothing_names_is_left_out() -> None:
+    plain = Scene.of("readable(b, 4)", parameters=BOX)
+    assert plain.using(box()).statement(NO_UB) == plain.statement(NO_UB)
+
+
+def test_long_preconditions_get_the_library_too() -> None:
+    long = " ∧ ".join(f"count(b) ≤ {10 ** 36 + number}" for number in range(20))
+    source = without_calls(long, long, long, "box(q)").statement(NO_UB).source
+    assert f"def Allowed0 ({LIB} : {MODULE}.Meaning) (mem' : CxxModel.Mem)" in source
+    assert f"Allowed0 {LIB} mem' b q n" in definition(source, "Allowed")
+
+
+def test_description_reads_the_same_as_in_the_statement_for_the_stand_in() -> None:
+    library, use = box()
+    source, shared = calling("box(b)").statement(NO_UB).source, stand_in_statement(library, use).source
+    number = [row.entry_id for row in library.functions].index("add")
+    for name in ("Covered", "Returned", "Raised", "Answer", "Outside"):
+        here, there = definition(source, f"{name}0"), definition(shared, f"{name}{number}")
+        assert here == re.sub(rf"\b(Covered|Returned|Raised|Answer|Outside){number}\b", r"\g<1>0", there)
+
+
+def test_each_compiled_version_is_about_every_meaning() -> None:
+    source = calling("box(b)").compiled_twice(needs=("box(q)",)).statement(NO_UB).source
+    assert source.count(f"def statement : Prop :=\n  ∀ {WORLD}, Outside {LIB} ext' →") == 2
+
+
+def test_library_without_types_or_questions_keeps_the_form_for_single_functions() -> None:
+    def plain(raw) -> None:
+        raw["terms"].update(types=[], questions=[])
+        raw["functions"] = [{**raw["functions"][0], "symbols": [{"symbol": "recv", "compiled": "i64 (ptr)"}],
+                             "lean_expr": "returns; requires readable(arg1, 4)"}]
+    library, use = box(plain, sizes=())
+    outside = {"recv": ("i64 (ptr)", None)}
+    text = {"recv": ("i64 (ptr)", "returns; requires readable(arg1, 4)")}
+    assert (Scene.of(parameters=BOX, outside=outside).using((library, use)).statement(NO_UB)
+            == Scene.of(parameters=BOX, outside=text).statement(NO_UB))
+
+
+def second(raw) -> None:
+    raw["library_id"] = "crate-1"
+    raw["terms"].update(types=[{**raw["terms"]["types"][0], "name": "crate"}], questions=[])
+    raw["functions"] = [{**raw["functions"][1], "entry_id": "smash", "symbols": [{"symbol": "smash", "compiled": "void (ptr)"}],
+                         "lean_expr": "returns; ends crate(arg1)"}]
+
+
+def test_two_libraries_each_have_a_meaning() -> None:
+    crate = box(second, sizes=(replace(box()[1].sizes[0], type="crate"),))
+    scene = Scene.of("box(b)", "crate(q)", "apart(box(b), crate(q))", parameters=BOX,
+                     outside={"smash": ("void (ptr)", None)}).using(box(), crate)
+    statement = scene.statement(NO_UB)
+    other = library_module(crate[1]).name
+    assert statement.imports[-2:] == (MODULE, other)
+    assert f"Outside {LIB} library_crate_1' ext'" in definition(statement.source, "statement")
+    assert definition(statement.source, "Outside").endswith(
+        f"{MODULE}.Lawful {LIB} ∧ {other}.Lawful library_crate_1' ∧ Outside0 library_crate_1' ext'")
+
+
+def test_two_libraries_with_a_common_word_are_not_mixed() -> None:
+    def renamed(raw) -> None:
+        raw["library_id"], raw["functions"] = "box-2", [
+            {**raw["functions"][1], "symbols": [{"symbol": "other", "compiled": "void (ptr)"}]}]
+    with pytest.raises(NotRendered, match="box") as refused:
+        Scene.of(parameters=BOX).using(box(), box(renamed)).statement(NO_UB)
+    assert refused.value.reason is V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE
+
+
+def test_description_without_an_exact_meaning_is_refused() -> None:
+    with pytest.raises(NotRendered, match="external:add"):
+        calling(library=box(described("add", "returns; alters crate(arg1)"))).statement(NO_UB)
+
+
+def test_reading_explains_the_library() -> None:
+    scene = calling("box(b)", "box(q)", "apart(box(b), box(q))", calls=("add", "get"))
+    reading = scene.reading(CLAIM, scene.frozen(CLAIM))
+    assert sum("Objects of box 1.0" in row for row in reading.assumed) == 1
+    assert any("together with objects of box 1.0" in row for row in reading.must_occur)
+    assert any("How much memory, stack and time add and get uses" in row for row in reading.left_out)
+    words = [re.split(r"[:(]", row)[0] for row in reading.meanings]
+    assert len(words) == len(set(words)) and {"box", "place", "count", "place_of", "item", "inside", "apart"} <= set(words)
+    assert "key" not in words
+
+
+def test_check_of_one_description_explains_its_words() -> None:
+    scene = calling("box(b)")
+    row = next(row for row in scene.contract.assumptions if row.library is not None)
+    lines = describe_outside(row, scene.manifest, scene.contract)
+    assert lines[0].startswith("Objects of box 1.0") and any(line.startswith("count(b: box): How many boxes") for line in lines)
+    task = assumption_task(row, (), manifest=scene.manifest, contract=scene.contract)
+    assert set(lines) <= set(task.request.reading)
+    with pytest.raises(ValueError, match="its contract is needed"):
+        describe_outside(row, scene.manifest)
+
+
+def test_conditions_about_library_objects_can_be_filed() -> None:
+    scene = without_calls("box(b)", "count(b) = 0")
+    assert misfiled_state(["parse"], scene.contract, scene.manifest) == ()

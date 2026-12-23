@@ -482,7 +482,7 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
         author or Agent(assumption.origin, "assumption-author"), StatementCheckRequest(
             CheckSubject.ASSUMPTION, _question(assumption), None, None, (),
             (*_keepers(assumption, manifest, contract, others),
-             *(describe_outside(assumption, manifest) if manifest is not None else ())),
+             *(describe_outside(assumption, manifest, contract) if manifest is not None else ())),
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
 
 

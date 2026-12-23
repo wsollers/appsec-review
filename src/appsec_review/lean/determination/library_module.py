@@ -11,12 +11,14 @@ make it false. A decision may rest on the descriptions only if it is proved, for
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 from pathlib import Path
 import re
 
-from .expressions import BLOCK, ExpressionError, helpers
+from .expressions import BLOCK, ExpressionError, Scope, helpers
 from .libraries import LibraryDescriptions, LibraryQuestion, LibraryUse
 from .library_calls import LibraryCall
 from .library_words import LibraryWords
@@ -42,7 +44,31 @@ class LibraryModule:
     def name(self) -> str:
         return self.words.module
 
+    def reading(self) -> str:
+        """``Lawful`` in words."""
+        kinds = " and ".join(f"{row.name} ({row.cxx})" for row in self.words.objects)
+        return (f"Objects of {self.words.terms.title}, of type {kinds}, are not modeled. Which of them are valid, which "
+                "memory belongs to one, and what it holds is not known. A valid object has all of its bytes and owns "
+                "only live heap memory, which it is not in itself. As long as neither its bytes nor that memory changes, it "
+                "stays valid and holds the same. The statement is about everything that fits this and the conditions "
+                "listed here.")
 
+
+def described_libraries(uses: Iterable[LibraryUse]) -> tuple[LibraryModule, ...]:
+    """The libraries with words of their own. The functions of any other are described by what they do to memory."""
+    return tuple(library_module(use) for use in uses if use.terms is not None and (use.terms.types or use.terms.questions))
+
+
+def scope_with(libraries: tuple[LibraryModule, ...], parameters: tuple[tuple[str, str], ...],
+               result: str | None = None) -> Scope:
+    """What a condition can name. Raises ``ExpressionError`` if two libraries share a word."""
+    if not libraries:
+        return Scope(parameters, result)
+    first, *others = (row.words for row in libraries)
+    return first.along_with(others).scope(parameters, result)
+
+
+@lru_cache(maxsize=64)
 def library_module(use: LibraryUse) -> LibraryModule:
     """The module's name contains a digest of its text and of the definitions it uses, so equal names mean equal text."""
     identifier = re.sub(r"\W+", "_", use.library_id)

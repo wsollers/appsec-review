@@ -387,14 +387,19 @@ class LibraryWords:
         elif name in ("terminated", "strlen", "lacks"):
             yield Thing("c_text", args[:1]), given
 
+    def named_in(self, term: Term) -> bool:
+        """Whether the condition depends on which objects of this library are valid, or on what they hold."""
+        return any(f"{self.variable}." in text for row in meanings(term) for text in (row.lean, row.defined, *row.implies))
+
     def glossary(self, terms: Iterable[Term]) -> tuple[str, ...]:
-        """What each word of the library in the terms means."""
-        used = {row.name: row.meaning for term in terms for row in term.walk() if row.op == "fact" and row.meaning is not None}
+        """What each type and question of the library in the terms means."""
+        terms = tuple(terms)
+        rows, used = [row for term in terms for row in meanings(term)], {
+            row.name for term in terms for row in term.walk() if row.meaning is not None}
         lines = []
         for known in self.terms.types:
-            values = any(row is not None and row.kind == f"{self.variable}.{known.name}" for row in used.values())
-            if known.name in used or values or any(known.name == item.type for row in self.terms.questions
-                                                   if row.name in used for item in row.parameters):
+            word = f"{self.variable}.{known.name}"
+            if any(row.kind == word or f"{word}' " in text for row in rows for text in (row.lean, row.defined, *row.implies)):
                 size = self.sizes[known.name]
                 lines.append(f"{known.name}: a {known.cxx}, {size.bytes} bytes aligned to {size.align}. {known.meaning}")
         for asked in self.terms.questions:
@@ -402,7 +407,18 @@ class LibraryWords:
                 answer = f" It is one of {', '.join(asked.values)}." if asked.values else ""
                 lines.append(f"{asked.name}({', '.join(f'{row.name}: {row.type}' for row in asked.parameters)}): "
                              f"{asked.meaning}{answer}")
-        return (*lines, *(f"{name}: {_MEANS[name]}" for name in _MEANS if name in used))
+        return tuple(lines)
+
+
+def meanings(term: Term) -> Iterator[Fact]:
+    """What each word of a library in the condition stands for, the words that every library has included."""
+    return (row.meaning for row in term.walk() if row.meaning is not None)
+
+
+def shared_glossary(terms: Iterable[Term]) -> tuple[str, ...]:
+    """The same for the words that every library has."""
+    used = {row.name for term in terms for row in term.walk() if row.meaning is not None}
+    return tuple(f"{name}: {_MEANS[name]}" for name in _MEANS if name in used)
 
 
 def under(given: tuple[Term, ...], term: Term) -> Term:
