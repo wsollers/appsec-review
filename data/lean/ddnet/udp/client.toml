@@ -1,2 +1,1 @@
-deferred = true
 code = '/network_(client|stun)\.|/network\.h (CNetClient|CStun)'

@@ -31,19 +31,36 @@ The scope is every function defined in the files of `src/engine/shared` whose na
 `packer`, `compression`, `huffman`, `snapshot`, `protocol`, `uuid_manager` or `ringbuffer`, at commit
 `176fc2f9ab85ace703c6ec10da0249b01995ba94`.
 
-The build is the dedicated server on 64-bit Linux, compiled by clang 18 with DDNet's `RelWithDebInfo`
-options. `dbg_assert` and the libstdc++ checks are active in it. `-O0` replaces `-O2`, because a model
-describes the code before optimization. This also switches off `_FORTIFY_SOURCE`: where the released build
-stops at a write past the end of an object, a model reports the write.
+The build is the dedicated server, the game client and 20 tools on 64-bit Linux, compiled by clang 18 with
+DDNet's `RelWithDebInfo` options. `dbg_assert` and the libstdc++ checks are active in it. `-O0` replaces
+`-O2`, because a model describes the code before optimization. This also switches off `_FORTIFY_SOURCE`: where
+the released build stops at a write past the end of an object, a model reports the write.
 
-Dedicated server only: the game client and the tools also use the UDP code, but they are not compiled here.
-What the contracts say about callers covers the server and no other program, and the `client` component has no
-caller at all.
+Every C and C++ file of these programs is compiled, so the list of callers of a function is complete, with two
+exceptions:
+
+- The tool `map_render` is left out. It needs EGL, which is switched off here, and would compile client files a
+  second time with other options. None of its own 17 files refers to a function of the UDP code. The files it
+  shares with other programs are compiled.
+- The Rust code is not compiled. Its bindings reach only `IConsole` and `dbg_assert_imp`.
+
+### Facts about callers
+
+A finding is about the code, not about one program. So a fact about the callers of a function has to hold in
+every program that contains the function:
+
+- Each caller in the server, the client and the tools is checked. `udp_model.py list` marks those that the
+  server never runs.
+- A fact that one of them breaks is weakened to what holds for all, or dropped. It is never limited to some
+  callers to keep a proof possible. A statement that can no longer be proved is a valid result.
+- A contract names the programs whose callers were checked. `every_program = true` in the component's file
+  says that this was done for all of them. A contract without it says "Dedicated server only" in its
+  exclusions, and its facts must not be used for the other programs.
 
 ## Components in modeling order
 
-Smaller components that others use come first. `client` and `console` are last because no datagram that the
-server receives reaches them.
+Smaller components that others use come first. `client` and `console` are last because no other component
+uses them.
 
 | | Component | Files | Functions | With a model | Contract |
 |---|---|---|---|---|---|
@@ -216,10 +233,11 @@ export PYTHONPATH=src:tools/ddnet
 python tools/ddnet/ddnet.py checkout 20.2.1
 python tools/ddnet/ddnet.py image 20.2.1
 python tools/ddnet/udp_model.py database 20.2.1   # configure DDNet and generate its sources
-python tools/ddnet/udp_model.py capture 20.2.1    # compile every file of the server
+python tools/ddnet/udp_model.py capture 20.2.1    # compile every file of the server, the client and the tools
 python tools/ddnet/udp_model.py describe 20.2.1   # write the build record, function list and contracts
 python tools/ddnet/udp_model.py lean 20.2.1       # compile a statement for each contract function
 ```
 
-`list` prints every function with its parameters and callers. `features` orders the missing generator features
-by how many functions they block.
+`list` prints every function, or those of one component (`list 20.2.1 codec`): its parameters, the facts it
+needs, its callers and the programs they run in. A `+` marks a caller that the server never runs. `features`
+orders the missing generator features by how many functions they block.

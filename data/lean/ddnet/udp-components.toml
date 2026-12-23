@@ -4,30 +4,46 @@
 #
 # Each component has its own file, udp/<id>.toml. It has a contract once it has a title. `code` is matched
 # against "<path> <qualified name>", and the first component that matches gets the function. New code that
-# matches none stops the tool. No datagram that the server receives reaches a `deferred` component: one is
-# TCP, one is client code. A component's file may have [macros] and [[outside]] rows of its own. The macros
-# work in that file only. The rows count for every component, so each symbol may appear only once.
+# matches none stops the tool. No network datagram reaches a `deferred` component. A component's file may
+# have [macros] and [[outside]] rows of its own. The macros work in that file only. The rows count for every
+# component, so each symbol may appear only once.
+#
+# The build holds the dedicated server, the game client and the tools. `every_program = true` in a component's
+# file says that each of its facts about callers was checked for all of them. Without it, the contract says that
+# it covers the server's callers only.
 
 schema = "appsec-review/ddnet-udp-components/1"
-profile = "linux-x86_64-clang18-relwithdebinfo-server"
+profile = "linux-x86_64-clang18-relwithdebinfo"
 scope = '^src/engine/shared/(network|packer|compression|huffman|snapshot|protocol|uuid_manager|ringbuffer)'
-components = ["codec", "packet", "message-id", "snapshot", "connection", "server", "client", "console"]
+components = ["codec", "packet", "message-id", "snapshot", "client-buffers", "connection", "server", "client", "console"]
 
 [build]
 cmake = [
   "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DCMAKE_C_COMPILER=clang-18", "-DCMAKE_CXX_COMPILER=clang++-18",
-  "-DCLIENT=OFF", "-DSERVER=ON", "-DTOOLS=OFF", "-DVIDEORECORDER=OFF", "-DDOWNLOAD_GTEST=OFF",
+  "-DCLIENT=ON", "-DSERVER=ON", "-DTOOLS=ON", "-DVIDEORECORDER=ON", "-DDOWNLOAD_GTEST=OFF",
   "-DPRECOMPILE_HEADERS=OFF", "-DCMAKE_CXX_FLAGS=-include cstdint", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+  "-DCMAKE_DISABLE_FIND_PACKAGE_EGL=ON",
 ]
 add_flags = ["-O0"]
-header_folders = ["/usr/include", "/usr/include/x86_64-linux-gnu"]
+header_folders = [
+  "/usr/include", "/usr/include/x86_64-linux-gnu", "/usr/include/SDL2", "/usr/include/freetype2", "/usr/include/opus",
+  "/usr/include/wavpack", "/usr/include/gdk-pixbuf-2.0", "/usr/include/glib-2.0",
+  "/usr/lib/x86_64-linux-gnu/glib-2.0/include",
+]
 headers_from_image = [
   "/usr/include/sqlite3.h", "/usr/include/png.h", "/usr/include/pngconf.h", "/usr/include/pnglibconf.h",
   "/usr/include/libpng16", "/usr/include/GL", "/usr/include/KHR", "/usr/include/X11",
-  "/usr/include/x86_64-linux-gnu/curl",
+  "/usr/include/x86_64-linux-gnu/curl", "/usr/include/SDL2", "/usr/include/freetype2", "/usr/include/opus",
+  "/usr/include/wavpack", "/usr/include/gdk-pixbuf-2.0", "/usr/include/glib-2.0",
+  "/usr/lib/x86_64-linux-gnu/glib-2.0/include", "/usr/include/EGL", "/usr/include/GLES", "/usr/include/GLES2",
+  "/usr/include/GLES3", "/usr/include/ogg", "/usr/include/vulkan", "/usr/include/vk_video", "/usr/include/libnotify",
+  "/usr/include/x86_64-linux-gnu/SDL2", "/usr/include/x86_64-linux-gnu/libavcodec",
+  "/usr/include/x86_64-linux-gnu/libavformat", "/usr/include/x86_64-linux-gnu/libavutil",
+  "/usr/include/x86_64-linux-gnu/libswresample", "/usr/include/x86_64-linux-gnu/libswscale",
 ]
 deviations = [
-  "Only the dedicated server is built. The client's own files, and so its calls into the UDP code, are not compiled.",
+  "Every C and C++ file of the dedicated server, the game client and the tools is compiled, with two exceptions: the tool map_render and the test program.",
+  "map_render needs EGL, which is switched off here. It would compile client files a second time with other options. None of its own 17 files refers to a function of the UDP code. The files that it shares with other programs are compiled.",
   "-O0 replaces -O2. A model describes the code before any optimization, so this only affects the headers: _FORTIFY_SOURCE has no effect. Where the released build stops a write past the end of an object with an abort, a model reports the write.",
   "Precompiled headers are off, and <cstdint> is included first in every C++ file. Neither changes generated code.",
   "The Git revision is not available to the build, so the revision strings in the generated files are empty.",
@@ -442,10 +458,44 @@ lean = """returns; requires terminated(arg1) ∧ terminated(arg2)
 ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1); changes arg1 + strlen(arg1), arg3.toNat + 1;
 ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat"""
 
+# ------------------------------------------------------------- how a deployed DDNet can differ from this build
+#
+# These apply to every decision. A component adds a row of its own when a difference makes one of its
+# assumptions false, and names that assumption.
+
+[[difference]]
+difference_id = "compiler"
+analysed = "Clang 18 without optimization, with DDNet's other options for the build type RelWithDebInfo."
+deployed = "DDNet does not fix the compiler. Whoever builds or packages it chooses one, normally with -O2 and _FORTIFY_SOURCE."
+assumptions = []
+source_paths = []
+
+[[difference]]
+difference_id = "platform"
+analysed = "Linux on 64-bit x86."
+deployed = "DDNet also runs on Windows, macOS, Android and other processors, where other code replaces parts of src/base."
+assumptions = []
+source_paths = []
+
+[[difference]]
+difference_id = "build-options"
+analysed = "MYSQL, UPNP, WEBSOCKETS, ANTIBOT, AUTOUPDATE, STEAM and DISCORD are off, which is the default in CMakeLists.txt."
+deployed = "A build can switch each of them on, which adds or replaces code around the UDP code."
+assumptions = []
+source_paths = []
+
+# ------------------------------------------------------------- what no contract covers
+
 [[exclusion]]
+server_only = true
 subject = "Callers in the game client and in the tools"
-reason = """Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The
-game client and the tools of DDNet also use the UDP code, but they are not compiled here."""
+reason = """Dedicated server only: what this contract says about callers was checked for the dedicated server and for no other
+program. The game client and the tools of DDNet also use the UDP code."""
+
+[[exclusion]]
+subject = "Rust code and the tool map_render"
+reason = """Neither is compiled here, so neither is in the call graph. The bindings of the Rust code reach only IConsole and
+dbg_assert_imp, and none of map_render's own files refers to a function of the UDP code."""
 
 [[exclusion]]
 subject = "Limits on arguments that no condition states"
@@ -453,7 +503,7 @@ reason = """The conditions state only what was checked in the source. An argumen
 may have any value."""
 
 [[exclusion]]
-subject = "Inline functions of the UDP headers that no file of the server calls"
+subject = "Inline functions of the UDP headers that no compiled file calls"
 reason = "The compiler produces no code for them, so there is nothing to model."
 
 [[exclusion]]

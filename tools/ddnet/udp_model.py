@@ -3,7 +3,7 @@
     python tools/ddnet/udp_model.py database 20.2.1   # configure DDNet and generate its headers
     python tools/ddnet/udp_model.py capture 20.2.1    # compile every unit of the build to LLVM IR
     python tools/ddnet/udp_model.py describe 20.2.1   # write the build record, function list and contracts
-    python tools/ddnet/udp_model.py list 20.2.1       # print every function with its parameters and callers
+    python tools/ddnet/udp_model.py list 20.2.1 [component]  # every function: parameters, facts, callers, programs
     python tools/ddnet/udp_model.py lean 20.2.1       # compile a statement for each complete contract entry
     python tools/ddnet/udp_model.py features 20.2.1   # what stops the remaining functions translating
 
@@ -11,6 +11,9 @@
 ``lean`` need the Lean image. What is written by hand is in ``data/lean/ddnet/udp-components.toml`` and, for each
 component, in ``data/lean/ddnet/udp/<component>.toml``. Lines, hashes, callers and translation results
 are measured, so running ``describe`` on a new snapshot shows what changed. Working files stay under ``test/tmp/ddnet``.
+
+The build holds the dedicated server, the game client and the tools. A component's file says ``every_program = true``
+once its facts about callers were checked for all of them. Until then its contract covers the server's callers only.
 """
 from __future__ import annotations
 
@@ -93,6 +96,10 @@ FUNCTIONS_SCHEMA = "appsec-review/ddnet-udp-functions/1"
 SOURCE, BUILD, DEPENDENCIES = "/src", "/work/build", "/deps"
 COMPILE_IMAGE = "tool-native-cpp:1.0.0"
 
+#: The program whose callers every contract covers.
+SERVER = "DDNet-Server"
+BATCH = 80  # Units per container run, so that a run stays far below the time limit on a busy host.
+
 
 def settings() -> dict[str, Any]:
     document = tomllib.loads(SETTINGS.read_text(encoding="utf-8"))
@@ -135,7 +142,7 @@ def checkout(name: str) -> Path:
 
 def folders(name: str) -> tuple[Path, Path, Path]:
     """The build folder, the headers taken from the build image, and the captured IR."""
-    base = STATE / f"udp-{name}"
+    base = STATE / f"programs-{name}"
     return base / "build", base / "headers", base / "ir"
 
 
@@ -177,7 +184,7 @@ def generated_files(build: Path) -> dict[str, str]:
 
 
 def compile_units(name: str, config: Mapping[str, Any]) -> list[CompileUnit]:
-    """The units of the server build with the recorded flag changes, generated sources included."""
+    """The units of the build with the recorded flag changes, generated sources included."""
     build, _, _ = folders(name)
     commands = build / "compile_commands.json"
     extra = (*config["build"]["add_flags"],
@@ -187,9 +194,18 @@ def compile_units(name: str, config: Mapping[str, Any]) -> list[CompileUnit]:
     for unit in (*read_compile_commands(commands, SOURCE), *read_compile_commands(commands, BUILD)):
         at = unit.argv.index("-o")
         units.append(dataclasses.replace(unit, argv=(*unit.argv[:at], *extra, *unit.argv[at:])))
-    if len({unit.path for unit in units}) != len(units):
-        raise SystemExit("a generated unit has the same path as a source unit")
+    if twice := [path for path, count in Counter(unit.path for unit in units).items() if count > 1]:
+        raise SystemExit(f"compiled twice with different options, or generated under the path of a source: {sorted(twice)}")
     return units
+
+
+def linked_units(ninja: str) -> dict[str, frozenset[str]]:
+    """The programs of the build and the source files whose objects each of them links."""
+    programs = {}
+    for name, objects in re.findall(r"^build (\S+): CXX_EXECUTABLE_LINKER__\S+ ([^|\n]*)", ninja, re.MULTILINE):
+        programs[name] = frozenset(re.sub(r"^CMakeFiles/[^/]+\.dir/|\.o$", "", item)
+                                   for item in objects.split() if item.endswith(".o"))
+    return programs
 
 
 def run_capture(name: str, config: Mapping[str, Any]) -> None:
@@ -199,14 +215,18 @@ def run_capture(name: str, config: Mapping[str, Any]) -> None:
     build, headers, work = folders(name)
     shutil.rmtree(work, ignore_errors=True)
     executor = ContainerExecutor(load_catalog(ROOT, resolved_config=None), work)
-    result = capture(executor, checkout(name), compile_units(name, config), work,
-                     recorded={SOURCE: "/target", BUILD: BUILD}, mounts={build: BUILD, headers: DEPENDENCIES})
+    units, compilers, captured = sorted(compile_units(name, config), key=lambda unit: unit.path), {}, {}
+    for at in range(0, len(units), BATCH):
+        part = capture(executor, checkout(name), units[at:at + BATCH], work / f"{at:04d}",
+                       recorded={SOURCE: "/target", BUILD: BUILD}, mounts={build: BUILD, headers: DEPENDENCIES})
+        compilers = part.compilers
+        captured |= part.units
     write_json(work / "capture.json", {
-        "compilers": result.compilers,
+        "compilers": compilers,
         "units": {path: {"argv": unit.argv, "directory": unit.cwd, "sha256": unit.ir_sha256,
-                         "file": unit.ir_path.name if unit.ir_path else None, "error": unit.error}
-                  for path, unit in sorted(result.units.items())}})
-    failed = {path: unit.error for path, unit in result.units.items() if unit.ir_path is None}
+                         "file": unit.ir_path.relative_to(work).as_posix() if unit.ir_path else None, "error": unit.error}
+                  for path, unit in sorted(captured.items())}})
+    failed = {path: unit.error for path, unit in captured.items() if unit.ir_path is None}
     if failed:
         raise SystemExit(f"{len(failed)} units did not compile, so callers would be unknown: {failed}")
 
@@ -270,6 +290,43 @@ class Function:
         return lean_type(self.result.program.ret if isinstance(self.result, Translated) else scalar(self.code.ret))
 
 
+@dataclass(frozen=True)
+class Executable:
+    """One program of the build: the functions it contains, and those that can run in it."""
+
+    name: str
+    main_path: str
+    contains: frozenset[str]
+    reached: frozenset[str]
+
+
+def executables(program: Program, linked: Mapping[str, frozenset[str]]) -> tuple[Executable, ...]:
+    """What each program contains and can run.
+
+    It starts at ``main``, at the initialization of globals and at every function whose address one of its
+    globals holds, and follows calls and addresses taken to functions of the program's own files.
+    """
+    rows = []
+    for name, units in sorted(linked.items()):
+        if missing := units - program.digests.keys():
+            raise SystemExit(f"{name} links files that were not compiled here, so callers would be missing: {sorted(missing)}")
+        mains = [unit for unit in units if (unit, "main") in program.bodies]
+        if len(mains) != 1:
+            raise SystemExit(f"{name} has {len(mains)} main functions")
+        todo = [key for key in program.bodies if key[0] in units and (key[1] == "main" or key[1].startswith("_GLOBAL__sub_I"))]
+        todo += [key for unit in units for symbol in program.digests[unit].global_addresses
+                 for key in program.resolve(unit, symbol) if key[0] in units]
+        reached: set[tuple[str, str]] = set()
+        while todo:
+            key = todo.pop()
+            if key not in reached:
+                reached.add(key)
+                todo += [item for item in program.bodies[key].targets if item[0] in units]
+        rows.append(Executable(name, mains[0], frozenset(program.keys[key] for key in program.bodies if key[0] in units),
+                               frozenset(program.keys[key] for key in reached)))
+    return tuple(rows)
+
+
 class Description:
     """Everything measured about one snapshot."""
 
@@ -305,12 +362,17 @@ class Description:
                                          f"ddnet-udp-{self.name}"))
 
     @cached_property
+    def executables(self) -> tuple[Executable, ...]:
+        build, _, _ = folders(self.name)
+        return executables(self.program, linked_units((build / "build.ninja").read_text()))
+
+    @cached_property
     def library(self) -> Library:
         return Library(self.program.project, self.program.canonical)
 
     @cached_property
     def build(self) -> LeanBuild:
-        folder = STATE / f"udp-{self.name}" / "lean"
+        folder = folders(self.name)[0].parent / "lean"
         return LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder)
 
     @cached_property
@@ -360,7 +422,8 @@ class Description:
     def component(self, row: FunctionFingerprint) -> str:
         assert row.source_path is not None
         for item in self.config["component"]:
-            if re.search(item["code"], f"{row.source_path} {plain_name(row.qualified_name)}"):
+            if any(re.search(item["code"], f"{row.source_path} {name}")
+                   for name in (plain_name(row.qualified_name), row.qualified_name)):
                 return str(item["id"])
         raise SystemExit(f"no component for {row.qualified_name} in {row.source_path}")
 
@@ -476,6 +539,8 @@ def build_record(d: Description) -> dict[str, Any]:
         "target_triple": header.get("triple"), "data_layout": header.get("datalayout"),
         "cmake": d.config["build"]["cmake"], "flags_added": d.config["build"]["add_flags"],
         "capture_flags": list(CAPTURE_FLAGS), "deviations": d.config["build"]["deviations"],
+        "programs": [{"program_id": item.name, "main_path": item.main_path, "functions": len(item.contains)}
+                     for item in d.executables],
         "program": {"units": len(d.capture.units), "incomplete_units": len(d.graph.inventory.incomplete_units),
                     "functions": len(d.graph.rows), "boundary_functions": d.boundary,
                     "normalization": d.graph.inventory.normalization,
@@ -1140,12 +1205,10 @@ class ContractWriter:
             "build_profile": self.d.config["profile"], "functions": functions,
             "assumptions": self.assumptions(),
             "exclusions": [{"subject": row["subject"], "reason": " ".join(row["reason"].split())}
-                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())],
+                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())
+                           if not (row.get("server_only") and self.component.get("every_program"))],
             "differences": [*self.d.config.get("difference", ()), *self.component.get("difference", ())],
-            "programs": []}
-        interfaces = self.interfaces()
-        if any(field.name == "interfaces" for field in dataclasses.fields(ComponentContract)):
-            document["interfaces"] = interfaces
+            "interfaces": self.interfaces(), "programs": self.programs()}
         contract = ComponentContract.from_mapping(document)
         package = model_package(self.d, contract, self.component["id"])
         document["assumptions"] += other_types(contract.assumptions, package.manifest.generated_assumptions)
@@ -1160,7 +1223,7 @@ class ContractWriter:
 
     def interfaces(self) -> list[dict[str, Any]]:
         """What outside the source feeds the component. Every entry must be reachable from one of the starts."""
-        rows, starts = [], {"main"}
+        rows, starts = [], {key for key, row in self.d.graph.rows.items() if row.linkage_name == "main"}
         for item in self.component["interface"]:
             called = [f for f in self.functions if plain_name(f.row.qualified_name) in item.get("calls", ())]
             starts |= {f.row.key for f in called}
@@ -1170,6 +1233,18 @@ class ContractWriter:
         lost = [f.row.qualified_name for f in self.functions if f.role is FunctionRole.ENTRY and f.row.key not in reached]
         if lost:
             raise SystemExit(f"nothing outside the source leads to these entries: {', '.join(lost)}")
+        return rows
+
+
+    def programs(self) -> list[dict[str, Any]]:
+        """The programs that contain functions of the component, and whether its facts were checked for their callers."""
+        rows = []
+        for item in self.d.executables:
+            inside = [f.id for f in self.functions if f.row.key in item.contains]
+            if inside:
+                rows.append({"program_id": item.name, "main_path": item.main_path,
+                             "callers_checked": bool(self.component.get("every_program")) or item.name == SERVER,
+                             "function_ids": None if len(inside) == len(self.functions) else inside})
         return rows
 
 
@@ -1211,25 +1286,43 @@ def describe(name: str, config: Mapping[str, Any]) -> None:
         print(f"{count} models are lost because Lean rejects {message}")
 
 
-def listing(name: str, config: Mapping[str, Any]) -> None:
-    """Every function with its model parameters, what it leaves open and who calls it."""
+def listing(name: str, config: Mapping[str, Any], only: str | None = None) -> None:
+    """Every function with its model parameters, what it leaves open, the facts it needs and who calls it.
+
+    A caller marked + is one that the dedicated server never runs. A fact about callers must hold for it too.
+    """
     d = Description(name, config)
     ours = {f.row.key: f for f in d.functions}
+    writers = [ContractWriter(d, item) for item in config["component"] if "require" in item and only in (None, item["id"])]
+    needs = {f.id: sorted({key for row in writer.preconditions(f) for key in row["assumption_ids"]})
+             for writer in writers for f in writer.functions}
+
+    def runs(key: str) -> str:
+        found = [item.name for item in d.executables if key in item.reached]
+        return ", ".join(found) if len(found) < 4 else f"{', '.join(found[:3])} and {len(found) - 3} more"
+
     component = ""
     for f in d.functions:
+        if only not in (None, f.component):
+            continue
         if f.component != component:
             component = f.component
             print(f"\n== {component}")
         shown = " ".join(f"{n}:{t}" for n, t, _ in f.parameters) + " | NOT MODELED" * (not f.modeled)
         print(f"{'E' if f.role is FunctionRole.ENTRY else ' '} {plain_name(f.row.qualified_name)} "
               f"{Path(str(f.row.source_path)).name}:{f.row.start_line} | {shown}"
-              + (f" | open {', '.join(sorted(d.externals(f)))}" if d.externals(f) else ""))
+              + (f" | open {', '.join(sorted(d.externals(f)))}" if d.externals(f) else "")
+              + " [address taken]" * f.row.address_taken)
+        print(f"      runs in: {runs(f.row.key) or 'no program'}")
+        if needs.get(f.id):
+            print(f"      needs: {', '.join(needs[f.id])}")
         callers = [d.graph.rows[key] for key in sorted(d.graph.callers(f.row.key))]
-        outside = [r for r in callers if r.key not in ours or ours[r.key].component != f.component]
-        print("      " + (f"inside {len(callers) - len(outside)}; outside: " + ", ".join(
-            f"{plain_name(r.qualified_name)} ({Path(r.source_path or '?').name}:{r.start_line})" for r in outside[:12])
-            + (f" and {len(outside) - 12} more" if len(outside) > 12 else "") if callers else "no caller in this build")
-            + (" [address taken]" if f.row.address_taken else ""))
+        server = next(item.reached for item in d.executables if item.name == SERVER)
+        inside = sum(r.key in ours and ours[r.key].component == f.component for r in callers)
+        print(f"      callers: {len(callers)}" + f", {inside} of them in {f.component}" * bool(inside))
+        for r in sorted(callers, key=lambda r: (r.key in server, r.source_path or "", r.start_line or 0)):
+            print(f"        {' ' if r.key in server else '+'} {plain_name(r.qualified_name)} "
+                  f"({Path(r.source_path or '?').name}:{r.start_line}) in {runs(r.key) or 'no program'}")
 
 
 # --------------------------------------------------------------------------------------------- Lean
@@ -1275,7 +1368,7 @@ def lean(name: str, config: Mapping[str, Any]) -> int:
 def features(name: str, config: Mapping[str, Any]) -> None:
     """Order what is missing by how many contract functions it frees once everything above it is supported.
 
-    Components marked `deferred` are left out, because no datagram that the server receives gets there.
+    Components marked `deferred` are left out, because no network datagram gets there.
     """
     d = Description(name, config)
     deferred = {item["id"] for item in config["component"] if item.get("deferred")}
@@ -1313,8 +1406,13 @@ def main() -> int:
                 "features": features}
     parser.add_argument("command", choices=commands)
     parser.add_argument("snapshot", choices=sorted(ddnet.snapshots()["snapshots"]))
-    options = parser.parse_args()
-    return int(commands[options.command](options.snapshot, settings()) or 0)
+    parser.add_argument("component", nargs="?", help="for list: only this component")
+    options, config = parser.parse_args(), settings()
+    if options.component:
+        if options.command != "list" or options.component not in config["components"]:
+            parser.error("only list takes a component, and it must be one of udp-components.toml")
+        return int(listing(options.snapshot, config, options.component) or 0)
+    return int(commands[options.command](options.snapshot, config) or 0)
 
 
 if __name__ == "__main__":
