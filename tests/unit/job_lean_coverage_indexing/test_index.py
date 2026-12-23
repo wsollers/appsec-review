@@ -7,11 +7,14 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_coverage_indexing import JOB_ID, job as job_module
+from appsec_review.lean.coverage import builder
+from appsec_review.lean.coverage.query import LeanCoverage
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.helper_module import with_definitions
@@ -240,18 +243,40 @@ def test_every_row_names_the_stored_file_it_came_from(tmp_path: Path) -> None:
         with closing(sqlite3.connect(f"file:{shard}?mode=ro", uri=True)) as database:
             tables = [name for (name,) in database.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'lean_%'")]
+            lists = dict(database.execute("SELECT source_list, record_json FROM lean_source_lists"))
+            assert len(set(lists.values())) == len(lists)
             for table in tables:
                 cursor = database.execute(f"SELECT * FROM {table}")
                 columns = [column[0] for column in cursor.description]
                 for values in cursor:
                     row = dict(zip(columns, values, strict=True))
-                    if table in ("lean_gaps", "lean_totals") or row.get("status") == "missing":
+                    if table in ("lean_gaps", "lean_totals", "lean_source_lists") or row.get("status") == "missing":
                         continue
                     record = json.loads(row["record_json"])
-                    sources = [record] if table == "lean_sources" else record["sources"]
+                    sources = [{**row, **record}] if table == "lean_sources" else json.loads(lists[record["source_list"]])
                     assert sources, (table, row)
                     for source in sources:
                         seen += 1
                         content = (outcome.run_root / source["path"]).read_bytes()
                         assert hashlib.sha256(content).hexdigest() == source["sha256"], (table, source["path"])
     assert seen > 20
+
+
+def test_rows_share_one_stored_list_of_sources_and_are_read_back_whole(tmp_path: Path) -> None:
+    sources = [{"path": "contract.json", "sha256": "1" * 64}, {"path": "manifest.json", "sha256": "2" * 64}]
+    uses = [{"assumption_id": "a", "component": "c", "function_key": None, "how": "own_model", "sources": sources,
+             "user_id": f"f{number}", "user_kind": "function"} for number in range(3)]
+    functions = [{**dict.fromkeys(builder.FUNCTION_ROWS.columns), "function_key": "f", "start_line": 3, "in_inventory": True,
+                  "components": ["c"], "sources": sources[:1]}]
+    path = tmp_path / "functions.sqlite"
+    builder.CoverageBuilder(path, shard=builder.FUNCTIONS, fingerprint="0" * 64, target_snapshot="s", rows={
+        builder.ASSUMPTION_USES.name: uses, builder.FUNCTION_ROWS.name: functions}).build()
+
+    index = LeanCoverage({}, {builder.FUNCTIONS: SimpleNamespace(connect_sqlite=lambda: sqlite3.connect(path))})
+    assert index.query("assumption_users", limit=9, assumption_id="a") == (uses, False)
+    [row], _more = index.query("functions", limit=9)
+    assert row == functions[0] and row["in_inventory"] is True
+    with closing(sqlite3.connect(path)) as database:
+        assert database.execute("SELECT count(*) FROM lean_source_lists").fetchone() == (2,)
+        assert {tuple(json.loads(record)) for (record,) in database.execute("SELECT record_json FROM lean_assumption_uses")} \
+            == {("function_key", "how", "source_list")}
