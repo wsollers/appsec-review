@@ -111,7 +111,7 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     assert {(m["job_id"], m["reason"]) for m in not_req_models} == {
         (job_id, "job disabled")
         for job_id in ("job_lean_proposition_freeze", "job_lean_statement_check", "job_lean_determination")
-    }
+    } | {("inference", "used only after a refusal")}
     assert {m["provider"] for m in models} == {"copilot-sdk"}
     assert {m["model"] for m in models} == {"gemini-4-neon", "gemini-4-hydrogen"}
     assert {m["model"] for m in req_models} == {"gemini-4-neon", "gemini-4-hydrogen"}
@@ -248,7 +248,7 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
         assert re.findall(r"'([^']+)'", match.group(1)) == list(PROFILES)
 
 
-def test_club_blue_and_isr_cell_failover_reaches_hydrogen_on_soft_refusal_and_attempt3_timeout(
+def test_club_blue_and_isr_cells_reach_the_next_model_on_soft_refusal_and_hydrogen_on_attempt3_timeout(
     tmp_path: Path,
 ) -> None:
     assert is_json_embedded_cyber_refusal(
@@ -311,7 +311,7 @@ def test_club_blue_and_isr_cell_failover_reaches_hydrogen_on_soft_refusal_and_at
     )
     core = SimpleNamespace(manifest_sha256=MANIFEST_SHA)
 
-    # 1. Club Blue JSON-embedded soft refusal on Attempt 1 -> Hydrogen@high on Attempt 2
+    # 1. Club Blue JSON-embedded soft refusal -> the next refusal fallback model, in the same attempt
     seen_soft: list[tuple[str, str]] = []
 
     def infer_soft(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
@@ -373,7 +373,8 @@ def test_club_blue_and_isr_cell_failover_reaches_hydrogen_on_soft_refusal_and_at
         sleep=lambda _s: None,
     )
     assert out_soft.record.status is CellStatus.SUCCEEDED
-    assert seen_soft == [("gemini-4-neon", "high"), ("gemini-4-hydrogen", "high")]
+    assert seen_soft == [("gemini-4-neon", "high"), ("gemini-helium", "high")]
+    assert (out_soft.record.attempts, out_soft.answered_model) == (1, "gemini-helium")
 
     # 2. 3-attempt timeout ladder reaches Hydrogen@high on Attempt 3
     seen_timeout: list[tuple[str, str]] = []
@@ -413,7 +414,7 @@ def test_club_blue_and_isr_cell_failover_reaches_hydrogen_on_soft_refusal_and_at
     ]
 
 
-def test_non_cell_jobs_failover_from_neon_to_hydrogen_on_timeouts_and_refusals(tmp_path: Path) -> None:
+def test_non_cell_jobs_move_to_hydrogen_on_timeouts_and_to_the_next_model_on_refusals(tmp_path: Path) -> None:
     cfg = load_config(REPO_ROOT / "appsec-review.toml", profile="copilot-prod-neon-hydrogen", overlay="")
     isr_schemas = SchemaSet(REPO_ROOT / "docs" / "schemas" / "inference-security-review")
 
@@ -442,7 +443,7 @@ def test_non_cell_jobs_failover_from_neon_to_hydrogen_on_timeouts_and_refusals(t
         ("gemini-4-hydrogen", "high"),
     ]
 
-    # 2. Target analysis plan bounded_feedback: hard content_filter on Attempt 1 -> Hydrogen@high on Attempt 2
+    # 2. Target analysis plan bounded_feedback: hard content_filter -> the next refusal fallback model
     from tests.unit.job_target_analysis_plan.test_feedback import _inputs as make_plan_inputs
 
     plan_catalog, base_plan_req, plan_final, _ = make_plan_inputs()
@@ -473,9 +474,9 @@ def test_non_cell_jobs_failover_from_neon_to_hydrogen_on_timeouts_and_refusals(t
         identity={"test": 1},
     )
     assert plan_out["status"] == "ACCEPTED"
-    assert plan_seen == [("gemini-4-neon", "high"), ("gemini-4-hydrogen", "high")]
+    assert plan_seen == [("gemini-4-neon", "high"), ("gemini-helium", "high")]
 
-    # 3. Remediation writer/reviewer: 3-attempt timeout ladder AND soft JSON refusal -> Hydrogen@high
+    # 3. Remediation writer/reviewer: 3-attempt timeout ladder -> Hydrogen@high; soft JSON refusal -> next model
     rem_profile = RemediationModel.from_mapping(cfg.job("job_remediation_planning").settings["writer"])
     rem_seen_timeout: list[tuple[str, str]] = []
 
@@ -528,7 +529,7 @@ def test_non_cell_jobs_failover_from_neon_to_hydrogen_on_timeouts_and_refusals(t
         validate=lambda v: v,
     )
     assert ans_r == {"ok": True} and rec_r["status"] == "answered"
-    assert rem_seen_refusal == [("gemini-4-neon", "medium"), ("gemini-4-hydrogen", "high")]
+    assert rem_seen_refusal == [("gemini-4-neon", "medium"), ("gemini-helium", "medium")]
 
     # 4. Lead triage & Hunt planner: 3-attempt timeout ladder -> Hydrogen@high
     isr_typed = cfg.job("job_inference_security_review").typed_settings
@@ -605,7 +606,7 @@ def test_non_cell_jobs_failover_from_neon_to_hydrogen_on_timeouts_and_refusals(t
     )
     assert triage_out.assessments["obs-1"].assessed is not None
     assert triage_out.assessments["obs-1"].assessed.value == "medium"
-    assert triage_seen == [("gemini-4-neon", "medium"), ("gemini-4-hydrogen", "high")]
+    assert triage_seen == [("gemini-4-neon", "medium"), ("gemini-helium", "medium")]
 
     brief = build_brief(
         BriefInputs(
@@ -671,7 +672,7 @@ def test_non_cell_jobs_failover_from_neon_to_hydrogen_on_timeouts_and_refusals(t
     ]
     assert planner_out.document["attempts"][2]["model"] == "gemini-4-hydrogen"
 
-    # 5. OWASP assessment: soft JSON refusal (cannot_verify) on Attempt 1 -> Hydrogen@high on Attempt 2
+    # 5. OWASP assessment: soft JSON refusal (cannot_verify) -> the next refusal fallback model
     owasp_pkg = {
         "row_id": "row-1",
         "component": {"component_id": "comp-1", "name": "comp-1", "root": "src"},
@@ -765,9 +766,9 @@ def test_non_cell_jobs_failover_from_neon_to_hydrogen_on_timeouts_and_refusals(t
     )
     assert owasp_out["status"] == "succeeded"
     assert owasp_out["proposal"]["results"][0]["obligations"][0]["outcome"] == "satisfied"
-    assert owasp_seen == [("gemini-4-neon", "medium"), ("gemini-4-hydrogen", "high")]
+    assert owasp_seen == [("gemini-4-neon", "medium"), ("gemini-helium", "medium")]
 
-    # 6. PoC writer: soft JSON refusal inside decline.reason on Attempt 1 -> Hydrogen@high on Attempt 2
+    # 6. PoC writer: soft JSON refusal inside decline.reason -> the next refusal fallback model
     poc_settings = PocGenerationSettings.from_mapping(cfg.job("job_poc_generation").settings)
     poc_schemas = SchemaSet(REPO_ROOT / "docs" / "schemas" / "poc-generation")
     poc_reader = SimpleNamespace(
@@ -826,4 +827,4 @@ def test_non_cell_jobs_failover_from_neon_to_hydrogen_on_timeouts_and_refusals(t
         claim_id="c-1",
     )
     assert poc_out.status == "declined"
-    assert poc_seen == [("gemini-4-neon", "high"), ("gemini-4-hydrogen", "high")]
+    assert poc_seen == [("gemini-4-neon", "high"), ("gemini-helium", "high")]

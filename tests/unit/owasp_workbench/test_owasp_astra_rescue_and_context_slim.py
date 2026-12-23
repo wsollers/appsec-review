@@ -15,7 +15,7 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.inference import ModelResult
-from appsec_review.inference.errors import ModelTimeout
+from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.inference.wire_codec import encode_request_for_wire
 from appsec_review.jobs.artifacts import OWASP_CONTROL_GAPS, OWASP_DOCUMENTS, OWASP_MODEL_RECEIPTS, OWASP_WORKBENCH
 from appsec_review.jobs.job_owasp_control_assessment import job as owasp_job
@@ -450,6 +450,31 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
     assert exhausted["worker"]["proposal"] is None
     assert exhausted["independent_review"]["status"] == "not_dispatched"
     assert exhausted["results"][0]["status"] == "cannot_verify"
+
+    # 6. The rescue is for timeouts: a refusal that every fallback model repeats doesn't go on to it
+    refused_calls: list[str] = []
+
+    def always_refuse_infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        refused_calls.append(request.model)
+        raise ProviderError("The response was blocked by content filtering.", retryable=False, code="content_filter")
+
+    refused = run_batch(
+        repository_root=ROOT,
+        run_root=exhausted_root,
+        batch=batch,
+        packages=exhausted_pkgs,
+        settings=typed,
+        worker_profile=worker_profile,
+        reviewer_profile=reviewer_profile,
+        resolver=boundary.resolver,
+        infer=always_refuse_infer,
+        independent=True,
+        attempt_id="attempt_0002",
+    )
+    assert refused_calls == ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "claude-opus-5.5"]
+    assert (refused["terminal_state"], refused["results"][0]["status"]) == ("failed", "cannot_verify")
+    assert ("worker: ProviderError: no model answered: refused by gemini-4-neon, gemini-helium, "
+            "gemini-4-hydrogen, claude-opus-5.5") in refused["results"][0]["gaps"]
 
 
 def test_subject_scoped_context_slims_multi_batch_finding_packages_and_retains_subject_records(

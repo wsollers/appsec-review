@@ -679,7 +679,7 @@ def test_cells_non_cyber_fallback_cross_fails_to_spec_model_while_cyber_stays_pi
         base_model="gemini-4-hydrogen",
         base_reasoning="high",
         fallback_model="gemini-4-hydrogen",
-        sticky_from_cyber=True,
+        spec_refused=True,
     ) == ("gemini-4-hydrogen", "low", False)
     assert _effective_turn_model_and_reasoning(
         spec,
@@ -692,6 +692,7 @@ def test_cells_non_cyber_fallback_cross_fails_to_spec_model_while_cyber_stays_pi
         base_model="gemini-4-hydrogen",
         base_reasoning="low",
         fallback_model="gemini-4-hydrogen",
+        spec_refused=True,
     ) == ("gemini-4-hydrogen", "low", False)
 
     core = _CountingCellCore()

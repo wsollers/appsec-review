@@ -95,7 +95,7 @@ def test_real_review_captures_structural_checks_without_changing_r6(tmp_path, ha
             cell_id=identity, assignment=None, record=record, requests=[b"fresh blind request"] if has_request else [],
             spec=SimpleNamespace(provider="same-provider", model="same-model", role=record.role, package_id="package-1"),
             capability=SimpleNamespace(body=lambda: {"round": 0}, capability_sha256="a" * 64),
-            outcome=SimpleNamespace(result={"proposed_relations": []}, gaps=[], security_events=[],
+            outcome=SimpleNamespace(result={"proposed_relations": []}, gaps=[], security_events=[], answered_model=None,
                                     reused=False, reuse_source=None, memo_status=None,
                                     receipt_paths=[f.root / f.inputs.receipts[identity].source.path]))
     ctx = SimpleNamespace(run_root=tmp_path / "fresh", receipts_root=tmp_path / "fresh/cells")
