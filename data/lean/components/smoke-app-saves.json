@@ -1721,7 +1721,24 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "camera::register_save_crash_routes::(unnamed)"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "camera.register_save_crash_routes.-unnamed-.operator:8996440cdc",
+          "camera.register_save_crash_routes.-unnamed-.operator:81eb084d77",
+          "camera.register_save_crash_routes.-unnamed-.operator:a9750c20c8",
+          "camera.register_save_crash_routes.-unnamed-.operator:d8973f1b11",
+          "camera.register_save_crash_routes.-unnamed-.operator:8827b51664",
+          "camera.register_save_crash_routes.-unnamed-.operator:c79f2a7e8e",
+          "camera.register_save_crash_routes.-unnamed-.operator:1933975802"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "settings-memory",
@@ -2043,6 +2060,33 @@
     {
       "subject": "functions that the compiler writes",
       "reason": "The copy constructors and destructors of ParsedSaveSlot and of the route handlers have no source text here and are not in scope."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat.",
+      "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "source_paths": [
+        "third_party/studio_compat"
+      ],
+      "assumptions": []
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang without optimization.",
+      "deployed": "app/Dockerfile builds the server with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
     }
   ]
 }

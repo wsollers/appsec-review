@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-fact-statement.schema.json",
+  "title": "What Has to Be Proved about One Function for One Fact",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (facts).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "statement_id",
+    "fact",
+    "part",
+    "function_id",
+    "model_functions",
+    "assumption_ids",
+    "statement",
+    "reading",
+    "depends_on"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-fact-statement/1"
+    },
+    "statement_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "fact": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "part": {
+      "type": "string",
+      "enum": [
+        "established",
+        "kept"
+      ]
+    },
+    "function_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "model_functions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100000,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+      },
+      "uniqueItems": true
+    },
+    "assumption_ids": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+      },
+      "uniqueItems": true
+    },
+    "statement": {
+      "$ref": "#/$defs/statement"
+    },
+    "reading": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 10000,
+        "pattern": "\\S"
+      },
+      "description": "The statement in words, worked out by code from its parts."
+    },
+    "depends_on": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {
+        "$ref": "#/$defs/dependency"
+      }
+    }
+  },
+  "$defs": {
+    "statement": {
+      "type": "object",
+      "description": "The rendered definition of the proposition. The checked theorem's type must be this constant.",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "constant",
+        "imports",
+        "source"
+      ],
+      "properties": {
+        "module": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+        },
+        "constant": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+        },
+        "imports": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+          },
+          "uniqueItems": true
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "description": "One input this record was derived from. A null digest means it could not be measured and is treated as changed.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "subject"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "claim",
+            "contract_function",
+            "assumption_text",
+            "assumption",
+            "model",
+            "function_closure",
+            "claimed_code",
+            "direct_callers",
+            "transitive_callers",
+            "program",
+            "library",
+            "environment",
+            "translator",
+            "support_library",
+            "lean_toolchain",
+            "correspondence",
+            "statement",
+            "statement_check",
+            "fact_proof",
+            "checker",
+            "settings"
+          ]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

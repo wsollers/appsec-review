@@ -36,11 +36,40 @@ class CheckSubject(StrEnum):
 
     LEAN_STATEMENT = "lean_statement"
     ASSUMPTION = "assumption"
+    ASSUMPTION_KIND = "assumption_kind"
     HARNESS = "harness"
     HARNESS_CONDITION = "harness_condition"
     INPUT_LIMITS = "input_limits"
     HARNESS_LIMITS = "harness_limits"
     HARNESS_SETUP = "harness_setup"
+    OUTSIDE_ANSWER = "outside_answer"
+
+
+class FactPart(StrEnum):
+    """What a function does for a fact about an object: makes it true, or leaves it true."""
+
+    ESTABLISHED = "established"
+    KEPT = "kept"
+
+
+class AssumptionSupport(StrEnum):
+    """What a decision has for an assumption besides its text.
+
+    ``proved`` is a kernel-checked proof about the generated models. ``judged`` means that code in
+    the target could break it and only the independent check read that code. ``assumed`` is about
+    something outside the target.
+    """
+
+    ASSUMED = "assumed"
+    JUDGED = "judged"
+    PROVED = "proved"
+
+
+class RemainingEffect(StrEnum):
+    """What a refuted claim's proof still allows to happen instead of the claimed failure."""
+
+    MAY_THROW = "may_throw"
+    MAY_ABORT = "may_abort"
 
 
 class CheckAnswer(StrEnum):
@@ -212,6 +241,9 @@ class UndecidedReason(StrEnum):
     STATEMENT_NOT_BOUND = "statement_not_bound"
     STATEMENT_NOT_ACCEPTED = "statement_not_accepted"
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
+    OBJECT_STATE_ASSUMED = "object_state_assumed"
+    INTERNAL_FACT_NOT_PROVED = "internal_fact_not_proved"
+    OUTSIDE_ANSWER_NOT_SUPPORTED = "outside_answer_not_supported"
     WAITING_FOR_RECHECK = "waiting_for_recheck"
     AXIOM_NOT_ALLOWED = "axiom_not_allowed"
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
@@ -244,6 +276,7 @@ class DependencyKind(StrEnum):
     CORRESPONDENCE = "correspondence"
     STATEMENT = "statement"
     STATEMENT_CHECK = "statement_check"
+    FACT_PROOF = "fact_proof"
     CHECKER = "checker"
     SETTINGS = "settings"
 
@@ -289,6 +322,7 @@ class ItemKind(StrEnum):
     ASSUMPTION = "assumption"
     PROPOSITION = "proposition"
     STATEMENT_CHECK = "statement_check"
+    FACT = "fact"
     EVIDENCE = "evidence"
     DECISION = "decision"
 
