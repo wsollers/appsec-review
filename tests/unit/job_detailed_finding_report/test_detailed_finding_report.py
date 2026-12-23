@@ -26,6 +26,9 @@ from appsec_review.jobs.artifacts import (
     CODE_GRAPH_SUMMARY,
     DETAILED_FINDING_REPORTS,
     LANGUAGE_BUILD_RECEIPTS,
+    LEAN_CLAIM_INTAKE,
+    LEAN_ROUND_BUNDLE,
+    LEAN_RUN_RECORD,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.job_detailed_finding_report import JOB_ID, build_job
@@ -586,13 +589,15 @@ def test_end_to_end_detailed_finding_report_publishes_3a_3b_3c_svg_md_html_tex_p
     from appsec_review.runtime.resume import ResumePlanner
     before_reuse_cmds = len(seen_cmds)
     assert sum(1 for c in seen_cmds if "run" in c) == 1
-    lang_stub = Job(
-        LANGUAGE_BUILD_JOB,
-        "language_build",
-        lambda _ctx: {},
-        produces=(LANGUAGE_BUILD_RECEIPTS,),
-    )
-    planner = ResumePlanner(config, run_root, (ctx["gate_job"], ctx["cpg_job"], lang_stub, job), "none")
+    stubs = [
+        Job(job_id, name, lambda _ctx: {}, produces=produces)
+        for job_id, name, produces in (
+            (LANGUAGE_BUILD_JOB, "language_build", (LANGUAGE_BUILD_RECEIPTS,)),
+            (LEAN_RUN_RECORD.job, "lean_round_record", (LEAN_RUN_RECORD, LEAN_ROUND_BUNDLE)),
+            (LEAN_CLAIM_INTAKE.job, "lean_claim_intake", (LEAN_CLAIM_INTAKE,)),
+        )
+    ]
+    planner = ResumePlanner(config, run_root, (ctx["gate_job"], ctx["cpg_job"], *stubs, job), "none")
     reasons, reused_attempt = planner.accepted(job)
     assert reasons == ()
     assert reused_attempt == "attempt_0001"
