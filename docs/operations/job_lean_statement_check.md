@@ -18,9 +18,20 @@ looks for a proof or a counterexample:
   every input the finding covers?
 - **Each assumption the statements rely on:** Does the source support it? An assumption that several
   findings share is asked about once.
+- **Each entry function that a failure could start from:** Do the listed conditions name every limit the
+  source puts on this call? It is asked once for each function. An entry that nothing is known to call
+  is not asked about, and no failure that starts there can confirm a finding.
 
 Each question gets its own model session. The answer is `yes`, `no` or `cannot_tell`, with a reason.
-Only `yes` counts. The other two leave the finding undecided, and the job still succeeds.
+Only `yes` counts, and the job succeeds whatever the answers are. What each answer is needed for:
+
+| Question | Needed to dismiss a finding | Needed to confirm one |
+| --- | --- | --- |
+| Statement | Yes | Yes |
+| Assumption | Yes | No |
+| Input limits | No | Yes, for the entry where the native run started. Not when the whole program was run |
+
+When a needed answer is missing or is not `yes`, the finding stays undecided.
 
 The job is off by default. It publishes `NOT_APPLICABLE` when `job_lean_model_generation` published no
 component contract.
@@ -31,7 +42,7 @@ component contract.
 - the statement in Lean, and a plain-language reading that code generates from its fields;
 - the assumptions;
 - source: the claimed lines, the contract function and the target functions it calls. A question about
-  callers also shows every known caller;
+  callers or input limits also shows every known caller and what those call;
 - a list of what was left out because it did not fit.
 
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
@@ -67,13 +78,19 @@ setting, role, skill or answer format changes. If one checker answered twice, th
 
 ## When a question has no answer
 
-The job finishes with gaps. Each gap names the statement or assumption, and only the findings that need
-that answer stay undecided. Failed model calls and timeouts can be retried by running the job again.
+The job finishes with gaps. Each gap names the statement, assumption or entry function, and only the
+findings that need that answer stay undecided. Failed model calls and timeouts can be retried by running the job again.
 
 ## Checking outside a run
 
 `appsec-review lean check-statement` asks the same questions about files you give it, with the same
-requests, prompt and settings. It can also check bounded-checker harnesses, which the job does not do.
+requests, prompt and settings. It can also check test harnesses, which the job does not do. A harness
+file names its `engine`:
+
+| `engine` | What it is | Its answers can support |
+| --- | --- | --- |
+| `cbmc`, `esbmc` | A harness for a bounded checker | Dismissing or confirming |
+| `native` | A test that runs the compiled code, for example with a sanitizer | Confirming only |
 
 ```bash
 appsec-review --profile copilot-prod-neon lean check-statement \

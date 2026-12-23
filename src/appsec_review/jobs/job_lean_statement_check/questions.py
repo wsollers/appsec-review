@@ -19,10 +19,13 @@ from appsec_review.lean.determination.statement_check import (
     StatementCheckRequest,
     assumption_task,
     harness_tasks,
+    has_known_caller,
+    input_limits_task,
     statement_task,
 )
+from appsec_review.lean.determination.vocabulary import FunctionRole
 
-from .sources import Code, for_assumption, for_harness, for_statement
+from .sources import Code, for_assumption, for_entry, for_harness, for_statement
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,19 +63,40 @@ def about_assumption(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
     return _checked((assumption_task(assumption, *for_assumption(code, assumption)),))
 
 
+def about_input_limits(code: Code, function_id: str) -> tuple[CheckTask, ...]:
+    return _checked((input_limits_task(function_id, code.contract, code.manifest, code.graph,
+                                       *for_entry(code, function_id)),))
+
+
 def about_harness(code: Code, claim: Claim, reading: HarnessReading) -> tuple[CheckTask, ...]:
-    return _checked(harness_tasks(claim, reading, *for_harness(code, claim, reading)))
+    return _checked(harness_tasks(claim, reading, *for_harness(code, claim, reading), code.contract))
+
+
+def _entries(code: Code, function_ids: Iterable[str]) -> tuple[str, ...]:
+    """The entry functions a failure in these functions can start from.
+
+    One that nothing is known to call is left out, because no answer could make it count.
+    """
+    keys = [key for name in function_ids if (key := code.key(name)) is not None and key in code.graph.rows]
+    reaching = code.graph.affected_by(keys)
+    return tuple(sorted(
+        row.function_id for row in code.contract.functions if row.role is FunctionRole.ENTRY
+        and code.key(row.function_id) in reaching
+        and has_known_caller(row.function_id, code.contract, code.manifest, code.graph)))
 
 
 def questions_about(code: Code, claims: Mapping[str, Claim], propositions: Iterable[FrozenProposition],
                     readings: Iterable[HarnessReading] = ()) -> Questions:
-    """One question about each statement and one about each assumption that any of them uses.
+    """One question about each statement, each assumption that any of them uses, and each entry
+    function a failure could start from.
 
-    A harness gets one question, and one more for each limit and assumption it adds.
+    A harness gets one question, one about limits it leaves out, and one more for each limit,
+    assumption and chosen state.
     """
     tasks: list[CheckTask] = []
     unasked: list[Unasked] = []
     needed: dict[str, None] = {}
+    reached: dict[str, None] = {}
 
     def add(kind: CheckSubject, subject: str, build: Callable[[], tuple[CheckTask, ...]]) -> bool:
         try:
@@ -90,8 +114,11 @@ def questions_about(code: Code, claims: Mapping[str, Claim], propositions: Itera
         elif add(CheckSubject.LEAN_STATEMENT, proposition.proposition_id,
                  partial(about_statement, code, claim, proposition)):
             needed.update(dict.fromkeys(proposition.assumption_ids))
+            reached[proposition.function_id] = None
     for assumption_id in sorted(needed):
         add(CheckSubject.ASSUMPTION, assumption_id, partial(about_assumption, code, assumption_id))
+    for function_id in _entries(code, reached):
+        add(CheckSubject.INPUT_LIMITS, function_id, partial(about_input_limits, code, function_id))
     for reading in readings:
         claim = claims.get(reading.claim.id)
         if claim is None:

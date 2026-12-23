@@ -186,7 +186,7 @@ def test_answers_of_an_earlier_round_are_kept(tmp_path: Path) -> None:
 def test_a_rewritten_statement_is_asked_about_again_as_the_next_try(tmp_path: Path) -> None:
     first = run(tmp_path, inputs(), about(CheckSubject.LEAN_STATEMENT, "no"))
     scene = target()
-    statements = [freeze(scene, FINDINGS[0], property=Property(PropertyTemplate.POSTCONDITION, ensures="result = 0")),
+    statements = [freeze(scene, FINDINGS[0], property=Property(PropertyTemplate.POSTCONDITION, ensures="result.toNat = 0")),
                   freeze(scene, FINDINGS[1])]
     second = run(tmp_path, inputs(statements), name="run-2", previous=(earlier_round(first.checks),))
     (asked,) = (row for row in second.checks if row not in first.checks)

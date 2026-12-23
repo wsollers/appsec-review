@@ -530,7 +530,7 @@
       "responsibility": "Translate one candidate finding intersecting a modeled Lean 4 component into a bounded mathematical specification theorem or counterexample witness obligation without widening model authority."
     },
     "lean_statement_checker": {
-      "responsibility": "Answer whether one frozen Lean statement, harness or assumption matches its finding and the supplied source, without deciding whether the finding is a defect."
+      "responsibility": "Answer whether one frozen Lean statement, harness, assumption or list of input limits matches its finding and the supplied source, without deciding whether the finding is a defect."
     },
     "lean_statement_author": {
       "responsibility": "Choose the modeled function, statement template and expressions that say exactly what one finding denies, or report that no template can, without judging whether the finding is real."

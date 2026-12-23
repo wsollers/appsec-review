@@ -304,12 +304,13 @@ def claim_set(target: Target, *rows: Claim) -> ClaimSet:
 
 
 def freeze(target: Target, row: Claim, *, function_id: str = "parse", disputed: tuple[str, ...] = (),
+           property: Property = Property(V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR),
            **changes: Any) -> FrozenProposition:
-    """The statement that ``function_id`` never goes out of bounds, even for a claim it does not answer."""
+    """A statement about ``function_id``, even for a claim it does not answer."""
     contract, manifest, graph = target.contract, target.manifest, target.graph
     modeled = manifest.function(function_id)
     assert modeled is not None
-    question = read_question(Property(V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR), modeled, contract, manifest)
+    question = read_question(property, modeled, contract, manifest)
     result = FrozenProposition(
         f"proposition:{row.claim_id}", row.ref, target.snapshot, contract.ref, manifest.ref, function_id,
         tuple(item.function_id for item in manifest.closure(function_id)), question.property,

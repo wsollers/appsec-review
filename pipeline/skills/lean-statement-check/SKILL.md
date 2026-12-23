@@ -1,6 +1,6 @@
 ---
 name: lean-statement-check
-description: Answer whether one formal statement, harness or assumption matches its finding and the supplied source.
+description: Answer whether one formal statement, harness, assumption or list of input limits matches its finding and the supplied source.
 metadata:
   audience: runtime-worker
 ---
@@ -11,10 +11,10 @@ metadata:
 
 ## What You Are Given
 
-- `finding`: what was reported, in its own words, with its lines. It is null for an assumption.
+- `finding`: what was reported, in its own words, with its lines. It is null when the question is not about one finding.
 - `formal_text` and `formal_context`: the exact statement or harness, and the definitions it uses.
-- `reading`: the same statement in plain sentences, worked out from its parts.
-- `conditions`: what the statement relies on. For an assumption, the one condition you are asked about.
+- `reading`: the same statement in plain sentences, worked out from its parts. For a question about limits, the call in question and what calls it from outside the source.
+- `conditions`: what the statement relies on. For an assumption or a state, the one condition you are asked about. For limits, every limit that is listed.
 - `excerpts`: source lines with their real line numbers.
 - `omitted`: source that belongs here and was left out.
 
@@ -40,16 +40,32 @@ When a finding is vague about one part, use the plainest meaning of its words an
 
 ## When the Subject Is `assumption`
 
-The question takes one of two forms.
+The question takes one of three forms.
 
 - Does the source make the condition true? Go through every place the condition covers. For a condition on callers, check each caller shown. One caller that can break it is a `no`. If `omitted` names a caller, or other source that could break the condition, the answer is `cannot_tell`.
 - Is the condition about something outside the source? Library behavior, compiler behavior, the operating system and callers outside this code are outside. If the condition describes what this code itself does, it is a `no`. If something shown contradicts it, it is a `no`. You are not asked to prove that the outside party keeps its promise.
+- Do the source and what it calls outside together make the condition true? This is asked about a function of this code that wraps an outside call. Read the function's body line by line. Take the documented behavior of the outside call as given, and check that everything the function adds before and after the call fits the condition. What the function returns or changes when the outside call fails has to fit too.
 
 A condition that no shown code depends on can still be a fair description of something outside. That alone is not a reason for `no` or `cannot_tell`.
 
-## When the Subject Is `harness` or `harness_condition`
+## When the Subject Is `input_limits` or `harness_limits`
 
-For `harness`, compare place, failure and inputs as for a statement. The harness must call the real function, start from inputs the finding describes, and check for the reported failure. For `harness_condition`, decide whether the one limit or assumption leaves out a case the finding describes, or says something the source shown does not support.
+A failure only counts when the program can really make the failing call. You are asked whether the list of limits on that call is complete. Follow each path from `main`, or from what `reading` says calls it from outside, down to the call. On each path look for:
+
+- checks on the arguments, and values the arguments can never have because of how they are made;
+- limits on the object and on global data at that point, such as a size set by a constructor;
+- limits from the configuration;
+- calls that always happen first, or that must have succeeded.
+
+Answer `no` when the source puts a limit on every path and the list does not have it, and point at the line. A limit that only some paths have is not missing. A listed limit that says the same in other words counts, and so does a listed limit that is stricter. If a path is not shown, or `omitted` names part of one, answer `cannot_tell`.
+
+## When the Subject Is `harness`, `harness_condition` or `harness_setup`
+
+For `harness`, compare place, failure and inputs as for a statement. The harness must call the real function, start from inputs the finding describes, and check for the reported failure. When the question is about a test that fails, one well-chosen input is enough: ask only whether that failure would be the reported one, at the reported place.
+
+For `harness_condition`, decide whether the one limit, assumption or state holds in every case the source allows. One that leaves out a case the finding describes is a `no`.
+
+For `harness_setup`, the test puts the program in one state before the call. Decide whether the program can get into that state by running its own code. It does not have to be the usual state. A state that the constructors, setters or checks shown rule out is a `no`.
 
 ## The Reason
 
