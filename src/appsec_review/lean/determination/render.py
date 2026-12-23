@@ -564,7 +564,9 @@ def _behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], m
     """
     for row in manifest.boundary_functions:
         if generated.assumption_id in row.assumption_ids:
-            return Code(written=row.changed_variables, reason=row.changed_reason)
+            return Code(written=row.changed_variables, reason=row.changed_reason, returns=next(
+                (f"{why.detail} ({why.source_path or body.source_path}{f':{why.line}' if why.line else ''})"
+                 for body in row.bodies for why in body.reasons if why.can_return), None))
     if not generated.describes or any(row.kind is not DependencyKind.LIBRARY or row.sha256 is None
                                       for row in generated.describes):
         return Code()

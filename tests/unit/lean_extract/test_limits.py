@@ -334,6 +334,22 @@ define dso_local void @make(ptr noundef %e) {
     assert accesses(text.replace("[16 x i8], i32", "[8 x i8], i32"), "make") == [("make", "library_call")]
 
 
+def test_the_rule_for_an_exception_made_from_a_string_uses_both_objects() -> None:
+    text = RUNTIME + """
+%struct.Error = type { [16 x i8], i32 }
+%struct.Named = type { [32 x i8], i32 }
+define dso_local void @make(ptr noundef %e, ptr noundef %s) {
+  %base = getelementptr inbounds %struct.Error, ptr %e, i32 0, i32 0
+  %name = getelementptr inbounds %struct.Named, ptr %s, i32 0, i32 0
+  call void @_ZNSt12out_of_rangeC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE(ptr %base, ptr %name)
+  ret void
+}
+"""
+    assert accesses(text, "make") == []
+    for whole, part in ("[16 x i8]", "[8 x i8]"), ("[32 x i8]", "[24 x i8]"):
+        assert accesses(text.replace(whole, part), "make") == [("make", "library_call")]
+
+
 HANDLER = """
 define dso_local void @fill(ptr noundef %p) {
   store i8 0, ptr %p, align 1
