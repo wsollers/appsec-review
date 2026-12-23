@@ -51,6 +51,7 @@ from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
+from .statics import Storage
 from .translate import Reason, Refused, Translated, _Translator
 
 #: The shared format lists at most this many modules, assumptions and callees.
@@ -291,6 +292,19 @@ class _Outside:
             rows,
         )
 
+    def storage(self, s: Storage) -> ExternalAssumption:
+        """What a declaration says about storage that no unit of the build defines."""
+        rows, detail = self.pins(s.unit, s.symbol)
+        return _assumption(
+            _external_id("storage", s.symbol),
+            AssumptionKind.LIBRARY_BEHAVIOR,
+            f"The program has one {'constant' if s.constant else 'variable'} {s.symbol} of {s.size} bytes, aligned to "
+            f"{s.align}, that shares no byte with another variable. The build declares it and does not define it.",
+            Guarantor.LIBRARY,
+            detail,
+            rows,
+        )
+
     def external(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
         return _assumption(
@@ -438,6 +452,7 @@ class _Builder:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
         used |= {self.note(self.outside.external(t.unit, s, sig)) for s, sig in t.externals.items()}
+        used |= {self.note(self.outside.storage(s)) for s in t.state.values() if not s.defined}
         for s, sig in t.endings.items():
             used.add(self.note(self.outside.ending(t.unit, s, sig)))
             if s in t.unread:
@@ -458,8 +473,8 @@ class _Builder:
     def variables(self, t: Translated) -> tuple[ModelVariable, ...]:
         rows = []
         for _, s in sorted(t.state.items()):
-            unit = s.unit or t.unit
-            name, text = variable_text(self.program.project.units[unit].module, s.symbol, self.program.places[unit].scope)
+            module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
+            name, text = variable_text(module, s.symbol, scope)
             rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant))
         return tuple(rows)
 

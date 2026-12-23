@@ -10,7 +10,7 @@ from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.statics import Storage
 from appsec_review.lean.extract.translate import Project, Translated
 
-from .programs import project
+from .programs import project, refusals
 
 COUNT = """
 define LINKAGE i32 @NAME() {
@@ -78,7 +78,45 @@ def test_a_variable_of_another_unit_is_described_by_its_definition() -> None:
     assert translated(p).state == {"v": Storage("v", 16, 4, False, "1.cpp", "v")}
 
 
-@pytest.mark.parametrize(("kind", "own"), [("internal global", True), ("internal constant", False), ("global", False)])
+@pytest.mark.parametrize(
+    ("line", "constant", "defined"),
+    [
+        ("@v = external global i32, align 4", False, False),
+        ("@v = external constant i32, align 4", True, False),
+        ("@v = weak constant i32 1, align 4", True, True),
+    ],
+)
+def test_storage_without_a_final_definition_has_unknown_contents(
+    line: str, constant: bool, defined: bool
+) -> None:
+    p = project(line + "\n" + count())
+    assert translated(p).state == {"v": Storage("v", 4, 4, constant, "0.cpp", "v", defined=defined)}
+    assert ("const := true" in text_of(p)) is constant
+
+
+@pytest.mark.parametrize(
+    ("other", "construct"),
+    [
+        ("@v = external global [0 x i32], align 4", None),
+        ("@v = external global i64, align 8", "global variable with several different declarations"),
+        ("@v = extern_weak global i32, align 4", "symbol that may be absent"),
+        ("@w = dso_local global i32 1, align 4\n@v = alias i32, ptr @w", "external global variable"),
+    ],
+)
+def test_every_declaration_counts_whichever_unit_comes_first(other: str, construct: str | None) -> None:
+    units = ["@v = external global i32, align 4\n" + count(), other + "\n"]
+    for order in (units, units[::-1]):
+        p = project(*order)
+        unit = f"{order.index(units[0])}.cpp"
+        if construct is None:
+            assert translated(p, unit=unit).state["v"].size == 4
+        else:
+            assert refusals(p, "f", unit) == [(construct, "v")]
+
+
+@pytest.mark.parametrize(
+    ("kind", "own"), [("internal global", True), ("internal constant", False), ("global", False)]
+)
 def test_copies_that_use_a_file_local_variable_stay_apart(kind: str, own: bool) -> None:
     text = f"@v = {kind} i32 1, align 4\ndefine linkonce_odr ptr @f() {{\n  ret ptr @v\n}}\n"
     module = project(text).units["0.cpp"].module

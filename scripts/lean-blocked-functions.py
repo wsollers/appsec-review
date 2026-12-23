@@ -34,7 +34,7 @@ FEATURES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("exceptions", ("exception handler", "exception specification", "llvm.eh.")),
     ("recursion", ("recursion",)),
     ("thread-local variables", ("thread-local", "llvm.threadlocal")),
-    ("global variables", ("mutable global", "external global", "dynamic initialization")),
+    ("global variables", ("global variable", "dynamic initialization")),
     ("floating point", ("floating point", "llvm.fmuladd", "llvm.fabs", "llvm.floor", "llvm.ceil", "llvm.round")),
     ("atomics", ("atomic",)),
     ("variadic definitions", ("variadic", "llvm.va_")),
