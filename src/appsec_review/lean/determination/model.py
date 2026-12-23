@@ -7,7 +7,7 @@ import re
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import MODEL_LIST_LIMIT, Document, Fields, optional_field, unique_by
+from ._fields import MODEL_LIST_LIMIT, Document, Fields, LargeDocument, optional_field, unique_by
 from .component import ComponentContract, ExternalAssumption, limit_problems
 from .identity import (
     Cost,
@@ -686,7 +686,7 @@ class VariableStart:
 
 
 @dataclass(frozen=True, slots=True)
-class ModelManifest(Document):
+class ModelManifest(LargeDocument):
     """What one translator run produced for one contract, snapshot and build.
 
     ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
