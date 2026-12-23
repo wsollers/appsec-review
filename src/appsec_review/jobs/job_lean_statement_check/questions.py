@@ -1,0 +1,101 @@
+"""The questions to ask about a set of frozen statements or one harness.
+
+The job and ``appsec-review lean check-statement`` both build their requests here, so the same
+input gives the same requests.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from functools import partial
+
+from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.model import assumption_index
+from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.statement_check import (
+    CheckSubject,
+    CheckTask,
+    HarnessReading,
+    StatementCheckRequest,
+    assumption_task,
+    harness_tasks,
+    statement_task,
+)
+
+from .sources import Code, for_assumption, for_harness, for_statement
+
+
+@dataclass(frozen=True, slots=True)
+class Unasked:
+    """A question that could not be put. Whatever needed its answer stays undecided."""
+
+    kind: CheckSubject
+    subject: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class Questions:
+    tasks: tuple[CheckTask, ...]
+    unasked: tuple[Unasked, ...]
+
+
+def _checked(tasks: Iterable[CheckTask]) -> tuple[CheckTask, ...]:
+    """Refuse a request that could not be read back when somebody audits the answer."""
+    result = tuple(tasks)
+    for task in result:
+        StatementCheckRequest.from_mapping(task.request.to_dict())
+    return result
+
+
+def about_statement(code: Code, claim: Claim, proposition: FrozenProposition) -> tuple[CheckTask, ...]:
+    excerpts, omitted = for_statement(code, claim, proposition)
+    return _checked((statement_task(claim, proposition, code.contract, code.manifest, excerpts, omitted),))
+
+
+def about_assumption(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
+    assumption = assumption_index(code.contract, code.manifest).get(assumption_id)
+    if assumption is None:
+        raise ValueError(f"assumption {assumption_id} is not in the contract or the manifest")
+    return _checked((assumption_task(assumption, *for_assumption(code, assumption)),))
+
+
+def about_harness(code: Code, claim: Claim, reading: HarnessReading) -> tuple[CheckTask, ...]:
+    return _checked(harness_tasks(claim, reading, *for_harness(code, claim, reading)))
+
+
+def questions_about(code: Code, claims: Mapping[str, Claim], propositions: Iterable[FrozenProposition],
+                    readings: Iterable[HarnessReading] = ()) -> Questions:
+    """One question about each statement and one about each assumption that any of them uses.
+
+    A harness gets one question, and one more for each limit and assumption it adds.
+    """
+    tasks: list[CheckTask] = []
+    unasked: list[Unasked] = []
+    needed: dict[str, None] = {}
+
+    def add(kind: CheckSubject, subject: str, build: Callable[[], tuple[CheckTask, ...]]) -> bool:
+        try:
+            tasks.extend(build())
+        except ValueError as problem:
+            unasked.append(Unasked(kind, subject, str(problem)[:2000]))
+            return False
+        return True
+
+    for proposition in propositions:
+        claim = claims.get(proposition.claim.id)
+        if claim is None:
+            unasked.append(Unasked(CheckSubject.LEAN_STATEMENT, proposition.proposition_id,
+                                   "its finding is not in the claim set"))
+        elif add(CheckSubject.LEAN_STATEMENT, proposition.proposition_id,
+                 partial(about_statement, code, claim, proposition)):
+            needed.update(dict.fromkeys(proposition.assumption_ids))
+    for assumption_id in sorted(needed):
+        add(CheckSubject.ASSUMPTION, assumption_id, partial(about_assumption, code, assumption_id))
+    for reading in readings:
+        claim = claims.get(reading.claim.id)
+        if claim is None:
+            unasked.append(Unasked(CheckSubject.HARNESS, reading.harness_id, "its finding is not in the claim set"))
+        else:
+            add(CheckSubject.HARNESS, reading.harness_id, partial(about_harness, code, claim, reading))
+    return Questions(tuple(tasks), tuple(unasked))

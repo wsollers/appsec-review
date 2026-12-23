@@ -305,3 +305,13 @@ max_output_tokens = 32768
 max_queries = 0
 max_turns = 2
 timeout_seconds = 360
+
+[jobs.job_lean_statement_check.settings.models.default]
+provider = "copilot-sdk"
+model = "gemini-4-hydrogen"
+reasoning = "high"
+max_input_tokens = 200000
+max_output_tokens = 32768
+max_queries = 0
+max_turns = 2
+timeout_seconds = 360

@@ -426,8 +426,17 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
 - **ESBMC**: it accepts modern C++, so it is likely to be the stronger bounded checker on this code. A
   refutation needs either a successful result with unwinding assertions enabled or a completed
   k-induction proof, with inputs limited only by listed assumptions. Code it cannot compile is
-  undecided, with that reason. Copies are treated as for CBMC. A parallel job for it is being built; its
-  version is recorded here before the baseline runs. The two tools may share a harness.
+  undecided, with that reason. Copies are treated as for CBMC. The two tools may share a harness.
+  The version is ESBMC 8.9.0. The parallel job being built adds a header for standard library parts that
+  ESBMC lacks. This baseline uses the published image and header unchanged, and records both digests
+  here before its first run.
+- **What the two tools can read.** Before any search, a check that only parsed files was run on Smoke
+  C++ and the four DDNet snapshots. It tested no property and looked at no finding. Of the ten core Smoke
+  files in `src/` (all but `main.cpp`), CBMC read one, the C file, and ESBMC read nine with a draft of that
+  header. ESBMC also read the network, snapshot, packer, Huffman, compression and ring buffer files in
+  every DDNet snapshot, except `network.cpp` in two of them, which lacks one standard include. CBMC was
+  not tried on DDNet. Most CBMC results on Smoke C++ will therefore be undecided. CBMC's own row says
+  little about bounded checking in general, so read the combined row.
 - **Best non-Lean check**: CBMC, ESBMC and sanitizers combined. This is the baseline in the decision
   rule. It confirms a finding if any of the three meets the full confirmation standard.
   Otherwise it refutes the finding if CBMC or ESBMC has a valid refutation. Otherwise it is undecided.
@@ -750,3 +759,4 @@ own program counts as a pipeline confirmation.
 | 2026-12-22 | Added the second agent's Smoke C++ labels by hash, how often it disagreed, and the bias from using one model for both the second labels and the source-reading baseline. Fixed how storage findings are labelled, since that service does not start, and when KLEE would join the baselines. Rules and thresholds are unchanged | The source-reading baseline had answered both lists. Its answers are registered by hash and had not been compared with any label |
 | 2026-12-22 | Fixed how the score report reads: a baseline has no row for findings it was never asked about, and a missing comparison says that either side may have no answers. No number, rule or threshold changes | The source-reading baseline had been scored, in private. Nothing else |
 | 2026-12-22 | Recorded the as-is history ranking on the four fix-history snapshots by hash. It measures search hints and enters no verdict. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
+| 2026-12-22 | Recorded the ESBMC version, the header it needs, and which files CBMC and ESBMC can read. No search has run. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |

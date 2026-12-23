@@ -82,6 +82,8 @@ CITATIONS = {
     "modeled_symbol": "lean_imports and modeled_symbols name only modules and declarations present in the "
                       "supplied formalization package; unmodeled scope or missing specifications are reported "
                       "via disposition, never by inventing axioms or sorry.",
+    "checked_source": "reason points at supplied excerpts as path:line. Source named in omitted was not "
+                      "supplied and is evidence of nothing.",
     "modeled_function": "function_id names one supplied function, and disputed_assumption_ids name supplied "
                         "assumptions. Expressions use only that function's parameters, its result and the supplied "
                         "memory facts. A finding that no supplied template answers is no_property.",
@@ -811,6 +813,11 @@ def request_card(request: Any) -> dict[str, Any]:
                                          if isinstance(row, Mapping)])
             rows = [dataset("first_party_excerpts", available=bool(excerpts), authority="direct"),
                     dataset("deterministic_facets", available=bool(task.get("deterministic_facets")))]
+        elif citation == "checked_source":
+            check = task.get("check")
+            excerpts = check.get("excerpts") if isinstance(check, Mapping) else None
+            scope_ids("paths", request.allowed_paths)
+            rows = [dataset("source_excerpts", available=bool(excerpts), authority="direct")]
         elif citation == "modeled_function":
             shown = [row for row in task.get("source", ()) if isinstance(row, Mapping)]
             scope_ids("paths", [*request.allowed_paths, *(row.get("path") for row in shown)])

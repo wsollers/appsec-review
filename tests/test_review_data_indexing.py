@@ -41,7 +41,7 @@ FOLLOW_UP_SETS = ("hotspot_context", "review_package", "redacted_secret_exposure
 TOOL = ROOT / "containers" / "tools" / "sqlite-fts" / "sqlite_fts.py"
 SNAPSHOT = "target-sha256:" + "7" * 64
 DOWNSTREAM = ("job_lean_finding_verification", "job_lean_claim_intake", "job_lean_proposition_freeze",
-              "job_poc_generation",
+              "job_lean_statement_check", "job_poc_generation",
               "job_remediation_planning", "job_remediation_validation", "job_dossier_publication", "job_final_publication_gate",
               "job_openvex_export", "job_final_report_publication", "job_detailed_finding_report")
 
