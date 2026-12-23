@@ -1144,6 +1144,10 @@ class ContractWriter:
         names every compiled function that gets no model. Library functions that do so are the generator's.
         A function that a library file describes gets no row. The contract names the library instead.
 
+        The model generation job leaves a function's code out only if the contract describes the function. So a row
+        that says neither what the function does nor that it ends the process is refused: the job would model more
+        functions than this tool.
+
         A log line can change memory that no argument leads to. Whether that matters depends on what the
         caller reads next, so the text of a row with `by_contract` ends with the component's own part.
         """
@@ -1157,6 +1161,10 @@ class ContractWriter:
         if wrong := own.keys() ^ {symbol for symbol in reached if rows[symbol].get("by_contract")}:
             raise SystemExit(f"{self.component['id']}.toml needs [[outside_use]] for each row it reaches that says by_contract, "
                              f"and for no other: {sorted(wrong)}")
+        if silent := sorted(symbol for symbol in reached if "lean" not in rows[symbol] and not rows[symbol].get("ends")):
+            raise SystemExit(f"{self.component['id']} reaches {', '.join(silent)}. The row in udp-components.toml keeps the code out "
+                             "of the models here, but has no `lean`, so the contract cannot describe the function and the model "
+                             "generation job follows its code. Add a `lean`, or delete the row.")
         for symbol in sorted(reached):
             item = rows[symbol]
             if part := own.get(symbol):
@@ -1227,7 +1235,7 @@ class ContractWriter:
             "build_profile": self.d.config["profile"], "functions": functions,
             "assumptions": self.assumptions(),
             "exclusions": [{"subject": row["subject"], "reason": " ".join(row["reason"].split())}
-                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())
+                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()))
                            if not (row.get("server_only") and self.component.get("every_program"))],
             "differences": [*self.d.config.get("difference", ()), *self.component.get("difference", ())],
             "interfaces": self.interfaces(), "programs": self.programs(), "libraries": self.libraries()}
@@ -1237,13 +1245,6 @@ class ContractWriter:
         add_libraries(self.d, contract, package)
         document["assumptions"] += other_types(contract.assumptions, package.manifest.generated_assumptions)
         return ComponentContract.from_mapping(document)
-
-    def unstated(self) -> Iterator[dict[str, str]]:
-        """The outside functions that the component reaches and that no formal text can describe."""
-        for item in self.outside():
-            if item["lean"] is None and not item.get("ends"):
-                yield {"subject": f"Everything that needs to know what `{item['symbol']}` does",
-                       "reason": f"{item['statement']} {item['why']}"}
 
     def interfaces(self) -> list[dict[str, Any]]:
         """What outside the source feeds the component. Every entry must be reachable from one of the starts."""

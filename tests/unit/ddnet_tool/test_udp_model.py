@@ -165,12 +165,13 @@ def test_a_fact_can_name_one_overload_by_a_parameter(udp_model, monkeypatch):
 
 
 def test_a_component_says_what_it_reads_after_a_call_with_effects_that_no_argument_names(udp_model):
-    log = {"symbol": "log", "statement": "A line can be sent.", "why": "", "refs": ["log.cpp:1"], "by_contract": True}
-    clock = {"symbol": "clock", "statement": "It counts.", "why": "", "refs": []}
+    log = {"symbol": "log", "statement": "A line can be sent.", "why": "", "refs": ["log.cpp:1"], "by_contract": True, "lean": "returns"}
+    clock = {"symbol": "clock", "statement": "It counts.", "why": "", "refs": [], "lean": "returns"}
     use = {"symbol": "log", "statement": "Nothing is read afterwards.", "refs": ["log.cpp:1", "send.cpp:7"]}
 
     def texts(reached, *uses):
-        d = SimpleNamespace(functions=[], config={"outside": [log, clock]}, outside_types=lambda *_: {name: set() for name in reached})
+        d = SimpleNamespace(functions=[], config={"outside": [log, clock]}, members=SimpleNamespace(value=str),
+                            outside_types=lambda *_: {name: set() for name in reached})
         component = {"id": "ring", "macros": {}, "outside_use": list(uses)}
         return {row["symbol"]: (row["statement"], row["refs"]) for row in udp_model.ContractWriter(d, component).outside()}
 
@@ -179,6 +180,21 @@ def test_a_component_says_what_it_reads_after_a_call_with_effects_that_no_argume
     for reached, uses in ((["log"], ()), (["clock"], (use,)), (["clock"], ({**use, "symbol": "clock"},))):
         with pytest.raises(SystemExit, match=r"ring.toml needs \[\[outside_use\]\] for each row it reaches that says by_contract"):
             texts(reached, *uses)
+
+
+def test_a_component_cannot_reach_a_function_whose_code_only_this_tool_leaves_out(udp_model):
+    row = {"symbol": "connect", "statement": "It opens a socket.", "why": "", "refs": []}
+
+    def reaching(row, *names):
+        d = SimpleNamespace(functions=[], config={"outside": [row]}, members=SimpleNamespace(value=str),
+                            outside_types=lambda *_: {name: {"ptr (ptr)"} for name in names})
+        return [item["lean"] for item in udp_model.ContractWriter(d, {"id": "ring", "macros": {}}).outside()]
+
+    assert reaching(row) == []
+    assert reaching({**row, "lean": "returns"}, "connect") == ["returns"]
+    assert reaching({**row, "ends": True}, "connect") == [None]
+    with pytest.raises(SystemExit, match="ring reaches connect. .* has no `lean`"):
+        reaching(row, "connect")
 
 
 def test_an_assumption_can_be_pinned_to_a_library_function_that_the_build_does_not_compile(udp_model):
@@ -193,7 +209,7 @@ def test_an_assumption_can_be_pinned_to_a_library_function_that_the_build_does_n
 def test_a_function_that_a_pointer_can_hold_counts_as_called(udp_model, monkeypatch):
     run = SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name="CRing::Run", key="run"),
                           parameters=[("this_", "Ptr", SimpleNamespace(name="", attrs={}))], code=SimpleNamespace(params=[]))
-    hook, log = ("unit", "hook"), {"symbol": "log", "statement": "It only prints.", "why": "", "refs": []}
+    hook, log = ("unit", "hook"), {"symbol": "log", "statement": "It only prints.", "why": "", "refs": [], "lean": "returns"}
     d = SimpleNamespace(
         functions=[run], boundary=["log"], config={"outside": [log]}, members=SimpleNamespace(value=str),
         externals=lambda f: set(), open_calls=lambda key: {"log"} if key == hook else set(),
