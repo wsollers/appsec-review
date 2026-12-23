@@ -147,13 +147,14 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
             atomic_json(output / artifact / name, document)
 
     order = secrets.token_hex(16)
-    unanswered = [{"subject": row.subject, "question": row.kind.value, "category": "not_asked", "reason": row.reason}
+    unanswered = [{"subject": row.subject, "question": row.kind.value, "category": "not_asked", "reason": row.reason,
+                   "claim": row.claim_id}
                   for row in questions.unasked]
     report: dict[str, Any] = {"schema": SUMMARY_SCHEMA, "order": order, "unanswered": unanswered}
     if args.requests_only:
         tasks = in_random_order(questions.tasks, order)
         write(map(answers.request_file, tasks))
-        report["requests"] = [{"subject": row.subject.value, "id": row.subject_id,
+        report["requests"] = [{"subject": row.subject.value, "id": row.subject_id, "claim": row.claim and row.claim.id,
                                "request_sha256": row.request.identity_sha256} for row in tasks]
         atomic_json(output / SUMMARY, report)
         return report
@@ -177,13 +178,15 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
             from appsec_review.inference._copilot_worker import shutdown_copilot_worker_pool
             shutdown_copilot_worker_pool(suppress_errors=True)
     write(answers.check_file(row.check) for row in result.kept)
-    unanswered.extend({"subject": row.task.subject_id, "question": row.task.subject.value, "category": row.category,
+    unanswered.extend({"subject": row.task.subject_id, "question": row.task.subject.value,
+                       "claim": row.task.claim and row.task.claim.id, "category": row.category,
                        "reason": row.problem} for row in result.replies if row.check is None)
     checks = [(row.check, True) for row in result.kept] + [
         (row.check, False) for row in result.replies if row.check is not None]
     report |= {
         "checker": plain(checker.agent),
-        "answers": [{"subject": check.subject.value, "id": check.subject_id, "answer": check.answer.value,
+        "answers": [{"subject": check.subject.value, "id": check.subject_id,
+                     "claim": check.claim and check.claim.id, "answer": check.answer.value,
                      "reason": check.reason, "attempt": check.attempt, "check_id": check.check_id, "kept": kept,
                      "same_model_as_author": check.same_model}
                     for check, kept in sorted(checks, key=lambda row: (row[0].subject.value, row[0].subject_id))],

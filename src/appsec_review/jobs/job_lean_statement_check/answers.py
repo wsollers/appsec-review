@@ -23,6 +23,7 @@ SameClaim = Callable[[DocumentRef, DocumentRef], bool]
 CHECKS, REQUESTS, RESPONSES = ("lean_statement_check", "lean_statement_check_request",
                                "lean_statement_check_response")
 Written = tuple[str, str, Mapping[str, Any]]
+_BY_NAME = (CheckSubject.HARNESS, CheckSubject.REPORTED_INPUT)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +62,7 @@ def _same_document(earlier: DocumentRef, now: DocumentRef) -> bool:
 
 
 def attempt_of(task: CheckTask, earlier: Iterable[StatementCheck], same_claim: SameClaim = _same_document) -> int:
-    """Which try at this finding or harness this is. An assumption has no tries.
+    """Which try at this finding, harness or reported input this is. An assumption has no tries.
 
     ``earlier`` is oldest first. New content that was itself recorded as a first try means that the
     code or the finding had changed by then, so what came before no longer counts.
@@ -72,7 +73,7 @@ def attempt_of(task: CheckTask, earlier: Iterable[StatementCheck], same_claim: S
     for row in earlier:
         if row.subject is not task.subject or row.claim is None or not same_claim(row.claim, task.claim):
             continue
-        if row.subject is CheckSubject.HARNESS and row.subject_id != task.subject_id:
+        if row.subject in _BY_NAME and row.subject_id != task.subject_id:
             continue
         if row.attempt == 1 and row.subject_sha256 not in tries:
             tries.clear()

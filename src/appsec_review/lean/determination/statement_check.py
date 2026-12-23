@@ -1,10 +1,11 @@
 """An independent check that a formal statement says what the finding says.
 
 A second agent, which did not write the statement, answers one question at a time: does this
-statement or harness match the finding, does the source support this assumption, and does the list
-of conditions on an entry function leave out a limit that the source has. Its answer is a model's
-judgement, recorded with the agent that gave it. It is never an approval by a person. Without the
-yes answers it needs, a finding stays undecided.
+statement or harness match the finding, does the source support this assumption, does it rule out an
+input that the finding describes and a condition leaves out, and does the list of conditions on an
+entry function leave out a limit that the source has. Its answer is a model's judgement, recorded
+with the agent that gave it. It is never an approval by a person. Without the yes answers it needs,
+a finding stays undecided.
 
 A request is built without any result, so it has no outcome to give away. It leaves out what the
 finding's source said about it, every ID, and who wrote the statement and why. Requests quote
@@ -75,6 +76,11 @@ _NOT_OBJECT_STATE = ("Take the listed facts about objects as given. Does the gua
                      "it calls? Answer no if a part is true only because one function of this program stored something "
                      "in an object or a global variable and a later call finds it there, even if the words describe "
                      "that as a duty to call the first function before the second.")
+_NEVER_ARRIVES = ("The finding describes inputs or states that this condition leaves out. Does the source shown rule out "
+                  "that any of them gets to the function, on every path by which the program, as the source builds and "
+                  "runs it, can call it? Answer no if one path can deliver it, such as one that the finding names.")
+_DOCUMENTED = ("The finding describes behaviour that this condition leaves out. Does the documentation of what the "
+               "condition is about promise the condition, so that this behaviour cannot happen?")
 _REAL_ANSWER = "Can this function, as documented, really give this answer when it is called with these arguments?"
 _IN_SOURCE = frozenset({AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY})
 _SHARED = frozenset({CheckSubject.ASSUMPTION, CheckSubject.ASSUMPTION_KIND, CheckSubject.INPUT_LIMITS,
@@ -257,9 +263,9 @@ class StatementCheckRequest(Document):
     """Everything the checking agent is given, besides its fixed prompt.
 
     ``reading`` is the statement in words, what the function is called with, or what is assumed about a
-    function outside the model, worked out by code from the records. ``formal_text`` is what counts. ``conditions`` are what the statement relies on, the
-    one that is asked about, or for input limits all that are listed. ``omitted`` names source that
-    was too large to show.
+    function outside the model, worked out by code from the records. ``formal_text`` is what counts.
+    ``conditions`` are what the statement relies on, the one that is asked about, or for input limits
+    all that are listed. ``omitted`` names source that was too large to show.
     """
 
     SCHEMA: ClassVar[str] = STATEMENT_CHECK_REQUEST_SCHEMA
@@ -473,9 +479,7 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
     if contract is None and keepers is not None and (
             keepers.contracts or keepers.starts_by or any(row.apart_by for row in keepers.wordings)):
         raise ValueError(f"asking about {assumption.assumption_id} requires its contract, which states what it names")
-    missing = [name for name in keepers.contracts if name not in others] if keepers is not None else []
-    if missing:
-        raise ValueError(f"asking about {assumption.assumption_id} requires contract {missing[0]}, which keeps it too")
+    _require_contracts(assumption, others)
     return CheckTask(
         CheckSubject.ASSUMPTION, assumption.assumption_id,
         assumption.content_sha256 if contract is None else assumption_sha256(assumption, contract, others), None,
@@ -484,6 +488,12 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
             (*_keepers(assumption, manifest, contract, others),
              *(describe_outside(assumption, manifest) if manifest is not None else ())),
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
+
+
+def _require_contracts(assumption: ExternalAssumption, others: Mapping[str, Modeled]) -> None:
+    for name in assumption.keepers.contracts if assumption.keepers is not None else ():
+        if name not in others:
+            raise ValueError(f"asking about {assumption.assumption_id} requires contract {name}, which keeps it too")
 
 
 def _keepers(assumption: ExternalAssumption, manifest: ModelManifest | None, contract: ComponentContract | None,
@@ -568,6 +578,56 @@ def kind_task(assumption: ExternalAssumption, contract: ComponentContract, excer
              "The other conditions are facts about objects, which are proved separately." if given
              else "No facts about objects are given."),
             tuple(map(ConditionText.of, (assumption, *given))), tuple(excerpts), tuple(omitted)))
+
+
+def _reported_input_reading(proposition: FrozenProposition, assumption: ExternalAssumption, contract: ComponentContract,
+                            manifest: ModelManifest, graph: CallGraph) -> Iterable[str]:
+    keys = {row.key for item in proposition.stated_functions if (row := manifest.function(item)) is not None}
+    reaching = keys | set(graph.affected_by(keys))
+    scoped = [row for item in proposition.stated_functions if (row := contract.function(item)) is not None]
+    for name in dict.fromkeys(row.qualified_name for row in scoped):
+        yield f"The function: {name}"
+    if proposition.mapping.derived_failure is not None:
+        yield f"The finding names no failure. This one was chosen for it: {proposition.mapping.derived_failure}"
+    for item in contract.interfaces:
+        if any((row := manifest.function(name)) is not None and row.key in reaching for name in item.calls):
+            yield f"Called from outside the source: {item.description}"
+    used = dict.fromkeys((need.statement, need.lean_expr) for row in scoped for need in row.preconditions
+                         if assumption.assumption_id in need.assumption_ids and not need.confirms_only)
+    for words, exact in used:
+        yield (f"The statement uses the condition as \"{words}\""
+               + (f". In the exact notation: {exact}" if exact is not None else "."))
+    yield from describe_outside(assumption, manifest)
+
+
+def reported_input_task(claim: Claim, proposition: FrozenProposition, assumption: ExternalAssumption,
+                        contract: ComponentContract, manifest: ModelManifest, graph: CallGraph,
+                        excerpts: Iterable[Excerpt], omitted: Iterable[str] = (), *,
+                        others: Mapping[str, Modeled] = {}) -> CheckTask:
+    """Ask whether what the finding describes really never happens, as a condition of the contract says.
+
+    ``assumption_task`` asks about the condition alone. This one has the finding, so a path that it
+    names gets looked at. Raises ``ValueError`` when an answer could not count, for example because
+    nothing is known to call the function. Then no path is left that could deliver the input, and that
+    would look like a yes.
+    """
+    _same_claim(claim, proposition, proposition.proposition_id)
+    if assumption.assumption_id not in reported_inputs(proposition, contract):
+        raise ValueError(f"{proposition.proposition_id} has no question about {assumption.assumption_id}")
+    _require_contracts(assumption, others)
+    digest = reported_input_sha256(proposition, assumption, contract, manifest, graph, others)
+    if digest is None:
+        uncalled = [item for item in proposition.stated_functions
+                    if not has_known_caller(item, contract, manifest, graph)]
+        raise ValueError(f"nothing is known to call {uncalled[0]}, so what gets to it cannot be told" if uncalled else
+                         "not all callers are known, or a change to what the condition is about would go unnoticed")
+    documented = assumption.kind is AssumptionKind.LIBRARY_BEHAVIOR
+    return CheckTask(
+        CheckSubject.REPORTED_INPUT, assumption.assumption_id, digest, proposition.claim,
+        proposition.mapping.author, StatementCheckRequest(
+            CheckSubject.REPORTED_INPUT, _DOCUMENTED if documented else _NEVER_ARRIVES, FindingText.of(claim), None, (),
+            tuple(_reported_input_reading(proposition, assumption, contract, manifest, graph)),
+            (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
 
 
 def outside_answer_task(answer: ScriptedAnswer, author: Agent, excerpts: Iterable[Excerpt] = (),

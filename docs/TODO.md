@@ -520,7 +520,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5286 | [Check where the Windows build keeps its own records](#t-5286-check-where-the-windows-build-keeps-its-own-records) | windows | open |
 | T-5287 | [Report where special compiler options were used or left out](#t-5287-report-where-special-compiler-options-were-used-or-left-out) | native | open |
 | T-5288 | [Give the CodeQL images Node.js for TypeScript](#t-5288-give-the-codeql-images-nodejs-for-typescript) | codeql | open |
-| T-5289 | [Record every option the C++ replay leaves out](#t-5289-record-every-option-the-c-replay-leaves-out) | native | open |
+| T-5289 | [Record every option the C++ replay leaves out](#t-5289-record-every-option-the-c-replay-leaves-out) | native | done (2026-12-23, 3dbcf671e and `lean/extract/build_difference.py`) |
 | T-5290 | [Reconcile the documentation with the code since b51de8986](#t-5290-reconcile-the-documentation-with-the-code-since-b51de8986) | pipeline | open |
 
 ## Active entries
@@ -6847,7 +6847,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** open
 - **Area:** pipeline
-- **Why:** These registered jobs have no page in `docs/jobs/`: `job_esbmc_analysis`, `job_lean_claim_intake`, `job_lean_model_generation`, `job_lean_correspondence`, `job_lean_proposition_freeze`, `job_lean_statement_check`, `job_lean_determination` and `job_lean_round_record`. The PDF pages need a browser, which the Linux checkout does not have. The developer guide therefore has no dossier for these jobs.
+- **Why:** These registered jobs have no page in `docs/jobs/`: `job_esbmc_analysis`, `job_lean_claim_intake`, `job_lean_model_generation`, `job_lean_correspondence`, `job_lean_proposition_freeze`, `job_lean_statement_check`, `job_lean_determination`, `job_lean_round_record` and `job_lean_coverage_indexing`. The PDF pages need a browser, which the Linux checkout does not have. The developer guide therefore has no dossier for these jobs.
 - **Scope:** Run `scripts/generate-job-dossiers.py` for all jobs where a browser is available, then rebuild the developer guide. CBMC's dossier changes too, because it now shares its engine with ESBMC.
 - **Done when:** every registered job has a Markdown page and a PDF, and the developer guide includes them.
 - **Refs:** `scripts/generate-job-dossiers.py`, `scripts/build-developer-guide.sh`, `docs/generated/developer-guide-jobs.tex`
@@ -6899,7 +6899,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5289 — Record every option the C++ replay leaves out
 
-- **State:** open
+- **State:** done (2026-12-23, 3dbcf671e and `lean/extract/build_difference.py`)
 - **Area:** native
 - **Why:** `job_cpp_compiled_analysis` keeps only some kinds of options when it repeats a compile command: include paths, `-x`, `--target`, `-D`, `-U`, `-std=`, `-f…`, `-m…` and `-W…`. Options that load code are recorded when they are left out, but others are not. Some of those change what is compiled: `-O2` defines `__OPTIMIZE__`, `-pthread` defines `_REENTRANT`, and `-ansi`, `-undef`, `-nostdinc` and `-isysroot` change the language, the macros or the headers. The replay, every job that uses its commands and the Lean models can then describe slightly different code, and no result says so. This was found by reading the code.
 - **Scope:** Keep the options that affect preprocessing or the language where the analysis compiler supports them. Record every other option that is left out, except those that only name outputs or control messages. Decide for each recorded kind whether it is a gap, and whether `job_lean_model_generation` can still make a model of the file.

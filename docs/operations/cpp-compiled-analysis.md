@@ -50,12 +50,29 @@ is recorded once per project, with the number of commands that had it, under
 The record lists at most 50 options and cuts long ones, and `distinct_options` keeps the full count.
 Each normalized command also lists its own under `dropped_options`.
 
+Every other option is handled in one of three ways:
+
+| Option | What happens |
+|---|---|
+| Macros, include paths, forced headers, `-std`, `-x`, `-target`, `-ansi`, `-undef`, `-pthread`, and everything starting with `-f`, `-m` or `-W` | Repeated. This includes options that change what the code means without a macro, such as `-fwrapv`, `-fno-delete-null-pointer-checks`, `-funsigned-char` and `-m32`. |
+| Outputs, messages, debug information, profiling and link options | Not repeated and not recorded, because they do not change what a source file means. |
+| Everything else, such as `-O2`, `-isysroot`, `-nostdinc` and any option the job does not know | Not repeated, and recorded as left out. |
+
+Left-out options are recorded like dropped ones, under `left_out_compiler_options` in the summary and
+the project catalog, and under `left_out_options` in each normalized command. The replay runs without
+optimization, so any level except `-O0` is recorded. It matters because a level sets macros such as
+`__OPTIMIZE__`, which select other code in the system headers; `_FORTIFY_SOURCE`, for example, has no
+effect in the replay. `build_compiler` in each command and `build_compilers` in the summary name the
+compiler the build ran. The replay always uses Clang 18, as C++ when the build ran a C++ compiler or
+the source file has a C++ suffix. The build's compiler version is not known.
+
 An option that can carry macros or include paths (response, configuration and specs files, `-Wp,`
-lists, `-B`) leaves a gap when it is dropped, because the replay may see different code. The gap gives
-the number of affected commands, the job finishes `COMPLETED_WITH_GAPS`, and the compile, AST, IR and
-Infer coverage is partial. Any other dropped option is not a gap by itself. If a source file cannot be
-replayed without an option, that file gets the usual replay gap. The seeded replays, Infer, Clang
-static analysis, clangd and Joern all use the normalized commands.
+lists, `-B`, `-isysroot`, `-nostdinc`, `-stdlib`) leaves a gap when it is dropped or left out, because
+the replay may see different code. The gap gives the number of affected commands, the job finishes
+`COMPLETED_WITH_GAPS`, and the compile, AST, IR and Infer coverage is partial. Any other dropped or
+left-out option is not a gap by itself; nearly every build has an optimization level. If a source file
+cannot be replayed without an option, that file gets the usual replay gap. The seeded replays, Infer,
+Clang static analysis, clangd and Joern all use the normalized commands.
 
 Compiles captured from other families (phpize under `buildenv-php`, setuptools under
 `buildenv-python`) keep their absolute system include directories, such as
