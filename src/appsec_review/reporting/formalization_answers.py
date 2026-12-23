@@ -51,10 +51,12 @@ from appsec_review.lean.determination.vocabulary import (
 )
 from appsec_review.reporting.formalization_attempts import (
     ENDED,
+    OTHER_PROJECTS_IMAGE,
     ROUND_JOB,
     attempt_folder,
     attempts_without_round,
     check_contracts,
+    check_other_projects,
     ran_again,
     read_attempts,
     saved_round,
@@ -642,9 +644,12 @@ def _check_source(run_id: str, list_id: str, reviewed: SnapshotRef, claims: Iter
         raise ValueError(f"{run_id} is no result: no finding on {list_id} is about the source that it reviewed")
 
 
-def _check_contracts(output: Path, registered: Mapping[str, Any]) -> None:
-    check_contracts(output.resolve().parents[4], registered["target"], registered["contracts_dir"],
-                    registered["contracts_sha256"])
+def _check_start(output: Path, registered: Mapping[str, Any], known: Mapping[str, Any]) -> None:
+    """Refuse a run that was started without what was registered for it."""
+    run = output.resolve().parents[4]
+    check_contracts(run, registered["target"], registered["contracts_dir"], registered["contracts_sha256"])
+    if known.get(OTHER_PROJECTS_IMAGE):
+        check_other_projects(run, known[OTHER_PROJECTS_IMAGE])
 
 
 def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str, str]], folder: Path,
@@ -653,8 +658,8 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
 
     The digest is that of the run record, which names the digest of every bundle. A run is refused if a bundle
     is missing or differs, if a claim is in no part of it, if it did not read the list, if it reviewed other source
-    than the list is about, or if it did not use the contracts that were registered for it. A run given twice has
-    a second attempt, which is only accepted after a broad failure. A run that saved no round is given as the
+    than the list is about, or if it did not use the contracts or the image that were registered for it. A run given
+    twice has a second attempt, which is only accepted after a broad failure. A run that saved no round is given as the
     output of ``job_lean_claim_intake`` instead, and leaves all its claims undecided.
     """
     runs: dict[str, list[_Saved]] = {}
@@ -666,7 +671,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
             state, claims = _without_round(list_id, known["list_sha256"], folder / row["claims"])
             if state["run_id"] not in named:
                 raise ValueError(f"{state['run_id']} is not a run that was named for {list_id}")
-            _check_contracts(folder / row["claims"], named[state["run_id"]])
+            _check_start(folder / row["claims"], named[state["run_id"]], known)
             lost[state["run_id"]] = {**state, "commits": commits[state["run_id"]]}, claims
             continue
         saved = _Saved.load(folder / row["path"], row["sha256"])
@@ -677,7 +682,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
             raise ValueError(f"{run_id} is not a run that was named for {list_id}")
         _check_source(run_id, list_id, saved.record.snapshot, (row for part in saved.parts for row in part.claims.claims))
         if saved.attempt:
-            _check_contracts(folder / row["path"], named[run_id])
+            _check_start(folder / row["path"], named[run_id], known)
         runs.setdefault(run_id, []).append(saved)
         if len(runs[run_id]) > 2:
             raise ValueError(f"{run_id} may have one second attempt and no third")
