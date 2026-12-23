@@ -15,9 +15,10 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Contract:
     """``args`` has one code per C argument: ``p`` pointer, ``d`` pointer whose enclosing array
-    member bounds the access, ``w`` integer, ``-`` ignored, ``f`` constant format string (which
-    also consumes the variadic arguments). ``ret`` is a MIR type, or ``never``. It is ``u`` for a
-    function whose result the model does not cover, and a use of that result is refused."""
+    member bounds the access, ``w`` integer, ``-`` ignored, ``f`` format string (which also
+    consumes the variadic arguments), ``v`` the function ``vsnprintf``. ``ret`` is a MIR type, or
+    ``never``. It is ``u`` for a function whose result the model does not cover, and a use of that
+    result is refused."""
 
     op: str
     args: str
@@ -199,6 +200,11 @@ for _k in "12":
     _string(f"C{_k}EPKcmRKS3_", "ctorCstrN", "pdw-", "u")
     _string(f"C{_k}EmcRKS3_", "ctorFill", "pww-", "u")
     _string(f"C{_k}IS3_EEmcRKS3_", "ctorFill", "pww-", "u")
+# std::to_string of a number with a fraction.
+_string_t = "NSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"
+LIBC[f"_ZN9__gnu_cxx12__to_xstringI{_string_t}cEET_PFiPT0_mPKS8_P13__va_list_tagEmSB_z"] = _c(
+    "StdString.toText", "pvwf", "u", "libstdc++ __to_xstring over vsnprintf; C locale"
+)
 # substr returns through a hidden result pointer.
 _string("6substrEmm", "substr", "ppww", "u", True)
 

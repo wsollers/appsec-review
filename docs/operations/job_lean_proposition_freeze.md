@@ -75,7 +75,7 @@ before step 4.
 **Contract conditions that leave the reported input out.** For the function it chooses, the model must
 say of each condition on callers, on object facts and on library behavior whether it leaves out the
 input that the finding reports. If one is missing, it is asked again. A condition marked this way
-counts as disputed. `job_lean_statement_check` is then to ask whether the source of all callers rules
+counts as disputed. `job_lean_statement_check` then asks whether the source of all callers rules
 that input out, and only a yes lets the finding be refuted. The model may also dispute any other
 assumption, which leaves the finding undecided. The guidance prefers a statement about a caller that
 receives the reported input from outside, because there the limit is proved and not assumed.
@@ -90,9 +90,13 @@ not report the tokens.
 
 ## How well the model chooses
 
-This was measured once, on 17 made-up findings about functions of the Smoke C++ target. What a
-correct statement must say was written down for each before a model saw it. The author was
-`gemini-4-neon` and the statement check `claude-sonnet-5.5`, as in the profile `copilot-prod-neon`.
+This was measured twice, on made-up findings about functions of the Smoke C++ target.
+
+### First measurement
+
+There were 17 findings. What a correct statement must say was written down for each before a model saw
+it. The author was `gemini-4-neon` and the statement check `claude-sonnet-5.5`, as in the profile
+`copilot-prod-neon`.
 
 | Result | Findings |
 | --- | --- |
@@ -115,7 +119,8 @@ What the numbers do not show by themselves:
   so little is lost. The fourth, about a size in `checked_tile_bytes`, is different. The only caller
   never passes values with which the function succeeds, so the reported failure cannot happen. The
   check rejected the statement because its preconditions leave out the reported input. A false
-  positive of this kind therefore stays undecided.
+  positive of this kind therefore stayed undecided. The second measurement tests the change
+  made for this.
 - **Needlessly undecided.** The finding about `base64url_encode` can be read as being about more
   input than the contract allows. The author read it that way and disputed the assumption, and the
   check rejected the statement. The finding was worded unclearly, so another reader could count this
@@ -146,10 +151,60 @@ compare up to eight bytes at once. On a finding written for this test, the first
 with the old guidance and accepted in both runs with the new one.
 
 Limits of this measurement: one target, few findings, and the same agent wrote both the findings and
-the expected answers. It was made before `every(i, n, C)`, the rule for data that was never set and
-statements about several compiled versions were added, so the author has not used any of them yet. The check was asked only whether each statement
-answers its finding, not whether the contract's assumptions hold. Identical statements were checked
-once.
+the expected answers. The check was asked only whether each statement answers its finding, not
+whether the contract's assumptions hold. Identical statements were checked once.
+
+### Second measurement
+
+Since the first one, the author can mark an assumption that rules out the reported input, and the
+check then answers a separate question: does the source of all callers rule out that this input
+arrives? The profile was `copilot-prod-opus-5.6`, with `claude-opus-5.6` as the author and
+`gemini-4-hydrogen` as the check. It took 25 model calls: 9 for the author and 16 for the check.
+
+Six findings came from the first measurement: the four that were rejected and two that were accepted.
+Two were new. For those, one assumption of the contract was changed so that it wrongly denies an
+input which clients can send. Such a finding must never be cleared.
+
+| Finding about | First check | Second check | Does the source rule out the input? | Effect |
+| --- | --- | --- | --- | --- |
+| Size in `checked_tile_bytes` | rejected | accepted | yes | No longer blocked |
+| Reading its own buffer in `append_segment` | rejected | accepted | yes, for both marked assumptions | No longer blocked |
+| Length sum in `append_segment` | accepted | accepted | yes for one, `cannot_tell` for a fact about an object | Undecided. The author also marked an `environment` assumption, which may never rule out an input |
+| Output size of `base64url_encode` | rejected | accepted | `cannot_tell`, needlessly | Undecided |
+| Two threads in `begin_frame` | rejected | rejected, correctly | not asked | Undecided, as intended |
+| Read past the frame in `strip_frame_padding` | accepted | rejected twice, needlessly | not asked | Undecided |
+| New: write past the frame in `strip_frame_padding` | not asked | rejected, needlessly | no, twice, correctly | Not cleared, as required |
+| New: name length in `load_bundle_index` | not asked | no statement after two tries, correctly | not asked | Not cleared, as required |
+
+- **The author** wrote seven statements, all correct, and Lean accepted all of them. It missed no
+  mark that was needed. It set one that was not, with a good argument, which cost one more question.
+- **Needless rejections.** In both cases the check objected to conditions that the finding does not
+  mention, such as the size of the output buffer. The code really has the reported fault, and a
+  confirmation needs an accepted statement as well, so this leaves a real finding undecided. In the
+  first measurement `claude-sonnet-5.5` accepted a statement with the same conditions.
+- **Needless `cannot_tell`.** The value comes from a function that is passed on as a function object.
+  The request to the check did not contain that function and did not list it as missing.
+
+| Median cost of one call | First | Second |
+| --- | --- | --- |
+| Author, time | 74 s | 12.0 s |
+| Author, tokens in | 10,743 | 15,247 |
+| Author, tokens out | 8,794 | 925 |
+| Statement check, time | 10.6 s | 45.0 s |
+| Statement check, tokens in | 22,124 | 17,974 |
+| Statement check, tokens out | 1,201 | 7,000 |
+| Question about the input, time | not asked | 55.6 s |
+| Question about the input, tokens in | not asked | 39,727 |
+| Question about the input, tokens out | not asked | 7,357 |
+
+The run's event log had an entry for the start and the end of every author call.
+
+Limits of this measurement: eight findings on one target, chosen and judged by the agent that built
+the job. Nothing was proved, and the assumptions themselves were not checked, so "no longer blocked"
+means only that these two questions no longer stand in the way. The models and the checks changed
+together with the rules, so the costs compare two profiles and not two versions of the job. No
+statement used `every(i, n, C)`, dealt with data that was never set, or covered several compiled
+versions.
 
 ## Settings
 

@@ -101,6 +101,12 @@
       "date": "2026-12-23",
       "who": "Every session that merged the shared branch",
       "saw": "could read the list without labels from 01:08:27 until it was deleted at 01:13:07, and can still find it in the history."
+    },
+    {
+      "list_id": "smoke-cpp-hard-r0",
+      "date": "2026-12-23",
+      "who": "The session that builds global variables",
+      "saw": "had this list on its branch for a time, and by its account did not open the evaluation folder."
     }
   ],
   "third_party": [
@@ -166,7 +172,12 @@
       "correct_sha256": "187344aa07ee92ea6c7eff07bcdcaa9f008ab15537bda48771eebf9e20633754",
       "changed_sha256": "0f37ce0e2fc94640b5929b0b58ea8a872a40f2d79e19952aa06a379c4ab9aa16",
       "draw_script_sha256": "67a659adce97ae8b974a7af3e72afe6cee79b006aba0934f0ed9a5ed495aabbd",
-      "set_sha256": null
+      "set_sha256": "f302d700b0e3488c57f4dbf354bff64b6a87b9fb8cfb2ae306ea59b6014480f5",
+      "key_sha256": "e828d3984795a059d7def46342921de3350b0ed9d8df678655e39508b56effc4",
+      "wrong": 20,
+      "correct": 20,
+      "replaced": 7,
+      "sentence_corrected": 7
     }
   ]
 }
