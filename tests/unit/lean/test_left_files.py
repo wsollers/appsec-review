@@ -64,8 +64,8 @@ class _Native:
             _leave(self.folder / name, case)
         return {"memory_error": self.memory_error, "blocks": [], "paths": [], "taken": {}}
 
-    def run(self) -> dict[str, R.Run]:
-        return self.comparer.native("a.cpp", [], self.folder, ())[0]
+    def run(self, **options: bool) -> dict[str, R.Run]:
+        return self.comparer.native("a.cpp", [], self.folder, (), **options)[0]
 
 
 def test_plain_native_files_are_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -73,6 +73,13 @@ def test_plain_native_files_are_used(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert runs["0.0"].status == "ok" and runs["0.0"].memory is not None
     assert R.binary_digests(tmp_path) == {n: sha256(n.encode()).hexdigest() for n in ("address", "memory")}
     assert [f.name for f in native_files(tmp_path)] == ["address", "address.out", "memory", "memory.out"]
+
+
+def test_only_a_comparison_changes_results_that_cpp_leaves_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    native = _Native(tmp_path, monkeypatch)
+    for options, value in (({}, "false"), ({"signs": True}, "true")):
+        native.run(**options)
+        assert f"const bool lx_signs = {value};" in (tmp_path / R.CALLS).read_text()
 
 
 @pytest.mark.parametrize("name", ["address", "address.out", "memory", "memory.out"])

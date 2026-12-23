@@ -100,7 +100,8 @@ class Answer:
     answers it scripted for outside functions included, or yes if that was nothing. ``problems`` lists
     required evidence that is missing, checks left aside. ``judged_callers`` says that a refutation rests
     on facts about the target's own callers that an agent judged and nothing proved, and ``judged_threads``
-    the same about other threads. ``described`` names the functions the project wrote whose behavior a
+    the same about other threads. ``callers_rule_out_input`` says that one of those facts about callers leaves
+    out the very input the finding describes. ``described`` names the functions the project wrote whose behavior a
     refutation takes from a description instead of their code. ``stops_only`` names those of them where it
     only uses that the function never returns, and a check of the compiled code says the same.
     ``third_party`` names the libraries it takes the behavior of a function from. ``modelled`` says that the
@@ -122,6 +123,7 @@ class Answer:
     stale_check: bool = False
     judged_callers: bool = False
     judged_threads: bool = False
+    callers_rule_out_input: bool = False
     described: tuple[str, ...] = ()
     stops_only: tuple[str, ...] = ()
     third_party: tuple[str, ...] = ()
@@ -145,11 +147,14 @@ class Answer:
             attempt=raw.get("attempt", 1), modelled=raw.get("modelled", True),
             basis=DecisionBasis(raw["basis"]) if raw.get("basis") else None,
             stale_check=raw.get("stale_check", False), judged_callers=raw.get("judged_callers", False),
-            judged_threads=raw.get("judged_threads", False), described=tuple(raw.get("described", ())),
+            judged_threads=raw.get("judged_threads", False),
+            callers_rule_out_input=raw.get("callers_rule_out_input", False), described=tuple(raw.get("described", ())),
             stops_only=tuple(raw.get("stops_only", ())), third_party=tuple(raw.get("third_party", ())),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if extra := sorted(set(result.stops_only) - set(result.described)):
             raise ValueError(f"stops_only names {extra[0]}, which is not in described")
+        if result.callers_rule_out_input and not result.judged_callers:
+            raise ValueError("callers_rule_out_input is set without judged_callers")
         if method == "sanitizers" and result.outcome == REFUTED:
             return replace(result, problems=(*result.problems, "sanitizers cannot show that a failure is impossible"))
         return result
@@ -329,11 +334,14 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     assumption a library fact. A function of a library, linked or bundled, is third-party code instead. If the
     models leave out a body that is not known, the function counts as described, so doubt cannot help the pipeline.
     A described function only stops the program if its compiled code confirms that it never returns and the
-    assumption states nothing else for the proof.
+    assumption states nothing else for the proof. The result lists the conditions that leave out the reported
+    input; of these, only a judged one about callers makes them rule out the input.
     """
     if result.outcome is not Outcome.REFUTED or not isinstance(part, RoundBundle):
         return {}
     callers, threads, described, effects, libraries = False, False, set[str](), set[str](), set[str]()
+    left_out_input = {row.assumption_id for row in result.ruled_out_inputs or ()}
+    never_arrives = False
 
     def sort(row: FunctionFingerprint, item: ExternalAssumption, only_stops: bool) -> None:
         library = next((copy.library for copy in bundled if copy.has(row)), None)
@@ -375,11 +383,13 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
                 threads = True
             elif item.differs_by_program:
                 callers = True
+                never_arrives |= bundle is part and item.assumption_id in left_out_input
             else:
                 for key in subjects & functions.keys():
                     if functions[key].in_target:
                         sort(functions[key], item, (item.assumption_id, key) in stops)
-    return {"judged_callers": callers, "judged_threads": threads, "described": tuple(sorted(described)),
+    return {"judged_callers": callers, "judged_threads": threads, "callers_rule_out_input": never_arrives,
+            "described": tuple(sorted(described)),
             "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries))}
 
 
@@ -406,7 +416,8 @@ def _answer(run: _Run, part: SavedPart, result: DeterminationResult, proposition
             result.checks != check_uses(proposition, state, result.run_use))
     said = {subject: {row.subject_id: row.answer for row in result.checks if row.subject is subject}
             for subject in CheckSubject}
-    relied = (CheckSubject.ASSUMPTION, *((CheckSubject.ASSUMPTION_KIND,) if result.outcome is Outcome.REFUTED else ()))
+    relied = (CheckSubject.ASSUMPTION, *((CheckSubject.ASSUMPTION_KIND, CheckSubject.REPORTED_INPUT)
+                                         if result.outcome is Outcome.REFUTED else ()))
     tries = [row.attempt for row in part.statement_checks for use in result.checks
              if use.subject is CheckSubject.LEAN_STATEMENT and use.record == row.ref]
     native = result.counterexample.native if result.counterexample else None

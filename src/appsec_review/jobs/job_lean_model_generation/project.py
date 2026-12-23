@@ -21,6 +21,7 @@ from appsec_review.jobs.cpp_index_scopes import (
 )
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef
+from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.extract.capture import (
     Capture,
     CaptureError,
@@ -29,14 +30,16 @@ from appsec_review.lean.extract.capture import (
     base_arguments,
     capture,
 )
-from appsec_review.lean.extract.inventory import Origins, code_arguments
+from appsec_review.lean.extract.inventory import Origins, Program, code_arguments
+from appsec_review.lean.extract.linked import linked_libraries
 from appsec_review.lean.extract.regions import SourceRegions, source_regions
 from appsec_review.lean.saved_capture import folder_sha256
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
 
 NATIVE_TOOL_ID = "tool-native-cpp"
 TARGET = "/target"
-MOUNTS = {"build": "/build", "sysroot": "/sysroot"}
+SYSROOT = "/sysroot"
+MOUNTS = {"build": "/build", "sysroot": SYSROOT}
 CONTENT_ALGORITHM = "sha256-bounded-tree-v1"
 OPTIMIZATION = re.compile(r"-O([0-3sgz]|fast)?")
 SHOWN_OPTIONS = 8
@@ -180,6 +183,8 @@ class NativeTools(Protocol):
 
     def regions(self, captured: Capture, work: Path) -> SourceRegions: ...
 
+    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]: ...
+
 
 class ContainerTools:
     def __init__(self, repository_root: Path, run_root: Path) -> None:
@@ -194,6 +199,9 @@ class ContainerTools:
 
     def regions(self, captured: Capture, work: Path) -> SourceRegions:
         return source_regions(self.executor, captured, work)
+
+    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+        return linked_libraries(self.executor, program, work)
 
 
 def compared(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:
@@ -232,6 +240,14 @@ def compile_project(tools: NativeTools, project: Project, work: Path) -> Capture
         shutil.rmtree(folder)
     captured.units.update({unit.path: unit for unit in project.failed})
     return captured
+
+
+def library_files(tools: NativeTools, project: Project, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+    """The library files of the image that have the functions this project calls and doesn't define.
+
+    A project with a system root was built in another image, and only the headers of that one are here.
+    """
+    return () if SYSROOT in project.mounts.values() else tools.libraries(program, work)
 
 
 def origins_of(project: Project, image: OutsideSource) -> Origins:

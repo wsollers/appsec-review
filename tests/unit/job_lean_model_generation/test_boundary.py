@@ -265,6 +265,21 @@ def test_a_symbol_without_a_compiled_body_never_stops_a_function(tmp_path: Path)
     assert "external:puts" in {row.assumption_id for row in manifest.generated_assumptions}
 
 
+@pytest.mark.parametrize("types, sentence", [
+    ("i32", ""),
+    ("i32 (i32, i32)", ""),
+    ("i32 (...)", " It takes 0 fixed arguments and then a variable number of others."),
+    ("i32 (i32, ...)", " It takes 1 fixed argument and then a variable number of others."),
+    ("i32 (i32, i32, ...)", " It takes 2 fixed arguments and then a variable number of others."),
+], ids=["plain", "typed", "none", "one", "two"])
+def test_the_assumption_says_where_the_variable_arguments_start(tmp_path: Path, types: str, sentence: str) -> None:
+    code = Code(tmp_path, {"a.c": f"next ir %r = call {types} @log(i32 %x, i32 7); ret i32 %r\n"}, ("next",))
+    said, = (row.statement for row in code.manifest(code.contract()).generated_assumptions
+             if row.assumption_id == "external:log")
+    assert said.startswith("log, compiled as i32 (i32, i32), is not modeled. ")
+    assert said.endswith(f" that the statement spells out.{sentence}")
+
+
 def test_describing_every_function_that_stops_another_gives_it_a_model(tmp_path: Path) -> None:
     code = Code(tmp_path, {"a.c": "unzip asm\nhash asm\nnext call unzip hash\n"}, ("next",))
     assert code.blocked("unzip") == {"next": ["hash"]}

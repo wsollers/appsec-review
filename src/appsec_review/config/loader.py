@@ -885,7 +885,8 @@ PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = (
 # Jobs of which a profile may set only `settings.enabled`.
 PROFILE_ENABLED_ONLY_JOBS = frozenset({
     "job_cbmc_analysis", "job_esbmc_analysis", "job_lean_formalization", "job_lean_history", "job_lean_claim_intake",
-    "job_lean_model_generation", "job_lean_correspondence", "job_lean_coverage_indexing"})
+    "job_lean_model_generation", "job_lean_correspondence", "job_lean_round_record",
+    "job_lean_coverage_indexing"})
 PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
     "job_remediation_planning": "writer",
     "job_remediation_validation": "reviewer",
@@ -1033,7 +1034,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
             JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_esbmc_analysis", "job_lean_formalization",
             "job_lean_history", "job_lean_claim_intake", "job_lean_model_generation",
-            "job_lean_correspondence", "job_lean_coverage_indexing"})
+            "job_lean_correspondence", "job_lean_round_record",
+            "job_lean_coverage_indexing"})
         if "jobs" in root else {}
     )
     for job_id in sorted(jobs):
@@ -2205,6 +2207,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_lean_determination":
             from appsec_review.jobs.job_lean_determination.settings import DeterminationSettings
             typed_settings = DeterminationSettings.from_mapping(settings)
+        elif job_id == "job_lean_round_record":
+            from appsec_review.jobs.job_lean_round_record.settings import RoundRecordSettings
+            typed_settings = RoundRecordSettings.from_mapping(settings)
         elif job_id == "job_lean_finding_verification":
             from appsec_review.lean.contracts import LeanFindingVerificationSettings
             typed_settings = LeanFindingVerificationSettings.from_mapping(settings)
@@ -2342,6 +2347,11 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     if (correspondence is not None and correspondence.settings["enabled"]
             and (models is None or not models.settings["enabled"])):
         raise ValueError("job_lean_correspondence requires enabled job_lean_model_generation")
+    round_record = jobs.get("job_lean_round_record")
+    if round_record is not None and round_record.settings["enabled"]:
+        for prerequisite in ("job_lean_claim_intake", "job_lean_model_generation"):
+            if prerequisite not in jobs or not jobs[prerequisite].settings["enabled"]:
+                raise ValueError(f"job_lean_round_record requires enabled {prerequisite}")
     validation = jobs.get("job_remediation_validation")
     planning = jobs.get("job_remediation_planning")
     if (validation is not None and validation.settings["enabled"]

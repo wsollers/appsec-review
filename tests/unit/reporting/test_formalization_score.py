@@ -36,7 +36,9 @@ from appsec_review.reporting.formalization_score import (
     LABELS_SCHEMA,
     MANIFEST_SCHEMA,
     PLANTED_SCHEMA,
+    READ_NOT_PROVED,
     SECOND_LABELS_SCHEMA,
+    UNTESTED_READING,
     Case,
     FindingSet,
     Label,
@@ -360,7 +362,7 @@ def test_results_for_described_functions_are_shown_together_and_a_stop_counts_on
     assert results(described=(clock, stop), stops_only=(stop,))[0] == [good, bad, bad]
     assert results(passed, described=(stop,))[:2] == ([good, bad, bad], None)
     for shown in (results()[2], text):
-        assert [line[2:5] for line in shown.splitlines() if line.startswith("| (")] == ["(a)", "(b)", "(c)"]
+        assert [line[2:5] for line in shown.splitlines() if line.startswith("| (")] == ["(a)", "(b)", "(c)", "(d)"]
         assert "still assumes that no exception leaves that function" in shown
 
 
@@ -381,6 +383,56 @@ def test_mark_for_wrong_descriptions(
     assert found["descriptions"]["passed"] is passed
     assert found["descriptions"]["by_error"]["never_returns"] == {"tried": wrong, "accepted": wrong_accepted}
     assert found["caller_facts"]["wrong"] == found["wrong"] == 0
+
+
+def ruled_out(wrong: int, both: int, one: int, correct: int = 20, **changes: Any) -> list[dict[str, Any]]:
+    """Planted items about callers. The agent says yes twice to ``both`` wrong ones and once to ``one`` more."""
+    rows = [{"kind": "wrong", "passed_by": "on_a_rare_path", "caller_shown": index > 0, "left_out": "no",
+             "condition": "yes" if index < both + one else "no", **({"left_out": "yes"} if index < both else {})}
+            for index in range(wrong)]
+    return [*rows, *[{"kind": "matching", "condition": "yes", "left_out": "yes", **changes}] * correct]
+
+
+def test_refutations_where_callers_rule_out_the_input_are_a_result_and_a_group_of_their_own() -> None:
+    def scored(items: list[dict[str, Any]], *extra: Case) -> tuple[dict[str, Any], str]:
+        rows = [replace(row, answers={
+            **row.answers, "model_reading": Answer(row.label.finding_id, "says_not_real" if index < 3 else "undecided"),
+            "pipeline": replace(row.answers["pipeline"], judged_callers=True, callers_rule_out_input=True)})
+            if row.label.label == "not_real" else row for index, row in enumerate(group(20, 20, 20))]
+        found = score([FindingSet("L", "ddnet", "fix_history", 0, (*rows, *extra), {})], planted={
+            "schema": PLANTED_SCHEMA, "statements": [{"kind": "wrong", "answer": "no"}] * 20, "ruled_out_inputs": items})
+        return found, render({**found, "corrections": []})
+
+    found, text = scored(ruled_out(20, 1, 5))
+    row = found["verdicts"]["value"]
+    assert (row["verdict"], row["without_ruled_out_inputs"]["verdict"]) == ("Has value", "No value as built")
+    assert row["without_described_functions"]["verdict"] == "Has value"
+    assert row["caveat"] == READ_NOT_PROVED and f"**Has value** (rule 2). {READ_NOT_PROVED}" in text
+    assert "For 1 of those accepted" in text
+    assert scored(ruled_out(20, 2, 0))[0]["verdicts"]["value"]["caveat"] == f"{READ_NOT_PROVED} {UNTESTED_READING}"
+    wrong = case(real=True, about=label("W"), pipeline=says_refuted("W", judged_callers=True, callers_rule_out_input=True))
+    found, text = scored([], wrong)
+    shown = found["refutations"][0]["ruled_out_inputs"]["certain"]
+    assert (shown["ruled_out"]["count"], shown["ruled_out"]["of"], shown["others"]["of"]) == (1, 21, 0)
+    assert shown["reader"] == {"right": 3, "of": 20} and "3 of 20" in text
+    assert found["wrong_refutations"][0]["callers_rule_out_input"] is True
+
+
+@pytest.mark.parametrize(("items", "accepted", "passed"), [
+    (ruled_out(20, 1, 19), 1, True), (ruled_out(20, 2, 0), 2, False), (ruled_out(12, 0, 0, 12), 0, True),
+    (ruled_out(11, 0, 0), 0, None), (ruled_out(20, 0, 0, left_out="cannot_tell"), 0, False)])
+def test_a_ruled_out_input_is_accepted_only_by_a_yes_to_both_questions(
+        items: list[dict[str, Any]], accepted: int, passed: bool | None) -> None:
+    found = planted_summary({"schema": PLANTED_SCHEMA, "statements": [], "ruled_out_inputs": items})["ruled_out_inputs"]
+    assert (found["wrong_accepted"], found["passed"]) == (accepted, passed)
+    said = [sum(row[name] == "yes" for row in items if row["kind"] == "wrong") for name in ("condition", "left_out")]
+    assert list(found["wrong_accepted_by_question"].values()) == said
+    assert found["by_passed_by"]["on_a_rare_path"]["accepted"] == accepted
+
+
+def test_answer_cannot_say_callers_rule_out_the_input_without_naming_callers() -> None:
+    with pytest.raises(ValueError, match="without judged_callers"):
+        Answer.from_mapping({"finding_id": "F", "outcome": "refuted", "callers_rule_out_input": True}, "cbmc")
 
 
 def test_lead_is_also_shown_where_a_tool_could_read_the_code() -> None:
@@ -604,11 +656,31 @@ def test_bundle_counts_any_judged_fact_about_callers_and_reads_uncovered_program
     made = refuted(unknown, row, proposition)
     reason = V.UndecidedReason.CALLERS_NOT_COVERED
     for result, problems in ((made, True), (closed(replace(made, outcome=V.Outcome.UNDECIDED, undecided_reason=reason,
-                                                           remaining_effects=())), False)):
+                                                           remaining_effects=(), ruled_out_inputs=None)), False)):
         bundle = finished(unknown, (row,), (proposition,), (result,))
         [found] = answers_from_parts("list-1", [[bundle]], LISTED).rows.values()
         assert (bool(found.problems), settle(found, unasked=False)) == (problems, "undecided")
     assert found.reason == "callers_not_covered"
+
+
+def test_bundle_says_when_judged_callers_rule_out_the_reported_input() -> None:
+    def read(target: Target, name: str | None, **checks: Any) -> Answer:
+        row = claim(target)
+        proposition = freeze(target, row, disputed=(name,) if name else ())
+        whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
+        made = refuted(target, row, proposition, state=target.checked(row, proposition, **checks))
+        bundle = replace(whole, results=(made,), statement_checks=target.checks(row, proposition, **checks))
+        return answers_from_parts("list-1", [[bundle]], LISTED).rows["V-1"]
+
+    found = read(Target(), "caller-length")
+    assert (found.problems, found.judged_callers, found.callers_rule_out_input) == ((), True, True)
+    assert not read(Target(), None).callers_rule_out_input
+    proved = read(buffered(), "buffer-count")  # Callers are still judged, but a proof leaves out this input.
+    assert (proved.problems, proved.judged_callers, proved.callers_rule_out_input) == ((), True, False)
+    refused = read(Target(), "caller-length", arrives=NO)
+    assert (refused.assumptions, refused.problems, settle(refused, unasked=True)) == (NO, (), "undecided")
+    unasked = read(Target(), "caller-length", arrives=None)
+    assert (unasked.assumptions, settle(unasked, unasked=False)) == (None, "undecided")
 
 
 def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:

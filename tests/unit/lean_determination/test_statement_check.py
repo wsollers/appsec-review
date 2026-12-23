@@ -99,7 +99,7 @@ def test_a_refused_statement_is_undecided_and_the_refusal_has_to_be_real(
         state = target.checked(row, proposition, *answers)
         return check_determination(closed(replace(
             refuted(target, row, proposition, state=state), outcome=V.Outcome.UNDECIDED, undecided_reason=reason,
-            satisfiability=None, proof=None, sensitivity=None)), row, proposition, state)
+            satisfiability=None, proof=None, sensitivity=None, ruled_out_inputs=None)), row, proposition, state)
 
     assert problems(statement, assumption) == ()
     assert ["accepted every" in item for item in problems(YES, YES)] == [True]
