@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +11,11 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_round_record.job import build_job
+from appsec_review.jobs.job_lean_round_record.records import round_folder
 from appsec_review.jobs.job_lean_statement_check.records import QuestionResult, QuestionRow
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.bundle import load_correspondence_part
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.identity import Cost, SourceLocation
@@ -24,6 +27,7 @@ from tests.unit.lean_determination.examples import (
     PATH,
     Target,
     buffered,
+    called_by,
     claim,
     confirmed,
     freeze,
@@ -123,6 +127,16 @@ def test_the_written_settings_start_the_next_run(tmp_path: Path) -> None:
     packet = now.parts["packet"]
     assert [row.decision.result.id for row in packet.history if row.decision] == [before.result("V-1").result_id]
     assert packet.moves == ()
+
+
+def test_what_was_found_about_a_description_reaches_the_next_comparison(tmp_path: Path) -> None:
+    """The next run does not compare an unchanged function again, so it would never see the contradiction."""
+    found = called_by(ONE, "parse")
+    assert found.contradictions
+    name = f"{round_folder(ONE.component)}/{sha(found.tests_id)}.json"
+    made = saved(tmp_path, first_run(extra=((A.LEAN_DESCRIPTION_TESTS, name, json.dumps(found.to_dict()).encode()),)))
+    assert {row["contract_id"]: load_correspondence_part(tmp_path / row["path"], row["sha256"]).description_tests
+            for row in made.settings["previous_rounds"]} == {"packet": (found,), "serving": ()}
 
 
 def test_a_setting_may_name_the_saved_file_instead_of_its_folder(tmp_path: Path) -> None:

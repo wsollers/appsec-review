@@ -15,17 +15,25 @@ from appsec_review.jobs.artifacts import (
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_CORRESPONDENCE_TOOL_IO,
+    LEAN_DESCRIPTION_TESTS,
     LEAN_FUNCTION_CORRESPONDENCE,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
     LEAN_SNAPSHOT_INVENTORY,
 )
 from appsec_review.jobs.job_lean_correspondence import job as correspondence_job, saved
+from appsec_review.jobs.job_lean_correspondence.correspond import ImageNotUsable
 from appsec_review.jobs.job_lean_correspondence.job import JOB_ID, UNIT_ID, ROUND_ITEMS_NAME, record_name
 from appsec_review.jobs.job_lean_model_generation import JOB_ID as MODEL_JOB_ID
+from appsec_review.lean.compare.descriptions import CallChecks, Contradiction
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import save_bundle
-from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, FunctionCorrespondence
+from appsec_review.lean.determination.model import (
+    BoundaryBody,
+    BoundaryFunction,
+    DescriptionTests,
+    FunctionCorrespondence,
+)
 from appsec_review.lean.determination.vocabulary import BoundarySource
 from appsec_review.lean.saved_capture import save_capture
 from appsec_review.runtime import JobContext, UnitContext
@@ -40,7 +48,7 @@ from appsec_review.storage.atomic import atomic_json, file_sha256
 from tests.unit.job_lean_claim_intake.review import undecided_round
 from tests.unit.job_lean_correspondence.fakes import DISAGREED, HARNESS, Fake
 from tests.unit.lean.test_saved_capture import made
-from tests.unit.lean_determination.examples import Target, claim
+from tests.unit.lean_determination.examples import RECV, Target, claim, throwing
 
 ROOT = Path(__file__).resolve().parents[3]
 Outputs = Mapping[tuple[Any, str], dict[str, Any]]
@@ -136,6 +144,24 @@ def test_each_function_gets_one_record_with_what_it_rests_on(tmp_path: Path, mon
         (Path(job.attempt_root) / "steps" / "compare" / "function_correspondence" / "work").iterdir())
 
 
+def test_what_the_calls_say_about_a_description_is_published(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = Target(**throwing(("server", True)))
+    wrong = CallChecks("recv", checked=2, contradicted=1, contradictions=[Contradiction("0 p 0", 1, "returns", "ends")])
+    install(monkeypatch, Fake({"parse": {"described": {RECV.assumption_id: wrong}}}))
+    job = context(tmp_path / "run", published(target, "p"), target.graph.inventory)
+
+    row, = execute(job)["components"]
+
+    assert (row["descriptions"], row["contradicted"]) == (1, 1)
+    file, = (job.output_dir(LEAN_DESCRIPTION_TESTS) / "p").iterdir()
+    tests = DescriptionTests.from_mapping(json.loads(file.read_bytes()))
+    assert file.name == Path(record_name("p", tests.tests_id)).name
+    assert tests.assumption.id == RECV.assumption_id and tests.contradictions[0].function_id == "parse"
+    file.unlink()
+    with pytest.raises(ValueError):
+        correspondence_job._validate_output(job, {"outputs": {UNIT_ID: {"components": [row]}}})
+
+
 @pytest.mark.parametrize("named", ["", "bundle.json"], ids=["folder", "file"])
 def test_the_configured_round_is_the_one_continued_from(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str) -> None:
@@ -163,16 +189,19 @@ def test_a_component_that_cannot_be_read_does_not_stop_the_others(tmp_path: Path
     assert gap["scope_id"] == "another" and "no model was generated for this contract" in gap["reason"]
 
 
-@pytest.mark.parametrize("blocked, retryable", [({"packet", "another"}, True), ({"another"}, False)],
-                         ids=["no-result", "one-component"])
-def test_only_a_job_without_any_result_is_worth_repeating(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: set[str], retryable: bool) -> None:
+@pytest.mark.parametrize("blocked, error, retryable", [
+    ({"packet", "another"}, RuntimeError("no space left"), True),
+    ({"another"}, RuntimeError("no space left"), False),
+    ({"another"}, ImageNotUsable("local image digest mismatch"), True),
+], ids=["no-result", "one-component", "one-component-without-image"])
+def test_a_job_is_worth_repeating_without_any_result_or_without_its_image(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: set[str], error: Exception, retryable: bool) -> None:
     target, fake = Target(), Fake()
     install(monkeypatch, fake)
 
     def start(state: Any, *_: Any) -> Fake:
         if state.contract.contract_id in blocked:
-            raise RuntimeError("the image is missing")
+            raise error
         return fake
 
     monkeypatch.setattr(correspondence_job, "start_comparisons", start)

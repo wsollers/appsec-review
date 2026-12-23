@@ -1,0 +1,339 @@
+// Records the calls of functions that the models leave outside. Part of native_runtime.cpp.
+//
+// The build sends the target's calls of such a function to a generated wrapper. The wrapper asks here
+// whether a modeled function made the call, and reports what is there before and after it. Each call gives
+//
+//   <id>@<n> call <function> <argument types>> <arguments> <memory>     in the form of a result line
+//   <id>@<n>= answer <what the call did>                                in the form of lean/compare/answers.py
+//   <id>@<n>= lost <why its answer can't be written down>
+//
+// The second line is missing if the call never came back.
+//
+// Nothing here may allocate, and memory is read with volatile loads: the compiler could turn a loop into
+// memcpy, which the sanitizer checks even when it is called from here.
+#pragma once
+
+static Shared *g_calls;
+static const char *g_id;
+static int g_function;
+
+#if LX_MEMORY
+int lx_counts(int, const void *) { return -1; }
+void lx_before(int, const uint64_t *) {}
+void lx_after(int, const uint64_t *) {}
+void lx_threw(int) {}
+#else
+
+// ---- what a call finds
+
+static const int MAX_CALLS = 64;
+static const size_t ARENA = size_t(1) << 26;
+static uint8_t *g_arena;
+static size_t g_arena_used;
+static int g_call, g_nobject;
+static const char *g_lost;
+
+static void lose(const char *why) {
+  if (!g_lost) g_lost = why;
+}
+
+/// A region as it was before the call, and how the program's own pointers lead to it.
+struct Snap {
+  Region r;
+  bool live;
+  uint8_t *copy, *mark;
+  char how;       // 'p' buffer, 'o' object, 'a' argument, 'd' pointer stored in region `from` at `slot`
+  int from;
+  int64_t lands;  // where in this region that pointer leads
+  size_t slot;
+};
+static Snap g_snap[MAX_REGIONS];
+static int g_nsnap;
+
+RAW static uint8_t *room(size_t n) {
+  size_t whole = (n + 15) & ~size_t(15);
+  if (whole > ARENA - g_arena_used) {
+    lose("too much memory");
+    return nullptr;
+  }
+  g_arena_used += whole;
+  return g_arena + g_arena_used - whole;
+}
+
+RAW static uint64_t slot(const uint8_t *base, size_t at) {
+  return *reinterpret_cast<const volatile uint64_t *>(base + at);
+}
+RAW static uint8_t byte(const uint8_t *base, size_t at) { return *(const volatile uint8_t *)(base + at); }
+
+RAW static uint8_t *copied(const uint8_t *from, size_t n) {
+  uint8_t *to = room(n);
+  if (to)
+    for (size_t i = 0; i < n; i++) *(volatile uint8_t *)(to + i) = byte(from, i);
+  return to;
+}
+
+static void note(int r, char how, int from, int64_t lands, size_t at) {
+  g_snap[g_nsnap++] = {g_region[r], live(g_region[r]), nullptr, nullptr, how, from, lands, at};
+}
+
+static uint64_t cut(uint64_t v, char type) {
+  int bits = type == 'b' ? 1 : type == 'c' ? 8 : type == 's' ? 16 : type == 'i' ? 32 : 64;
+  return bits == 64 ? v : v & ((uint64_t(1) << bits) - 1);
+}
+
+/// The table row for this call, or -1 if the model does not make it.
+int lx_counts(int wrapper, const void *from) {
+  if (!g_active || g_inside) return -1;
+  const LxCaller &f = lx_callers[g_function];
+  uintptr_t at = reinterpret_cast<uintptr_t>(from) - 1;
+  for (const int *row = f.outside; *row >= 0; row++) {
+    if (lx_outside[*row].wrapper != wrapper) continue;
+    for (int i = 0; i < g_ncode; i++)
+      if (at >= g_code[i].at && at < g_code[i].end)
+        for (const char *const *s = f.scope; *s; s++)
+          if (!strcmp(*s, g_code[i].symbol)) return *row;
+  }
+  return -1;
+}
+
+static Shared *g_result;
+static int g_errno;
+static void recording(bool on) {
+  if (on) {
+    g_errno = errno;
+    g_active = false;
+    g_log = false;
+    g_stack = true;
+    g_result = g_out;
+    g_out = g_calls;
+    g_calls->stopped = true;
+  } else {
+    g_calls->stopped = false;
+    g_out = g_result;
+    g_stack = false;
+    g_active = true;
+    errno = g_errno;
+  }
+}
+
+RAW void lx_before(int row, const uint64_t *a) {
+  recording(true);
+  g_inside = true;
+  g_lost = nullptr;
+  g_arena_used = 0;
+  g_nsnap = 0;
+  const LxOutside &f = lx_outside[row];
+  if (g_call == MAX_CALLS) g_out->overflow = true;
+  for (int i = 0; i < g_nregion; i++)
+    if (i < g_nbuf) note(i, 'p', i, 0, 0);
+    else note(i, 'o', g_region[i].object, 0, 0);
+  put("%s@%d call %s %s>", g_id, g_call, f.name, f.arguments);
+  for (int i = 0; f.arguments[i]; i++) {
+    int64_t off = 0;
+    if (f.arguments[i] != 'p') put(" i %llx", static_cast<unsigned long long>(cut(a[i], f.arguments[i])));
+    else if (put_pointer(a[i], &off) >= g_nsnap) note(g_nsnap, 'a', i, off, 0);
+  }
+  for (int i = 0; i < g_nsnap && !g_out->overflow; i++) {
+    Snap &s = g_snap[i];
+    if (!s.live || !(s.copy = copied(s.r.base, s.r.size))) continue;
+    for (size_t k = 0; k + 8 <= s.r.size && !g_out->overflow; k += 8) {
+      int64_t off = 0;
+      if (region_of(slot(s.copy, k), &off) >= g_nsnap) note(g_nsnap, 'd', i, off, k);
+    }
+  }
+  dump_state();
+  put("\n");
+  if (!g_out->overflow) g_calls->done = g_calls->used;
+  g_nlog = 0;
+  recording(false);
+  g_log = true;
+}
+
+// ---- what a call did
+
+enum Mark : uint8_t { SAME, CHANGED, LINK, LINKED, OPAQUE };
+
+static int g_new[MAX_REGIONS], g_nnew;
+
+/// Whether an answer can name this region. A block that this call allocated becomes the next object.
+static bool named(int r) {
+  if (r < g_nsnap || g_region[r].object >= 0) return true;
+  if (g_region[r].kind != 'h' || !live(g_region[r])) return false;
+  for (int i = 0; i < g_nlog && i < MAX_LOG; i++)
+    if (g_noted[i].at == g_region[r].base) {
+      g_region[r].made = g_noted[i].kind;
+      g_region[r].object = g_nobject++;
+      g_new[g_nnew++] = r;
+      return true;
+    }
+  return false;
+}
+
+/// Mark the pointer slot at `k` if it holds one. Memory the program had no pointer to stays the library's.
+RAW static void mark_slot(const uint8_t *base, uint8_t *mark, size_t k) {
+  int64_t off = 0;
+  int r = region_of(slot(base, k), &off);
+  if (r < 0) return;
+  bool known = named(r);
+  for (size_t i = 0; i < 8; i++) mark[k + i] = !known ? OPAQUE : i ? LINKED : LINK;
+}
+
+RAW static void compare(Snap &s) {
+  size_t n = s.r.size;
+  if (!s.copy || !(s.mark = room(n))) return;
+  for (size_t i = 0; i < n; i++) s.mark[i] = byte(s.r.base, i) == s.copy[i] ? SAME : CHANGED;
+  for (size_t k = 0; k + 8 <= n; k += 8)
+    if (slot(s.r.base, k) != slot(s.copy, k)) mark_slot(s.r.base, s.mark, k);
+}
+
+/// Mark the content of a new object. A byte with the value that fills new blocks counts as never set.
+RAW static uint8_t *content(const Region &r) {
+  uint8_t *mark = room(r.size);
+  if (!mark) return nullptr;
+  for (size_t i = 0; i < r.size; i++) mark[i] = r.kind == 'h' && byte(r.base, i) == 0xbe ? OPAQUE : CHANGED;
+  for (size_t k = 0; k + 8 <= r.size; k += 8) mark_slot(r.base, mark, k);
+  return mark;
+}
+
+static void put_place(int r, int64_t off) {
+  if (r >= g_nsnap) {
+    put(" o %d %lld", g_region[r].object, static_cast<long long>(off));
+    return;
+  }
+  const Snap &s = g_snap[r];
+  bool direct = s.how == 'p' || s.how == 'o';
+  long long at = off - (direct ? 0 : s.lands);
+  if (s.how != 'd') {
+    put(" %c %d %lld", s.how, s.from, at);
+    return;
+  }
+  put(" d %lld", at);
+  put_place(s.from, int64_t(s.slot));
+}
+
+RAW static void put_marked(const uint8_t *base, const uint8_t *mark, size_t start, size_t end) {
+  put(start == end ? " -" : " ");
+  int links = 0;
+  for (size_t i = start; i < end; i++) {
+    uint8_t zero = 0, now = byte(base, i);
+    if (mark[i] == SAME) put("==");
+    else if (mark[i] == OPAQUE) put("**");
+    else put_hex(mark[i] == CHANGED ? &now : &zero, 1);
+    links += mark[i] == LINK;
+  }
+  put(" %d", links);
+  for (size_t i = start; i < end; i++) {
+    if (mark[i] != LINK) continue;
+    int64_t off = 0;
+    int r = region_of(slot(base, i), &off);
+    put(" %zu", i - start);
+    put_place(r, off);
+  }
+}
+
+/// Each changed range of a region. An unchanged byte that could have been set to the value it had is part
+/// of the range next to it: "==" says that it has the old value, but that the call may have set it.
+RAW static int put_writes(int r, bool print) {
+  const Snap &s = g_snap[r];
+  int count = 0;
+  if (!s.mark) return 0;
+  auto unset = [&](size_t i) {
+    uint8_t v = byte(s.r.base, i);
+    return s.r.kind == 's' ? v == 0xaa || v == 0xff : strchr("bvh", s.r.kind) && v == 0xbe;
+  };
+  for (size_t i = 0; i < s.r.size;) {
+    if (s.mark[i] == SAME) {
+      i++;
+      continue;
+    }
+    size_t start = i, end = i;
+    for (; i < s.r.size && i <= end + 8; i++)
+      if (s.mark[i] != SAME) end = i + 1;
+    i = end;
+    count++;
+    if (!print) continue;
+    if (start && unset(start - 1)) start--;
+    if (end < s.r.size && unset(end)) end++;
+    put_place(r, int64_t(start));
+    put_marked(s.r.base, s.mark, start, end);
+  }
+  return count;
+}
+
+RAW static void answer(int row, const uint64_t *result, const char *thrown) {
+  const LxOutside &f = lx_outside[row];
+  if (g_nlog > MAX_LOG) lose("too many allocations");
+  g_nnew = 0;
+  int count = 0, values[2] = {-1, -1};
+  int64_t at[2] = {0, 0};
+  bool gone[MAX_REGIONS];
+  for (; result && f.results[count]; count++) {
+    if (f.results[count] != 'p' || !result[count]) continue;
+    int r = region_of(result[count], &at[count]);
+    if (r < 0 && f.keeps) {
+      const char *text = reinterpret_cast<const char *>(result[count]);
+      if ((r = g_nregion) == MAX_REGIONS) lose("too many regions");
+      else g_region[g_nregion++] = {(uint8_t *)text, f.keeps < 0 ? strlen(text) + 1 : size_t(f.keeps), 'g', -1, 0};
+    }
+    if (r < 0 || r == MAX_REGIONS) lose("the result points to unknown memory");
+    else if (!named(r)) {
+      if (!f.keeps) lose("the result points to memory the program had no pointer to");
+      g_region[r].kind = 'l';
+      g_region[r].made = 'l';
+      g_region[r].object = g_nobject++;
+      g_new[g_nnew++] = r;
+    }
+    values[count] = r;
+  }
+  for (int i = 0; i < g_nsnap; i++) {
+    gone[i] = g_snap[i].live && !live(g_snap[i].r);
+    if (g_snap[i].live && !gone[i]) compare(g_snap[i]);
+  }
+  static uint8_t *marks[MAX_REGIONS];
+  for (int i = 0; i < g_nnew; i++) marks[i] = content(g_region[g_new[i]]);
+
+  put("%s@%d= ", g_id, g_call);
+  if (g_lost) put("lost %s", g_lost);
+  else {
+    put("answer %s %s>%s %s%s %d", f.name, f.arguments, f.results, thrown ? "t:_ZTI" : "r", thrown ? thrown : "", count);
+    for (int i = 0; i < count; i++)
+      if (f.results[i] != 'p') put(" i %llx", static_cast<unsigned long long>(cut(result[i], f.results[i])));
+      else if (values[i] < 0) put(" n");
+      else put_place(values[i], at[i]);
+    int writes = 0, released = 0;
+    for (int i = 0; i < g_nsnap; i++) {
+      writes += put_writes(i, false);
+      released += gone[i];
+    }
+    put(" 0 %d", writes);
+    for (int i = 0; i < g_nsnap; i++) put_writes(i, true);
+    put(" %d", g_nnew);
+    for (int i = 0; i < g_nnew; i++) {
+      const Region &r = g_region[g_new[i]];
+      put(" %c 16 %zu", r.made, r.size);
+      put_marked(r.base, marks[i], 0, r.size);
+    }
+    put(" %d", released);
+    for (int i = 0; i < g_nsnap; i++)
+      if (gone[i]) put_place(i, 0);
+  }
+  put("\n");
+  if (!g_out->overflow) g_calls->done = g_calls->used;
+
+  g_call++;
+  leave_call();
+}
+
+void lx_after(int row, const uint64_t *result) {
+  recording(true);
+  answer(row, result, nullptr);
+  recording(false);
+}
+
+void lx_threw(int row) {
+  recording(true);
+  const std::type_info *t = abi::__cxa_current_exception_type();
+  answer(row, nullptr, t ? t->name() : "unknown");
+  recording(false);
+}
+#endif

@@ -235,7 +235,8 @@ class _Assembly:
             record, component.contract, inventory, component.manifest, claims, component.correspondences,
             tuple(row for row in self.made.propositions if self.stated[row.claim.id] == name), results,
             statement_checks=component.checks, fact_statements=statements, fact_proofs=proofs,
-            sources=self._sources(results, proofs)), last, self._elsewhere(name))
+            sources=self._sources(results, proofs), description_tests=component.description_tests),
+            last, self._elsewhere(name))
 
     def _elsewhere(self, name: str | None) -> tuple[SavedPart, ...]:
         return tuple(row for row in self.previous if row.contract_id != name)
