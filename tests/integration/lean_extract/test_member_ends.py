@@ -44,6 +44,12 @@ CASES = [
     ("right_in_a_loop_with_a_handler", "(P 0) 8", "[row]", "ok"),
     ("right_in_a_loop_with_a_handler", "(P 0) 9", "[row]", "subobjectOob"),
     ("right_in_a_loop_with_a_handler", "(P 0) 101", "[row]", "ok"),
+    # A loop leaves the list only if all its elements are inside the member. The model does not stop at the end
+    # of one, so the other loops have to stay in the list.
+    ("right_loop_over_an_array", "(P 0)", "[row]", "ok"),
+    ("right_loop_in_twos", "(P 0)", "[row]", "ok"),
+    ("right_loop_backwards", "(P 0)", "[row]", "ok"),
+    ("wrong_loop_to_the_next_member", "(P 0)", "[row]", "ok"),
     # The called function alone does not know where its pointer comes from.
     ("clear", "(P 0 4) 9", "[row]", "ok"),
 ]
