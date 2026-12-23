@@ -302,7 +302,11 @@ jobs were given, or if the findings were read again after the Lean run was saved
 the Lean jobs and then this one. Missing dependency records only make the page say that nothing was
 looked up.
 
-@WIRING@
+**When a Lean job fails:** With the Lean jobs on, this job and `job_detailed_finding_report` wait for
+[`job_lean_round_record`](job_lean_round_record.md). If a Lean job before it fails, both reports wait until it
+is run again. A Lean job that finishes with gaps does not stop them. The page then says that the Lean run is
+not complete, and why.
+
 ## Gaps
 
 The projection retains the gate's limitation IDs and statements unchanged in report JSON.
