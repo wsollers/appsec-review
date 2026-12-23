@@ -327,6 +327,7 @@ def searched : List Byte → Except Mem.Fault (List (BitVec 8))
     | .error e => .error e
   | .undef :: _ => .error (.ub .uninitRead)
   | .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
+  | .nan _ _ :: _ => .error (.stuck "bits of a NaN read as text")
 
 /-- The first and the last of the positions 0 to `k` at which `x` continues with `y`. -/
 def firstAt (x y : List (BitVec 8)) (k : Nat) : Option Nat :=

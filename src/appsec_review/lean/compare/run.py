@@ -30,20 +30,33 @@ from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
-from .judge import ATOMIC, PRINTING, UNWATCHED, Case, Run, Verdict, judge, native_kind, parse, same_outcome
+from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, parse, same_outcome
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
 RUNTIME = ("native_runtime.cpp", "native_case.h")
 CALLS = "native_calls.cpp"
+#: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
+SIGNS = [
+    *("memcmp", "bcmp", "strcmp", "isdigit"),
+    *(f"_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareE{p}" for p in ("RKS4_", "PKc", "mmRKS4_", "mmPKc")),
+]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
-    "address": ["malloc", "calloc", "memcmp", "bcmp", "__asan_memcpy", "__asan_memmove", "__asan_memset"],
-    "memory": ["_Znwm", "_Znam", "memcmp", "bcmp", "__msan_memcpy", "__msan_memmove", "__msan_memset"],
+    "address": ["malloc", "calloc", *SIGNS, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
+    "memory": ["_Znwm", "_Znam", *SIGNS, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
 }
 #: The standard library asks for some functions to be compiled into their callers only. Without that
-#: request they get code of their own, from the same source, and can be called.
+#: request they get code of their own, from the same source, and can be called. ``native_runtime.cpp``
+#: supplies the two that belong to precompiled classes, which get none.
 OWN_CODE = "-D__always_inline__=__unused__"
+#: A header of the standard library, replaced for the memory build. The result compiles std::string into
+#: the unit, where its stores are tracked. The library defines this macro itself, so a flag cannot set it.
+STRINGS = "strings/bits/c++config.h"
+STRINGS_TEXT = """#include_next <bits/c++config.h>
+#undef _GLIBCXX_EXTERN_TEMPLATE
+#define _GLIBCXX_EXTERN_TEMPLATE -1
+"""
 #: Flags of the two native builds. The first two of each are also used to link.
 SANITIZE = {
     "address": [
@@ -51,10 +64,9 @@ SANITIZE = {
         *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
         *("-g", "-w", OWN_CODE),
     ],
-    # The macro compiles the standard string templates into the unit, where their stores are tracked.
     "memory": [
         *("-fsanitize=memory", "-fsanitize-coverage=trace-pc-guard,trace-loads"),
-        *("-D_GLIBCXX_EXTERN_TEMPLATE=0", "-fno-omit-frame-pointer", "-g", "-w", OWN_CODE),
+        *("-isystem/scratch/strings", "-fno-omit-frame-pointer", "-g", "-w", OWN_CODE),
     ],
 }
 LIBRARIES = ("-lz", "-lcrypto", "-lpthread", "-ldl")
@@ -236,8 +248,12 @@ class Comparer:
     # -- the two runs
 
     def native(
-        self, unit: str, plans: Sequence[_Plan], folder: Path, lines: Iterable[str]
+        self, unit: str, plans: Sequence[_Plan], folder: Path, lines: Iterable[str], *, signs: bool = False
     ) -> tuple[dict[str, Run], Coverage]:
+        """Run the cases in both native builds.
+
+        ``signs`` makes functions such as ``memcmp``, whose result C++ leaves open, return what the
+        model picks. Only a comparison may ask for that."""
         project = self.library.project
         captured = self.capture.units[unit]
         extra = self.linked_units(unit, plans)
@@ -261,9 +277,12 @@ class Comparer:
             )
         assert captured.ir_path is not None
         shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
-        (folder / CALLS).write_text(shims + native_symbols(symbols))
+        (folder / CALLS).write_text(
+            f"{shims}{native_symbols(symbols)}const bool lx_signs = {'true' if signs else 'false'};\n")
         for file in RUNTIME:
             shutil.copyfile(Path(__file__).resolve().parent / file, folder / file)
+        (folder / STRINGS).parent.mkdir(parents=True, exist_ok=True)
+        (folder / STRINGS).write_text(STRINGS_TEXT)
         (folder / "cases.txt").write_text("\n".join(lines) + "\n")
         result = native_request(
             self.executor,
@@ -397,9 +416,8 @@ class Comparer:
         return table
 
     def unwatched(self, plans: Sequence[_Plan]):
-        """Tells why the memory build misses an indeterminate value at a site. It does not instrument the
-        C++ library, does not look at what ``printf`` reads, and takes what an atomic update reads as
-        initialized."""
+        """Tells why the memory build misses an indeterminate value at a site. It does not look at what
+        ``printf`` reads, and takes what an atomic update reads as initialized."""
         table = self.printed(plans)
         updates: set[tuple[str, int]] = set()
         for k in {k for p in plans for k in self.library.closure(p.result.key)}:
@@ -411,8 +429,6 @@ class Comparer:
             if site[0] not in table:
                 return ""
             unit, m = table[site[0]]
-            if site[1] in m.inside_library:
-                return UNWATCHED
             if site[1] in m.prints:
                 return PRINTING
             return ATOMIC if (unit, m.sites[site[1]]) in updates else ""
@@ -449,7 +465,7 @@ class Comparer:
         start = time.monotonic()
         model, rejected = self.model(plans, folder)
         lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
-        native, coverage = self.native(unit, plans, folder, lines)
+        native, coverage = self.native(unit, plans, folder, lines, signs=True)
         seconds = (time.monotonic() - start) / len(plans)
         binaries = binary_digests(folder)
         locate, blind = self.locate(plans), (self.unwatched(plans), self.prints(plans))

@@ -324,16 +324,13 @@ def test_a_read_no_build_can_check_is_not_counted_as_a_disagreement(tmp_path: Pa
         allowed, holds, outcome = careful(far, room, n)
         return allowed, holds and n > 0, outcome if n else "ub uninitRead {tag} {site}"
 
-    def quiet(symbol: str, room: int, n: int) -> Run:
-        return replace(native(symbol, room, n), memory=Run("ok"))
-
     seen = []
-    for name, inside in (("target", False), ("library", True)):
-        asked = question(tmp_path / name, lean=undefined, native=quiet)
-        module = asked.comparer.library.module((UNIT, "item"))
-        if inside:
-            object.__setattr__(module, "inside_library", frozenset(range(len(module.sites))))
-        result = search(asked, FEW)
+    for name, memory in (("checked", Run("ok")), ("unchecked", Run("harness", "the build failed"))):
+
+        def quiet(symbol: str, room: int, n: int, memory: Run = memory) -> Run:
+            return replace(native(symbol, room, n), memory=memory)
+
+        result = search(question(tmp_path / name, lean=undefined, native=quiet), FEW)
         assert result.failing and not result.as_claimed
         seen.append(bool(result.disagreements))
     assert seen == [True, False]

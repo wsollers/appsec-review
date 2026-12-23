@@ -65,8 +65,6 @@ UNOBSERVED = {
 }
 
 
-UNWATCHED = "reads an indeterminate value inside the installed C++ library, which is built without that check"
-
 ATOMIC = "reads an indeterminate value in an atomic update, which the memory build takes as initialized"
 
 PRINTING = "reads an indeterminate value while printing, which the memory build does not check"
