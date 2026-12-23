@@ -210,6 +210,57 @@ def test_reading_says_what_a_format_requires() -> None:
         assert part in text
 
 
+SCAN, SCAN_TYPE = "returns; scan arg2, arg1", "i32 (ptr, ptr, ptr, ptr)"
+
+
+def test_scan_changes_only_the_places_that_its_result_counts() -> None:
+    source = calling(f"{SCAN}; ensures result.toInt ≥ 0 ∨ arg3 = null", SCAN_TYPE, "__isoc99_sscanf").statement(NO_UB).source
+    places = "((places' mem' arg2 [.ptr arg3, .ptr arg4]).getD [])"
+    assert "(scan' mem' arg2 arg1 [.ptr arg3, .ptr arg4] = true)" in definition(source, "Covered0")
+    assert (f"∃ result' : BitVec 32, value' = .int 32 result' ∧ after' = {{ (takenFirst' mem' after' (BitVec.toInt result') "
+            f"{places}) with calls := after'.calls }} ∧ Returned0") in definition(source, "Answer0")
+    returned = definition(source, "Returned0")
+    assert f"(assigned' after' (BitVec.toInt result') {places} = true) ∧ (" in returned and "≥ (0 : Int)" in returned
+
+
+@pytest.mark.parametrize(("symbol", "text", "refusal"), [
+    ("sscanf", SCAN, None),
+    ("sscanf", f"{SCAN}; requires arg3 ≠ null; ensures result.toInt ≤ 1", None),
+    ("sscanf", "returns; requires terminated(arg1)", "Add the clause 'scan arg2, arg1'"),
+    ("sscanf", "returns; format arg2", "Add the clause 'scan arg2, arg1'"),
+    ("sscanf", "returns; scan arg1, arg2", "so the clause has to be 'scan arg2, arg1'"),
+    ("sscanf", "returns; scan arg2 + 1, arg1", "so the clause has to be 'scan arg2, arg1'"),
+    ("sscanf", "returns; scan arg2", "scan: "),
+    ("sscanf", f"{SCAN}; scan arg2, arg1", "scan is given twice"),
+    ("sscanf", f"{SCAN}; changes arg3, 8", "besides it the text can only have"),
+    ("sscanf", f"{SCAN}; format arg2", "besides it the text can only have"),
+    ("sscanf", "returns or ends; scan arg2, arg1", "besides it the text can only have"),
+    ("fscanf", SCAN, "only sscanf and __isoc99_sscanf can be described with it, not fscanf"),
+    ("__isoc23_sscanf", SCAN, "only sscanf and __isoc99_sscanf can be described with it"),
+    ("read_all", SCAN, "only sscanf and __isoc99_sscanf can be described with it"),
+], ids=["plain", "with-conditions", "missing", "printf", "swapped", "elsewhere", "one-place", "twice", "changes", "both-formats",
+        "ends", "file", "c23", "other"])
+def test_scan_is_only_for_sscanf_and_says_all_that_changes(symbol: str, text: str, refusal: str | None) -> None:
+    if refusal is None:
+        assert described(symbol, text, SCAN_TYPE).scan is not None
+    else:
+        with pytest.raises(ExpressionError, match=re.escape(refusal)):
+            described(symbol, text, SCAN_TYPE)
+
+
+def test_reading_says_which_places_a_scan_changes() -> None:
+    row, scene = claim(Target()), calling(SCAN, SCAN_TYPE, "sscanf")
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    for part in ("the text at arg2 is a constant and a scanf format that fits arg3 and arg4, and the text at arg1 ends in a zero",
+                 "In the exact notation: scan(arg2, arg1)",
+                 "It may change the first n places that the conversions of the text at arg2 store to (n is the returned value; "
+                 "with -1 it can be any number of them from the first on), to anything",
+                 "Every later place keeps what it held before the call",
+                 "scan(p, q): the bytes from p up to the first zero byte are a format for scanf",
+                 "The manual of glibc does not say what happens then"):
+        assert part in text
+
+
 def test_long_conditions_about_a_call_are_decided_part_by_part() -> None:
     needs = " ∧ ".join(f"i32(arg2 + {4 * number}) ≤ 0" for number in range(25))
     clauses = "returns; requires {0}; ensures {0}".format

@@ -144,7 +144,7 @@ not, and which test programs were left out.
   and JSON headers and the top folder uses replacements. Findings there can be confirmed but mostly not refuted.
   Generated functions of the route handlers can be the same, but a finding on their line stays blocked by the
   handler. The known way out is to make `app` the main build of the `smoke-app-*` contracts, so that the models
-  describe the code that its Dockerfile builds. That is not done yet.
+  describe the code that its Dockerfile builds. That is not done yet (T-5293).
 
 ## What a model covers
 
@@ -320,6 +320,10 @@ of variables that are passed on or stored.
 A description that knows more says so in its formal text, for example
 `ensures unchanged(variable(<name>), 4)`. Only the job's own analysis can say that a variable stays without
 such a text.
+
+Such a text is often needed for functions that write a log line. DDNet's logger calls through a pointer, so
+`dbg_msg`, `net_udp_send` and every other function that can log may change every variable. A proof that needs
+the value of a variable after such a call fails unless the description says that the variable stays.
 
 ### What variables hold when the program starts
 
@@ -624,6 +628,23 @@ that did not compile, assembly, or a program that is too large. Then the answer 
 in `summary.json` says for each build profile how many facts there are, how many have an answer without obstacles,
 and what the obstacles are. Obstacles are no gap of this job. If the whole step fails, that is a gap, and the models
 are published as usual.
+
+## What other threads can write
+
+A model runs one thread, so each statement assumes that nothing else changes the memory its function uses. For
+every function of a contract and every program that the contract names, this job lists what could: the threads and
+signal handlers of the program, the ways each can get to the function, and each object that the function uses and
+something else can write. The [statement check](job_lean_statement_check.md) decides with that list whether the
+assumption holds. It comes from the same step as the list above, and a contract without `programs` gets none.
+
+- **Counted as a possible write:** a write to the same place in an object whose address another thread can find in a
+  variable, in what it was given at the start, or in memory of a library. Every thread can run at any time, because
+  locks and the order in which threads start and end are not followed.
+- **Not counted:** objects that only their own thread can reach, `thread_local` variables and constants.
+- **Unknown:** what could not be followed is named, and then the list says nothing about writes that could be missing.
+
+`thread_facts` in `summary.json` says for each build profile how many programs were followed, why others were not, and
+for how many functions nothing else can write what they use.
 
 ## Calls through pointers
 
@@ -1004,6 +1025,7 @@ folder name.
 | `lean_contract_choice` | `contract-choice.json`: the original commit of every contract, and which one answers for a function that several list |
 | `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
 | `lean_object_access` | `<build profile>/object-access.json`: [which functions can change what a fact says about an object](#which-functions-can-change-what-a-fact-says-about-an-object). Missing if no contract has such a fact |
+| `lean_thread_access` | `<build profile>/thread-access.json`: [what other threads and signal handlers can write](#what-other-threads-can-write) of the memory a contract's functions use. Missing if no contract names a program |
 | `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
 | `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
@@ -1035,7 +1057,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L668) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L685) |
 
 ### Accepted input declarations
 
@@ -1061,6 +1083,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `lean_object_access` | `publish` | `appsec-review/lean-object-access/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_snapshot_inventory` | `publish` | `appsec-review/lean-snapshot-inventory/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_source_regions` | `publish` | `appsec-review/lean-source-regions/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_thread_access` | `publish` | `appsec-review/lean-thread-access/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -1153,6 +1176,10 @@ flowchart LR
   output_schema9["appsec-review/lean-source-regions/1"]
   job --> output9
   output9 -. schema .-> output_schema9
+  output10["lean_thread_access"]
+  output_schema10["appsec-review/lean-thread-access/1"]
+  job --> output10
+  output10 -. schema .-> output_schema10
 ```
 
 <!-- generated:end -->

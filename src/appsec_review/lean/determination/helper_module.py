@@ -26,7 +26,9 @@ NAMESPACE = "Determination"
 # Definitions that were added after the first module was in use. Each group is a module of its own, and only the
 # statements that need it import it. So an added definition leaves every other statement as it is.
 _LATER = (("differentObjects'",), ("dangling'",), ("usedGone'",), ("walk'", "chained'", "chainThere'"), ("varied'",),
-          ("function'",), ("errno'", "hasErrno'", "errnoFrom'"), ("notInVariable'",), ("variedBut'",), ("calledBack'",))
+          ("function'",), ("errno'", "hasErrno'", "errnoFrom'"),
+          ("stores'", "places'", "disjoint'", "scan'", "takenFirst'", "assigned'"), ("notInVariable'",),
+          ("variedBut'",), ("calledBack'",))
 _OUTCOME = "CxxModel.Outcome"
 _ENDINGS = MappingProxyType({
     (False, False): "returned'", (True, False): "returnedOrThrew'", (False, True): "returnedOrStopped'",

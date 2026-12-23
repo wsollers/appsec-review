@@ -203,6 +203,29 @@ FORMATS = (
     ("%c%s", "1#32 [] P 1#64", False), ("%c%s", "1#32 [] (.loc (.dyn 0) 1) 1#64", True),
     ("%c%s", "1#32 [] (.loc (.dyn 0) 1) 2#64", False), ("%c", "1#32 [] P 1#64", True))
 
+# A byte that holds plain data can be read.
+FIRST_BYTE = """
+theorem first_byte {m : Mem} {p : Ptr} {n : Int} (s : Site) (h : plain' m p n = true) (hn : 0 < n) :
+    ∃ v, loadInt 1 p 1 s m = .ok v m := by
+  cases p with
+  | null => simp [plain', readable', object'] at h
+  | loc b i =>
+    simp only [plain', readable', bytes', object', Bool.and_eq_true] at h
+    cases hb : m.block? b with
+    | none => simp [hb] at h
+    | some o =>
+      by_cases hl : o.live = true
+      · simp only [hb, hl, ite_true, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_map,
+          List.mem_range] at h
+        have first := h.2 _ ⟨0, by omega, rfl⟩
+        have fits : ¬ (i < 0 ∨ i + 1 > o.data.size) := by omega
+        revert first
+        cases hx : o.data.getD (i.toNat + 0) .undef <;> intro first <;> simp at first
+        simp only [Nat.add_zero, Array.getD_eq_getD_getElem?] at hx
+        simp [loadInt, readBytes, Mem.access, Mem.bytes, M.bind_apply, hb, hl, fits, hx, leNat, liftFault]
+      · simp [hb, hl] at h
+"""
+
 VERDICTS = """
 open CxxModel Determination
 def block (k : Kind) (l : List Byte) : Block := { kind := k, data := l.toArray }
@@ -469,25 +492,7 @@ theorem answered (m : Mem) (a b : BitVec 32) (p : Ptr) (n : BitVec 64) (h : TAKE
   · rw [taken_filled _ h]
   · show (0 : Int) ≤ n.toNat; omega
 
-theorem first_byte {m : Mem} {p : Ptr} {n : Int} (s : Site) (h : plain' m p n = true) (hn : 0 < n) :
-    ∃ v, loadInt 1 p 1 s m = .ok v m := by
-  cases p with
-  | null => simp [plain', readable', object'] at h
-  | loc b i =>
-    simp only [plain', readable', bytes', object', Bool.and_eq_true] at h
-    cases hb : m.block? b with
-    | none => simp [hb] at h
-    | some o =>
-      by_cases hl : o.live = true
-      · simp only [hb, hl, ite_true, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_map,
-          List.mem_range] at h
-        have first := h.2 _ ⟨0, by omega, rfl⟩
-        have fits : ¬ (i < 0 ∨ i + 1 > o.data.size) := by omega
-        revert first
-        cases hx : o.data.getD (i.toNat + 0) .undef <;> intro first <;> simp at first
-        simp only [Nat.add_zero, Array.getD_eq_getD_getElem?] at hx
-        simp [loadInt, readBytes, Mem.access, Mem.bytes, M.bind_apply, hb, hl, fits, hx, leNat, liftFault]
-      · simp [hb, hl] at h
+FIRST_BYTE
 
 -- The statement about receiving is true for everything that `recv` may do.
 theorem taken : TAKEN.statement := by
@@ -765,7 +770,7 @@ example : ¬ DROPPED.statement := by
   revert h
   simp only [DROPPED.Holds, DROPPED.outcome]
   decide
-""".replace("FORMATS", "\n".join(
+""".replace("FIRST_BYTE", FIRST_BYTE.strip()).replace("FORMATS", "\n".join(
     f"example : printed {list(text.encode())} {given} = {str(fits).lower()} := by decide" for text, given, fits in FORMATS))
 
 
