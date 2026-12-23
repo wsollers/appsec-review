@@ -1,0 +1,14 @@
+{
+  "sources": [
+    "gameserver/src/snapshot_codec.hpp"
+  ],
+  "parameters": {
+    "studio_udp::put_varint": "frame:Ptr value:64",
+    "studio_udp::snapshot_hex": "agg_result:Ptr frame:Ptr",
+    "studio_udp::SnapshotFrame::SnapshotFrame": "this_:Ptr",
+    "studio_udp::encode_snapshot": "client_time_ms:64 samples:Ptr frame:Ptr",
+    "studio_udp::zigzag": "value:64",
+    "studio_udp::put_byte": "frame:Ptr value:8"
+  },
+  "outside": {}
+}

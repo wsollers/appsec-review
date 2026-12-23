@@ -115,8 +115,8 @@ def test_copilot_prod_hybrid_gemini_profiles_respect_standard_tier_and_output_ca
             node = node[part]
         if str(node["model"]).startswith("gemini-"):
             gemini_slots += 1
-            # A call that is cut off costs as much as a finished one, and this author often needs longer.
-            limit = 900 if entry["job_id"] == "job_lean_proposition_freeze" else 360
+            # A call that is cut off costs as much as a finished one, and these authors often need longer.
+            limit = 900 if entry["job_id"] in {"job_lean_proposition_freeze", "job_lean_determination"} else 360
             assert node["timeout_seconds"] <= limit, entry
             assert node["max_output_tokens"] <= 32768, entry
             assert node["max_input_tokens"] <= 200000, entry

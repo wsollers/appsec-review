@@ -76,6 +76,8 @@ class Definition:
     calls: frozenset[str]
     addresses: frozenset[str]
     indirect: bool
+    #: Whether it uses a file-local variable, which is a different variable in every unit.
+    own_state: bool = False
 
 
 class _Names:
@@ -94,7 +96,7 @@ class UnitDigests:
     def __init__(self, module: Module, elsewhere: Callable[[str], str | None] = lambda name: None) -> None:
         self.m = module
         self.elsewhere = elsewhere
-        self._globals: dict[str, tuple[str, frozenset[str]]] = {}
+        self._globals: dict[str, tuple[str, frozenset[str], bool]] = {}
 
     # types: numbered in order of first use, so that neither names nor unrelated types matter
 
@@ -113,13 +115,15 @@ class UnitDigests:
     def _is_function(self, name: str) -> bool:
         return name in self.m.defines or name in self.m.declares or name in self.m.aliases
 
-    def constant(self, name: str) -> tuple[str, frozenset[str]]:
-        """Digest of a global with everything it refers to, and the functions among those."""
+    def constant(self, name: str) -> tuple[str, frozenset[str], bool]:
+        """Digest of a global with everything it refers to, the functions among those, and whether a
+        file-local variable is among them."""
         if name in self._globals:
             return self._globals[name]
         order, types, functions = _Names(), _Names(), set()
         order(name)
         rows: list[str] = []
+        own_state = False
 
         def token(t: re.Match[str]) -> str:
             text = t[0]
@@ -142,8 +146,9 @@ class UnitDigests:
                 outside = self.elsewhere(list(order.table)[len(rows)]) or ""
             head, sep, rest = re.split(r"\b(global|constant)\b", text, maxsplit=1)
             thread = "thread_local " if "thread_local" in head else ""
+            own_state |= sep == "global" and head.startswith(("internal ", "private "))
             rows.append(thread + sep + TOKEN.sub(token, COMDAT.sub("", rest)) + outside)
-        self._globals[name] = digest(*rows, self._type_text(types)), frozenset(functions)
+        self._globals[name] = digest(*rows, self._type_text(types)), frozenset(functions), own_state
         return self._globals[name]
 
     def _private(self, name: str) -> bool:
@@ -163,16 +168,18 @@ class UnitDigests:
         types, local = _Names(), _Names()
         calls: set[str] = set()
         addresses: set[str] = set()
-        indirect = False
+        indirect = own_state = False
 
         def symbol(text: str, called: bool) -> str:
+            nonlocal own_state
             other = unquote(text)
             if other == name:
                 (calls if called else addresses).add(name)
                 return "@self"
             if other in m.globals_text:
-                content, functions = self.constant(other)
+                content, functions, own = self.constant(other)
                 addresses.update(functions)
+                own_state |= own
                 return f"@{'' if self._private(other) else other}<{content}>"
             if not other.startswith("llvm."):
                 (calls if called else addresses).add(m.resolve(other))
@@ -217,7 +224,7 @@ class UnitDigests:
                         kept += f" !{kind} {self._meta_text(int(ref))}"
             rows.append(TOKEN.sub(token, line.strip()) + kept)
         return Definition(
-            digest(*rows), digest(self._type_text(types)), frozenset(calls), frozenset(addresses), indirect
+            digest(*rows), digest(self._type_text(types)), frozenset(calls), frozenset(addresses), indirect, own_state
         )
 
     @cached_property
@@ -355,8 +362,8 @@ class Program:
     """All compiled bodies of a capture, with inline functions compiled many times counted once.
 
     ``keys`` maps every body to its inventory key and ``stands_for`` to the body that represents
-    it. Copies are merged only when they have one definition in the source, and they and everything
-    they call are the same.
+    it. Copies are merged only when they have one definition in the source, they and everything they
+    call are the same, and none of them uses a variable that each unit has its own copy of.
     """
 
     def __init__(self, capture: Capture, project: Project | None = None) -> None:
@@ -439,7 +446,8 @@ class Program:
         group: dict[Key, int] = {}
         for key, b in self.bodies.items():
             d = b.definition
-            own = (b.symbol, d.representation, d.types, b.build, b.external, d.indirect, b.internal, b.start)
+            unit = key[0] if d.own_state else ""
+            own = (b.symbol, d.representation, d.types, b.build, b.external, d.indirect, b.internal, b.start, unit)
             b.own = group[key] = numbers.setdefault(own, len(numbers))
         count = len(set(group.values()))
         while True:
