@@ -523,7 +523,12 @@ def _not_shown_possible(proposition: FrozenProposition, ground: Grounds,
 
 
 def _against_descriptions(ground: Grounds, state: DecisionState, prefix: str) -> Iterable[Obstacle]:
-    """Descriptions that a real call contradicts, or whose recorded calls are gone. Unknown counts against them."""
+    """Descriptions that the code or a real call contradicts, or that nothing confirms. Unknown counts against them."""
+    for body in state.manifest.boundary_functions:
+        reason = UndecidedReason.DESCRIPTION_CONTRADICTED if body.contradicted else UndecidedReason.ASSUMPTION_UNCONFIRMED
+        for name in sorted(set(body.said_to_end).intersection(ground.assumption_ids)):
+            if body.doubt is not None:
+                yield Obstacle(reason, name, f"{prefix}{body.doubt}")
     for name, row in recorded_calls(ground, state):
         if row is None:
             yield Obstacle(UndecidedReason.DESCRIPTION_TESTS_MISSING, name,
