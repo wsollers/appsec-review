@@ -64,6 +64,9 @@ SPECIALIZED_WORKERS = {
     "lean_statement_check": Worker("job_lean_statement_check", "lean_statement_checker",
         "check_lean_statement", "appsec-review/statement-check-answer/1", "checked_source",
         skill="lean-statement-check"),
+    "lean_statement_author": Worker("job_lean_proposition_freeze", "lean_statement_author",
+        "choose_lean_statement", "appsec-review/lean-statement-choice/1", "modeled_function",
+        skill="lean-statement-choice"),
 }
 BUILD_FAMILIES = ("native", "rust", "go", "java", "node", "dotnet", "python", "php", "wasm")
 REVIEW_DISPATCHED = frozenset({

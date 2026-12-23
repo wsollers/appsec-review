@@ -850,7 +850,12 @@ PROFILE_MODEL_JOBS: tuple[str, ...] = (
     "job_target_analysis_plan", "job_project_build", "job_post_build_security_assessment",
     "job_dependency_intelligence", "job_owasp_control_assessment")
 PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = (
-    "job_poc_generation", "job_lean_finding_verification", "job_lean_statement_check")
+    "job_poc_generation", "job_lean_finding_verification", "job_lean_proposition_freeze",
+    "job_lean_statement_check")
+# Jobs of which a profile may set only `settings.enabled`.
+PROFILE_ENABLED_ONLY_JOBS = frozenset({
+    "job_cbmc_analysis", "job_lean_formalization", "job_lean_history", "job_lean_claim_intake",
+    "job_lean_model_generation"})
 PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
     "job_remediation_planning": "writer",
     "job_remediation_validation": "reviewer",
@@ -996,7 +1001,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         table(root["jobs"], "jobs", {
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
             JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_lean_formalization",
-            "job_lean_history", "job_lean_model_generation"})
+            "job_lean_history", "job_lean_claim_intake", "job_lean_model_generation"})
         if "jobs" in root else {}
     )
     for job_id in sorted(jobs):
@@ -1035,7 +1040,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             allowed_named = (
                 {"models", "retry", "enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"}
                 if job_id == "job_lean_finding_verification"
-                else {"models", "retry", "enabled"} if job_id == "job_lean_statement_check"
+                else {"models", "retry", "enabled"}
+                if job_id in {"job_lean_proposition_freeze", "job_lean_statement_check"}
                 else {"models", "retry"}
             )
             settings = table(job["settings"], f"{field}.settings", allowed_named)
@@ -1071,8 +1077,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             settings = table(job["settings"], f"{field}.settings", {model_field})
             keys += typed(settings[model_field], f"{field}.settings.{model_field}", PROFILE_REVIEW_MODEL_KEYS)
             continue
-        if job_id in {"job_cbmc_analysis", "job_lean_formalization", "job_lean_history",
-                      "job_lean_model_generation"}:
+        if job_id in PROFILE_ENABLED_ONLY_JOBS:
             settings = table(job["settings"], f"{field}.settings", {"enabled"})
             keys += typed(settings, f"{field}.settings", {"enabled": bool})
             continue
@@ -1265,8 +1270,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
             model_field = PROFILE_COMPLETION_MODEL_JOBS[job_id]
             base_table(("jobs", job_id, "settings", model_field)).update(settings[model_field])
             continue
-        if job_id in {"job_cbmc_analysis", "job_lean_formalization", "job_lean_history",
-                      "job_lean_model_generation"}:
+        if job_id in PROFILE_ENABLED_ONLY_JOBS:
             job_settings = base_table(("jobs", job_id, "settings"))
             if "enabled" in settings:
                 job_settings["enabled"] = settings["enabled"]
@@ -2148,12 +2152,18 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_lean_history":
             from appsec_review.lean.history import HistorySettings
             typed_settings = HistorySettings.from_mapping(settings)
+        elif job_id == "job_lean_claim_intake":
+            from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
+            typed_settings = LeanClaimIntakeSettings.from_mapping(settings)
         elif job_id == "job_lean_model_generation":
             from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
             typed_settings = ModelGenerationSettings.from_mapping(settings)
         elif job_id == "job_lean_statement_check":
             from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
             typed_settings = StatementCheckSettings.from_mapping(settings)
+        elif job_id == "job_lean_proposition_freeze":
+            from appsec_review.jobs.job_lean_proposition_freeze.settings import PropositionFreezeSettings
+            typed_settings = PropositionFreezeSettings.from_mapping(settings)
         elif job_id == "job_lean_finding_verification":
             from appsec_review.lean.contracts import LeanFindingVerificationSettings
             typed_settings = LeanFindingVerificationSettings.from_mapping(settings)

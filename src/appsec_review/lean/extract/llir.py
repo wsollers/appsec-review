@@ -7,6 +7,7 @@ The reader never guesses: an instruction it does not understand keeps its opcode
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
@@ -445,8 +446,9 @@ def _fill(ins: Instr, t: Tokens) -> None:
             ins.args.append(t.value(aty))
             t.accept(",")
         ins.info["attrs"] = attrs
+        ins.info["words"] = words = []
         while t.kind() == "attr" or (t.kind() == "word" and t.peek() not in ("to", "unwind")):
-            t.next()
+            words.append(t.next())
         if t.peek() == "[":
             raise IRSyntaxError("operand bundle")
         if op == "invoke":
@@ -631,6 +633,19 @@ class Module:
             name = self.aliases[name]
         return name
 
+    def attribute_words(self, words: Iterable[str]) -> set[str]:
+        """Function attributes, with each ``#N`` group replaced by its members."""
+        out: set[str] = set()
+        for w in words:
+            out |= set(self.attributes.get(int(w[1:]), "").split()) if re.fullmatch(r"#\d+", w) else {w}
+        return out
+
+    def function_attributes(self, name: str) -> set[str]:
+        """What the declaration or definition of a function promises about it."""
+        name = self.resolve(name)
+        header = self.defines[name][0] if name in self.defines else self.declares.get(name, "")
+        return self.attribute_words(re.findall(r"(?<=[) ])#\d+(?=\s|$)", header))
+
     def named_type(self, name: str) -> Type:
         if name not in self._types:
             text = self.types_text.get(name)
@@ -639,6 +654,14 @@ class Module:
 
     def expand(self, ty: Type) -> Type:
         return self.named_type(ty[1]) if ty[0] == "named" else ty
+
+    def defines_global(self, name: str) -> bool:
+        """Whether this unit has the content of a global variable or constant."""
+        text = self.globals_text.get(name)
+        if text is None:
+            return False
+        words = re.split(r"\b(?:global|constant)\b", text, maxsplit=1)[0].split()
+        return not {"external", "extern_weak"}.intersection(words)
 
     def global_var(self, name: str) -> GlobalVar | None:
         if name in self._globals:

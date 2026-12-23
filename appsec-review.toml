@@ -4144,6 +4144,64 @@ workers = 2
 workers = 1
 [jobs.job_lean_finding_verification.steps.acceptance.tasks.publish_handoff]
 
+# Collects findings as claims for Lean to decide. Supplied files are named by their path in this
+# repository and their SHA-256. See docs/operations/job_lean_claim_intake.md for the formats.
+[jobs.job_lean_claim_intake]
+name = "lean_claim_intake"
+description = "Turn supplied, scanned, reviewed and earlier findings into one set of claims about this source."
+workers = 1
+
+[jobs.job_lean_claim_intake.settings]
+enabled = false
+run_findings = true
+run_states = []
+lists = []
+sarif = []
+
+[jobs.job_lean_claim_intake.steps.collect]
+workers = 1
+[jobs.job_lean_claim_intake.steps.collect.tasks.claims]
+
+# Gives every claim a Lean statement and freezes it before anything looks for a proof. A model chooses
+# what to state and code writes the Lean text. See docs/operations/job_lean_proposition_freeze.md.
+[jobs.job_lean_proposition_freeze]
+name = "lean_proposition_freeze"
+description = "Freeze one Lean statement for each claim, or record why there is none, before any proof search."
+workers = 1
+
+[jobs.job_lean_proposition_freeze.settings]
+enabled = false
+tool_id = "tool-lean"
+workers = 2
+max_statement_tries = 3
+max_excerpt_lines = 400
+memory = "4g"
+memory_swap = "4g"
+lean_num_threads = 2
+lean_memory_mb = 3072
+lean_max_heartbeats = 200000
+
+[jobs.job_lean_proposition_freeze.settings.models.default]
+provider = "claude-cli"
+model = "claude-sonnet-4-6"
+reasoning = "high"
+max_input_tokens = 128000
+max_output_tokens = 16384
+max_queries = 0
+max_turns = 2
+timeout_seconds = 240
+thinking_min_output_tokens = 2048
+
+[jobs.job_lean_proposition_freeze.settings.retry]
+max_attempts = 3
+retry_on_timeout = true
+retry_on_provider_error = true
+retry_on_invalid_output = true
+
+[jobs.job_lean_proposition_freeze.steps.publish]
+workers = 1
+[jobs.job_lean_proposition_freeze.steps.publish.tasks.statements]
+
 # Confirmed-only remediation proposes inert exact-byte patches and never changes the target. Validation
 # replays only the bounded native syntax adapter; build_checked never means runtime-fixed.
 [jobs.job_remediation_planning]

@@ -84,6 +84,9 @@ CITATIONS = {
                       "via disposition, never by inventing axioms or sorry.",
     "checked_source": "reason points at supplied excerpts as path:line. Source named in omitted was not "
                       "supplied and is evidence of nothing.",
+    "modeled_function": "function_id names one supplied function, and disputed_assumption_ids name supplied "
+                        "assumptions. Expressions use only that function's parameters, its result and the supplied "
+                        "memory facts. A finding that no supplied template answers is no_property.",
 }
 
 
@@ -815,6 +818,12 @@ def request_card(request: Any) -> dict[str, Any]:
             excerpts = check.get("excerpts") if isinstance(check, Mapping) else None
             scope_ids("paths", request.allowed_paths)
             rows = [dataset("source_excerpts", available=bool(excerpts), authority="direct")]
+        elif citation == "modeled_function":
+            shown = [row for row in task.get("source", ()) if isinstance(row, Mapping)]
+            scope_ids("paths", [*request.allowed_paths, *(row.get("path") for row in shown)])
+            rows = [dataset("first_party_excerpts", available=bool(shown), authority="direct"),
+                    dataset("modeled_functions", available=bool(task.get("functions")))]
+            omissions += len(task.get("source_not_shown", ()))
         elif citation == "inventory_path_sha256":
             scope_files([*task.get("evidence_inventory", ()), *(
                 row for unit in task.get("build_units", ())

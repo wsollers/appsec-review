@@ -3555,6 +3555,38 @@ LEAN_PROPOSITION_FREEZE_TOOL_IO = Artifact(
     description='Model requests and answers, compiled statements and Lean container receipts for each try.',
 )
 
+# 43d. job_lean_claim_intake
+LEAN_CLAIM_SET = Artifact(
+    job='job_lean_claim_intake',
+    name='lean_claim_set',
+    pattern='lean-claim-set.json',
+    kind='json',
+    schema='appsec-review/lean-claim-set/1',
+    step='collect',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Every supplied, scanned, reviewed or earlier finding, as a claim to decide or a listed exclusion.',
+)
+LEAN_CLAIM_INTAKE = Artifact(
+    job='job_lean_claim_intake',
+    name='lean_claim_intake',
+    pattern='lean-claim-intake.json',
+    kind='json',
+    schema='appsec-review/lean-claim-intake/1',
+    step='collect',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Where each claim came from, how it was followed to this source and what remains of removed code.',
+)
+
 # 44. job_poc_generation
 POC_GENERATION_SUMMARY = Artifact(
     job='job_poc_generation',
@@ -4154,6 +4186,10 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_UNFROZEN_RESULT,
         LEAN_FREEZE_ROUND_ITEMS,
         LEAN_PROPOSITION_FREEZE_TOOL_IO,
+    ),
+    "job_lean_claim_intake": (
+        LEAN_CLAIM_SET,
+        LEAN_CLAIM_INTAKE,
     ),
     "job_poc_generation": (
         POC_GENERATION_SUMMARY,
