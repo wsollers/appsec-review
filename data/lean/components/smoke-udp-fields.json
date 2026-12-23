@@ -68,6 +68,15 @@
           "assumption_ids": [
             "integer-fallback"
           ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -120,6 +129,15 @@
           "assumption_ids": [
             "number-field-names"
           ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -204,6 +222,24 @@
           "assumption_ids": [
             "text-memory"
           ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "fallback-decoded-text",
+          "statement": "fallback contains no zero byte.",
+          "lean_expr": "terminated(ptr(fallback)) ∧ strlen(ptr(fallback)) = u64(fallback + 8)",
+          "assumption_ids": [
+            "text-fallback-decoded"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -312,6 +348,15 @@
           "assumption_ids": [
             "vector-third"
           ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
         }
       ]
     }
@@ -800,6 +845,67 @@
           "sha256": "626a744032c9e82329385bf31b9dd43c4e445dcc9d97f186e9b3da6cb9920644"
         }
       ]
+    },
+    {
+      "assumption_id": "request-decoded-text",
+      "kind": "caller_obligation",
+      "statement": "When obj has members, the name and the text of the member at the root of their tree contain no zero byte. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build. The same holds for every other member, which no expression can say. A value that is no text has an empty one.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, on_ticket_join, on_state_tick, on_camera_sync and on_diag_console",
+        "third_party/studio_compat/nlohmann/json.hpp: value_t, class json, parse_value",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110json_int64ERKN8nlohmann4jsonEPKcl@gameserver/src/udp_server.cpp",
+          "sha256": "62422ece4dad500a396ff64dfbaadf857df43246ab437a4d55d519670ef5c64b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_doubleERKN8nlohmann4jsonEPKcd@gameserver/src/udp_server.cpp",
+          "sha256": "70c785c67c26ea11561e37357dd308ecb8e7ab7731d14576c3fdc013c86853cb"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "6432a0a73437ecfbe8456150ae134fff9d41f3b5fd2614b5cc71eccb42d794e6"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE@gameserver/src/udp_server.cpp",
+          "sha256": "83d8c48ea1382265989368a998430d49b179e544cfda91041781579ec9bed2d9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "text-fallback-decoded",
+      "kind": "caller_obligation",
+      "statement": "fallback contains no zero byte. It is a constant or a text that json_string read from the same request. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handlers of StudioUdpServer, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(fallback)) ∧ strlen(ptr(fallback)) = u64(fallback + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: the json_string calls",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "6432a0a73437ecfbe8456150ae134fff9d41f3b5fd2614b5cc71eccb42d794e6"
+        }
+      ]
     }
   ],
   "exclusions": [
@@ -809,7 +915,7 @@
     },
     {
       "subject": "the JSON library (nlohmann::json)",
-      "reason": "The four functions rely on find, end, size, the type checks and get to read a value without changing it. In the analysed build this is the stand-in library, whose object layout the conditions use. Strings that its parser returns contain no zero byte, and the conditions do not use that, because the library of the deployed server does not have this limit."
+      "reason": "The four functions rely on find, end, size, the type checks and get to read a value without changing it. In the analysed build this is the stand-in library, whose object layout the conditions use. Strings that its parser returns contain no zero byte. A proof does not use that, because the library of the deployed server does not have this limit. Only a confirmation has to respect it, because it runs in the analysed build."
     },
     {
       "subject": "the numbers that a session holds",
@@ -831,17 +937,30 @@
   "differences": [
     {
       "difference_id": "json-library",
-      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat.",
-      "deployed": "gameserver/Dockerfile builds the server with the real nlohmann-json package.",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [
+        "request-object",
+        "request-node",
+        "request-member",
+        "request-single",
+        "request-decoded-text",
+        "text-result-apart",
+        "vector-result-apart",
+        "vector-row",
+        "vector-first",
+        "vector-second",
+        "vector-third",
+        "text-fallback-decoded"
+      ],
       "source_paths": [
         "third_party/studio_compat"
-      ],
-      "assumptions": []
+      ]
     },
     {
       "difference_id": "compiler",
-      "analysed": "Clang without optimization.",
-      "deployed": "gameserver/Dockerfile builds the server with GCC and -O2.",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
       "assumptions": [],
       "source_paths": []
     }

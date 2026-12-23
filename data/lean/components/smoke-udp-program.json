@@ -405,17 +405,17 @@
   "differences": [
     {
       "difference_id": "json-library",
-      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat.",
-      "deployed": "gameserver/Dockerfile builds the server with the real nlohmann-json package.",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
       "source_paths": [
         "third_party/studio_compat"
-      ],
-      "assumptions": []
+      ]
     },
     {
       "difference_id": "compiler",
-      "analysed": "Clang without optimization.",
-      "deployed": "gameserver/Dockerfile builds the server with GCC and -O2.",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
       "assumptions": [],
       "source_paths": []
     }

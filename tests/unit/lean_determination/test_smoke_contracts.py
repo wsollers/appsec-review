@@ -18,7 +18,8 @@ CONTRACTS = {path.stem: ComponentContract.from_mapping(json.loads(path.read_text
              for path in sorted((ROOT / "data/lean/components").glob("smoke-*.json"))}
 # One file for each contract, with the same name: the source files it covers, the C++ parameters of each function that has a
 # condition (a pointer, or an integer of that many bits), and the compiled type of each outside function it describes.
-# Functions that share a name are listed under their function ids.
+# Functions that share a name are listed under their function ids. "in_words" lists the conditions that no expression can state, each
+# as a function id and a precondition id. Findings about those functions stay undecided.
 FACTS = {path.stem: json.loads(path.read_text(encoding="utf-8"))
          for path in sorted((Path(__file__).parent / "contract_parameters").glob("*.json"))}
 contracts = pytest.mark.parametrize("contract", [pytest.param(row, id=name) for name, row in CONTRACTS.items()])
@@ -34,6 +35,10 @@ def scope(contract: ComponentContract, function: ContractFunction) -> Scope:
     assert listed is not None, function.function_id
     rows = (row.split(":") for row in listed.split())
     return Scope(tuple((parameter, f"BitVec {kind}" if kind.isdigit() else kind) for parameter, kind in rows))
+
+
+def in_words(contract: ComponentContract) -> set[tuple[str, str]]:
+    return {tuple(row.split()) for row in FACTS[contract.contract_id].get("in_words", ())}
 
 
 def test_each_contract_covers_its_sources() -> None:
@@ -57,24 +62,29 @@ def test_every_outside_function_is_described_exactly(contract: ComponentContract
 def test_every_assumption_is_formal_pinned_and_used(contract: ComponentContract) -> None:
     """An ambient or unpinned assumption would weigh on every finding, and an unused one supports none.
 
-    A duty that only makes a fact true from the start is used by that fact, and may be stated in words alone.
+    A duty that only makes a fact true from the start is used by that fact, and may be stated in words alone. So may a condition
+    that its facts file lists.
     """
     needed = {name for row in contract.functions for need in row.preconditions for name in need.assumption_ids}
     starts = {row.keepers.starts_by for row in contract.assumptions if row.keepers is not None} - {None}
     assert needed | starts == {row.assumption_id for row in contract.assumptions if not row.assumption_id.startswith(PREFIX)}
+    listed = in_words(contract)
+    spoken = {name for row in contract.functions for need in row.preconditions
+              if (row.function_id, need.precondition_id) in listed for name in need.assumption_ids}
     for row in contract.assumptions:
-        assert row.formal_role is V.FormalRole.HYPOTHESIS or row.assumption_id in starts - needed, row.assumption_id
+        assert row.formal_role is V.FormalRole.HYPOTHESIS or row.assumption_id in (starts - needed) | spoken, row.assumption_id
         assert row.pinned and row.source_refs, row.assumption_id
         assert row.origin is V.AuthorKind.MODEL, row.assumption_id
 
 
 @contracts
 def test_every_condition_reads_and_can_hold(contract: ComponentContract) -> None:
+    assert in_words(contract) == {(function.function_id, need.precondition_id) for function in contract.functions
+                                  for need in function.preconditions if need.lean_expr is None}
     for function in contract.functions:
         terms = []
         for need in function.preconditions:
-            assert need.lean_expr is not None, need.precondition_id
-            if need.lean_expr != "allocations_succeed":
+            if need.lean_expr not in (None, "allocations_succeed"):
                 term = condition(need.lean_expr, scope(contract, function))
                 assert parameters_of(term), need.precondition_id
                 terms.append(term)
@@ -89,7 +99,7 @@ def test_pointers_are_never_used_without_a_condition(contract: ComponentContract
         if signature(contract, function) is not None:
             here = scope(contract, function)
             named = set().union(*(parameters_of(condition(need.lean_expr, here)) for need in function.preconditions
-                                  if need.lean_expr != "allocations_succeed"))
+                                  if need.lean_expr not in (None, "allocations_succeed")))
             assert {name for name, kind in here.parameters if kind == "Ptr"} <= named, function.function_id
 
 
