@@ -14,7 +14,7 @@ import json
 import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 
@@ -420,6 +420,11 @@ class _Builder:
 
     def note(self, item: ExternalAssumption) -> str:
         old = self.assumptions.setdefault(item.assumption_id, item)
+        if old.statement != item.statement:
+            # One unit may declare a function with other types, or as one that never returns.
+            text = hashlib.sha256(item.statement.encode()).hexdigest()[:10]
+            item = replace(item, assumption_id=f"{item.assumption_id}/{text}")
+            old = self.assumptions.setdefault(item.assumption_id, item)
         if old != item:
             # The same symbol can name different code in different units. Keep every pin.
             merged = {d.key: d for d in (*old.describes, *item.describes)}
