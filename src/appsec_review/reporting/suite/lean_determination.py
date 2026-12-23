@@ -440,6 +440,18 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "An exception may not end the program",
         "A description leaves out exceptions because they end the program. Nothing shows this for every program that "
         "has the code."),
+    _R.MODEL_CONTRADICTED: ReasonText(
+        "A model that it rests on is wrong",
+        "On one input the compiled code did something that its model does not do. The search for another finding or an "
+        "earlier round showed this. No proof about that model counts until the input was compared again or the code changed."),
+    _R.NATIVE_RESULT_NOT_MODELED: ReasonText(
+        "The code did something that no run of the model did",
+        "The language leaves the result open. None of the runs of the model that were tried had the result of the compiled "
+        "code, so the model may be wrong."),
+    _R.INPUTS_NOT_COMPARED: ReasonText(
+        "No run of the compiled code could be compared",
+        "The search ran the compiled code on some of its inputs, but every such run failed or could not be compared with "
+        "the model."),
     _R.OBJECT_STATE_ASSUMED: ReasonText(
         "The state of an object was assumed", "The component's own code decides it, so it has to be proved."),
     _R.INTERNAL_FACT_NOT_PROVED: ReasonText(

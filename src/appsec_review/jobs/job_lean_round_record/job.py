@@ -18,7 +18,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.lean.contracts import validate_lean_document
 from appsec_review.lean.determination.bundle import save_bundle
-from appsec_review.lean.determination.reuse import UNFINISHED
+from appsec_review.lean.determination.reuse import UNFINISHED, count_undecided
 from appsec_review.lean.determination.run_record import SavedRun, save_run
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
@@ -104,6 +104,7 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
     return {"terminal_status": (ProducerStatus.SUCCEEDED if record.complete else ProducerStatus.COMPLETED_WITH_GAPS).value,
             "run_record_sha256": saved.sha256, "rounds": len(made.rounds), "claims": len(results),
             "uncovered_claims": len(made.run.uncovered.results), "unanswered_claims": unanswered,
+            "undecided": count_undecided(results),
             "complete": record.complete, "gaps": gaps}
 
 

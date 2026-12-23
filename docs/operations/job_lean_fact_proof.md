@@ -46,9 +46,13 @@ The job has one step, `publish.facts`.
 6. **Lemmas for the next job:** Lemmas about functions that compiled are published. The determination job
    compiles them again and offers them to its own proofs.
 
-A fact that rests on a description which
-[a real call contradicted](job_lean_determination.md#descriptions-that-a-real-call-contradicted) can't help to refute a
-claim, so it isn't tried for one.
+Some facts can't help to refute a claim, so they aren't tried for one:
+
+- Facts that rest on a description which
+  [a real call contradicted](job_lean_determination.md#descriptions-that-a-real-call-contradicted).
+- Facts about a function whose model was
+  [contradicted by the compiled code](job_lean_determination.md#models-that-the-compiled-code-contradicted) in an
+  earlier round. If the determination job finds this only later in the same run, it withdraws what rests on the fact.
 
 ## Dataflow
 

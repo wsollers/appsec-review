@@ -32,6 +32,7 @@ from .searching import ProgramSearch
 from .vocabulary import (
     BoundarySource,
     CorrespondenceLevel,
+    DisagreementKind,
     FunctionModelStatus,
     LimitAccess,
     ModelErrorKind,
@@ -46,8 +47,11 @@ from .vocabulary import (
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
 FUNCTION_CORRESPONDENCE_SCHEMA = "appsec-review/lean-function-correspondence/1"
 DESCRIPTION_TESTS_SCHEMA = "appsec-review/lean-description-tests/1"
+MODEL_DISAGREEMENT_SCHEMA = "appsec-review/lean-model-disagreement/1"
 NOT_EXAMINED = "nothing has looked at that code"
 _HELD_RE = re.compile(r"Held [0-9]+")
+#: The longest input that a disagreement keeps. A connection object of DDNet alone needs about 70 KB.
+CASE_LIMIT = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -994,6 +998,9 @@ class TestedEvidence:
     Negative controls are deliberately wrong models that behaved differently on some input. The
     comparison must catch every one. ``unexercised_controls`` behaved the same on every input, so
     they say nothing about the comparison and are not counted.
+
+    ``rechecked`` has the digest of each ``ModelDisagreement`` whose input was run again, with a model
+    that now does what the native code does. Only that shows that a new model has removed it.
     """
 
     generator: str
@@ -1011,6 +1018,7 @@ class TestedEvidence:
     unexercised_controls: tuple[str, ...]
     transcript_sha256: str
     replaced: tuple[ReplacedCalls, ...] = optional_field(())
+    rechecked: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> TestedEvidence:
@@ -1025,6 +1033,7 @@ class TestedEvidence:
             read.scalars("undetected_controls", "text"), read.scalars("unexercised_controls", "text"),
             read.sha256("transcript_sha256"),
             read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping)) or (),
+            read.optional("rechecked", lambda name: read.scalars(name, "sha256")) or (),
         )
         read.done()
         unique_by(result.replaced, lambda row: row.symbol, f"{where}.replaced")
@@ -1150,6 +1159,52 @@ class DescriptionTests(Document):
     @property
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.tests_id, self)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelDisagreement(Document):
+    """An allowed input on which the compiled code did something that its model does not do.
+
+    A search for a counterexample found it, so the comparison of the function had missed it. The model
+    is wrong there, or the test around the native code is. Either way no proof about the model counts.
+    It is about the code with the closure digest ``code_sha256``, in every contract that models it.
+
+    ``claim`` is the one whose search found it. ``case`` is the input as the native test program reads
+    it, or null when it was not kept, and then nobody can run it again. ``seen`` says what differed.
+    ``model_sha256`` is the model that was wrong.
+    """
+
+    SCHEMA: ClassVar[str] = MODEL_DISAGREEMENT_SCHEMA
+
+    disagreement_id: str
+    snapshot: SnapshotRef
+    kind: DisagreementKind
+    contract_id: str
+    function_id: str
+    function_key: str
+    code_sha256: str
+    model_sha256: str
+    claim: DocumentRef
+    case: str | None
+    seen: str
+    log_sha256: str | None
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> ModelDisagreement:
+        read = Fields(raw, "disagreement")
+        read.schema(cls.SCHEMA)
+        result = cls(
+            read.identifier("disagreement_id"), read_snapshot(read), read.enum("kind", DisagreementKind),
+            read.identifier("contract_id"), read.identifier("function_id"), read.text("function_key", 5000),
+            read.sha256("code_sha256"), read.sha256("model_sha256"), read_ref(read, "claim"),
+            read.optional("case", lambda name: read.text(name, CASE_LIMIT)), read.text("seen", 4000),
+            read.optional("log_sha256", read.sha256))
+        read.done()
+        return result
+
+    @property
+    def ref(self) -> DocumentRef:
+        return DocumentRef.of(self.disagreement_id, self)
 
 
 @dataclass(frozen=True, slots=True)
