@@ -28,6 +28,7 @@ from appsec_review.jobs.job_lean_model_generation.project import (
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import LinkedLibrary
+from appsec_review.lean.determination.searching import WantedNames
 from appsec_review.lean.extract.build_difference import Invocation
 from appsec_review.lean.extract.capture import Capture, CapturedUnit, CaptureError, base_arguments
 from appsec_review.lean.extract.inventory import Program, build_inventory
@@ -143,10 +144,12 @@ def preprocessed(text: str, argv: Sequence[str]) -> str:
     return "".join(f"{row}\n" for row in rows)
 
 
-def one_library(program: Program, names: Collection[str], imported: Collection[str] = ()) -> LibraryImports:
+def one_library(program: Program, names: WantedNames, imported: Collection[str] = (),
+                sonames: Mapping[str, str | None] | None = None) -> LibraryImports:
     """A C library that defines everything the program takes from outside, and imports ``imported``."""
-    return LibraryImports(frozenset(names), (LIBC,), dict.fromkeys(undefined_symbols(program), (LIBC,)),
-                          {LIBC: LinkedFile("c" * 64, frozenset(names) & frozenset(imported), (), ())})
+    return LibraryImports(frozenset(names.used), (LIBC,), dict.fromkeys(undefined_symbols(program), (LIBC,)),
+                          {LIBC: LinkedFile("c" * 64, frozenset(names.used) & frozenset(imported), (), ())},
+                          frozenset(names.defined), {"libc.so.6": LIBC} if sonames is None else sonames)
 
 
 @dataclass
@@ -202,7 +205,8 @@ class FakeNative:
             raise self.files
         return self.files
 
-    def imports(self, project: Project, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
+    def imports(self, project: Project, program: Program, names: WantedNames, work: Path,
+                sonames: Collection[str] = ()) -> LibraryImports | str:
         if isinstance(self.files, CaptureError):
             raise self.files
         return one_library(program, names, self.imported)
