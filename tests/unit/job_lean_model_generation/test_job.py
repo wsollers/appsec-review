@@ -32,7 +32,7 @@ from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.job_lean_model_generation import fakes
 from tests.unit.job_lean_model_generation.fakes import FakeLean, FakeNative
-from tests.unit.job_lean_model_generation.harness import Outcome, identity_of, run_job, save_round
+from tests.unit.job_lean_model_generation.harness import Outcome, identity_of, run_job, save_round, scope_of
 
 NAME = "packets"
 A = "low and 1\nnext call low\nprint call puts\n"
@@ -443,6 +443,33 @@ def test_a_contract_for_another_target_is_reported_but_is_no_gap(bench: Bench) -
         "example/other. If one of these is the same target, set `target` to it")
 
 
+def test_a_contract_about_files_that_the_source_does_not_have_is_listed_and_is_no_gap(bench: Bench) -> None:
+    gone = bench.contract({"gone.c": "old and 1\n"}, ("old",), "gone")
+    earlier = f'previous_rounds = [{{ contract_id = "gone", path = "saved", sha256 = "{"0" * 64}" }}]'
+    listed = [{"contract_id": "gone", "configured_contract": plain(ComponentContract.from_mapping(gone).ref),
+               "reason": "the source of this run has none of its files: gone.c"}]
+
+    got = bench.run({NAME: bench.contract(), "gone": gone}, settings=earlier)
+    assert got.result["terminal_status"] == "COMPLETED" and got.result["gaps"] == []
+    assert [row["contract_id"] for row in got.result["components"]] == [NAME]
+    assert got.result["not_applicable"] == listed and got.result["unused_previous_rounds"] == ["gone"]
+    assert [row["contract_id"] for row in got.result["contract_choice"]["contracts"]] == ["gone", NAME]
+
+    alone = bench.run({"gone": gone})
+    assert alone.result["terminal_status"] == "NOT_APPLICABLE" and alone.result["not_applicable"] == listed
+    assert alone.result["components"] == alone.result["gaps"] == [] and not alone.has("lean_model_manifest")
+
+
+def test_a_contract_that_no_project_can_speak_for_is_a_gap(bench: Bench) -> None:
+    outside = bench.contract({"app/a.c": "old and 1\n"}, ("old",), "outside")
+    got = bench.run({"outside": outside}, scopes=lambda run_root: (
+        None, [scope_of(run_root / "data" / "case", [], "lib")], {"app": "configure failed"}))
+
+    assert got.component("outside")["status"] == "failed" and got.result["not_applicable"] == []
+    assert [gap["retryable"] for gap in got.result["gaps"]] == [False, False]
+    assert "no accepted C++ project has a source file of component outside" in got.messages
+
+
 def test_a_target_named_like_that_of_a_contract_needs_the_setting_and_gets_no_models_without_it(bench: Bench) -> None:
     contract = bench.contract()
     contract["snapshot"]["target"] = "ddnet"
@@ -535,6 +562,8 @@ def test_the_contract_for_the_commit_of_the_run_answers_for_a_shared_function(
     assert [(gap["retryable"], gap["reason"]) for gap in got.result["gaps"]] == ([] if said is None else [
         (False, f"no contract answers for 1 function that several contracts list, because {said}. Functions: low")])
     for name in (NAME, "second"):
+        published = got.read("lean_component_contract", f"{name}/component-contract.json")
+        assert "low" in [row["linkage_name"] for row in published["functions"]], "facts still name it"
         low = functions_of(got, name)["low"]
         assert low.modeled and choice.answers(name, low.function_id) == (name == used)
         assert choice.answers(name, functions_of(got, name)["next" if name == NAME else "other"].function_id)
