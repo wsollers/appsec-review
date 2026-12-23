@@ -64,6 +64,7 @@ from .result import (
     SharedPart,
 )
 from .searching import why_not_met
+from .source_lists import left_out
 from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
@@ -272,8 +273,8 @@ def _check_uses(asked: Iterable[Question], state: DecisionState) -> tuple[CheckU
     uses = []
     for subject, name, digest in asked:
         found = state.answers(subject, digest)
-        uses.extend(CheckUse(subject, name if number == 1 else f"{name}:{number}", row.answer, row.ref)
-                    for number, row in enumerate(found, 1))
+        uses.extend(CheckUse(subject, name if number == 1 else f"{name}:{number}", row.answer, row.ref,
+                             left_out(row.lists)) for number, row in enumerate(found, 1))
         if not found:
             uses.append(CheckUse(subject, name, None, None))
     return tuple(uses)
@@ -375,7 +376,9 @@ def _refused(row: CheckUse) -> str | None:
         return None
     said = ("was not made" if row.answer is None else "named no failure that the finding reports"
             if row.subject is CheckSubject.FAILURE_CLASS else f"answered {row.answer.value}")
-    return f"the independent check of {row.subject.value} {row.subject_id} {said}"
+    missing = [item.words for item in row.missing if item.decides] if row.answer is CheckAnswer.CANNOT_TELL else []
+    why = f", and it was not shown {'; '.join(missing)}" if missing else ""
+    return f"the independent check of {row.subject.value} {row.subject_id} {said}{why}"
 
 
 def _not_accepted(result: DeterminationResult, *subjects: CheckSubject) -> tuple[str, ...]:

@@ -48,6 +48,7 @@ from ..linked_page import (
 )
 from ._common import fmt_int, fmt_ms
 from .lean_determination import (
+    CheckAnswerRow,
     FindingDecision,
     Ground,
     LeanDecisions,
@@ -522,6 +523,16 @@ def _answer(answer: CheckAnswer | None) -> str:
     return "not asked" if answer is None else words(answer)
 
 
+def _reason(item: CheckAnswerRow) -> str:
+    """Why the checking agent answered this, and which source it did not get to see."""
+    if item.record is None:
+        return "" if item.use.record is None else "Its record is not in this run."
+    said = "" if item.record.said is None else (
+        f"It said {words(item.record.said)}, which does not count, because source that decides this was not shown to it.")
+    missing = "; ".join(row.words for row in item.use.missing)
+    return " ".join(filter(None, (item.record.reason, said, missing and f"Not shown to it: {missing}.")))
+
+
 def _checks(row: FindingDecision, places: Places, *, only_open: bool = False) -> Iterator[Block]:
     """What the checking agent answered. ``only_open`` leaves out what it agreed with."""
     checks = [item for item in row.checks if not only_open or item.use.answer is not CheckAnswer.YES]
@@ -531,16 +542,14 @@ def _checks(row: FindingDecision, places: Places, *, only_open: bool = False) ->
     for item in checks:
         subject: list[Span] = [_SUBJECTS.get(item.use.subject) or words(item.use.subject), ": ", Code(item.use.subject_id)]
         if item.record is None:
-            table.append((subject, _answer(item.use.answer),
-                          "" if item.use.record is None else "Its record is not in this run.", ""))
+            table.append((subject, _answer(item.use.answer), _reason(item), ""))
             continue
         author, checker = item.record.author, item.record.checker
         agents = f"written by {author.model or author.name}, checked by {checker.model or checker.name}"
         if item.record.same_model:
             agents += " (the same model)"
         where = item.contract_id or row.contract_id
-        table.append((subject, places.document(where, item.record.ref, _answer(item.use.answer)), item.record.reason,
-                      agents))
+        table.append((subject, places.document(where, item.record.ref, _answer(item.use.answer)), _reason(item), agents))
     title = "Answers of the checking agent" + (" other than yes" if only_open else "")
     yield Details(f"{title} ({len(table)})", (Table(("Question", "Answer", "Its reason", "Agents"), tuple(table)),))
 

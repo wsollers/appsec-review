@@ -117,7 +117,9 @@ class Reply:
 
 
 def model_request(checker: Checker, task: CheckTask) -> ModelRequest:
-    return checker.request({"check": _numbered(task.request.to_dict())},
+    """``lists`` is only for the record, because ``omitted`` says in words what was not shown."""
+    shown = {name: value for name, value in task.request.to_dict().items() if name != "lists"}
+    return checker.request({"check": _numbered(shown)},
                            paths=tuple(sorted({row.path for row in task.request.excerpts})))
 
 
