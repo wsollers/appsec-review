@@ -183,6 +183,22 @@ every other case, including a part without a raw event and a last reply that was
 ends as `truncated_output` ("answer cut off"), even if the last part alone would parse. Token counts
 always cover all parts.
 
+The Copilot adapter sends `max_input_tokens` and `max_output_tokens`, each lowered to what the model
+allows. The runtime refuses a prompt over the input limit before sending it: the call ends as
+`model_token_cap` with the prompt size, without a reply and without provider cost. Not every output limit
+can be applied: the runtime fixes it for Opus models and sends none for GPT and Gemini models. The call
+receipt and `MODEL_CALL_COMPLETED` therefore record, in `model_limits`, the configured value of each limit,
+the value the runtime reported and a status: `applied`, `capped` (the runtime used less than configured),
+`not_applied` (it used more, or no limit) or `unknown` (it reported nothing).
+
+Next to it, `model_answer` records how the answer came about: `finish_reason` of the last reply,
+`reasoning_tokens` of all replies together, `parts` (how many replies make up the answer; 2 or more means that
+the model was asked to continue at the output limit) and `calls` with the finish reason, output tokens and
+reasoning tokens of each reply in order. Reasoning tokens are included in the output tokens, not added to them.
+A value the provider doesn't report is `null`, never an estimate: `reasoning_tokens` for the whole call is `null`
+as soon as one reply lacks it, and `parts` is `null` if the call failed before its last reply. The direct
+Anthropic and Claude CLI adapters don't fill `model_answer`.
+
 Recordings use `<job>/<request-key>.<sequence>.json`; repeated identical calls reserve their
 ordinal at admission, not completion. On an in-place repair re-run in `record` mode, an existing
 same-run recording with a `result` is replayed instead of calling the live provider again, while an

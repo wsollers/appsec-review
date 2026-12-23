@@ -391,7 +391,7 @@
         },
         "changes": {
           "type": "array",
-          "maxItems": 4096,
+          "maxItems": 163840,
           "items": {
             "$ref": "#/$defs/dependency_change"
           }

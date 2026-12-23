@@ -7,7 +7,7 @@ import re
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import Document, Fields, optional_field, unique_by
+from ._fields import MODEL_LIST_LIMIT, Document, Fields, optional_field, unique_by
 from .component import ComponentContract, ExternalAssumption, limit_problems
 from .identity import (
     Cost,
@@ -244,6 +244,11 @@ class ModelFunction:
     ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
     was found, and null when nobody looked. ``registers`` has one entry for each parameter or result of
     the Lean type ``Held n``.
+
+    ``uses_stored_pointers`` also covers everything it calls. It is false only when every access goes
+    through a parameter, a variable, or memory that the code creates itself. It is true when the code uses
+    memory, or may do so, through a pointer that it reads from memory, makes from a number, or gets from
+    outside the model. Releasing memory does not count. It is null when nobody looked.
     """
 
     function_id: str
@@ -269,6 +274,7 @@ class ModelFunction:
     depends_on: tuple[Dependency, ...]
     unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
     registers: tuple[RegisterLayout, ...] = optional_field(())
+    uses_stored_pointers: bool | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -280,12 +286,13 @@ class ModelFunction:
             read.optional("model_symbol", read.lean_name), read.optional("model_sha256", read.sha256),
             read.items("parameters", ModelParameter.from_mapping, limit=256),
             read.optional("result_type", read.text), read.items("variables", ModelVariable.from_mapping),
-            read.scalars("callees", "identifier"),
-            read.scalars("assumption_ids", "identifier"), read.enums("possible_errors", ModelErrorKind),
+            read.scalars("callees", "identifier", limit=MODEL_LIST_LIMIT),
+            read.scalars("assumption_ids", "identifier", limit=MODEL_LIST_LIMIT), read.enums("possible_errors", ModelErrorKind),
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
             read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
             read.optional("registers", lambda name: read.items(name, RegisterLayout.from_mapping, minimum=1)) or (),
+            read.optional("uses_stored_pointers", read.boolean),
         )
         read.done()
         types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
@@ -298,6 +305,8 @@ class ModelFunction:
                 raise read.fail("unchecked_limits", "requires a model")
             if len(set(result.unchecked_limits)) != len(result.unchecked_limits):
                 raise read.fail("unchecked_limits", "must not contain duplicates")
+        if result.uses_stored_pointers is not None and not result.modeled:
+            raise read.fail("uses_stored_pointers", "requires a model")
         model = (result.model_symbol, result.model_sha256, result.result_type)
         reason = (result.not_modeled_reason, result.not_modeled_detail)
         if result.modeled and (None in model or any(item is not None for item in reason)):
@@ -723,9 +732,9 @@ class ModelManifest(Document):
             read.enum("representation", RepresentationKind),
             ModelBuild.from_mapping(read.take("build"), "manifest.build"), read_tool(read, "translator"),
             read_tool(read, "support_library"), read_tool(read, "lean_toolchain"),
-            read.items("modules", LeanModule.from_mapping),
+            read.items("modules", LeanModule.from_mapping, limit=MODEL_LIST_LIMIT),
             read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
-            read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
+            read.items("generated_assumptions", ExternalAssumption.from_mapping, limit=MODEL_LIST_LIMIT), read_cost(read),
             read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
             read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
             read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),

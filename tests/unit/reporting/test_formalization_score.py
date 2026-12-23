@@ -17,12 +17,13 @@ from appsec_review.lean.determination.claims import Claim, SourceLocation
 from appsec_review.lean.determination.component import ExternalAssumption, FactKeepers
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED
+from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.lean.determination.result import FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import GapCount, JobState, save_run
-from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
+from appsec_review.lean.determination.statement_check import failure_check, index_checks, outside_answer_task
 from appsec_review.reporting.formalization_answers import (
     ANSWERS_SCHEMA,
     Answer,
@@ -30,6 +31,7 @@ from appsec_review.reporting.formalization_answers import (
     BundledLibrary,
     answers_from_parts,
     read_runs,
+    who_answered,
 )
 from appsec_review.reporting.formalization_report import main, render
 from appsec_review.reporting.formalization_score import (
@@ -1098,7 +1100,8 @@ def test_planted_tests_name_the_models_and_count_only_for_the_agent_that_was_ask
     checker = {"provider": "cli", "model": model, "prompt_sha256": sha(prompt)}
     state = {"run_id": "run-1", "attempt": None, "follows": None, "finished": True, "unfinished_jobs": [],
              "contracts_without_round": [], "claims_cut_off": {}, "gaps": {}, "commits": ["c0ffee123456"],
-             "attempts": [], "ran_again": [], "written_by": ["claude-opus-5.6"], "checked_by": [checker]}
+             "attempts": [], "ran_again": [], "written_by": ["claude-opus-5.6"], "checked_by": [checker],
+             "failures_read_by": ["claude-haiku-5.5"]}
     rows = group(20, 20, 12)
     found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {
         "pipeline": Answers("L", "pipeline", {}, runs=(state,))})], planted={
@@ -1107,6 +1110,17 @@ def test_planted_tests_name_the_models_and_count_only_for_the_agent_that_was_ask
     assert found["planted_statements"]["wrong"] == (20 if prompt == "tested" else 0)
     text = render({**found, "corrections": []})
     assert f"written by claude-opus-5.6 and checked by {model}. " in text and text.count(says) == 2
+    assert "in its text (claude-haiku-5.5). No planted test covers this agent." in text
+
+
+def test_the_agent_that_reads_the_failures_is_not_the_checking_agent() -> None:
+    target = Target()
+    row = claim(target)
+    reader = replace(CHECKER, prompt_sha256=sha("other instructions"))
+    read = failure_check(FindingWords.of(row), reader, (V.FailureClass.OUT_OF_BOUNDS,), "The text says so.",
+                         response_sha256=sha("reply"), cost=Cost(model_calls=1))
+    found = who_answered((*target.checks(row, freeze(target, row)), read))
+    assert found == {"written_by": [AUTHOR.model], "checked_by": [ASKED], "failures_read_by": [reader.model]}
 
 
 def test_run_without_a_saved_round_leaves_every_claim_it_read_undecided(tmp_path: Path) -> None:

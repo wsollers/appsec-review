@@ -104,7 +104,7 @@ The license and advisory review of that inventory is recorded in `LICENSE.md`.
 ### 3. Fetch (catalog-driven; the only network step)
 
 ```sh
-python3 containers/build.py build tool-joern     # fetch phase, then build; dependencies first
+python3 containers/build.py build tool-joern     # fetch phase, then build; missing dependencies first
 ```
 
 `build.py` reads `assets.lock.json` and streams each artifact into

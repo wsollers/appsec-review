@@ -157,8 +157,8 @@ def test_after_lean_rejects_a_statement_only_its_expression_may_change(repositor
                    answer(template="bounded_output", measure="result.toNat", bound="n.toNat"),
                    ensures("result.toNat = n.toNat * 2", may_throw=True),
                    ensures("result.toNat = n.toNat * 3")])
-    lean = Lean(refuse=lambda name, text: "error: no such term" if name.startswith("Determination") and "3" not in
-                text.split("def statement", 1)[-1] else None)
+    lean = Lean(refuse=lambda name, text: "error: no such term" if name.startswith("Determination")
+                and "(3 : Int)" not in text else None)
     outcome = repository.freeze(target, [claim(target, **WRAPS)], model, lean, max_statement_tries=4)
     assert [row.result for row in outcome.row().tries] == ["compile_failed", "refused", "refused", "frozen"]
     assert "n.toNat * 3" in str(outcome.frozen["V-1"].property.ensures)
@@ -302,6 +302,7 @@ def test_a_finding_without_a_known_rule_is_stated_for_the_failures_that_the_auth
     target, model = repository.target(), Model([named("out_of_bounds")])
     outcome = repository.freeze(target, [claim(target, **UNNAMED)], model)
     assert [row.result for row in outcome.row().tries] == ["frozen"]
+    assert outcome.frozen["V-1"].mapping.failure_classes == (FailureClass.OUT_OF_BOUNDS,)
     asked = model.asked[0].summary["failure_classes"]
     assert {row["failure_class"] for row in asked["choose_from"]} == set(FailureClass)
     assert asked["how_to_name"] and all(row["means"] for row in asked["choose_from"])

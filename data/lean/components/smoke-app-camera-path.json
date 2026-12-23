@@ -3016,12 +3016,5 @@
       "callers_checked": true,
       "function_ids": null
     }
-  ],
-  "libraries": [
-    {
-      "library_id": "libstdcxx-14.2.0",
-      "sha256": "ffbb6cfa0ad963a94ede73104261dd78bb6f95339f721c82d9cc4ce9109263de",
-      "sizes": []
-    }
   ]
 }

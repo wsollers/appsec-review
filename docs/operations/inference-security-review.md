@@ -417,14 +417,16 @@ See [performance assurance](performance-assurance.md) for its limits.
 7 review teams.
 
 `max_output_tokens` is a per-call cap checked after the reply has been received and parsed, so the reply
-exists when it trips. A **final** turn over the cap is expanded and validated exactly like an in-cap final:
+exists when it trips. Where the provider applies the limit itself, a longer reply is cut off before that
+check ([model limits](../architecture/bounded-worker-execution.md)). A **final** turn over the cap is expanded and validated exactly like an in-cap final:
 the cell's status follows the answer's validation, and the cell records a `budget_gap`
 `model_token_cap: final turn used N of M output tokens` on itself, which reaches its attempt receipt and the
 lane ledger. A **retrieve** turn over the cap ends the cell as before (`cell_budget_exceeded:cell_token_cap`,
 never retried) and records the same gap text for the turn. The model-execution receipt of the call still
 records `model_token_cap` as a failed call, and the whole-cell and job budgets are charged the actual usage;
 only the consequence for a reply that already exists changed (run 2026-11-16-0005 lost 5 complete hunter
-finals this way). `max_input_tokens` is unchanged: a request over it is a token-cap timeout.
+finals this way). A request over `max_input_tokens` is a token-cap
+timeout; the Copilot runtime refuses it without sending it.
 [`test/acceptance/smoke-capacity-overlay.toml`](../../test/acceptance/smoke-capacity-overlay.toml) is the
 capacity for a [smoke-target](test-targets.md#smoke-runs) review under `dev`: 8 review teams, the
 `inference_teams` pool at 2 so both lane units run, and prod's four I/O slots and scanner pool of 4.

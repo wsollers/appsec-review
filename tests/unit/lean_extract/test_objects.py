@@ -148,6 +148,82 @@ def test_describing_objects_together_loses_no_change(
         assert set(exact.unclear) <= set(got.unclear)
 
 
+PAIR = """define {ptr, i64} @look_up(ptr %source) {
+entry:
+  %whole = insertvalue {ptr, i64} undef, ptr %source, 0
+  %pair = insertvalue {ptr, i64} %whole, i64 4, 1
+  ret {ptr, i64} %pair
+}
+define i32 @main() {
+entry:
+  %one = alloca i32, align 4
+  %two = alloca i32, align 4
+  %pair = call {ptr, i64} @look_up(ptr %one)
+  store i32 1, ptr %WRITTEN, align 4
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize("text", ["initialized(result.1, 4)", "initialized(source, 4)"])
+@pytest.mark.parametrize(("written", "how"), [("one", {"create", "write"}), ("two", {"create"})])
+def test_a_function_that_returns_two_values_can_keep_a_fact(tmp_path: Path, text: str, written: str, how: set) -> None:
+    changes = Changes(objects(tmp_path, TARGET + PAIR.replace("WRITTEN", written), ["look_up"]))
+    found = changes.about([Listed("look_up", text)])
+    assert {name: set(ways) for name, ways in found.changes.items()} == {"main": how}
+
+
+NULL = """@slot = global ptr null, align 8
+define void @set(ptr %object, ptr %to) {
+entry:
+  store ptr %to, ptr %object, align 8
+  ret void
+}
+define i32 @main() {
+entry:
+  %object = alloca [2 x ptr], align 8
+  call void @set(ptr %object, ptr null)
+  %to = load ptr, ptr %object, align 8
+  %field = getelementptr inbounds i8, ptr %to, i64 4
+  store i32 1, ptr %field, align 4
+  call void %to()
+  ret i32 0
+}
+"""
+
+
+def test_an_address_that_can_only_be_null_is_known_and_one_that_nothing_sets_is_not(tmp_path: Path) -> None:
+    assert not objects(tmp_path, TARGET + NULL, []).blind()
+    unset = NULL.replace("  call void @set(ptr %object, ptr null)\n", "")
+    assert len(objects(tmp_path, TARGET + unset, []).blind()["main"]) == 2
+
+
+THREAD = """@_ZTVNSt6thread6_StateE = external constant { [5 x ptr] }, align 8
+declare void @_ZdlPv(ptr)
+define i32 @main() {
+entry:
+  %state = call ptr @_Znwm(i64 16)
+  %own = alloca i32, align 4
+  %kept = getelementptr inbounds i8, ptr %state, i64 8
+  store ptr %own, ptr %kept, align 8
+  store ptr getelementptr inbounds ({ [5 x ptr] }, ptr @_ZTVNSt6thread6_StateE, i32 0, i32 0, i32 2), ptr %state, align 8
+  %table = load ptr, ptr %state, align 8
+  %entry1 = getelementptr inbounds ptr, ptr %table, i64 1
+  %deleting = load ptr, ptr %entry1, align 8
+  call void %deleting(ptr %state)
+  ret i32 0
+}
+declare ptr @_Znwm(i64)
+"""
+
+
+def test_the_virtual_functions_of_a_library_class_are_known(tmp_path: Path) -> None:
+    solved = objects(tmp_path, TARGET + THREAD, [])
+    assert not solved.lost and not solved.blind()
+    assert "_ZNSt6thread6_StateD0Ev" in set().union(*solved.targets.values())
+    assert not any(thing.escaped for thing in solved.things.values())
+
+
 PARAMETERS = """define void @f(ptr %this, i32 %s.coerce, i64 %s.coerce1, i32 %0, ptr %fuel, i1 %a.b, double %x) {
 entry:
   ret void
@@ -163,3 +239,76 @@ def test_parameters_have_the_names_and_types_of_the_model() -> None:
     assert isinstance(result, Translated)
     names = [name for name, _ in result.program.params if name not in ("ext", "fuel")]
     assert [name for name, _ in parameters(fn)] == names
+
+
+#: A hash table: where its buckets are, a bucket of its own, and behind it a pointer and a number that are not part of the table.
+TABLE = """define void @_ZNSt10_HashtableIiE6insertEmPv(ptr %this, i64 %n, ptr %node) {
+entry:
+  %buckets = load ptr, ptr %this, align 8
+  %bytes = mul i64 %n, 8
+  call void @llvm.memset.p0.i64(ptr align 8 %buckets, i8 0, i64 %bytes, i1 false)
+  %bucket = getelementptr inbounds ptr, ptr %buckets, i64 %n
+  store ptr %node, ptr %bucket, align 8
+  ret void
+}
+define void @write(ptr %to) {
+entry:
+  store i32 1, ptr %to, align 4
+  ret void
+}
+define void @look(ptr %object, ptr %node, ptr %apart) {
+entry:
+  ret void
+}
+define void @fill(ptr %object, i64 %n, ptr %node) {
+entry:
+  call void @_ZNSt10_HashtableIiE6insertEmPv(ptr %object, i64 %n, ptr %node)
+  %buckets = load ptr, ptr %object, align 8
+  %bucket = getelementptr inbounds ptr, ptr %buckets, i64 PLACE
+  %found = load ptr, ptr %bucket, align 8
+  call void @write(ptr %found)
+  ret void
+}
+define i32 @main(i32 %count) {
+entry:
+  %object = alloca {ptr, ptr, ptr, i64}, align 8
+  %node = alloca i32, align 4
+  %apart = alloca i32, align 4
+  %n = zext i32 %count to i64
+  %own = getelementptr inbounds {ptr, ptr, ptr, i64}, ptr %object, i32 0, i32 1
+  %bytes = mul i64 %n, 8
+  %made = call ptr @_Znwm(i64 %bytes)
+  store ptr BUCKETS, ptr %object, align 8
+  %behind = getelementptr inbounds {ptr, ptr, ptr, i64}, ptr %object, i32 0, i32 2
+  store ptr %apart, ptr %behind, align 8
+  call void @fill(ptr %object, i64 %n, ptr %node)
+  call void @look(ptr %object, ptr %node, ptr %apart)
+  ret i32 0
+}
+declare ptr @_Znwm(i64)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+"""
+
+
+def written(folder: Path, buckets: str, text: str, *, place: str = "0", name: str = "") -> bool:
+    """Whether the program writes what the text speaks of."""
+    ir = TABLE.replace("BUCKETS", buckets).replace("PLACE", place)
+    if name:
+        ir = ir.replace("_ZNSt10_HashtableIiE6insertEmPv", name)
+    found = Changes(objects(folder, TARGET + ir, ["look"])).about([Listed("look", text)])
+    assert not found.unclear and not found.unreached and list(found.changes) == ["main"]
+    return "write" in found.changes["main"]
+
+
+def test_the_single_bucket_of_a_hash_table_is_one_field(tmp_path: Path) -> None:
+    assert written(tmp_path, "%own", "initialized(node, 4)")
+    assert not written(tmp_path, "%own", "initialized(apart, 4)")
+    assert not written(tmp_path, "%own", "initialized(object + 24, 8)")
+    # a function that is not the library's may leave the field
+    assert written(tmp_path, "%own", "initialized(object + 24, 8)", name="other")
+
+
+@pytest.mark.parametrize("place", ["0", "3", "%n"])
+def test_a_hash_table_with_more_buckets_uses_all_of_them(tmp_path: Path, place: str) -> None:
+    assert written(tmp_path, "%made", "initialized(node, 4)", place=place)
+    assert not written(tmp_path, "%made", "initialized(apart, 4)", place=place)

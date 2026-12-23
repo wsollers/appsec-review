@@ -21,6 +21,7 @@ from appsec_review.lean.determination.result import DeterminationResult, Earlier
 from appsec_review.lean.determination.reuse import check_basis
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.searching import NameUse
+from appsec_review.lean.determination.statement_check import checking_agents
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
 from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_correspondences, plan_upkeep
 from appsec_review.lean.determination.vocabulary import DependencyKind as K
@@ -144,7 +145,7 @@ def test_a_use_added_outside_the_contract_reopens_what_took_for_granted_that_the
     main = replace(MAIN, representation_sha256=sha("main that sets a hook"))
     rows = [planned(first, one.changed("two", main, **searching(("server", (found,))))).claims[0]
             for found in (use(0, sha("libtls")), use(205))]
-    assert [(K.ASSUMPTION, "no-hook") in {(item.kind, item.subject) for item in row.decision.changes}
+    assert [(K.ASSUMPTION, "limit:libc/no-hook") in {(item.kind, item.subject) for item in row.decision.changes}
             for row in rows] == [False, True]
     assert rows[1].outcome is V.Outcome.UNDECIDED
 
@@ -527,13 +528,13 @@ def test_a_decision_is_not_kept_once_its_statement_is_refused_or_its_checker_rep
     first, two = decided(one), one.changed("two")
     state = replace(two.state, correspondences={})
     checker = first.statement_checks[0].checker
-    assert plan_upkeep(first, state, statement_checker=checker).queue == ()
+    assert plan_upkeep(first, state, statement_checkers=checking_agents(checker)).queue == ()
 
     newer = agent("statement-checker", "model-c")
     no = one.checks(claim(one), first.propositions[0], V.CheckAnswer.NO, checker=newer)[:1]
     refused = replace(first, statement_checks=(*first.statement_checks, *no))
     for plan, changed in ((plan_upkeep(refused, state), ["statement"]),
-                          (plan_upkeep(first, state, statement_checker=newer),
+                          (plan_upkeep(first, state, statement_checkers=checking_agents(newer)),
                            ["assumption:caller-length", "assumption_kind:caller-length", "statement"])):
         row = plan.claims[0]
         assert row.outcome is V.Outcome.UNDECIDED and plan.queue == (row,)

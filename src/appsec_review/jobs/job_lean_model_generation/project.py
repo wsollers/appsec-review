@@ -34,7 +34,8 @@ from appsec_review.lean.extract.capture import (
     capture,
 )
 from appsec_review.lean.extract.inventory import Origins, Program, code_arguments
-from appsec_review.lean.extract.linked import linked_libraries
+from appsec_review.lean.extract.linked import library_imports, linked_libraries
+from appsec_review.lean.extract.names_used import LibraryImports
 from appsec_review.lean.extract.regions import SourceRegions, source_regions
 from appsec_review.lean.left_files import read_left_file
 from appsec_review.lean.saved_capture import folder_sha256
@@ -250,6 +251,10 @@ class NativeTools(Protocol):
 
     def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]: ...
 
+    def imports(self, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
+        """What the libraries of the build import of these names, or why that isn't known."""
+        ...
+
     def front_end(self, project: Project, commands: Sequence[Invocation], work: Path) -> Sequence[str | CaptureError]:
         """The IR of each command for the comparison with the build, or why there is none."""
         ...
@@ -294,6 +299,9 @@ class ContainerTools:
 
     def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
         return linked_libraries(self.executor, program, work)
+
+    def imports(self, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
+        return library_imports(self.executor, program, names, work)
 
     def front_end(self, project: Project, commands: Sequence[Invocation], work: Path) -> Sequence[str | CaptureError]:
         try:
@@ -359,6 +367,14 @@ def library_files(tools: NativeTools, project: Project, program: Program, work: 
     A project with a system root was built in another image, and only the headers of that one are here.
     """
     return () if SYSROOT in project.mounts.values() else tools.libraries(program, work)
+
+
+def imported_names(tools: NativeTools, project: Project, program: Program, names: Collection[str],
+                   work: Path) -> LibraryImports | str:
+    """What the libraries of this project import of ``names``. With a system root, as in ``library_files``, unknown."""
+    if SYSROOT in project.mounts.values():
+        return "the build has its own system root, and its libraries are not here"
+    return tools.imports(program, names, work)
 
 
 def origins_of(project: Project, image: OutsideSource) -> Origins:

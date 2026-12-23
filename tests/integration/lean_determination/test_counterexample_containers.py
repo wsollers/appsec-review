@@ -36,7 +36,7 @@ from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.repair import Attempt, Types
-from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel
+from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel, RunEnding
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import parameters
 from appsec_review.lean.extract.library import LeanBuild, Library
@@ -45,7 +45,7 @@ from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import ROOT
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, about_an_object, question
-from tests.unit.lean_determination.test_repair import CONDITIONS, PARAMETERS
+from tests.unit.lean_determination.test_repair import CHAINED, CONDITIONS, OBJECTS, PARAMETERS
 
 ROW = (("row", "const char *", "Ptr"), ("n", "unsigned int", "BitVec 32"))
 FUEL = ("fuel", "", "Nat")
@@ -173,7 +173,8 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
     """``pick`` says which of the conditions of the unit tests an input has to meet."""
     comparer = compile_and_model(tmp_path, {"src/row.cpp": FRAME}, ("src/row.cpp", ("-std=c++17",)))
     key = ("src/row.cpp", "item")
-    needs = [f"pick.toNat = {k} -> ({need})" for k, (need, _) in enumerate(CONDITIONS)]
+    asked_for = [*(need for need, _ in (*CONDITIONS, *CHAINED)), *OBJECTS]
+    needs = [f"pick.toNat = {k} -> ({need})" for k, need in enumerate(asked_for)]
     statement = Scene.of(*needs, parameters=(*PARAMETERS, ("pick", "unsigned int", "BitVec 32")), result="BitVec 32",
                          model=comparer.library.module(key).name).statement(NO_UB)
     start = Entry("item", key, statement)
@@ -184,7 +185,7 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
 
     said, unit = stated.read(statement, start.space), comparer.library.project.units[key[0]]
     rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
-    assert len(said.allowed) == len(needs)
+    assert len(said.allowed) == len(needs) and said.unread == ()
 
     def met(cid: str) -> bool:
         state = Attempt(types, rows, said, cases[cid], (), random.Random(1))
@@ -195,6 +196,21 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
     assert set(asked.values()) == set(range(len(needs)))
     changed, others = ([answers[cid].allowed for cid in asked if int(cid) % 2 == odd] for odd in (1, 0))
     assert sum(changed) > 0.6 * len(changed) and sum(others) < 0.5 * len(others)
+
+
+def test_inputs_are_searched_for_a_valid_string(tmp_path: Path) -> None:
+    """``s`` is a string in every input, and ``f``, which starts with characters, in none."""
+    comparer = compile_and_model(tmp_path, {"src/row.cpp": FRAME}, ("src/row.cpp", ("-std=c++17",)))
+    key, half = ("src/row.cpp", "item"), 1 << 31
+    statement = Scene.of(
+        f"pick.toNat < {half} → string(s) ∧ apart(string(s), f, 96) ∧ every(i, 2, has_text(s))",
+        f"{half} ≤ pick.toNat → string(f)", parameters=(*PARAMETERS, ("pick", "unsigned int", "BitVec 32")),
+        result="BitVec 32", model=comparer.library.module(key).name).statement(NO_UB)
+    start = Entry("item", key, statement)
+    cases = {f"{n}": case for n, case in enumerate(planned(comparer, start, 200, 0).cases)}
+    allowed = {cid for cid, answer in evaluate(comparer, start, cases).items() if answer.allowed}
+    assert allowed == {cid for cid, case in cases.items() if case.args[5][1] < half}
+    assert 0 < len(allowed) < len(cases)
 
 
 def test_a_fact_about_an_object_that_no_function_receives(item: Question) -> None:
@@ -282,14 +298,55 @@ def test_a_loop_that_ends_goes_on_in_a_variant(tmp_path: Path) -> None:
     """The loop only reads, so without its step an optimizer may delete it. The native build is one that would."""
     text = SOURCE.replace("  return row[n];", "  while (n > 3 && row[n] != 7) n--; return row[n];")
     assert text != SOURCE
-    asked = about(replace(question(tmp_path / "records", kind=None),
+    asked = about(replace(question(tmp_path / "records", kind=RunEnding.NEVER_ENDS),
                           comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ("-O2",)))), "plain(row, n.toNat + 1)")
     result, seeded = search(asked, FEW), sensitivity(asked, FEW)
     assert not result.reason and not result.failing and not result.unanswered and not result.disagreements
     assert result.assumptions is Assumptions.SATISFIED
     assert seeded.check is not None and seeded.check.native is not None, [(a.edit.what, a.result) for a in seeded.attempts]
-    assert seeded.check.model_error is None and seeded.check.description.endswith("`--` removed")
+    assert seeded.check.ending is RunEnding.NEVER_ENDS and seeded.check.description.endswith("`--` removed")
     assert seeded.check.native.observation.startswith("The model was still running after 500 rounds")
+
+
+STOPPING = """#include <assert.h>
+#include <stdlib.h>
+_Noreturn static void die(void) {
+  abort();
+}
+char item(const char *row, unsigned n) {
+  char *copy = malloc(n + 1);
+  if (!copy) die();
+  copy[0] = row[0];
+  if (n > 40) die();
+  assert(copy[0] != 7 || n < 20);
+  free(copy);
+  return row[0];
+}
+"""
+
+
+def stopping(tmp_path: Path, line: int) -> Question:
+    """A claim that ``item`` stops the program at a line of ``STOPPING``."""
+    asked = question(tmp_path / "records", kind=RunEnding.ABORTS, line=line)
+    functions = tuple(replace(row, start_line=6, end_line=STOPPING.count("\n")) for row in asked.functions)
+    return replace(asked, functions=functions, comparer=compile_and_model(tmp_path, {UNIT: STOPPING}, (UNIT, ())))
+
+
+def test_a_claimed_abort_is_confirmed_where_it_was_decided(tmp_path: Path) -> None:
+    result = search(about(stopping(tmp_path, 10), "plain(row, 1) /\\ n.toNat < 100"), FEW)
+    example = result.counterexample
+    assert not result.reason and result.as_claimed and example is not None and example.native is not None, result
+    assert example.site is not None and not result.disagreements
+    assert (example.ending, example.model_error, example.site.start_line, example.native.reproduced) == (
+        RunEnding.ABORTS, None, 10, True)
+
+
+def test_an_assertion_that_holds_fails_on_a_variant(tmp_path: Path) -> None:
+    asked = about(stopping(tmp_path, 11), "plain(row, 1) /\\ n.toNat < 20")
+    result, seeded = search(asked, FEW), sensitivity(asked, FEW)
+    assert not result.reason and not result.failing and not result.disagreements
+    assert seeded.check is not None, [(a.edit.what, a.result, a.detail) for a in seeded.attempts]
+    assert (seeded.check.ending, seeded.check.model_error) == (RunEnding.ABORTS, None)
 
 
 def test_a_failure_in_the_second_compiled_version_is_confirmed(items: Question) -> None:

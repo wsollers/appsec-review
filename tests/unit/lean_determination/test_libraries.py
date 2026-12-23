@@ -36,7 +36,7 @@ from appsec_review.lean.determination.model import (
     Package,
     ReplacedCalls,
 )
-from tests.unit.lean_determination.examples import PATH, Target, closed, sha, tool
+from tests.unit.lean_determination.examples import PATH, Target, closed, searching, sha, tool
 
 KIND = LibraryQuestion("kind", (QuestionParameter("o", "json"),), None, ("null", "text", "other"), "What o holds.")
 HAS = LibraryQuestion("has", (QuestionParameter("o", "json"), QuestionParameter("key", "text")), V.AnswerKind.TRUTH, None,
@@ -48,7 +48,7 @@ CONTAINS = LibraryFunction("contains", (LibrarySymbol("json_contains_a", "i1 (pt
 JSON = LibraryDescriptions(
     "nlohmann-json-3.11.3", "https://json.nlohmann.me", V.AuthorKind.MODEL, (FileRef("nlohmann/json.hpp", sha("json.hpp")),),
     LibraryTerms("nlohmann-json", "3.11.3", (LibraryType("json", "nlohmann::json", V.TypeForm.OBJECT, "A JSON value."),),
-                 (KIND, HAS, SIZE), StandIn("lean/Json.lean", sha("stand-in"), "Json.possible")),
+                 (KIND, HAS, SIZE), StandIn(("data/lean/stand_ins/Json.lean",), "Json.possible")),
     (CONTAINS, LibraryFunction("at", (LibrarySymbol("json_at", "{ptr, i8} (ptr)"),), "It returns the member.", "returns or ends", "api/at",
                               True)))
 USE = LibraryUse(JSON.library_id, JSON.identity_sha256, (TypeSize("json", 136, 8),))
@@ -71,7 +71,7 @@ def test_a_contract_gets_a_copy_of_every_description_and_the_words_it_uses():
     assert sorted(rows) == ["external:json_at", "external:json_contains_a", "external:json_contains_b"]
     assert rows["external:json_at"].ends_by_exception and not rows["external:json_contains_a"].ends_by_exception
     assert rows["external:json_contains_a"].library.sha256 == rows["external:json_contains_b"].library.sha256
-    assert contract.libraries[0].terms == JSON.terms
+    assert contract.libraries[0].terms == replace(JSON.terms, stand_in=None)
 
 
 @pytest.mark.parametrize(("files", "changes", "text"), [
@@ -169,6 +169,15 @@ def test_a_limit_of_a_library_becomes_an_assumption_that_its_descriptions_name()
     assert limited().always_used == described().always_used
 
 
+def test_an_assumption_of_the_contract_counts_everywhere_although_a_description_names_it():
+    own = ExternalAssumption("own-machine", V.AssumptionKind.ENVIRONMENT, "The machine has one socket.",
+                             V.Guarantor.DEPLOYMENT, "The operator.", V.FormalRole.AMBIENT, None, V.AuthorKind.HUMAN, (), ())
+    contract = Target(**searching(("server", ()))).contract
+    for limits in ((), ("own-machine",)):
+        rows = tuple(replace(row, limits=(*row.limits, *limits)) if row.limits else row for row in contract.assumptions)
+        assert "own-machine" in closed(replace(contract, assumptions=(*rows, own))).always_used
+
+
 def test_a_limit_stays_only_while_a_description_that_names_it_is_used():
     manifest = replace(Target().manifest, generated_assumptions=(generated("external:json_contains_a", "first"),))
     contract = pin_descriptions(limited(), manifest)
@@ -250,7 +259,8 @@ def test_a_library_file_whose_limits_and_entries_do_not_fit_is_refused(change: d
     ({"terms": replace(JSON.terms, questions=(KIND, replace(HAS, result=None)))}, "either result or values"),
     ({"terms": replace(JSON.terms, questions=(replace(KIND, name="json"),))}, "name of another one"),
     ({"terms": replace(JSON.terms, questions=(replace(KIND, name="text"),))}, "name of another one"),
-], ids=["symbol-twice", "unknown-type", "no-answer", "name-twice", "built-in-name"])
+    ({"terms": replace(JSON.terms, stand_in=StandIn(("data/lean/Json.lean",), "Json.possible"))}, "below data/lean/stand_ins"),
+], ids=["symbol-twice", "unknown-type", "no-answer", "name-twice", "built-in-name", "stand-in-elsewhere"])
 def test_a_library_file_that_cannot_be_read_one_way_is_refused(change, text):
     with pytest.raises(ValueError, match=text):
         LibraryDescriptions.from_mapping(replace(JSON, **change).to_dict())
@@ -259,6 +269,11 @@ def test_a_library_file_that_cannot_be_read_one_way_is_refused(change, text):
 def test_a_library_file_reads_back_and_its_proof_depends_on_the_sizes_of_the_build():
     assert closed(JSON) == JSON
     assert USE.stand_in_sha256 != replace(USE, sizes=(TypeSize("json", 16, 8),)).stand_in_sha256
+
+
+def test_a_new_stand_in_makes_no_contract_outdated():
+    without = replace(JSON, terms=replace(JSON.terms, stand_in=None))
+    assert without.identity_sha256 == JSON.identity_sha256 != replace(JSON, documentation="elsewhere").identity_sha256
 
 
 def test_a_contract_does_not_decide_about_third_party_code_but_about_what_the_project_changed_in_it():

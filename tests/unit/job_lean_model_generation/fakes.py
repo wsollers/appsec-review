@@ -30,7 +30,9 @@ from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.extract.build_difference import Invocation
 from appsec_review.lean.extract.capture import Capture, CapturedUnit, CaptureError, base_arguments
 from appsec_review.lean.extract.inventory import Program, build_inventory
+from appsec_review.lean.extract.linked import undefined_symbols
 from appsec_review.lean.extract.manifest import draft_contract
+from appsec_review.lean.extract.names_used import LibraryImports, LinkedFile
 from appsec_review.lean.extract.regions import SourceRegions
 from appsec_review.lean.runner import LeanCommandOutcome
 from tests.unit.job_lean_model_generation.harness import scope_of
@@ -39,6 +41,7 @@ COMMIT, TARGET, PROFILE = "a" * 40, "example/packets", "debug"
 WORDS = ("local", "image", "never")
 NEVER = {"abort", "_exit", "exit", "other_end", "longjmp", "__cxa_throw", "llvm.trap", "llvm.ubsantrap", "_ZSt9terminatev"}
 IMAGE = OutsideSource("build-image:1", hashlib.sha256(b"image").hexdigest())
+LIBC = "/usr/lib/libc.so.6"
 LEAN = Tool("lean", "Lean (version 4.37.1)", hashlib.sha256(b"lean").hexdigest())
 HEAD = """target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-pc-linux-gnu"
@@ -132,9 +135,16 @@ def preprocessed(text: str, argv: Sequence[str]) -> str:
     return "".join(f"{row}\n" for row in rows)
 
 
+def one_library(program: Program, names: Collection[str], imported: Collection[str] = ()) -> LibraryImports:
+    """A C library that defines everything the program takes from outside, and imports ``imported``."""
+    return LibraryImports(frozenset(names), (LIBC,), dict.fromkeys(undefined_symbols(program), (LIBC,)),
+                          {LIBC: LinkedFile("c" * 64, frozenset(names) & frozenset(imported), (), ())})
+
+
 @dataclass
 class FakeNative:
-    """``files`` are the libraries of the image, or why they can't be read.
+    """``files`` are the libraries of the image, or why they can't be read. ``imported`` are the names that the C
+    library of the image imports, for the search of the programs.
 
     ``comparisons`` has the commands of each compiler run for the comparison with the build. These runs fail
     with ``broken``, if it is given. ``configured`` has what CMake says about the project in each folder, as
@@ -143,6 +153,7 @@ class FakeNative:
 
     image: OutsideSource = IMAGE
     files: tuple[LinkedLibrary, ...] | CaptureError = ()
+    imported: Collection[str] = ()
     broken: Exception | None = None
     comparisons: list[list[tuple[str, ...]]] = field(default_factory=list)
     configured: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
@@ -182,6 +193,11 @@ class FakeNative:
         if isinstance(self.files, CaptureError):
             raise self.files
         return self.files
+
+    def imports(self, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
+        if isinstance(self.files, CaptureError):
+            raise self.files
+        return one_library(program, names, self.imported)
 
     def front_end(self, project: Project, commands: Sequence[Invocation], work: Path) -> Sequence[str | CaptureError]:
         self.comparisons.append([argv for argv, _ in commands])

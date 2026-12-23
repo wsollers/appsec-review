@@ -44,7 +44,8 @@ The job has one step, `publish.decisions`.
    compiles the lemmas of that job again and offers them to its own proofs.
 3. **Search for a failing input:** Lean runs the model on many inputs. A failure confirms the claim
    only if the native build fails too, and the input limits of the entry function have a `yes` from the
-   [statement check](job_lean_statement_check.md).
+   [statement check](job_lean_statement_check.md). An exception confirms it only if it is shown to end at
+   least one program.
 4. **Proof search:** This runs only when nothing rules out a refutation in advance. A rejected
    assumption, an untested model or a caller that was not checked would rule it out. A model writes a
    Lean proof in [small pieces](#how-a-proof-is-made), and the proof checker examines it.
@@ -59,6 +60,12 @@ callers rules out that input. It lists the condition and both answers under `rul
 empty when no condition left the input out, and a refutation without it is refused. If the answer is missing
 or not `yes`, the claim is undecided with `input_not_ruled_out`. Conditions about threads, the environment,
 the toolchain or the model can't be excused this way (`disputed_assumption`).
+
+**A finding whose rule and CWE say nothing about the failure:** The author of the statement names the kinds of
+failure that the finding reports. A second agent has to name them too, from the finding's text alone. If its
+answer is missing or names nothing, the claim is undecided with `failure_class_not_confirmed`. Neither search
+runs then, because a failing input would not confirm the claim either. The result lists the answer under
+`checks` with the subject `failure_class`.
 
 **A refutation that rests on a fact about an object** holds only if no memory error happened earlier in
 the same run of the program. A write that leaves another object, or goes through a dead pointer, could
@@ -131,13 +138,13 @@ stated, the claim stays undecided and the result says what was missing.
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `workers` | Proof searches that run at the same time. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
+| `workers` | Proof searches that run at the same time. The default is 2, the Copilot profiles set 8. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
 | `tries_per_function` | Answers of the writer for each function of one statement, and for the statement itself. |
 | `proof_seconds` | Time for one statement, with all the lemmas it needs. No new answer is asked for after it. |
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
 | `total_seconds` | When this time is over, claims that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. The profiles for real runs give each of the two jobs 12 hours. See [How long it takes](#how-long-it-takes). |
-| `models.default` | The model that writes proofs, with its limits. |
+| `models.default` | The model that writes proofs, with its limits. Through Copilot, Claude Opus gets at most 32,000 tokens for one answer, its reasoning included, also if more is set here. |
 | `retry` | Attempts when a model call fails or its answer cannot be read. |
 
 [`job_lean_fact_proof`](job_lean_fact_proof.md) searches with the same model, tries and limits. Earlier
@@ -173,6 +180,11 @@ rounds, the Lean image and its limits come from the settings of
 
 Every model call is also in the run's telemetry as `MODEL_CALL_COMPLETED`, with its tokens.
 
+When the writer reaches the output limit, it continues in a second part. If the first part ended inside
+a string, the transport refuses the answer, because a character may be missing there. Lemmas that still
+form one complete answer are checked by Lean anyway. The telemetry then shows a failed call, and the entry
+in `tries` shows what Lean said.
+
 ## How long it takes
 
 Measured before proofs were made in small pieces, with `copilot-prod-opus-5.6`, 2 workers and two Lean
@@ -189,6 +201,10 @@ are upper bounds.
 Almost all the time is the model writing. If half the claims need a proof, 250 claims take about 9 hours
 with 2 workers, plus the facts they rest on. More `workers` shorten this until the Lean containers are
 busy, at about 8 workers for one container.
+
+Eight simultaneous calls to `claude-opus-5.6` were all accepted at once and wrote as fast as two. The
+Copilot adapter allows 10 calls at a time for all jobs on the host. A call that waits for a free place
+loses that time from its `timeout_seconds`.
 
 ## Gaps
 
@@ -251,7 +267,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L143) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L146) |
 
 ### Accepted input declarations
 

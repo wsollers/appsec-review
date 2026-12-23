@@ -19,6 +19,7 @@ from appsec_review.lean.determination.acceptance import (
     derived,
     result_id,
     undecided,
+    why_no_program_ends,
 )
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import SearchResult
@@ -119,7 +120,7 @@ def _record(case: Case, outcome: Outcome, explanation: str, reason: UndecidedRea
         raise ValueError(f"claim {case.claim.claim_id} has no statement to decide")
     claim, state = case.claim, case.ground.state
     example = None if outcome is Outcome.REFUTED else case.failing_input
-    used = RunUse.of(example.native if example else None)
+    used = RunUse.of(example)
     if example is None and reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
         used = RunUse(entry=subject)
     return DeterminationResult(
@@ -198,8 +199,11 @@ def _why_not_confirmed(case: Case, example: Counterexample, checks: Iterable[Che
         return UndecidedReason.COUNTEREXAMPLE_OUTSIDE_CLAIM, None
     if start_problem(native, contract):
         return UndecidedReason.COUNTEREXAMPLE_NOT_FROM_ENTRY, native.started_at
+    if why_no_program_ends(example, case.statement, case.ground.state):
+        return UndecidedReason.EXCEPTION_MAY_BE_CAUGHT, native.started_at
     refused = {row.subject: row for row in checks if row.answer is not CheckAnswer.YES}
     for kind, reason in ((CheckSubject.LEAN_STATEMENT, UndecidedReason.STATEMENT_NOT_ACCEPTED),
+                         (CheckSubject.FAILURE_CLASS, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED),
                          (CheckSubject.INPUT_LIMITS, UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED),
                          (CheckSubject.OUTSIDE_ANSWER, UndecidedReason.OUTSIDE_ANSWER_NOT_SUPPORTED)):
         if kind in refused:
@@ -244,7 +248,7 @@ def _waiting_for(case: Case) -> str | None:
     upkeep = case.upkeep
     if upkeep is None or not upkeep.reopened or case.ground is None or case.statement is None:
         return None
-    uses = check_uses(case.statement, case.ground.state)
+    uses = check_uses(case.claim, case.statement, case.ground.state)
     open_ones = {row.subject_id for row in uses if row.answer is None} & set(upkeep.reopened)
     names = [row.subject for row in case.obstacles]
     return names[0] if open_ones.issuperset(names) else None

@@ -20,14 +20,16 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, plain, read_lines
+from ._fields import MODEL_LIST_LIMIT, Document, Fields, optional_field, plain, read_lines
 from .claims import Claim, FlowStep, read_flow
 from .component import ComponentContract, ContractFunction, ExternalAssumption, OutsideInterface, with_limits
 from .facts import Modeled
+from .finding_words import FindingWords
+from .helper_module import with_definitions
 from .identity import Agent, Cost, Dependency, DocumentRef, SourceLocation, read_cost, read_ref
 from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
-from .proposition import FrozenProposition
+from .proposition import LONGEST, FrozenProposition
 from .render import ALLOCATIONS_SUCCEED, describe, describe_outside
 from .result import NativeReproduction, ScriptedAnswer
 from .vocabulary import (
@@ -37,6 +39,7 @@ from .vocabulary import (
     CheckAnswer,
     CheckSubject,
     DependencyKind,
+    FailureClass,
     FormalRole,
     FunctionRole,
     Guarantor,
@@ -63,9 +66,10 @@ _NOTHING_LEFT_OUT = ("Do the listed conditions rule out every call that the prog
                      "of global data, the configuration, and the calls that always come before it.")
 _POSSIBLE = ("Can the program, as the source shown builds and runs it, really be in this state when the "
              "call starts?")
-_NOTHING_ELSE = ("copy, move, change or end what it speaks of, or if anything uses it after an ending function and "
-                 "before a function makes it true again. Answer no as well if a wording listed for one function says "
-                 "something else than the condition does, or says it of another object.")
+_NOTHING_ELSE = ("copy, move, change or end what it speaks of, or if, after an ending function and before the condition "
+                 "is true again, a function starts that is listed as keeping it true or that relies on it in another "
+                 "way. Answer no as well if a wording listed for one function says something else than the condition "
+                 "does, or says it of another object.")
 _KEPT_BY_THESE = ("Between calls, is this condition always true because of the listed functions alone? Answer no if "
                   f"anything else in the source shown can create, {_NOTHING_ELSE}")
 _KEPT_FROM_A_START = ("Between calls, is this condition always true because whoever creates the object makes it true, "
@@ -84,8 +88,11 @@ _DOCUMENTED = ("The finding describes behaviour that this condition leaves out. 
 _REAL_ANSWER = "Can this function, as documented, really give this answer when it is called with these arguments?"
 _IN_SOURCE = frozenset({AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY})
 _SHARED = frozenset({CheckSubject.ASSUMPTION, CheckSubject.ASSUMPTION_KIND, CheckSubject.INPUT_LIMITS,
-                     CheckSubject.OUTSIDE_ANSWER})
+                     CheckSubject.OUTSIDE_ANSWER, CheckSubject.FAILURE_CLASS})
 _WORST_FIRST = (CheckAnswer.NO, CheckAnswer.CANNOT_TELL, CheckAnswer.YES)
+#: What the question about the words of a finding is about, and who wrote them.
+FINDING = "finding"
+_FINDING_SOURCE = Agent(AuthorKind.DETERMINISTIC, "finding-source")
 
 _ABOUT = {
     DependencyKind.DIRECT_CALLERS: "every direct caller of {}",
@@ -258,12 +265,22 @@ class ConditionText:
                    tuple(dict.fromkeys(map(_about, row.describes))), row.source_refs, row.lean_expr)
 
 
+# How a line starts that names what a description takes for granted. The agent is told to believe such a line,
+# so no text that somebody wrote may contain it.
+_GRANTED = "The description takes this for granted"
+
+
+def _claims_granted(line: str) -> bool:
+    return " ".join(_GRANTED.casefold().split()[2:]) in " ".join(line.casefold().split())
+
+
 @dataclass(frozen=True, slots=True)
 class StatementCheckRequest(Document):
     """Everything the checking agent is given, besides its fixed prompt.
 
     ``reading`` is the statement in words, what the function is called with, or what is assumed about a
-    function outside the model, worked out by code from the records. ``formal_text`` is what counts.
+    function outside the model, worked out by code from the records. ``formal_text`` is what counts: the
+    statement in Lean and every definition it uses that is not part of the models or their support library.
     ``conditions`` are what the statement relies on, the one that is asked about, or for input limits
     all that are listed. ``omitted`` names source that was too large to show.
     """
@@ -280,6 +297,13 @@ class StatementCheckRequest(Document):
     excerpts: tuple[Excerpt, ...]
     omitted: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        for line in self.reading:
+            start, _, named = line.partition(": ")
+            by_code = self.subject is CheckSubject.ASSUMPTION and start.startswith(_GRANTED) and "\n" not in line
+            if _claims_granted(line if not by_code else named):
+                raise ValueError(f"a text in the question contains {_GRANTED!r}, which only code may write there")
+
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> StatementCheckRequest:
         read = Fields(raw, "request")
@@ -287,9 +311,11 @@ class StatementCheckRequest(Document):
         result = cls(
             read.enum("subject", CheckSubject), read.text("question"),
             read.optional("finding", lambda name: FindingText.from_mapping(read.take(name), f"request.{name}")),
-            read.optional("formal_text", lambda name: read.text(name, 200_000)),
-            read.scalars("formal_context", "argument", unique=False), read_lines(read, "reading"),
-            read.items("conditions", ConditionText.from_mapping), read.items("excerpts", Excerpt.from_mapping),
+            read.optional("formal_text", lambda name: read.text(name, 2 * LONGEST)),
+            read.scalars("formal_context", "argument", unique=False),
+            read_lines(read, "reading", limit=MODEL_LIST_LIMIT),
+            read.items("conditions", ConditionText.from_mapping, limit=MODEL_LIST_LIMIT),
+            read.items("excerpts", Excerpt.from_mapping),
             read.scalars("omitted", "text"),
         )
         read.done()
@@ -302,8 +328,11 @@ class StatementCheck(Document):
 
     ``attempt`` counts the statements written for this finding in this code state: it goes up when
     the statement is rewritten and starts again at 1 when the code or the finding changes. Checks of
-    an assumption, of the input limits of a function and of an outside function's answer are shared by
-    findings, so they name no claim and their cost is counted once.
+    an assumption, of the input limits of a function, of an outside function's answer and of the words of
+    a finding are shared by findings, so they name no claim and their cost is counted once.
+
+    ``failure_classes`` are the kinds of failure that the words of a finding report. Only that question
+    has them, and it has no other answer: ``answer`` says whether any was named.
     """
 
     SCHEMA: ClassVar[str] = STATEMENT_CHECK_SCHEMA
@@ -321,6 +350,7 @@ class StatementCheck(Document):
     answer: CheckAnswer
     reason: str
     cost: Cost
+    failure_classes: tuple[FailureClass, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> StatementCheck:
@@ -332,12 +362,20 @@ class StatementCheck(Document):
             read.integer("attempt", 1), Agent.from_mapping(read.take("author"), "check.author"),
             Agent.from_mapping(read.take("checker"), "check.checker"), read.sha256("request_sha256"),
             read.sha256("response_sha256"), read.enum("answer", CheckAnswer), read.text("reason", 20_000),
-            read_cost(read),
+            read_cost(read), read.optional("failure_classes", lambda name: read.enums(name, FailureClass)) or (),
         )
         read.done()
         shared = result.subject in _SHARED
         if (result.claim is None) != shared:
-            raise ValueError("check requires a claim, except about an assumption, input limits or an outside answer")
+            raise ValueError("check requires a claim, except about an assumption, input limits, an outside answer "
+                             "or the failures a finding reports")
+        if result.subject is not CheckSubject.FAILURE_CLASS:
+            if result.failure_classes:
+                raise ValueError("check.failure_classes belongs only to the question which failures a finding reports")
+        elif result.failure_classes != tuple(sorted(result.failure_classes)):
+            raise ValueError("check.failure_classes must be sorted")
+        elif result.answer is not _named_any(result.failure_classes):
+            raise ValueError("check.answer must be yes when failures are named, and no when none is")
         if result.checker.kind is not AuthorKind.MODEL or not result.checker.known:
             raise ValueError("check.checker must be a named model; this record is never a person's approval")
         if result.author.name == result.checker.name:
@@ -379,6 +417,20 @@ class CheckTask:
             self.author, checker, self.request.identity_sha256, response_sha256, answer, reason, cost).to_dict())
 
 
+def _named_any(classes: tuple[FailureClass, ...]) -> CheckAnswer:
+    return CheckAnswer.YES if classes else CheckAnswer.NO
+
+
+def failure_check(words: FindingWords, reader: Agent, classes: Iterable[FailureClass], reason: str, *,
+                  response_sha256: str, cost: Cost) -> StatementCheck:
+    """The record of which kinds of failure ``reader`` found in the words of a finding. None is an answer too."""
+    named, digest = tuple(sorted(set(classes))), words.identity_sha256
+    identity = canonical_json_sha256([CheckSubject.FAILURE_CLASS.value, digest, plain(reader), 1, digest, response_sha256])
+    return StatementCheck.from_mapping(StatementCheck(
+        f"check:{identity[:32]}", CheckSubject.FAILURE_CLASS, FINDING, digest, None, 1, _FINDING_SOURCE, reader, digest,
+        response_sha256, _named_any(named), reason, cost, named).to_dict())
+
+
 def _same_claim(claim: Claim, item: FrozenProposition | HarnessReading, name: str) -> None:
     if item.claim != claim.ref:
         raise ValueError(f"{name} answers a claim that was not given")
@@ -406,7 +458,7 @@ def statement_task(claim: Claim, proposition: FrozenProposition, contract: Compo
     return CheckTask(
         CheckSubject.LEAN_STATEMENT, name, proposition.reading_sha256, proposition.claim,
         proposition.mapping.author, StatementCheckRequest(
-            CheckSubject.LEAN_STATEMENT, question, FindingText.of(claim), proposition.statement.source,
+            CheckSubject.LEAN_STATEMENT, question, FindingText.of(claim), with_definitions(proposition.statement),
             proposition.statement.imports, proposition.reading,
             tuple(ConditionText.of(known[item]) for item in sorted(proposition.assumption_ids)),
             tuple(excerpts), tuple(omitted)))
@@ -497,14 +549,16 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
             keepers.contracts or keepers.starts_by or any(row.apart_by for row in keepers.wordings))):
         raise ValueError(f"asking about {assumption.assumption_id} requires its contract, which states what it names")
     _require_contracts(assumption, others)
+    granted = [_granted(row) for row in (_limits(assumption, contract, manifest) if contract is not None else {}).values()]
+    said = (*_keepers(assumption, manifest, contract, others),
+            *(describe_outside(assumption, manifest, contract) if manifest is not None else ()))
+    if any(map(_claims_granted, said)):
+        raise ValueError(f"a text about {assumption.assumption_id} contains {_GRANTED!r}, which only code may write there")
     return CheckTask(
         CheckSubject.ASSUMPTION, assumption.assumption_id,
         assumption.content_sha256 if contract is None else assumption_sha256(assumption, contract, others, manifest), None,
         author or Agent(assumption.origin, "assumption-author"), StatementCheckRequest(
-            CheckSubject.ASSUMPTION, _question(assumption), None, None, (),
-            (*_keepers(assumption, manifest, contract, others),
-             *(_granted(row) for row in (_limits(assumption, contract, manifest) if contract is not None else {}).values()),
-             *(describe_outside(assumption, manifest, contract) if manifest is not None else ())),
+            CheckSubject.ASSUMPTION, _question(assumption), None, None, (), (*granted, *said),
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
 
 
@@ -512,7 +566,7 @@ def _granted(limit: ExternalAssumption) -> str:
     """How a question names what the description takes for granted, so that nobody has to look for it there."""
     how = ("a search of every program decides whether it holds" if limit.searched
            else "a question of its own decides whether it holds")
-    return f"The description takes this for granted, and {how}: {limit.statement}"
+    return f"{_GRANTED}, and {how}: {' '.join(limit.statement.split())}"
 
 
 def _require_contracts(assumption: ExternalAssumption, others: Mapping[str, Modeled]) -> None:
@@ -886,17 +940,42 @@ def in_random_order(tasks: Iterable[CheckTask], nonce: str) -> tuple[CheckTask, 
         found, key=lambda key: hashlib.sha256(f"{nonce}:{key}".encode()).hexdigest()))
 
 
-def index_checks(rows: Iterable[StatementCheck], checker: Agent | None = None) -> dict[str, StatementCheck]:
+def checking_agents(checker: Agent, reader: Agent | None = None) -> dict[CheckSubject, Agent]:
+    """Whose answers count for each question. ``reader`` names the failures in a finding, ``checker`` answers the rest."""
+    agents = {subject: checker for subject in CheckSubject if subject is not CheckSubject.FAILURE_CLASS}
+    return agents if reader is None else {**agents, CheckSubject.FAILURE_CLASS: reader}
+
+
+def _counting(rows: Iterable[StatementCheck], checkers: Mapping[CheckSubject, Agent] | None) -> Iterable[StatementCheck]:
+    return rows if checkers is None else (row for row in rows if checkers.get(row.subject) == row.checker)
+
+
+def index_checks(rows: Iterable[StatementCheck],
+                 checkers: Mapping[CheckSubject, Agent] | None = None) -> dict[str, StatementCheck]:
     """The answer that stands for each content. Give ``rows`` oldest first.
 
-    The worst answer wins, so asking again until the answer is yes gains nothing. With ``checker``,
-    answers by any other agent, model or prompt do not count.
+    The worst answer wins, so asking again until the answer is yes gains nothing. With ``checkers``,
+    answers by any other agent, model or prompt do not count, and neither does an answer to a question
+    that no agent is named for.
     """
     standing: dict[str, StatementCheck] = {}
-    for row in rows:
-        if checker is not None and row.checker != checker:
-            continue
+    for row in _counting(rows, checkers):
         known = standing.get(row.subject_sha256)
         if known is None or _WORST_FIRST.index(row.answer) < _WORST_FIRST.index(known.answer):
             standing[row.subject_sha256] = row
     return standing
+
+
+def index_failures(rows: Iterable[StatementCheck], checkers: Mapping[CheckSubject, Agent] | None = None,
+                   ) -> dict[str, tuple[StatementCheck, ...]]:
+    """The answers that stand about the words of each finding, by the digest of the words. Give ``rows`` oldest first.
+
+    An answer that names no failure stands alone. Otherwise all of them stand, and what any of them names
+    counts, so asking again can only make a statement harder to accept.
+    """
+    found: dict[str, dict[str, StatementCheck]] = {}
+    for row in _counting(rows, checkers):
+        if row.subject is CheckSubject.FAILURE_CLASS:
+            found.setdefault(row.subject_sha256, {}).setdefault(row.check_id, row)
+    return {digest: tuple([row for row in known.values() if not row.failure_classes][:1] or known.values())
+            for digest, known in found.items()}

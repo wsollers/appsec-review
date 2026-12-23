@@ -7,12 +7,19 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, optional_field, plain, read_lines
+from ._fields import MODEL_DEPENDENCY_LIMIT, MODEL_LIST_LIMIT, Document, Fields, optional_field, plain, read_lines
 from .claims import Claim
 from .component import ComponentContract, with_limits
 from .identity import Agent, Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
 from .model import ModelManifest, assumption_index
-from .vocabulary import AssumptionKind, DependencyKind, ModelErrorKind, PropertyTemplate
+from .vocabulary import (
+    AssumptionKind,
+    DependencyKind,
+    FailureClass,
+    ModelErrorKind,
+    PropertyTemplate,
+    RunEnding,
+)
 
 FROZEN_PROPOSITION_SCHEMA = "appsec-review/lean-frozen-proposition/1"
 
@@ -61,6 +68,10 @@ class Property:
         return result
 
 
+#: The longest text of a statement or of one of its modules.
+LONGEST = 200_000
+
+
 @dataclass(frozen=True, slots=True)
 class StatementModule:
     """A module that code printed for statements, such as the words for the objects of a library."""
@@ -71,7 +82,7 @@ class StatementModule:
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> StatementModule:
         read = Fields(raw, where)
-        result = cls(read.lean_name("name"), read.text("source", 200_000))
+        result = cls(read.lean_name("name"), read.text("source", LONGEST))
         read.done()
         return result
 
@@ -103,7 +114,7 @@ class LeanStatement:
     def from_mapping(cls, raw: object, where: str) -> LeanStatement:
         read = Fields(raw, where)
         result = cls(read.lean_name("module"), read.lean_name("constant"),
-                     read.scalars("imports", "lean_name", limit=64, minimum=1), read.text("source", 200_000),
+                     read.scalars("imports", "lean_name", limit=64, minimum=1), read.text("source", LONGEST),
                      read.optional("modules", lambda name: read.items(name, StatementModule.from_mapping, limit=64)) or ())
         read.done()
         if len(result.sources) != len(result.modules) + 1:
@@ -117,20 +128,27 @@ class ClaimMapping:
 
     ``derived_failure`` is the specific failure chosen when the claim did not state one. A
     decision then answers that failure only, not whatever else the lead may point to.
+
+    ``failure_classes`` are the kinds of failure that the author reads in the finding, where its rule and
+    CWE do not say. A second agent names them as well, without seeing these.
     """
 
     author: Agent
     rationale: str
     derived_failure: str | None
+    failure_classes: tuple[FailureClass, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ClaimMapping:
         read = Fields(raw, where)
         result = cls(Agent.from_mapping(read.take("author"), f"{where}.author"), read.text("rationale"),
-                     read.optional("derived_failure", read.text))
+                     read.optional("derived_failure", read.text),
+                     read.optional("failure_classes", lambda name: read.enums(name, FailureClass)) or ())
         read.done()
         if not result.author.known:
             raise ValueError(f"{where}.author must name the model that wrote the statement")
+        if result.failure_classes != tuple(sorted(result.failure_classes)):
+            raise ValueError(f"{where}.failure_classes must be sorted")
         return result
 
 
@@ -150,6 +168,9 @@ class FrozenProposition(Document):
     A function in a header is compiled once for each file that uses it. ``other_versions`` names the
     compiled versions besides ``function_id`` that the statement also covers. It says the same of each
     and is true only when it holds for all of them.
+
+    ``claimed_error_kinds`` and ``claimed_endings`` say what the claim reports: a fault of the model, or
+    another way for a call to end than by returning. Only a failure that is in one of them is the claimed one.
     """
 
     SCHEMA: ClassVar[str] = FROZEN_PROPOSITION_SCHEMA
@@ -171,6 +192,7 @@ class FrozenProposition(Document):
     mapping: ClaimMapping
     depends_on: tuple[Dependency, ...]
     other_versions: tuple[str, ...] = ()
+    claimed_endings: tuple[RunEnding, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> FrozenProposition:
@@ -182,12 +204,15 @@ class FrozenProposition(Document):
             read.scalars("model_functions", "identifier", limit=100_000, minimum=1),
             Property.from_mapping(read.take("property"), "proposition.property"),
             read.enums("claimed_error_kinds", ModelErrorKind),
-            read.scalars("precondition_ids", "identifier"), read.scalars("assumption_ids", "identifier"),
-            read.scalars("disputed_assumption_ids", "identifier"),
+            read.scalars("precondition_ids", "identifier"),
+            read.scalars("assumption_ids", "identifier", limit=MODEL_LIST_LIMIT),
+            read.scalars("disputed_assumption_ids", "identifier", limit=MODEL_LIST_LIMIT),
             LeanStatement.from_mapping(read.take("statement"), "proposition.statement"),
-            read_lines(read, "reading", 1),
+            read_lines(read, "reading", 1, limit=MODEL_LIST_LIMIT),
             ClaimMapping.from_mapping(read.take("mapping"), "proposition.mapping"),
-            read_dependencies(read, "depends_on", 1), read.scalars("other_versions", "identifier"),
+            read_dependencies(read, "depends_on", 1, limit=MODEL_DEPENDENCY_LIMIT),
+            read.scalars("other_versions", "identifier"),
+            read.optional("claimed_endings", lambda name: read.enums(name, RunEnding)) or (),
         )
         read.done()
         if result.function_id in result.other_versions or not set(result.stated_functions) <= set(result.model_functions):
@@ -212,11 +237,12 @@ class FrozenProposition(Document):
     @property
     def mapping_sha256(self) -> str:
         """This question, for this claim, about this function."""
+        endings = {"claimed_endings": sorted(self.claimed_endings)} if self.claimed_endings else {}
         return canonical_json_sha256({
             "claim_sha256": self.claim.sha256, "functions": list(self.stated_functions),
             "statement_sha256": self.statement_sha256, "derived_failure": self.mapping.derived_failure,
             "claimed_error_kinds": sorted(self.claimed_error_kinds),
-            "disputed_assumption_ids": sorted(self.disputed_assumption_ids),
+            "disputed_assumption_ids": sorted(self.disputed_assumption_ids), **endings,
         })
 
     @property

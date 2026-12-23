@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 
+from appsec_review.lean.determination._fields import LIST_LIMIT, MODEL_LIST_LIMIT
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction, ExternalAssumption
 from appsec_review.lean.determination.dependencies import model_dependencies
 from appsec_review.lean.determination.frame import in_library
@@ -43,6 +44,7 @@ from appsec_review.lean.determination.model import (
     VariableStart,
 )
 from appsec_review.lean.determination.outside import ends_program
+from appsec_review.lean.determination.searching import ProgramSearch, names_to_search
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -66,6 +68,7 @@ from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .limits import Limits
+from .names_used import NamesUsed
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
 from .starts import variable_starts
@@ -74,8 +77,6 @@ from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
 from .writing import Writing
 
-#: The shared format lists at most this many modules, assumptions and callees.
-LIMIT = 1024
 PLACE_LIMIT = 10_000
 DETAIL_LIMIT = 2000
 ADVICE_LIMIT = 1000
@@ -134,7 +135,8 @@ def translator_tool() -> Tool:
 @cache
 def _member_rule() -> Dependency:
     """The code that decides how far a pointer to a member may reach, so other edits don't reopen the question."""
-    parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.offsets)
+    parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.own_pointer, _Translator.limit,
+             _Translator.offsets)
     files = (Path(__file__).with_name(f"{name}.py").read_text("utf-8") for name in ("limits", "pointees", "pointers"))
     text = digest(*map(inspect.getsource, parts), *files)
     return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", text)
@@ -680,6 +682,11 @@ class _Builder:
         return code.programs(self.contract, {row.function_id: row.key for row in rows if row.key in self.graph.rows},
                              lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
 
+    def searches(self, code: NamesUsed, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramSearch, ...]:
+        """What each program uses of the names that a condition of the contract, or of a model, rules out."""
+        names = names_to_search((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
+        return code.searches(self.contract, names, {row.function_id: row.key for row in rows if row.key in self.graph.rows})
+
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         table = self.library.table((t.unit, t.symbol)) or Table()
@@ -754,7 +761,7 @@ class _Builder:
             callees = tuple(sorted(ids[c] for c in place.callees if c in ids))
             reason, detail = failed
             return ModelFunction(
-                *common, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), callees[:LIMIT], (), (), reason,
+                *common, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), callees[:MODEL_LIST_LIMIT], (), (), reason,
                 detail, self.depends(key, ()),
             )  # fmt: skip
         module, table = self.library.entry(definition), self.library.table(definition)
@@ -770,7 +777,7 @@ class _Builder:
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
             error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition),
-            self.registers(t),
+            self.registers(t), self.limits.uses_stored_pointers(definition),
         )  # fmt: skip
 
     def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
@@ -885,6 +892,7 @@ def build_manifest(
     exceptions: Exceptions | None = None,
     libraries: Sequence[LinkedLibrary] = (),
     different: Mapping[Key, str] | None = None,
+    uses: NamesUsed | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -897,7 +905,8 @@ def build_manifest(
     saves reading its code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked``
     returned. ``different`` has the functions for which the build has other code than a model would describe,
     with the reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no
-    model. Without it, nothing here shows that the models describe the code of the build.
+    model. Without it, nothing here shows that the models describe the code of the build. ``uses`` searches the
+    same build for the names that a condition says no program uses. Without it, the libraries are not searched.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -924,9 +933,10 @@ def build_manifest(
     modeled = [row.key for row in rows if row.modeled]
     modules = {name: text for key in modeled for name, text in library.texts(program.by_key[key]).items()}
     used = {name for row in rows for name in row.assumption_ids}
-    for what, count in (("modules", len(modules)), ("assumptions", len(used)), ("named functions", len(named))):
-        if count > LIMIT:
-            raise ManifestError(f"the component needs {count} {what} and a manifest holds {LIMIT}; use smaller contracts")
+    for what, count, limit in (("modules", len(modules), MODEL_LIST_LIMIT), ("assumptions", len(used), MODEL_LIST_LIMIT),
+                               ("named functions", len(named), LIST_LIMIT)):
+        if count > limit:
+            raise ManifestError(f"the component needs {count} {what} and a manifest holds {limit}; use smaller contracts")
     units = sorted({program.by_key[key][0] for key in keys}) or sorted(program.digests)[:1]
     captured = program.capture.units
     build = ModelBuild(
@@ -960,6 +970,7 @@ def build_manifest(
         uncaught_exceptions=make.uncaught(exceptions, rows, used),
         variable_starts=starts,
         named_functions=named,
+        searches=make.searches(uses or NamesUsed(exceptions, "nobody looked at them"), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), start_modules,
                         {ids[key]: make.sites(key) for key in sorted(modeled)})

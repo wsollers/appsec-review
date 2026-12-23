@@ -10,7 +10,7 @@ type ``f32`` or ``f64`` holds its bit pattern.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 Ty = Any
@@ -118,6 +118,15 @@ def rebuild(e: E, f: Callable[[E], E | None]) -> E:
     return mk(e.op, e.ty, *args, data=e.data)
 
 
+def substitute(e: E, f: Callable[[E], E | None]) -> E:
+    """``e`` with the parts replaced for which ``f`` has something else."""
+    r = f(e)
+    if r is not None:
+        return r
+    args = tuple(substitute(a, f) for a in e.args)
+    return e if all(x is y for x, y in zip(args, e.args, strict=True)) else replace(e, args=args)
+
+
 def variables(e: E) -> Iterator[E]:
     if e.op == "var":
         yield e
@@ -131,13 +140,16 @@ def size(e: E) -> int:
 
 @dataclass
 class S:
-    """``dst <- op(args)`` at debug location ``dbg``. ``op == "let"`` binds a pure expression."""
+    """``dst <- op(args)`` at debug location ``dbg``. ``op == "let"`` binds a pure expression.
+
+    ``limits`` is what is left of the array member behind each argument of a call within the model."""
 
     op: str
     dst: str | None
     ty: Ty
     args: tuple[E, ...]
     dbg: int | None = None
+    limits: tuple[E, ...] = ()
 
 
 @dataclass
@@ -200,13 +212,13 @@ def term_exprs(t: T) -> list[E]:
     if k in ("jump", "back"):
         return list(t.term[2])
     if k in ("tail", "invoke"):
-        return list(t.term[1].args)
+        return [*t.term[1].args, *t.term[1].limits]
     return []
 
 
 def map_exprs(t: T, f: Callable[[E], E]) -> T:
     """A copy of ``t`` with ``f`` applied to every expression, resolving constant branches."""
-    stmts = [S(s.op, s.dst, s.ty, tuple(f(a) for a in s.args), s.dbg) for s in t.stmts]
+    stmts = [replace(s, args=tuple(f(a) for a in s.args)) for s in t.stmts]
     k = t.term[0]
     if k == "if":
         c = f(t.term[1])
@@ -229,10 +241,27 @@ def map_exprs(t: T, f: Callable[[E], E]) -> T:
     if k in ("jump", "back"):
         return T(stmts, (k, t.term[1], [f(a) for a in t.term[2]]))
     s = t.term[1]
-    s2 = S(s.op, s.dst, s.ty, tuple(f(a) for a in s.args), s.dbg)
+    s2 = replace(s, args=tuple(f(a) for a in s.args))
     if k == "tail":
         return T(stmts, ("tail", s2))
     return T(stmts, ("invoke", s2, map_exprs(t.term[2], f), t.term[3], map_exprs(t.term[4], f)))
+
+
+def map_statements(t: T, f: Callable[[S], S]) -> T:
+    """A copy of ``t`` of the same shape with ``f`` applied to every statement."""
+    stmts = [f(s) for s in t.stmts]
+    k = t.term[0]
+    if k == "if":
+        return T(stmts, ("if", t.term[1], map_statements(t.term[2], f), map_statements(t.term[3], f)))
+    if k == "switch":
+        cases = [(v, map_statements(x, f)) for v, x in t.term[2]]
+        return T(stmts, ("switch", t.term[1], cases, map_statements(t.term[3], f)))
+    if k == "tail":
+        return T(stmts, ("tail", f(t.term[1])))
+    if k == "invoke":
+        s = f(t.term[1])
+        return T(stmts, ("invoke", s, map_statements(t.term[2], f), t.term[3], map_statements(t.term[4], f)))
+    return T(stmts, t.term)
 
 
 def rewrite_leaves(t: T, f: Callable[[T], T | None]) -> T:
@@ -381,7 +410,7 @@ def free_variables(t: T, bound: set[str]) -> dict[str, Ty]:
     def go(x: T, b: set[str]) -> None:
         b = set(b)
         for s in x.stmts:
-            for a in s.args:
+            for a in (*s.args, *s.limits):
                 use(a, b)
             if s.dst:
                 b.add(s.dst)

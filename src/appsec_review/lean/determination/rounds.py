@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from ._fields import Document, Fields, unique_by
+from ._fields import MODEL_DEPENDENCY_LIMIT, Document, Fields, unique_by
 from .changes import FunctionChange
 from .dependencies import DependencyChange
 from .identity import Cost, DocumentRef, SnapshotRef, read_cost, read_ref, read_snapshot
@@ -56,7 +56,7 @@ class RoundItem:
         read = Fields(raw, where)
         result = cls(read.enum("kind", ItemKind), read.text("subject", 5000),
                      read.enum("disposition", Disposition), read.text("reason", 20_000),
-                     read.items("changes", DependencyChange.from_mapping, limit=4096),
+                     read.items("changes", DependencyChange.from_mapping, limit=MODEL_DEPENDENCY_LIMIT),
                      read.optional("basis", lambda name: read.enum(name, DecisionBasis)),
                      read.optional("ended", lambda name: read.enum(name, ClaimEndReason)),
                      read.optional("previous", lambda name: read_ref(read, name)),

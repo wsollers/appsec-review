@@ -68,7 +68,7 @@
     },
     "modules": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 32768,
       "items": {
         "$ref": "#/$defs/lean_module"
       }
@@ -83,7 +83,7 @@
     },
     "generated_assumptions": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 32768,
       "items": {
         "$ref": "#/$defs/external_assumption"
       }
@@ -1167,7 +1167,7 @@
         },
         "callees": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
@@ -1176,7 +1176,7 @@
         },
         "assumption_ids": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
@@ -1268,6 +1268,13 @@
           "items": {
             "$ref": "#/$defs/register_layout"
           }
+        },
+        "uses_stored_pointers": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the function, or anything it calls, uses memory or may use memory through a pointer that it reads from memory, makes from a number, or gets from outside the model. False only when every access goes through a parameter, a variable, or memory that the code creates itself. Releasing memory does not count. Absent or null when nobody looked, and for a function that is not modeled."
         }
       }
     },

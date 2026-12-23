@@ -29,7 +29,7 @@ from appsec_review.indexing.store import (
 )
 from appsec_review.inference import ModelResult
 from appsec_review.inference._copilot_worker import _local as copilot_local
-from appsec_review.inference.errors import ModelTokenCapExceeded
+from appsec_review.inference.errors import ModelTokenCapExceeded, PromptLimitExceeded
 from appsec_review.jobs.job_inference_security_review.teams import (
     MAX_CROSS_LANE_REVIEW_TEAMS,
     MAX_DUAL_LANE_BASE_TEAMS,
@@ -67,8 +67,9 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+@pytest.mark.parametrize("sent", [True, False], ids=["over-cap-reply", "refused-before-sending"])
 def test_owasp_worker_caps_warm_reuse_and_token_cap_compaction(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: bool
 ) -> None:
     assert DEFAULT_MAX_WORKERS == 6
     assert DEFAULT_DAGSTER_CELL_MAX_WORKERS == 3
@@ -148,7 +149,7 @@ def test_owasp_worker_caps_warm_reuse_and_token_cap_compaction(
         "evidence_references": [
             {
                 "evidence_id": "ev-1",
-                "excerpt": "SELECT * FROM users WHERE name = " + ("X" * 400),
+                "excerpt": "SELECT * FROM users WHERE name = " + ("X" * 4000),
                 "reference": {
                     "source_identity": "src-1",
                     "locator": {"kind": "source", "path": "src/db.py", "file_sha256": "1" * 64, "lines": [1, 5]},
@@ -196,6 +197,8 @@ def test_owasp_worker_caps_warm_reuse_and_token_cap_compaction(
             }
         )
         if len(call_estimates) == 1:
+            if not sent:
+                raise PromptLimitExceeded(tokens=240_000, cap=200_000)
             raise ModelTokenCapExceeded(reply, tokens=240_000, cap=200_000, dimension="input")
         return reply
 

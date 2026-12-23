@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from appsec_review.lean.determination.expressions import ExpressionError, say, show
+from appsec_review.lean.determination.expressions import ExpressionError, condition, defined, say, show
 from appsec_review.lean.determination.frame import Code
 from appsec_review.lean.determination.library_calls import LibraryCall
 from appsec_review.lean.determination.library_module import library_module
@@ -52,6 +52,15 @@ def test_condition_of_a_use_is_kept_where_it_must_be_apart() -> None:
 
 
 ROW = "returns or throws; makes box(arg1); alters box(arg2, arg3.toNat); requires each(i, arg3.toNat, {}); thrown box(arg2, arg3.toNat)"
+
+
+def test_object_that_is_there_for_some_indices_is_not_taken_to_be_there_for_all() -> None:
+    known = "total(i, 2, count(item(b, i)) if i < count(b)) = 1"
+    scope = WORDS.scope((("b", "Ptr"),))
+    one, both = (defined(condition(text, scope)) for text in (known, f"{known} ∧ every(i, 2, count(item(b, i)) = 1)"))
+    assert one is not None and both is not None
+    there = "((library_box_1'.box' mem' (library_box_1'.item' mem' b (i'' : Int))).isSome = true)"
+    assert one.count(there) == 1 and both.count(there) == 2
 
 
 def test_condition_on_each_object_of_a_row_of_unknown_length() -> None:

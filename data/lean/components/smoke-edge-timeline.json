@@ -1364,12 +1364,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "9ba55a50a4b69d2cfbafc6f674619e471a02ca8a5b5b9aff19df4d3191f81202",
+      "sha256": "f1113f469a43ce43adeaf5ada115c967eacc46c07a29dbcde8d8aa7c6ad4f0e8",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "ffbb6cfa0ad963a94ede73104261dd78bb6f95339f721c82d9cc4ce9109263de",
+      "sha256": "0791344c76422cbda29c41970578c75d6efacb92e52a22dd92ea00e1a3ad3293",
       "sizes": []
     }
   ]

@@ -123,7 +123,7 @@ def test_everything_a_decision_waits_for_is_asked(tmp_path: Path) -> None:
     scene, claim = buffer_target(generated=(("buffer_add", left_open("abort", None, ends=True)),)), finding()
     frozen = freeze(scene, claim)
     found = questions_about(code_of(scene, tmp_path), {claim.claim_id: claim}, [frozen])
-    awaited = dependencies.questions(frozen, scene.state)
+    awaited = dependencies.questions(claim, frozen, scene.state)
     assert {(row.subject, row.subject_sha256) for row in found.tasks} == {(kind, digest) for kind, _, digest in awaited}
     assert len(found.tasks) == len(awaited) and found.unasked == ()
     assert "library:abort" not in frozen.assumption_ids
@@ -192,7 +192,7 @@ def test_what_a_search_of_the_programs_answers_is_not_asked_but_named_next_to_wh
     scene, claim = replace(target(), **searching(("server", ()))), finding()
     found = questions_about(code_of(scene, tmp_path, SOURCE), {claim.claim_id: claim}, [freeze(scene, claim)])
     asked = {row.subject_id: row.request for row in found.tasks if row.subject is CheckSubject.ASSUMPTION}
-    assert "no-hook" not in {*asked, *(row.subject for row in found.unasked)}
+    assert "limit:libc/no-hook" not in {*asked, *(row.subject for row in found.unasked)}
     assert any("a search of every program decides whether it holds: The program sets no hook for recv." in line
                for line in asked["external:recv"].reading)
 

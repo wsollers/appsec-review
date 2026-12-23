@@ -108,6 +108,7 @@
         "sensitivity_not_shown",
         "counterexample_not_reproduced",
         "counterexample_not_from_entry",
+        "exception_may_be_caught",
         "input_limits_not_accepted",
         "outside_answer_not_supported",
         "counterexample_outside_claim",
@@ -163,7 +164,7 @@
     },
     "assumptions": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 32768,
       "items": {
         "$ref": "#/$defs/assumption_use"
       }
@@ -177,7 +178,7 @@
     },
     "checks": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 32768,
       "items": {
         "$ref": "#/$defs/check_use"
       }
@@ -235,7 +236,7 @@
     "depends_on": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 4096,
+      "maxItems": 163840,
       "items": {
         "$ref": "#/$defs/dependency"
       }
@@ -733,6 +734,7 @@
             "assumption_kind",
             "reported_input",
             "outside_answer",
+            "failure_class",
             "harness",
             "harness_condition",
             "input_limits",
@@ -1035,9 +1037,14 @@
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         },
-        "still_running": {
-          "type": "boolean",
-          "description": "The original code ended within the step limit, and the variant did not, neither in the model nor in the native run within its time limit. Only for a claim about a call that never ends."
+        "ending": {
+          "type": "string",
+          "enum": [
+            "never_ends",
+            "aborts",
+            "throws"
+          ],
+          "description": "How the call ended if it did not return and model_error is null. never_ends: the original code ended within the step limit, and the variant did not, neither in the model nor in the native run within its time limit. Left out otherwise."
         }
       }
     },
@@ -1126,6 +1133,15 @@
           ],
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
           "description": "The other compiled version that failed. Null for the statement's own function."
+        },
+        "ending": {
+          "type": "string",
+          "enum": [
+            "never_ends",
+            "aborts",
+            "throws"
+          ],
+          "description": "How the call ended if it did not return and model_error is null. Left out otherwise."
         }
       }
     },
@@ -1476,7 +1492,7 @@
         },
         "assumptions": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "$ref": "#/$defs/assumption_use"
           }
@@ -1490,7 +1506,7 @@
         },
         "checks": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "$ref": "#/$defs/check_use"
           }

@@ -71,6 +71,13 @@ Lean model, for one saved capture. A function that calls one without a model is 
 the callee. `--list` takes a function list such as `data/lean/ddnet/udp-functions-20.2.1.json`; `--under`
 takes a source path instead. `--json` names the function that contains each blocker. It compiles nothing.
 
+`scripts/lean-answerable-findings.py` reads the contracts and model manifests that the job
+`lean_model_generation` wrote, from one or more folders. For each contract it counts the functions with a
+model, those for which "no undefined behavior" can be stated, and those where a proof of that could refute a
+finding about an access outside an array. Below the table it lists the most common reasons. `--contract`
+selects contracts by name and `--json` writes one row for each function. It proves nothing and starts no
+container.
+
 ## Dagster stack
 
 Logic: `deploy/dagster/bin/ops.py`. Details:

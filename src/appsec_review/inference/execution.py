@@ -34,7 +34,7 @@ from .cyber_filter import (
 )
 from .errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelOutputError,
-    ModelTimeout, ModelTokenCapExceeded, ProviderError, failure_category,
+    ModelTimeout, ModelTokenCapExceeded, PromptLimitExceeded, ProviderError, failure_category,
 )
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest, prepared_prompt
 from .usage import Usage, token_count
@@ -309,6 +309,8 @@ class CallReceipt:
     client_reused: bool | None = None
     client_cold_start_ms: int | None = None
     provider_detail: dict[str, Any] | None = None
+    model_limits: Mapping[str, Any] | None = None
+    model_answer: Mapping[str, Any] | None = None
 
 
 def _sanitize_provider_detail(error: BaseException | None) -> dict[str, Any] | None:
@@ -587,7 +589,7 @@ class Execution:
             routing_error = CopilotRoutingError.observed(exc)
             observed = routing_error or exc
             observed_usage = getattr(observed, "usage", None)
-            if (isinstance(observed, (ModelOutputError, CopilotRoutingError, ProviderError))
+            if (isinstance(observed, (ModelOutputError, CopilotRoutingError, ProviderError, PromptLimitExceeded))
                     and result is None and isinstance(observed_usage, Mapping)):
                 usage = Usage.from_result(ModelResult(
                     {}, **{name: observed_usage.get(name) for name in
@@ -639,7 +641,8 @@ class Execution:
                 type(accounting_error).__name__ if accounting_error is not None else None,
                 queue_delay_ms, call_latency_ms, prompt_metrics, reused if type(reused) is bool else None,
                 token_count(getattr(connection, "client_cold_start_ms", None)),
-                provider_detail)
+                provider_detail, getattr(connection, "model_limits", None),
+                getattr(connection, "model_answer", None))
             self.receipts.append(receipt)
             if self.context is not None:
                 context = self.context
@@ -661,6 +664,8 @@ class Execution:
                     failure_category=receipt.category, served_provider=served_provider, served_model=served_model,
                     failure_code=receipt.failure_code,
                     provider_detail=receipt.provider_detail,
+                    model_limits=receipt.model_limits,
+                    model_answer=receipt.model_answer,
                     accounting_error_class=receipt.accounting_error_class,
                     execution_mode="replay" if usage.source == "replay" else "inference",
                     usage_source=usage.source, usage_unavailable_reason=usage.unavailable_reason, **usage.actual)

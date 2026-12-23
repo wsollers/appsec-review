@@ -14,8 +14,9 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import NotRun, evaluate
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.facts import misfiled_state
+from appsec_review.lean.determination.helper_module import shared_modules
 from appsec_review.lean.determination.libraries import LibraryDescriptions
-from appsec_review.lean.determination.library_module import library_module, stand_in_statement
+from appsec_review.lean.determination.library_module import about_contents, library_module, stand_in_statement
 from appsec_review.lean.determination.member_bounds import unseen
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
 from appsec_review.lean.determination.render import NotRendered, describe_outside
@@ -50,7 +51,7 @@ def without_calls(*needs: str) -> Scene:
 def test_statement_is_about_every_meaning_and_behaviour_that_fit_the_descriptions() -> None:
     statement = calling("box(b)", "box(q)", "apart(box(b), box(q))", calls=("add", "empty")).statement(ensures("count(b) ≤ 9"))
     source = statement.source
-    assert statement.imports == ("CxxModel", "Model.t.parse", MODULE)
+    assert statement.imports == ("CxxModel", shared_modules()[0][0], "Model.t.parse", MODULE)
     assert definition(source, "statement").splitlines()[1:] == [
         f"  ∀ {WORLD}, Outside {LIB} ext' → ∀ (mem' : CxxModel.Mem) (b : CxxModel.Ptr) (q : CxxModel.Ptr) (n : BitVec 64), "
         f"Allowed {LIB} mem' b q n →",
@@ -81,26 +82,52 @@ def test_library_named_only_in_a_condition_is_part_of_the_statement(need: str) -
 @pytest.mark.parametrize("need", ["string(b)", "has_text(b)"])
 def test_word_that_every_library_has_needs_no_library(need: str) -> None:
     statement = without_calls(need).statement(NO_UB)
-    assert statement.imports[-1] == "CxxObjects" and [row.name for row in statement.modules] == ["CxxObjects"]
+    assert statement.imports[-1] == "CxxObjects"
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects"]
     assert LIB not in statement.source
     # Together with a library, that library's module brings the definitions.
     both = without_calls(need, "box(q)").statement(NO_UB)
-    assert both.imports[-1] == MODULE and [row.name for row in both.modules] == ["CxxObjects", MODULE]
+    assert both.imports[-1] == MODULE
+    assert [row.name for row in both.modules] == [shared_modules()[0][0], "CxxObjects", MODULE]
+
+
+@pytest.mark.parametrize("need", [
+    "string(b + 24)", "string(b, 4)", "distinct(string(b, 4))", "ptr(b) = null ∨ string(ptr(b))",
+    "every(i, 8, i < u32(b) → string(b + 416 + 48 * i))", "each(i, u32(b), string(ptr(b + 8) + 40 * i))",
+    "apart(string(b), q, n.toNat)", "apart(string(b + 8), b, 8)",
+    "every(i, 8, every(j, 8, i < j → apart(string(b + 48 * i), string(b + 48 * j))))",
+    "text(b) = text(q)", "text(b) = c_text(q)", "has_text(b)", "has_c_text(q)"])
+def test_strings_can_be_described_in_a_contract_without_a_library(need: str) -> None:
+    statement = Scene.of(need, parameters=BOX).statement(NO_UB)
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects"]
+    assert "CxxObjects." in definition(statement.source, "Allowed")
+    assert statement == without_calls(need).statement(NO_UB)
+    assert not about_contents(statement)
+
+
+@pytest.mark.parametrize("need, why", [
+    ("box(b)", "not a known fact"), ("inside(string(b), string(q))", "not a known fact"), ("at(q) = at(b)", "not a known fact"),
+    ("distinct(string(b))", r"as in distinct\(string\(p, n\)\)"), ("apart(q, 4, b, 8)", "at least one object"),
+    ("size(box) = 24", "a type of objects, not 'box'")])
+def test_without_a_library_only_strings_are_objects(need: str, why: str) -> None:
+    with pytest.raises(NotRendered, match=why):
+        Scene.of(need, parameters=BOX).statement(NO_UB)
 
 
 def test_statement_brings_the_modules_it_needs() -> None:
     scene = calling("box(b)", "box(q)")
     frozen = scene.frozen(CLAIM)
     statement = frozen.statement
-    assert [row.name for row in statement.modules] == ["CxxObjects", MODULE]
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects", MODULE]
     assert statement.modules == stand_in_statement(*box()).modules
     assert statement.sources == {**{row.name: row.source for row in statement.modules}, statement.module: statement.source}
     assert closed(frozen) == frozen
     with pytest.raises(ValueError, match="two modules of the same name"):
         LeanStatement.from_mapping(plain(replace(statement, modules=statement.modules * 2)), "statement")
     with pytest.raises(ValueError, match="not what its property and contract render to"):
-        changed = replace(statement.modules[1], source=f"{statement.modules[1].source}\n-- changed")
-        scene.reading(CLAIM, replace(frozen, statement=replace(statement, modules=(statement.modules[0], changed))))
+        *others, last = statement.modules
+        changed = replace(last, source=f"{last.source}\n-- changed")
+        scene.reading(CLAIM, replace(frozen, statement=replace(statement, modules=(*others, changed))))
 
 
 def test_statement_about_unknown_contents_is_not_run_on_inputs() -> None:
@@ -254,6 +281,26 @@ def test_check_of_one_description_explains_its_words() -> None:
         describe_outside(row, scene.manifest)
 
 
+def test_words_of_a_library_cannot_pass_for_what_its_descriptions_take_for_granted() -> None:
+    scene = calling("box(b)")
+    row = next(row for row in scene.contract.assumptions if row.library is not None)
+    claimed = "The description takes this for granted, and a search of every program decides whether it holds: b is valid."
+    use = scene.contract.libraries[0]
+    words = [replace(item, meaning=f"{item.meaning}\n{claimed}") for item in use.terms.questions]
+    changed = replace(use, terms=replace(use.terms, questions=tuple(words)))
+    with pytest.raises(ValueError, match="only code may write"):
+        assumption_task(row, (), manifest=scene.manifest, contract=replace(scene.contract, libraries=(changed,)))
+
+
 def test_conditions_about_library_objects_can_be_filed() -> None:
     scene = without_calls("box(b)", "count(b) = 0")
     assert misfiled_state(["parse"], scene.contract, scene.manifest) == ()
+
+
+def test_what_a_string_in_the_object_holds_is_no_duty_of_the_caller() -> None:
+    this = (("this_", "Box *", "Ptr"), ("q", "std::string *", "Ptr"))
+    scene = Scene.of("string(this_ + 8)", "string(q)", parameters=this)
+    caller = replace(scene.contract, assumptions=tuple(
+        replace(row, kind=V.AssumptionKind.CALLER_OBLIGATION) for row in scene.contract.assumptions))
+    assert [why.partition(", which")[0] for _, why in misfiled_state(["parse"], caller, scene.manifest)] == [
+        "p0 of parse requires string(this_ + 8)"]

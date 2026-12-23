@@ -25,6 +25,7 @@ from appsec_review.lean.determination.vocabulary import (
     ModelErrorKind,
     Outcome,
     ReproductionLevel,
+    RunEnding,
     StandingAssumption,
     UndecidedReason,
 )
@@ -490,6 +491,7 @@ _SUBJECTS: Mapping[CheckSubject, str] = {
     CheckSubject.HARNESS_LIMITS: "The listed limits of the test code are complete",
     CheckSubject.HARNESS_SETUP: "The setup of the test code can happen",
     CheckSubject.OUTSIDE_ANSWER: "The outside function can give this answer",
+    CheckSubject.FAILURE_CLASS: "A second agent reads failures in the words of the",
 }
 
 
@@ -545,6 +547,11 @@ _LEVELS = {
     ReproductionLevel.COMPONENT_ENTRY: "from an entry function of the component",
     ReproductionLevel.PROGRAM: "in the target's own program",
 }
+_ENDINGS = {
+    RunEnding.NEVER_ENDS: "the call does not end",
+    RunEnding.ABORTS: "it stops the program",
+    RunEnding.THROWS: "an exception leaves the function",
+}
 
 
 def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
@@ -594,6 +601,8 @@ def _native_lines(row: FindingDecision) -> Iterator[Line]:
     yield (Strong("Failing input: "), *_values(found.inputs))
     if found.model_error:
         yield f"In the model it leads to: {words(found.model_error)}."
+    if found.ending:
+        yield f"In the model {_ENDINGS.get(found.ending) or words(found.ending)}."
     native: NativeReproduction | None = found.native
     if native is None:
         yield "The compiled code was not run with it."

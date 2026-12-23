@@ -860,23 +860,22 @@
     },
     "stand_in": {
       "type": "object",
-      "description": "A Lean file whose theorem shows that something satisfies all of the descriptions together.",
+      "description": "Lean files that show that something satisfies all of the descriptions together. Each may import those before it, and the last one has the theorem.",
       "additionalProperties": false,
       "required": [
-        "path",
-        "sha256",
+        "files",
         "theorem"
       ],
       "properties": {
-        "path": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 512,
-          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
-        },
-        "sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^data/lean/stand_ins/(?:[A-Za-z][A-Za-z0-9_]{0,99}/){0,6}[A-Za-z][A-Za-z0-9_]{0,99}\\.lean$"
+          }
         },
         "theorem": {
           "type": "string",
