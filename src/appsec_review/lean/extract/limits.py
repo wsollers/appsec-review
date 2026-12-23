@@ -11,6 +11,12 @@ formed from. Everything the analysis cannot follow counts as having none.
 A library access through a parameter as it came in is decided where the function is called. There the
 length may be known, and the model gets the end of the member if the argument names it.
 
+The claim is about one function, and nothing is known about the pointers its callers pass. If a parameter
+points to a class, the proof also covers memory that ends with that one object. There the end of its last
+member is the end of the memory, which the model checks. ``Limits.checked`` uses this and names the
+parameters. It holds only if the contract says nothing about bytes outside the object, which
+``determination/member_bounds.py`` has to check.
+
 A call out of the model can use everything around a pointer that it gets. A call through a pointer is
 one only if a function that an assumption describes, or a library rule, can be behind it. A modeled
 function there has places of its own. At every other address the model may do anything at all, so no
@@ -19,7 +25,7 @@ proof covers a call that can reach one.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property, reduce
 from math import inf, isinf
@@ -701,6 +707,11 @@ class _Outcome:
     left: tuple[tuple[Deferred, int | None], ...]
 
 
+def _sites(places: Iterable[Place]) -> set[tuple[Key, int | None, str, int | None]]:
+    """Each access with each call that leads there."""
+    return {(p.function, p.dbg, p.access, call) for p in places for call in p.called_from or (None,)}
+
+
 @dataclass
 class Limits:
     """The unchecked places of each function of a library, with everything the function calls."""
@@ -908,8 +919,38 @@ class Limits:
         lists = tuple(dict.fromkeys(touched)), tuple(dict.fromkeys(left))
         return _Outcome(value("ret "), tuple(calls), stored.value, in_text.value, *lists)
 
-    def places(self, key: Key) -> list[Place]:
-        """The unchecked accesses in ``key`` and in everything it calls."""
+    def objects(self, key: Key) -> dict[int, int]:
+        """The parameters declared as pointers to a class, by position, with the size of the class."""
+        unit = self.library.project.units[key[0]]
+        fn = unit.module.function(key[1])
+        assert fn is not None
+        declared, found = Pointees(self.types, unit.layout, fn), {}
+        for n, q in enumerate(fn.params):
+            t = self.types.full(declared.parameter(n))
+            if q.ty == ("ptr",) and t is not None and t.is_object and t.complete and t.size:
+                found[n] = t.size
+        return found
+
+    def checked(self, key: Key) -> tuple[list[Place], dict[int, int]]:
+        """The unchecked accesses if some parameters point to one whole object each, and these parameters.
+
+        Each parameter that is named takes a place off the list."""
+        key = self.library.canonical(key)
+        found = self.places(key)
+        own = self.objects(key) if found else {}
+        fewer = self.places(key, own) if own else found
+        if not _sites(fewer) < _sites(found):
+            return found, {}
+        for n in tuple(own):
+            others = {k: size for k, size in own.items() if k != n}
+            if _sites(self.places(key, others)) == _sites(fewer):
+                own = others
+        return fewer, own
+
+    def places(self, key: Key, own: Mapping[int, int] | None = None) -> list[Place]:
+        """The unchecked accesses in ``key`` and in everything it calls.
+
+        ``own`` has the parameters of ``key`` that point to one whole object, with its size."""
         key = self.library.canonical(key)
         closure = self.library.closure(key)
         nodes = dict(self.reached(key, key))
@@ -920,8 +961,8 @@ class Limits:
         order = sorted({**nodes, **loose}, key=lambda k: -rank[k])
         results = {k: _Cell() for k in order}
         given = {k: [_Cell(UNKNOWN if k in loose else NOTHING) for _ in self.params(k)] for k in order}
-        for c in given[key]:
-            c.add(OUTSIDE)
+        for n, c in enumerate(given[key]):
+            c.add(whole(own[n]) if own and n in own else OUTSIDE)
         memory, text = _Cell(OUTSIDE), _Cell(whole(inf).join(OUTSIDE.part(INLINE_TEXT)))
         for k in closure:
             memory.add(self.constants(k))

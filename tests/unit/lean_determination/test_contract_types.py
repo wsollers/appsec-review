@@ -22,6 +22,7 @@ from appsec_review.lean.determination.model import (
     CallPlace,
     FunctionCorrespondence,
     ModelManifest,
+    OwnObject,
     RegisterLayout,
     RegisterMember,
     UncheckedLimit,
@@ -219,6 +220,38 @@ def test_an_unchecked_limit_names_a_whole_place_once(limits: list[dict[str, Any]
     place = {"source_path": PATH, "line": 7, "column": None, "access": "write", "called_from": None}
     raw["functions"][0]["unchecked_limits"] = [{**place, **row} for row in limits]
     with pytest.raises(ValueError, match=message):
+        ModelManifest.from_mapping(raw)
+
+
+OWN = {"parameter": "n", "size": 12}
+
+
+def with_own_objects(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    raw = Target().manifest.to_dict()
+    raw["functions"][0]["own_objects"] = rows
+    return raw
+
+
+def test_the_parameters_that_a_list_of_limits_relies_on_are_kept() -> None:
+    assert "own_objects" not in str(Target().manifest.to_dict())
+    assert closed(ModelManifest.from_mapping(with_own_objects([OWN]))).functions[0].own_objects == (OwnObject("n", 12),)
+
+
+@pytest.mark.parametrize("rows, message", [
+    ([OWN, {**OWN, "size": 8}], "own_objects"),
+    ([{**OWN, "parameter": "other"}], "must name parameters of the model"),
+    ([{**OWN, "size": 0}], "size"),
+    ([], "own_objects"),
+])
+def test_an_own_object_belongs_to_one_parameter(rows: list[dict[str, Any]], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        ModelManifest.from_mapping(with_own_objects(rows))
+
+
+def test_an_own_object_requires_a_list_of_limits() -> None:
+    raw = with_own_objects([OWN])
+    del raw["functions"][0]["unchecked_limits"]
+    with pytest.raises(ValueError, match="requires unchecked_limits"):
         ModelManifest.from_mapping(raw)
 
 

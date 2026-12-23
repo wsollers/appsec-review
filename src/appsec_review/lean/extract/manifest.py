@@ -35,6 +35,7 @@ from appsec_review.lean.determination.model import (
     ModelManifest,
     ModelParameter,
     ModelVariable,
+    OwnObject,
     ProgramExceptions,
     RegisterLayout,
     RegisterMember,
@@ -65,7 +66,7 @@ from .indirect import Table
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
-from .limits import Limits
+from .limits import Limits, Place
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
 from .starts import variable_starts
@@ -255,7 +256,8 @@ def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
             "allocation is an error in the model only where the code names that part right at the access. All other "
             "accesses that may do so are listed with the function as unchecked limits. A pointer that the function "
             "receives, reads from memory it did not write or gets from a function outside the model is bounded only by "
-            "the memory that the contract describes.",
+            "the memory that the contract describes. A parameter named under own objects counts as pointing to one whole "
+            "object, so the list holds only if the contract describes nothing before or behind that object.",
             Guarantor.TRANSLATOR,
             "The list comes from the compiled code and its debug information, and covers everything the function calls.",
             [_member_rule()],
@@ -765,19 +767,20 @@ class _Builder:
             errors |= self.errors(name, text)
         called = [*t.callees, *(table.functions if table else ())]
         callees = tuple(sorted({ids[self.program.keys[c]] for c in called}))
+        places, own = self.limits.checked(definition)
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             model_digest(self.library, definition, self.support.sha256),
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
-            error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition),
-            self.registers(t),
+            error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition, places),
+            self.registers(t), tuple(OwnObject(t.program.params[n][0], size) for n, size in sorted(own.items())),
         )  # fmt: skip
 
-    def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
+    def unchecked(self, key: Key, places: Iterable[Place]) -> tuple[UncheckedLimit, ...]:
         """The accesses past a part of an object that the model does not report, with the calls that lead there."""
         rows: dict[tuple[str, int, int, str, str, int], UncheckedLimit] = {}
-        for place in self.limits.places(key):
+        for place in places:
             path, line, column = self.position(place.function, place.dbg) or (None, None, None)
             access = LimitAccess(place.access)
             # Compiled code that no line stands for has line 0.

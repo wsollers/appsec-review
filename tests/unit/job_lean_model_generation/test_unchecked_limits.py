@@ -4,10 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from appsec_review.lean.determination.model import CallPlace, UncheckedLimit
+import pytest
+
+from appsec_review.lean.determination.model import CallPlace, OwnObject, UncheckedLimit
 from appsec_review.lean.determination.vocabulary import LimitAccess
 
+from tests.unit.job_lean_model_generation import fakes
 from tests.unit.job_lean_model_generation.test_boundary import Code
+from tests.unit.lean_determination.examples import closed
+from tests.unit.lean_extract.test_limits import FOLDER
 
 #: Writes at an index of the caller's choice through a pointer to the first of two rows.
 ROW = (
@@ -27,3 +32,16 @@ def test_a_row_lists_what_the_function_and_its_callees_leave_unchecked(tmp_path:
     assert rows["next"].unchecked_limits == (UncheckedLimit(*write, CallPlace("a.c", 3)),)
     assert rows["high"].unchecked_limits == ()
     assert not rows["wait"].modeled and rows["wait"].unchecked_limits is None
+
+
+def test_a_row_names_the_parameters_that_its_list_relies_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source, compiled = ((FOLDER / name).read_text("utf-8") for name in ("objects.cpp", "objects.ll"))
+    monkeypatch.setattr(fakes, "compiled_form", lambda path, text: compiled.replace('directory: "/w"', 'directory: "/target"'))
+    names = {"own_second": "_Z10own_secondP6MiddleP3Rowj", "part_one_of_two": "_Z15part_one_of_twoP6MiddleP3Rowj",
+             "not_the_last": "_Z12not_the_lastP6Middlej"}
+    code = Code(tmp_path, {"objects.cpp": source}, tuple(names.values()))
+    rows = {row.linkage_name: row for row in closed(code.manifest(code.contract())).functions}
+    found = {name: rows[symbol] for name, symbol in names.items()}
+
+    assert {name: (len(row.unchecked_limits or ()), row.own_objects) for name, row in found.items()} == {
+        "own_second": (0, (OwnObject("r", 12),)), "part_one_of_two": (1, (OwnObject("r", 12),)), "not_the_last": (1, ())}
