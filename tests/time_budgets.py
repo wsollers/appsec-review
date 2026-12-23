@@ -6,7 +6,7 @@ own setup and call, or setup, call and teardown, exceed it fails with the measur
 times. The check is made after the phase ends; commands inside a test keep their own hard
 timeouts, so a hung test is still stopped by those, not by this budget.
 
-Waiting for a turn that another session on the machine holds, such as the one Lean container, says
+Waiting for a turn that another session on the machine holds, such as a Lean container, says
 nothing about the test. ``not_charged`` measures it, and it does not count.
 """
 

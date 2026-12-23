@@ -8,21 +8,30 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import os
 import re
+import subprocess
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import IO
 
 from appsec_review.lean.runner import LeanCommandOutcome, LeanContainerRunner
+from appsec_review.runtime.oom_guard import sample_memory_telemetry
 
 from .leanprint import LeanModule, Printer, function_name, print_function, unit_name
 from .recursion import find_cycles, print_cycle
 from .translate import Project, Refused, Translated
 
 SUPPORT = Path(__file__).resolve().parent / "support"
-#: One Lean container at a time on a host, whichever session or job starts it.
+#: Whoever starts a Lean container on this host holds this file or a further one: ``appsec-lean-container-2.lock``.
 LOCK = Path("/tmp/appsec-lean-container.lock")  # noqa: S108
+CONTAINERS_ENVIRONMENT = "APPSEC_REVIEW_LEAN_CONTAINERS"
+DEFAULT_CONTAINERS = 2
+#: The memory that must be available before a file other than ``LOCK`` is taken. A container may use 4 GB.
+SPARE_BYTES = 6 * 1024**3
+POLL_SECONDS = 1.0
 COMMAND_SECONDS = 180
 IMPORT = re.compile(r"^import (\S+)$", re.M)
 
@@ -33,11 +42,63 @@ class LeanBuildError(RuntimeError):
     """The Lean image could not be used, as opposed to Lean rejecting a module."""
 
 
+def lean_containers() -> int:
+    """How many Lean containers may run at once on this host."""
+    raw = os.environ.get(CONTAINERS_ENVIRONMENT, "").strip()
+    if not raw:
+        return DEFAULT_CONTAINERS
+    if not raw.isdecimal() or int(raw) < 1:
+        raise ValueError(f"{CONTAINERS_ENVIRONMENT} must be a positive integer, not {raw!r}")
+    return int(raw)
+
+
 @contextmanager
 def lean_lock() -> Iterator[None]:
-    with LOCK.open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+    """The right to run one Lean container. It ends with the process at the latest."""
+    further = [LOCK.with_name(f"{LOCK.stem}-{n}{LOCK.suffix}") for n in range(2, lean_containers() + 1)]
+    with ExitStack() as opened:
+        take_slot(opened.enter_context(LOCK.open("a")), [opened.enter_context(path.open("a")) for path in further])
         yield
+
+
+def take_slot(first: IO[str], further: Sequence[IO[str]]) -> None:
+    """Lock one of the files, and wait until that is possible."""
+    if not further:
+        fcntl.flock(first, fcntl.LOCK_EX)
+        return
+    if _locked(first) or _locked_with_spare_memory(further):
+        return
+    # The kernel gives ``first`` to those that wait for it in turn. Trying again now and then would
+    # lose to every script that waits. The child waits on our open file, so the lock it gets is ours.
+    # It has no output: if we are killed, nobody who reads our output should wait for it to end.
+    queued = subprocess.Popen(["flock", str(first.fileno())], pass_fds=[first.fileno()], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        while not _locked_with_spare_memory(further):
+            try:
+                code = queued.wait(POLL_SECONDS)
+            except subprocess.TimeoutExpired:
+                continue
+            if code:
+                raise LeanBuildError(f"waiting for {first.name} ended with status {code}")
+            return
+    finally:
+        queued.kill()
+        queued.wait()
+    fcntl.flock(first, fcntl.LOCK_UN)  # The child may have got it in the meantime.
+
+
+def _locked(file: IO[str]) -> bool:
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _locked_with_spare_memory(files: Iterable[IO[str]]) -> bool:
+    available = sample_memory_telemetry().mem_available_bytes
+    return available is not None and available >= SPARE_BYTES and any(map(_locked, files))
 
 
 def short_name(translated: Translated, project: Project) -> str:
