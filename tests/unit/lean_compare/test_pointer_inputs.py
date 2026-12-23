@@ -6,6 +6,7 @@ import re
 
 import pytest
 
+from appsec_review.lean.compare import variables
 from appsec_review.lean.compare.controls import CONTROLS
 from appsec_review.lean.compare.inputs import Case, Generator, NoGenerator
 from appsec_review.lean.compare.pointees import Pointees
@@ -20,6 +21,7 @@ PROGRAM = """
 @_ZTV4Leaf = dso_local unnamed_addr constant { [3 x ptr] } { [3 x ptr] [ptr null, ptr null, ptr @_ZN4Leaf4pokeEv] }, align 8
 @_ZTV4Base = dso_local unnamed_addr constant { [3 x ptr] } { [3 x ptr] [ptr null, ptr null, ptr @__cxa_pure_virtual] }, align 8
 @used = dso_local global [6 x ptr] [ptr @twice, ptr @thrice, ptr @negate, ptr @wide, ptr @other, ptr @loud], align 8
+@before = dso_local global i32 0, align 4, !dbg !60
 declare void @__cxa_pure_virtual()
 declare void @print(i32 noundef)
 define dso_local i32 @apply(ptr noundef %f, i32 noundef %n) !dbg !20 {
@@ -50,6 +52,16 @@ define dso_local i32 @loud(i32 noundef %n) !dbg !26 {
 }
 define dso_local i32 @quiet(i32 noundef %n) !dbg !27 {
   ret i32 5
+}
+define dso_local i32 @last(i32 noundef %n) !dbg !30 {
+  %o = load i32, ptr @before, align 4
+  store i32 %n, ptr @before, align 4
+  ret i32 %o
+}
+define dso_local i32 @keep(ptr noundef %f, i32 noundef %n) !dbg !31 {
+  %r = call i32 %f(i32 noundef %n)
+  store i32 %r, ptr @before, align 4
+  ret i32 %r
 }
 define dso_local void @_ZN4Leaf4pokeEv(ptr noundef nonnull align 8 %this) !dbg !28 {
   %a = getelementptr inbounds %struct.Leaf, ptr %this, i32 0, i32 1
@@ -89,6 +101,8 @@ define dso_local void @poke(ptr noundef %b) !dbg !29 {
 !27 = distinct !DISubprogram(name: "quiet", scope: !1, file: !1, line: 8, type: !6, unit: !0)
 !28 = distinct !DISubprogram(name: "poke", linkageName: "_ZN4Leaf4pokeEv", scope: !41, file: !1, line: 9, type: !50, unit: !0)
 !29 = distinct !DISubprogram(name: "poke", scope: !1, file: !1, line: 10, type: !52, unit: !0)
+!30 = distinct !DISubprogram(name: "last", scope: !1, file: !1, line: 11, type: !6, unit: !0)
+!31 = distinct !DISubprogram(name: "keep", scope: !1, file: !1, line: 12, type: !13, unit: !0)
 !40 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "Base", file: !1, line: 20, size: 64, elements: !42, vtableHolder: !40, identifier: "_ZTS4Base")
 !41 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "Leaf", file: !1, line: 21, size: 128, elements: !43, vtableHolder: !40, identifier: "_ZTS4Leaf")
 !42 = !{!44}
@@ -104,6 +118,8 @@ define dso_local void @poke(ptr noundef %b) !dbg !29 {
 !53 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !41, size: 64, flags: DIFlagArtificial | DIFlagObjectPointer)
 !54 = !{null, !55}
 !55 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !40, size: 64)
+!60 = !DIGlobalVariableExpression(var: !61, expr: !DIExpression())
+!61 = distinct !DIGlobalVariable(name: "before", scope: !0, file: !1, line: 13, type: !3, isLocal: false, isDefinition: true)
 """
 
 
@@ -114,14 +130,16 @@ def library() -> Library:
 
 def cases(library: Library, symbol: str, with_pointees: bool = True) -> list[Case]:
     unit = library.project.units["0.cpp"]
+    used = variables.variables(library.project.statics, library.state(("0.cpp", symbol)))
     fn = unit.module.function(symbol)
     return Generator(
-        unit.module, unit.layout, fn, [fn], "m", 1, Pointees(library) if with_pointees else None, "0.cpp"
+        unit.module, unit.layout, fn, [fn], "m", 1, used, Pointees(library) if with_pointees else None, "0.cpp"
     ).generate(200)
 
 
 def test_a_function_pointer_only_gets_functions_of_its_own_type_that_the_model_can_run(library: Library) -> None:
     # ``other`` has the same machine type and another C++ type. ``loud`` leaves the model. ``wide`` does not fit.
+    # ``last`` uses a variable, which only a case for ``last`` itself sets.
     assert Pointees(library).functions("0.cpp", "0.cpp", 6) == ("negate", "thrice", "twice", "quiet")
     found = cases(library, "apply")
     assert {x for c in found for x in c.names} == {"f:negate", "f:thrice", "f:twice", "f:quiet"}
@@ -202,3 +220,9 @@ def test_symbols_and_units_include_what_the_inputs_name(library: Library) -> Non
     comparer = Comparer(library, None, None, None, None)  # type: ignore[arg-type]
     names = comparer.named([plan(library, "apply")])
     assert names == {f"f:{n}": ("0.cpp", n) for n in ("negate", "quiet", "thrice", "twice")}
+
+
+def test_an_address_that_is_a_name_keeps_it_when_a_variable_moves_to_the_end(library: Library) -> None:
+    found = cases(library, "keep")
+    assert all(c.buffers[-1].kind == "g:before" for c in found)
+    assert {x for c in found for x in c.names} == {"f:negate", "f:thrice", "f:twice", "f:quiet"}

@@ -80,7 +80,9 @@ class Pointees:
         return self._functions[key]
 
     def usable(self, unit: str, name: str) -> bool:
-        """Whether the native build can name the function and the model can run it to the end."""
+        """Whether the native build can name the function and the model can run it to the end.
+
+        One that uses variables cannot: a case only sets those of the function it is for."""
         home, symbol = self.project.statics.home(name)
         if name != symbol and home != unit:
             return False
@@ -90,7 +92,7 @@ class Pointees:
             good = entry is not None and bool(entry.contract)
             if entry is not None and entry.key:
                 called = [self.library.translated(k) for k in self.library.direct(entry.key)]
-                good = all(isinstance(t, Translated) and not t.externals for t in called)
+                good = all(isinstance(t, Translated) and not t.externals and not t.state for t in called)
             self._usable[name] = good
         return self._usable[name]
 

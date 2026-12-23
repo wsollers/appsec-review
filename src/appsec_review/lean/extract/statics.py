@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from . import floats
@@ -54,9 +54,10 @@ class GlobalData:
 
 @dataclass(frozen=True)
 class Storage:
-    """Storage whose contents a model does not know: a variable, or a constant without a definition.
+    """Storage whose contents a model does not know: a variable, or a constant without a final definition.
 
-    ``unit`` is where the build defines it, or empty when only its declaration was seen."""
+    ``unit`` is the unit that describes it: one that defines it or, if ``defined`` is false, one
+    that only declares it. A thread-local variable has one copy here, because a model runs one thread."""
 
     name: str
     align: int
@@ -65,14 +66,7 @@ class Storage:
     unit: str
     symbol: str
     thread_local: bool = False
-
-    def refusal(self) -> Refuse:
-        """Why a model cannot use this storage."""
-        if self.thread_local:
-            return Refuse("thread-local variable", detail=self.symbol)
-        if not self.unit:
-            return Refuse("external global variable", detail=self.symbol)
-        return Refuse("replaceable constant" if self.constant else "mutable global variable", detail=self.symbol)
+    defined: bool = True
 
 
 UNNAMED = re.compile(r"const_[0-9a-f]{12}")
@@ -182,7 +176,7 @@ class Statics:
             return Address(own)
         self._open.add((unit, gv.name))
         try:
-            data = self._contents(unit, gv)
+            data = self.contents(unit, gv)
         except (Refuse, IRSyntaxError) as e:
             self.problems[own] = as_refusal(e)
             return Address(own)
@@ -199,7 +193,8 @@ class Statics:
             return name
         self._open.add(name)
         try:
-            self.known[name] = self._describe(name, [unit] if local else self._definers(gv.name), unit, gv)
+            definers = [unit] if local else self._definers(gv.name)
+            self.known[name] = self._describe(name, definers, gv.name) if definers else self._declared(name)
         except (Refuse, IRSyntaxError) as e:
             self.problems[name] = as_refusal(e)
         finally:
@@ -215,19 +210,34 @@ class Statics:
                 out.append(unit)
         return out
 
-    def _describe(self, name: str, definers: list[str], unit: str, gv: GlobalVar) -> GlobalData | Storage:
-        if not definers:
+    def _describe(self, name: str, definers: list[str], symbol: str) -> GlobalData | Storage:
+        found = [self._definition(name, u, symbol) for u in definers]
+        if not _agree(found):
+            raise Refuse("global variable with several different definitions", detail=symbol)
+        return found[0]
+
+    def _declared(self, symbol: str) -> Storage:
+        """Storage that no unit of the build defines. Every unit has to declare it in the same way."""
+        found = []
+        for unit in sorted(self.units):
+            u = self.units[unit]
+            if symbol in u.module.aliases:
+                # Another name for storage that is known under its own name.
+                raise Refuse("external global variable", detail=symbol)
+            gv = u.module.global_var(symbol)
+            if gv is None or gv.linkage in ("private", "internal"):
+                continue
             if gv.linkage == "extern_weak":
-                raise Refuse("symbol that may be absent", detail=gv.name)
-            # Clang declares every external typeinfo object as one pointer, whatever its real size is.
-            size = self.units[unit].layout.size(gv.ty)
-            if not size or gv.name.startswith(TYPE_DATA):
-                raise Refuse("external global variable", detail=gv.name)
-            return Storage(name, max(gv.align, 1), size, gv.constant, "", gv.name, gv.thread_local)
-        found = [self._definition(name, u, gv.name) for u in definers]
-        plain = [replace(x, unit="") if isinstance(x, Storage) else x for x in found]
-        if any(x != plain[0] for x in plain):
-            raise Refuse("global variable with several different definitions", detail=gv.name)
+                raise Refuse("symbol that may be absent", detail=symbol)
+            size = declared_size(u, gv.ty)
+            if size:
+                align = max(gv.align, 1)
+                found.append(Storage(symbol, align, size, gv.constant, unit, symbol, gv.thread_local, False))
+        # Clang declares every external typeinfo object as one pointer, whatever its real size is.
+        if not found or symbol.startswith(TYPE_DATA):
+            raise Refuse("external global variable", detail=symbol)
+        if not _agree(found):
+            raise Refuse("global variable with several different declarations", detail=symbol)
         return found[0]
 
     def _definition(self, name: str, unit: str, symbol: str) -> GlobalData | Storage:
@@ -235,12 +245,12 @@ class Statics:
         assert gv is not None
         align = max(gv.align, 1)
         if gv.constant and gv.linkage not in ("weak", "common"):
-            return GlobalData(name, align, self._contents(unit, gv))
+            return GlobalData(name, align, self.contents(unit, gv))
         return Storage(name, align, self.units[unit].layout.size(gv.ty), gv.constant, unit, symbol, gv.thread_local)
 
     # -- contents
 
-    def _contents(self, unit: str, gv: GlobalVar) -> tuple[Item, ...]:
+    def contents(self, unit: str, gv: GlobalVar) -> tuple[Item, ...]:
         size = self.units[unit].layout.size(gv.ty)
         if size > GLOBAL_LIMIT:
             raise Refuse("large constant table", detail=f"{gv.name} has {size} bytes")
@@ -279,6 +289,17 @@ class Statics:
             return out
         raise Refuse("constant that contains an address", detail=type_text(ty))
 
+    def starts_with(self, s: Storage) -> set[str]:
+        """The functions whose address the program file puts into a variable.
+
+        The variable can hold any other address when a function runs, so this only says what is worth
+        describing. It is empty if the build does not show the contents."""
+        gv = self.units[s.unit].module.global_var(s.symbol) if s.defined else None
+        try:
+            return functions_in(self.contents(s.unit, gv)) if gv is not None and gv.init is not None else set()
+        except (Refuse, IRSyntaxError):
+            return set()
+
     def address(self, unit: str, v: Value) -> Address:
         """The place that a constant pointer inside a constant refers to."""
         if v.kind == "global":
@@ -291,6 +312,20 @@ class Statics:
         if at.code and off:
             raise Refuse("constant address expression")
         return replace(at, offset=at.offset + off)
+
+
+def functions_in(data: Iterable[Item]) -> set[str]:
+    return {x[0].name for x in data if isinstance(x, tuple) and x[0].code}
+
+
+def _agree(found: list[GlobalData | Storage] | list[Storage]) -> bool:
+    return len({replace(x, unit="") if isinstance(x, Storage) else x for x in found}) == 1
+
+
+def declared_size(unit: Unit, ty: Type) -> int:
+    """The size of a declared type, or 0 if this unit does not know it, as for ``extern T x[]``."""
+    ty = unit.module.expand(ty)
+    return 0 if ty[0] == "opaque" else unit.layout.size(ty)
 
 
 def constant_offset(lay: Layout, src: Type, index: list[Value]) -> int:

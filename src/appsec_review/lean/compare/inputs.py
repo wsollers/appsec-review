@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 from appsec_review.lean.extract.debuginfo import NoTypeInfo, Parameter, parameters, pointee, sizeof, strip
 from appsec_review.lean.extract.llir import Function, Layout, Module
 
-from . import floats
+from . import floats, variables
 from .pointees import Handler, Pointees, is_polymorphic, template_types
 
 SIZES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 20, 24, 31, 32, 33, 40, 48, 63, 64, 65, 80, 100)
@@ -126,12 +126,13 @@ class Generator:
 
     def __init__(
         self, module: Module, layout: Layout, fn: Function, related: Sequence[Function], heap: str, seed: int,
-        pointees: Pointees | None = None, unit: str = "",
+        used: Sequence[variables.Variable] = (), pointees: Pointees | None = None, unit: str = "",
     ) -> None:
         self.m, self.fn, self.heap, self.seed = module, fn, heap, seed
         #: Without these, pointers to functions and objects with virtual functions have no generator.
         #: ``home`` is the unit that the debug types in ``self.m`` come from.
         self.pointees, self.unit, self.home = pointees, unit, unit
+        self.variables = used
         self.params = parameters(module, layout, fn)
         found = constants(fn)
         for f in related:
@@ -178,6 +179,7 @@ class Generator:
     def attempt(self) -> Case:
         self.case = Case()
         scope = _Scope()
+        variables.add(self, self.variables, scope)
         slots: list[tuple[str, Target, int] | None] = [None] * len(self.params)
         whole: dict[str, int] = {}
         for i, p in enumerate(self.params):
@@ -200,6 +202,7 @@ class Generator:
                 self.case.args[i] = ("f", self.case.args[i][1], floats.TYPES[p.llvm.ty][1])
         if self.rng.random() < 0.04:
             self.scramble()
+        variables.put_last(self.case)
         return self.case
 
     def piece(self, buffer: int, p: Parameter) -> tuple[str, Target, int]:
@@ -214,7 +217,7 @@ class Generator:
 
     def scramble(self) -> None:
         """Leave a few bytes indeterminate."""
-        full = [b for b in self.case.buffers if b.data]
+        full = [b for b in self.case.buffers if b.data and not variables.is_guard(b)]
         for b in self.rng.sample(full, min(len(full), 1)):
             for _ in range(self.rng.randint(1, 4)):
                 k = self.rng.randrange(len(b.data))

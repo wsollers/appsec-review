@@ -23,6 +23,7 @@ from appsec_review.runtime.oom_guard import sample_memory_telemetry
 from .indirect import Table, Targets, build_table, print_closed
 from .leanprint import LeanModule, Printer, function_name, print_function, unit_name
 from .recursion import find_cycles, print_cycle
+from .statics import Storage
 from .translate import Project, Refused, Translated
 
 SUPPORT = Path(__file__).resolve().parent / "support"
@@ -219,6 +220,12 @@ class Library:
         """The text of every generated module that ``entry(key)`` needs, by name."""
         modules = [self.entry(key), *(self.module(k) for k in self.closure(key))]
         return {m.name: m.text for m in modules}
+
+    def state(self, key: Key) -> dict[str, Storage]:
+        """The variables that ``entry(key)`` needs in memory, by name."""
+        t, table = self.translated(key), self.table(key)
+        assert isinstance(t, Translated)
+        return t.state | (table.state if table else {})
 
     def closure(self, key: Key) -> list[Key]:
         """The function and every modeled function it can call, also through pointers."""

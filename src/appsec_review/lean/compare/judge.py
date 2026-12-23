@@ -10,6 +10,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from . import floats
 
@@ -124,7 +125,10 @@ class Case:
     """What is needed to judge one case besides the two runs. ``private`` buffers are not compared.
 
     ``unwatched`` tells why the memory build does not check a site; empty if it does. ``prints`` tells
-    whether a site is a call of the ``printf`` family."""
+    whether a site is a call of the ``printf`` family.
+
+    ``variables`` holds the native number of each variable that the case sets, by its name in the
+    model. Their numbers follow those of the ``buffers`` other buffers."""
 
     buffers: int
     private: frozenset[int]
@@ -132,6 +136,7 @@ class Case:
     locate: Callable[[tuple[str, int]], tuple[str, int] | None]
     unwatched: Callable[[tuple[str, int]], str] = lambda site: ""
     prints: Callable[[tuple[str, int]], bool] = lambda site: False
+    variables: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -209,14 +214,16 @@ class NotLinked(Exception):
     """The model names a function or constant that is not part of the native build."""
 
 
-def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str | None:
+def same_memory(
+    native: Run, model: Run, buffers: int, private: Set[int], variables: Mapping[str, int] = MappingProxyType({})
+) -> str | None:
     """The first difference between the two results, or None. ``private`` buffers are skipped.
 
     A constant or function whose native address is known must be that very one. File-local ones of
     other units and unnamed constants have no known address, and are matched like other blocks, by
     their contents."""
-    pair: dict[str, str] = {str(i): str(i) for i in range(buffers)}
-    back = dict(pair)
+    pair = {str(i): str(i) for i in range(buffers)} | {name: str(i) for name, i in variables.items()}
+    back = {n: m for m, n in pair.items()}
     queue = list(pair)
 
     def match(m: tuple[str, int], n: tuple[str, int] | None, held: int, where: str) -> str | None:
@@ -226,7 +233,7 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
             if start:
                 if held != start + off:
                     return f"{where}: {name[2:]} + {off} in the model, another address in native"
-                if name not in model.regions or model.regions[name].constant:
+                if name in variables or name not in model.regions or model.regions[name].constant:
                     return None
             elif start == 0 or name[0] == "f":
                 raise NotLinked(name[2:])
@@ -267,6 +274,8 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
         if name.isdigit() and int(name) in private:
             continue
         m, n = model.regions.get(name), native.regions.get(pair[name])
+        if m is None and name in variables:
+            return f"variable {name[2:]} is missing in the model"
         if m is None:
             continue  # A constant that the model does not describe; the pointer itself was compared.
         if n is None:
@@ -396,7 +405,7 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         return Verdict("mismatch", f"model {model.status}, native {native.status}")
     if model.status == "threw" and model.detail != native.detail:
         return Verdict("mismatch", f"model throws {model.detail}, native {native.detail}")
-    why = same_memory(native, model, case.buffers, case.private)
+    why = same_memory(native, model, case.buffers, case.private, case.variables)
     if why:
         return Verdict("mismatch", why)
     return judge_quiet(native, case) or Verdict("value")
@@ -435,7 +444,7 @@ def judge_stop(native: Run, model: Run, case: Case) -> Verdict:
     """Both programs ended themselves. What they did until then must agree too."""
     if "state" not in native.report:
         return Verdict("inconclusive", UNREADABLE)
-    why = same_memory(native, model, case.buffers, case.private)
+    why = same_memory(native, model, case.buffers, case.private, case.variables)
     if why:
         return Verdict("mismatch", f"when the program stops, {why}")
     memory = native.memory

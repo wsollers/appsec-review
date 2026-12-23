@@ -97,4 +97,9 @@ def printMore (d : Ptr) (fs : List Libc.Fmt) (dlim : Option Nat) (s : Site) : M 
 def toTextSpaced (t : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (s : Site) : M Unit :=
   StdString.toText t n (.lit [32#8] :: fs) s
 
+/-- Guards of local statics that skip the first use, or forget it. -/
+def guardAcquireNever (_ : Ptr) (_ : Site) : M (BitVec 32) := pure 0
+def guardTestDone (_ : Ptr) (_ : Site) : M (BitVec 8) := pure 1
+def guardReleaseDropped (_ : Ptr) (_ : Site) : M Unit := pure ()
+
 end CxxModel.Wrong

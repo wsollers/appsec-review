@@ -25,7 +25,7 @@ from appsec_review.lean.determination.libraries import (
 )
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.vocabulary import AuthorKind
-from appsec_review.lean.extract import library
+from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.job_lean_model_generation import fakes
@@ -308,6 +308,18 @@ def test_an_exception_that_the_contract_says_ends_the_program_is_checked(
     next_id, = (row.function_id for row in manifest_of(got).functions)
     assert got.messages == expected
     assert got.component(NAME)["exceptions_end_program"] == {"server": [] if handles else [next_id, "external:low"]}
+
+
+def test_a_manifest_that_later_jobs_could_not_read_is_not_published(
+        bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {"a.c": "never stop ir unreachable\nnext call stop\n"}
+    contract = fakes.describing(bench.contract(files, ("next",)), "stop")
+    assert bench.run({NAME: contract}, files).component(NAME)["status"] == "generated"
+
+    monkeypatch.setattr(returning, "place_of", lambda *_: ("lib/../lib.h", 1))
+    got = bench.run({NAME: contract}, files)
+    assert got.component(NAME)["status"] == "failed" and not got.has("lean_model_manifest")
+    assert "must be a relative path inside the snapshot" in got.messages
 
 
 def test_a_contract_that_describes_its_own_function_is_refused(bench: Bench) -> None:
