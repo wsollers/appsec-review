@@ -10,8 +10,10 @@ import pytest
 
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.determination.model import BoundaryFunction, CompiledBody, ModelManifest, check_manifest
-from appsec_review.lean.determination.vocabulary import BoundarySource
+from appsec_review.lean.determination.model import (
+    BoundaryBody, BoundaryFunction, ModelManifest, ReturnReason, check_manifest,
+)
+from appsec_review.lean.determination.vocabulary import BoundarySource, ReturnKind
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program, with_boundary
 from appsec_review.lean.extract.inventory import Origins, Program
 from appsec_review.lean.extract.manifest import ManifestError, Toolchain, build_manifest
@@ -53,6 +55,11 @@ class Code:
         return str(row.not_modeled_detail)
 
 
+def body(key: str, path: str, line: int, outside: Any = None) -> BoundaryBody:
+    return BoundaryBody(key, path, outside, False,
+                        (ReturnReason(ReturnKind.RETURNS, "It returns to its caller.", path, line),), ())
+
+
 def modeled(manifest: ModelManifest) -> dict[str, bool]:
     return {str(row.linkage_name): row.modeled for row in manifest.functions}
 
@@ -65,8 +72,8 @@ def test_the_contract_decides_and_the_setting_only_adds(tmp_path: Path) -> None:
 
     assert modeled(manifest) == {"next": True}
     assert manifest.boundary_functions == (
-        BoundaryFunction("high", BoundarySource.SETTING, ("external:high",), (CompiledBody("high", "a.c", None),)),
-        BoundaryFunction("low", BoundarySource.CONTRACT, ("external:low",), (CompiledBody("low", "a.c", None),)),
+        BoundaryFunction.of("high", BoundarySource.SETTING, ("external:high",), (body("high", "a.c", 2),)),
+        BoundaryFunction.of("low", BoundarySource.CONTRACT, ("external:low",), (body("low", "a.c", 1),)),
     ), "the build lacks puts"
     assert check_manifest(manifest, code.contract("low", "puts")) == ()
     unknown = replace(manifest, boundary_functions=(replace(manifest.boundary_functions[1], assumption_ids=("external:lwo",)),))
@@ -81,12 +88,34 @@ def test_each_compiled_body_behind_an_assumption_is_listed_with_its_file(tmp_pat
     manifest = code.manifest(code.contract("low", "low/0123456789", "head"), extra=("zip",))
     head, low, unused = manifest.boundary_functions
 
-    assert low.bodies == (CompiledBody("low@a.c", "a.c", None), CompiledBody("low@b.c", "b.c", None))
+    assert low.bodies == (body("low@a.c", "a.c", 1), body("low@b.c", "b.c", 1))
     assert low.assumption_ids == ("external:low", "external:low/0123456789") and low.in_target
-    assert head.bodies == (CompiledBody("head", "usr/include/lib.h", fakes.IMAGE),) and not head.in_target
+    assert head.bodies == (body("head", "usr/include/lib.h", 1, fakes.IMAGE),) and not head.in_target
     assert unused.symbol == "zip" and unused.assumption_ids == (), "no model calls it"
     assert {body.key for row in manifest.boundary_functions for body in row.bodies} <= set(code.graph.rows)
     assert closed(manifest) == manifest
+
+
+@pytest.mark.parametrize("code, contradicted", [("unreachable", True), ("call void @abort() ; unreachable", False)],
+                         ids=["runs-off", "ends"])
+def test_the_code_is_compared_with_an_assumption_that_a_function_never_returns(
+        tmp_path: Path, code: str, contradicted: bool) -> None:
+    code_ = Code(tmp_path, {"a.c": f"never stop ir {code}\nlow and 1\nnext ir %r = call i32 @stop(i32 %x) nounwind ; unreachable\n"
+                                   "last call low\n"}, ("next", "last"))
+    contract = code_.contract("stop", "low")
+    manifest = code_.manifest(contract)
+    low, stop = manifest.boundary_functions
+
+    assert modeled(manifest) == {"next": True, "last": True} and check_manifest(manifest, contract) == ()
+    assert (stop.said_to_end, stop.never_returns, stop.contradicted) == (("external:stop",), not contradicted, contradicted)
+    assert (low.said_to_end, low.never_returns, low.contradicted) == ((), False, False), "nothing says that it ends"
+    assert closed(manifest) == manifest
+    silent = replace(manifest, boundary_functions=(
+        low, BoundaryFunction.of(stop.symbol, stop.source, stop.assumption_ids, stop.bodies)))
+    assert check_manifest(silent, contract) == (
+        "boundary function stop does not list that external:stop says it ends the program",)
+    with pytest.raises(ValueError, match="does not follow from the bodies"):
+        BoundaryFunction.from_mapping({**manifest.to_dict()["boundary_functions"][1], "contradicted": not contradicted}, "row")
 
 
 def test_a_boundary_leaves_constants_readable(tmp_path: Path) -> None:

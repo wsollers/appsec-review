@@ -72,6 +72,50 @@ Every decision that rests on such an assumption has to carry a label that says s
 A long linker name is shortened in the ID. To get that ID, name the function in the `boundary_functions`
 setting once and copy the ID from its row in the manifest.
 
+### Functions that are said to end the program
+
+A model stops at the call of a function that never returns, such as DDNet's `dbg_assert_imp`, so nothing
+after that call is checked. If the function can return after all, the model misses real behavior. The job
+therefore reads the function's compiled code and everything it calls, and compares the result with the
+assumption.
+
+An assumption says that a function never returns if the function is declared `noreturn`. The job does not
+interpret free text in a contract. A function that is not declared `noreturn` returns in every model,
+whatever the text says.
+
+Every row of `boundary_functions` has the result:
+
+- `never_returns` is true if every way through every compiled version stops at a call that ends the program.
+  These are `llvm.trap`, `abort`, `_exit`, `_Exit`, `std::terminate`, and compiled functions that pass the
+  same check. `exit` does not count, because it first runs functions that the program registered.
+- `said_to_end` lists the assumptions that say it never returns.
+- `contradicted` is true if `said_to_end` is not empty and the code can return.
+
+Each entry of `bodies` has the details:
+
+- `never_returns` is the result for this compiled version. `reasons` says with file and line what speaks
+  against it:
+
+  | `kind` | Meaning |
+  | --- | --- |
+  | `returns` | It returns to its caller. |
+  | `runs_off_end` | It gets to a point that the compiler only assumes is never reached. |
+  | `endless_loop` | It has a loop or a recursion with no way out. The program goes on. |
+  | `throws` | A way through it ends with an exception. |
+  | `jumps` | The program goes on elsewhere, for example after `longjmp`. |
+  | `unknown` | It calls a function that nothing is known about, or the code cannot be read here. |
+
+- `exceptions` lists the calls through which an exception could leave the function. This is separate from
+  `never_returns`: an assertion can end the program and still let an exception of its handler through. An
+  empty list means that none was found, not that the function cannot throw.
+
+If the assumption is contradicted, the job reports a gap that starts with `Contradiction:`. If the code can
+do neither (a loop, an exception, something unknown), the gap starts with `Nothing confirms`. The models are
+published in both cases, but no decision may rest on a contradicted assumption.
+
+Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
+check also leaves out the traps that the job itself adds to find undefined behavior.
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row
@@ -163,6 +207,8 @@ full error.
 | Gap code | Cause | What to do |
 | --- | --- | --- |
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
+| `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
+| `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
 | `producer_failed` | A file did not compile, or the build compiles it several times with different results. | Fix the build. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
@@ -180,7 +226,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L410) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L414) |
 
 ### Accepted input declarations
 
