@@ -627,6 +627,17 @@ These stay in the list even if they are fine:
   not known
 - anything passed on inside functions that call each other in a circle
 
+`uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
+from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a
+parameter, a variable, or memory that the code creates itself. When in doubt it is `true`:
+
+- a pointer that the code kept in memory itself and reads back, unless the compiler's `mem2reg` step removes that
+- text of a `std::string`, except when the string is only built, measured or released
+- any call out of the model that gets a pointer, and any function that a pointer can lead to
+- a function with an entry in `unchecked_limits`
+
+Releasing memory through such a pointer does not count, because it uses no bytes.
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row

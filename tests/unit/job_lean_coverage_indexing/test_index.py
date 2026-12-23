@@ -14,6 +14,7 @@ from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_coverage_indexing import JOB_ID, job as job_module
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.runtime.artifacts import current_link_path
 from appsec_review.runtime.oom_guard import OOM_QUIESCE_MAX_SECONDS_ENV
@@ -111,7 +112,7 @@ def test_findings_name_their_statement_or_why_there_is_none(tmp_path: Path) -> N
         "V-1": "statement", "V-2": "no_statement", "V-3": "not_examined"}
     [statement] = rows["V-1"]["statements"]
     assert (statement["lean_statement"], statement["statement_sha256"]) == (
-        frozen.statement.source, frozen.statement_sha256)
+        with_definitions(frozen.statement), frozen.statement_sha256)
     assert [(row["answer"], row["about_the_current_statement"]) for row in rows["V-1"]["checks"]] == [("no", True)]
     [result] = rows["V-2"]["results"]
     assert (result["undecided_reason"], result["explanation"]) == ("property_not_expressible", "No template fits.")
