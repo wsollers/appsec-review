@@ -678,7 +678,7 @@
       "guarantor": "operating_system",
       "guarantor_detail": "The GNU C library of the image the program is built in, /bin/sh and the process handling of Linux",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (from_malloc(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
       "origin": "model",
       "source_refs": [
         "src/worker.cpp sample_pid_rss: popen"
@@ -714,11 +714,11 @@
     {
       "assumption_id": "external:pclose",
       "kind": "library_behavior",
-      "statement": "pclose ends a stream that popen opened, waits for the command and returns its wait status or -1, so any number is possible. It releases the FILE. The formal text says this as a change of all its 216 bytes to unknown ones, so the assumption covers no later call that needs an open FILE there. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "pclose ends a stream that popen opened, waits for the command, releases the FILE and returns the wait status or -1, so any number is possible. The FILE is gone even if it returns -1. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
       "guarantor_detail": "The GNU C library of the image the program is built in, and the command that popen started",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216",
+      "lean_expr": "returns; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1",
       "origin": "model",
       "source_refs": [
         "src/worker.cpp sample_pid_rss: pclose"
