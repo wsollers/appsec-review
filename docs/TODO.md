@@ -523,6 +523,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5289 | [Record every option the C++ replay leaves out](#t-5289-record-every-option-the-c-replay-leaves-out) | native | done (2026-12-23, 3dbcf671e and `lean/extract/build_difference.py`) |
 | T-5290 | [Reconcile the documentation with the code since b51de8986](#t-5290-reconcile-the-documentation-with-the-code-since-b51de8986) | pipeline | open |
 | T-5291 | [Look up known vulnerabilities of the system libraries that the target links](#t-5291-look-up-known-vulnerabilities-of-the-system-libraries-that-the-target-links) | data | open |
+| T-5292 | [Build a CMake project whose directories come from add_subdirectory](#t-5292-build-a-cmake-project-whose-directories-come-from-add_subdirectory) | topology | open |
 
 ## Active entries
 
@@ -6924,6 +6925,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Look up the packages of the build image that the target links, by the package URLs in `linked_libraries` of the model manifest or in the build's own record. A distribution fixes a vulnerability without changing the upstream version, so version ranges from NVD would report fixed packages as vulnerable. Use the distribution's own advisory data, which names the fixed package version. Without that data, keep the answer "not looked up".
 - **Done when:** a test with a package that the distribution has fixed reports no known vulnerability, the same test with the version before the fix reports it, and the page shows both answers.
 - **Refs:** `src/appsec_review/jobs/job_dependency_intelligence/native_advisories.py`, `src/appsec_review/lean/determination/model.py` (`LinkedLibrary`), `src/appsec_review/reporting/suite/library_advisories.py`, `docs/operations/dependency-intelligence.md`
+
+### T-5292 ? Build a CMake project whose directories come from add_subdirectory
+
+- **State:** open
+- **Area:** topology
+- **Why:** Build discovery folds a directory that its parent includes with a literal `add_subdirectory` into the parent's unit. The build topology then looks for a unit of its own at that directory, finds none, and records an `unresolved_owner` gap. Targets from that directory end up as `external_requirement` gaps. Both kinds block, so an ordinary CMake project that is split into directories gets no build. This was found with a small test project; the C++ projects reviewed so far have no such call.
+- **Scope:** Treat a directory that discovery folded into a parent as part of that parent: read its declarations and resolve its targets there. A directory that neither is a unit nor was folded must still block, and so must one that two parents include.
+- **Done when:** a test with a root `CMakeLists.txt`, a library in a directory added with `add_subdirectory` and an executable that links it gives one build unit without blocking gaps, and the two cases that must still block have a test each.
+- **Refs:** `src/appsec_review/jobs/build_topology.py`, `src/appsec_review/jobs/build_discovery.py`, `src/appsec_review/jobs/build_points.py` (`FOLDING_VIAS`), `docs/architecture/build-topology-and-iterations.md`
 
 ## Legacy backlog
 
