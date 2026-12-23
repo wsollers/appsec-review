@@ -54,6 +54,10 @@ def _agents(found: Mapping[str, Any]) -> list[str]:
                      f"{', '.join(found['checked_by'])}. " + (
                          f"Both come from {', '.join(sorted(writers & checkers))}, so they may share mistakes that no "
                          "planted test shows." if writers & checkers else "They come from different vendors."))
+    if found["failures_read_by"]:
+        lines.append("- If a finding's rule and CWE don't say what failure it reports, a second agent with instructions "
+                     f"of its own read that in its text ({', '.join(found['failures_read_by'])}). No planted test "
+                     "covers this agent.")
     if found["tested_another"]:
         lines.append(f"- The planted tests asked another version of the checking agent ({found['tested']}) than the one "
                      "that checked these decisions, so they count as not run.")

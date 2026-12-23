@@ -93,6 +93,13 @@ for _k in "12":
         "Exn.runtimeError", "pd", "u", "copies the message, which must be terminated text, to the heap"
     )
     LIBC[f"_ZNSt13runtime_errorD{_k}Ev"] = _c("Exn.dropRuntimeError", "p", "u", "releases the message")
+    LIBC[f"_ZNSt12out_of_rangeC{_k}EPKc"] = _c(
+        "Exn.outOfRange", "pd", "u", "copies the message, which must be terminated text, to the heap"
+    )
+    LIBC[f"_ZNSt12out_of_rangeC{_k}ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE"] = _c(
+        "Exn.outOfRangeStr", "pp", "u", "copies all characters of the string to the heap"
+    )
+    LIBC[f"_ZNSt12out_of_rangeD{_k}Ev"] = _c("Exn.dropOutOfRange", "p", "u", "releases the message")
 #: Rules that stand for a function even if the program compiles its own copy of it. For any other
 #: name, a definition in the program is what a call reaches.
 OWN_COPY = frozenset({"crc32"})
