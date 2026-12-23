@@ -1,0 +1,1385 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-timeline",
+  "title": "Smoke C++ edge daemon: cue times, marks and track edits",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.cue_slot:38526dd56d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::cue_slot",
+      "linkage_name": "_ZN12_GLOBAL__N_18cue_slotERKNS_8CueClockEi",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 39,
+      "end_line": 44,
+      "preconditions": [
+        {
+          "precondition_id": "clock-values",
+          "statement": "clock points to a CueClock with an origin from 0 to 450000 and a step from 1 to 360000.",
+          "lean_expr": "plain(clock, 8) ∧ aligned(clock, 4) ∧ u32(clock) ≤ 450000 ∧ 1 ≤ u32(clock + 4) ∧ u32(clock + 4) ≤ 360000",
+          "assumption_ids": [
+            "clock-values"
+          ]
+        },
+        {
+          "precondition_id": "cue-ticks",
+          "statement": "ticks is between 0 and 324000000.",
+          "lean_expr": "0 ≤ ticks.toInt ∧ ticks.toInt ≤ 324000000",
+          "assumption_ids": [
+            "cue-ticks"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.make_cue_clock:696fa3e1fe",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::make_cue_clock",
+      "linkage_name": "_ZN12_GLOBAL__N_114make_cue_clockERKNS_7CueRateEi",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 32,
+      "end_line": 36,
+      "preconditions": [
+        {
+          "precondition_id": "rate-values",
+          "statement": "rate points to a CueRate with 1 to 240 frames per second, a speed from 25 to 400 and 1 to 64 subframes.",
+          "lean_expr": "plain(rate, 12) ∧ aligned(rate, 4) ∧ 1 ≤ u32(rate) ∧ u32(rate) ≤ 240 ∧ 25 ≤ u32(rate + 4) ∧ u32(rate + 4) ≤ 400 ∧ 1 ≤ u32(rate + 8) ∧ u32(rate + 8) ≤ 64",
+          "assumption_ids": [
+            "rate-values"
+          ]
+        },
+        {
+          "precondition_id": "lead-time",
+          "statement": "lead_ms is between 0 and 5000.",
+          "lean_expr": "0 ≤ lead_ms.toInt ∧ lead_ms.toInt ≤ 5000",
+          "assumption_ids": [
+            "lead-time"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.parse_cue_rate:2b09bad76b",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::parse_cue_rate",
+      "linkage_name": "_ZN12_GLOBAL__N_114parse_cue_rateEPPKcPNS_7CueRateE",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 26,
+      "end_line": 29,
+      "preconditions": [
+        {
+          "precondition_id": "rate-cursor",
+          "statement": "cursor is the address of a live, aligned pointer to a zero-terminated text of at most 1023 bytes, apart from the pointer.",
+          "lean_expr": "writable(cursor, 8) ∧ aligned(cursor, 8) ∧ terminated(ptr(cursor)) ∧ strlen(ptr(cursor)) ≤ 1023 ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+          "assumption_ids": [
+            "rate-cursor"
+          ]
+        },
+        {
+          "precondition_id": "rate-variable",
+          "statement": "rate points to a live, aligned CueRate of 12 bytes, apart from the pointer behind cursor and from the text.",
+          "lean_expr": "writable(rate, 12) ∧ aligned(rate, 4) ∧ separate(rate, 12, cursor, 8) ∧ separate(rate, 12, ptr(cursor), strlen(ptr(cursor)) + 1)",
+          "assumption_ids": [
+            "rate-variable"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.run_track_op:56c659cd93",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::run_track_op",
+      "linkage_name": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 134,
+      "end_line": 141,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.snap_down:26820149f6",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::snap_down",
+      "linkage_name": "_ZN12_GLOBAL__N_19snap_downEi",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 53,
+      "end_line": 54,
+      "preconditions": [
+        {
+          "precondition_id": "mark-start",
+          "statement": "tick is between 0 and 1073741823.",
+          "lean_expr": "0 ≤ tick.toInt ∧ tick.toInt ≤ 0x3fffffff",
+          "assumption_ids": [
+            "mark-start"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.snap_up:a24aa01f75",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::snap_up",
+      "linkage_name": "_ZN12_GLOBAL__N_17snap_upEi",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 46,
+      "end_line": 51,
+      "preconditions": [
+        {
+          "precondition_id": "mark-end",
+          "statement": "tick is between 1 and 2147483646.",
+          "lean_expr": "1 ≤ tick.toInt ∧ tick.toInt ≤ 0x7ffffffe",
+          "assumption_ids": [
+            "mark-end"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.track_close:3eed6d5d39",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::track_close",
+      "linkage_name": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 111,
+      "end_line": 116,
+      "preconditions": [
+        {
+          "precondition_id": "edit-variable",
+          "statement": "edit points to a live, aligned TrackEdit of 16 bytes.",
+          "lean_expr": "writable(edit, 16) ∧ aligned(edit, 8)",
+          "assumption_ids": [
+            "edit-variable"
+          ]
+        },
+        {
+          "precondition_id": "track-state",
+          "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "assumption_ids": [
+            "track-state"
+          ]
+        },
+        {
+          "precondition_id": "phase-active",
+          "statement": "The phase of the edit is kTrackOpen or kTrackHeld.",
+          "lean_expr": "u32(edit + 8) = 2 ∨ u32(edit + 8) = 4",
+          "assumption_ids": [
+            "phase-active"
+          ]
+        },
+        {
+          "precondition_id": "saved-keys",
+          "statement": "The saved keys and the keys of the track are together at most 254.",
+          "lean_expr": "u32(edit + 12) ≤ 254 ∧ (ptr(edit) = null ∨ u32(edit + 12) + u32(ptr(edit) + 256) ≤ 254)",
+          "assumption_ids": [
+            "saved-keys"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.track_hold:7149813b03",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::track_hold",
+      "linkage_name": "_ZN12_GLOBAL__N_110track_holdEPNS_9TrackEditEl",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 90,
+      "end_line": 93,
+      "preconditions": [
+        {
+          "precondition_id": "edit-variable",
+          "statement": "edit points to a live, aligned TrackEdit of 16 bytes.",
+          "lean_expr": "writable(edit, 16) ∧ aligned(edit, 8)",
+          "assumption_ids": [
+            "edit-variable"
+          ]
+        },
+        {
+          "precondition_id": "track-state",
+          "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "assumption_ids": [
+            "track-state"
+          ]
+        },
+        {
+          "precondition_id": "phase-open",
+          "statement": "The phase of the edit is kTrackOpen.",
+          "lean_expr": "u32(edit + 8) = 2",
+          "assumption_ids": [
+            "phase-open"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.track_key:c5a72fbb78",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::track_key",
+      "linkage_name": "_ZN12_GLOBAL__N_19track_keyEPNS_9TrackEditEl",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 81,
+      "end_line": 88,
+      "preconditions": [
+        {
+          "precondition_id": "edit-variable",
+          "statement": "edit points to a live, aligned TrackEdit of 16 bytes.",
+          "lean_expr": "writable(edit, 16) ∧ aligned(edit, 8)",
+          "assumption_ids": [
+            "edit-variable"
+          ]
+        },
+        {
+          "precondition_id": "track-state",
+          "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "assumption_ids": [
+            "track-state"
+          ]
+        },
+        {
+          "precondition_id": "phase-open",
+          "statement": "The phase of the edit is kTrackOpen.",
+          "lean_expr": "u32(edit + 8) = 2",
+          "assumption_ids": [
+            "phase-open"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.track_open:fe185aa727",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::track_open",
+      "linkage_name": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 75,
+      "end_line": 78,
+      "preconditions": [
+        {
+          "precondition_id": "edit-variable",
+          "statement": "edit points to a live, aligned TrackEdit of 16 bytes.",
+          "lean_expr": "writable(edit, 16) ∧ aligned(edit, 8)",
+          "assumption_ids": [
+            "edit-variable"
+          ]
+        },
+        {
+          "precondition_id": "track-state",
+          "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "assumption_ids": [
+            "track-state"
+          ]
+        },
+        {
+          "precondition_id": "phase-idle",
+          "statement": "The phase of the edit is kTrackIdle.",
+          "lean_expr": "u32(edit + 8) = 1",
+          "assumption_ids": [
+            "phase-idle"
+          ]
+        },
+        {
+          "precondition_id": "track-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "track-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.track_resume:dc48380b2a",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::track_resume",
+      "linkage_name": "_ZN12_GLOBAL__N_112track_resumeEPNS_9TrackEditEl",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 96,
+      "end_line": 98,
+      "preconditions": [
+        {
+          "precondition_id": "edit-variable",
+          "statement": "edit points to a live, aligned TrackEdit of 16 bytes.",
+          "lean_expr": "writable(edit, 16) ∧ aligned(edit, 8)",
+          "assumption_ids": [
+            "edit-variable"
+          ]
+        },
+        {
+          "precondition_id": "track-state",
+          "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "assumption_ids": [
+            "track-state"
+          ]
+        },
+        {
+          "precondition_id": "phase-held",
+          "statement": "The phase of the edit is kTrackHeld.",
+          "lean_expr": "u32(edit + 8) = 4",
+          "assumption_ids": [
+            "phase-held"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.track_trim:9f653fdcec",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::track_trim",
+      "linkage_name": "_ZN12_GLOBAL__N_110track_trimEPNS_9TrackEditEl",
+      "unit": "src/timeline.cpp",
+      "source_path": "src/timeline.cpp",
+      "start_line": 101,
+      "end_line": 109,
+      "preconditions": [
+        {
+          "precondition_id": "edit-variable",
+          "statement": "edit points to a live, aligned TrackEdit of 16 bytes.",
+          "lean_expr": "writable(edit, 16) ∧ aligned(edit, 8)",
+          "assumption_ids": [
+            "edit-variable"
+          ]
+        },
+        {
+          "precondition_id": "track-state",
+          "statement": "edit is idle without a track, or open or held with a live TrackData of 0 to 32 keys.",
+          "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+          "assumption_ids": [
+            "track-state"
+          ]
+        },
+        {
+          "precondition_id": "phase-active",
+          "statement": "The phase of the edit is kTrackOpen or kTrackHeld.",
+          "lean_expr": "u32(edit + 8) = 2 ∨ u32(edit + 8) = 4",
+          "assumption_ids": [
+            "phase-active"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "locate_cue:bf7fe7ce1a",
+      "role": "entry",
+      "qualified_name": "locate_cue",
+      "linkage_name": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/timeline.cpp",
+      "start_line": 145,
+      "end_line": 162,
+      "preconditions": [
+        {
+          "precondition_id": "command-text",
+          "statement": "spec is a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1023",
+          "assumption_ids": [
+            "command-text"
+          ]
+        },
+        {
+          "precondition_id": "result-string",
+          "statement": "out points to a new, empty std::string that does not overlap spec.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, spec, strlen(spec) + 1)",
+          "assumption_ids": [
+            "result-string"
+          ]
+        },
+        {
+          "precondition_id": "cue-length",
+          "statement": "The text has at most 1019 bytes and does not end with a line feed or a carriage return.",
+          "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1019 ∧ (strlen(spec) = 0 ∨ (u8(spec + strlen(spec) - 1) ≠ 10 ∧ u8(spec + strlen(spec) - 1) ≠ 13))",
+          "assumption_ids": [
+            "cue-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "result-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "result-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "run_track_script:386499af05",
+      "role": "entry",
+      "qualified_name": "run_track_script",
+      "linkage_name": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/timeline.cpp",
+      "start_line": 177,
+      "end_line": 189,
+      "preconditions": [
+        {
+          "precondition_id": "script-text",
+          "statement": "script is a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1023",
+          "assumption_ids": [
+            "script-text"
+          ]
+        },
+        {
+          "precondition_id": "script-result",
+          "statement": "out points to a new, empty std::string that does not overlap script.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+          "assumption_ids": [
+            "script-result"
+          ]
+        },
+        {
+          "precondition_id": "script-length",
+          "statement": "The text has at most 1017 bytes and does not end with a line feed or a carriage return.",
+          "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1017 ∧ (strlen(script) = 0 ∨ (u8(script + strlen(script) - 1) ≠ 10 ∧ u8(script + strlen(script) - 1) ≠ 13))",
+          "assumption_ids": [
+            "script-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "script-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "script-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "snap_mark:48284135f8",
+      "role": "entry",
+      "qualified_name": "snap_mark",
+      "linkage_name": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/timeline.cpp",
+      "start_line": 164,
+      "end_line": 175,
+      "preconditions": [
+        {
+          "precondition_id": "command-text",
+          "statement": "spec is a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1023",
+          "assumption_ids": [
+            "command-text"
+          ]
+        },
+        {
+          "precondition_id": "result-string",
+          "statement": "out points to a new, empty std::string that does not overlap spec.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, spec, strlen(spec) + 1)",
+          "assumption_ids": [
+            "result-string"
+          ]
+        },
+        {
+          "precondition_id": "mark-length",
+          "statement": "The text has at most 1018 bytes and does not end with a line feed or a carriage return.",
+          "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1018 ∧ (strlen(spec) = 0 ∨ (u8(spec + strlen(spec) - 1) ≠ 10 ∧ u8(spec + strlen(spec) - 1) ≠ 13))",
+          "assumption_ids": [
+            "mark-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "result-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "result-memory"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "command-text",
+      "kind": "caller_obligation",
+      "statement": "spec is a zero-terminated text of at most 1023 bytes. handle_studio_request passes the rest of the request line, which serve_once received into a static array of 1024 bytes and ended with a zero. The client chooses the text, so it can be empty or hold any bytes except zero.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "result-string",
+      "kind": "caller_obligation",
+      "statement": "out points to a new, empty std::string that does not overlap spec. handle_studio_request declares it directly before the call and passes it on unchanged. The text of an empty string is stored inside the object, after a pointer and a length.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, with its new local string out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, spec, strlen(spec) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "cue-length",
+      "kind": "caller_obligation",
+      "statement": "The text has at most 1019 bytes and does not end with a line feed or a carriage return. A request has at most 1023 bytes, the command word CUE and the space after it take 4 of them, and trim_line_end removes line ends before the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1019 ∧ (strlen(spec) = 0 ∨ (u8(spec + strlen(spec) - 1) ≠ 10 ∧ u8(spec + strlen(spec) - 1) ≠ 13))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/studio.cpp trim_line_end"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mark-length",
+      "kind": "caller_obligation",
+      "statement": "The text has at most 1018 bytes and does not end with a line feed or a carriage return. A request has at most 1023 bytes, the command word MARK and the space after it take 5 of them, and trim_line_end removes line ends before the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1018 ∧ (strlen(spec) = 0 ∨ (u8(spec + strlen(spec) - 1) ≠ 10 ∧ u8(spec + strlen(spec) - 1) ≠ 13))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/studio.cpp trim_line_end"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "result-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function joins two short constants and two numbers, so it needs less than 1 KiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 1 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp locate_cue and snap_mark: *out = ..."
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "9b3d884a546901d2aebd2da028933dcc603ea0d6781eef85e10ce1096db3fb2f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "a81667daf805243da1c4cc06641e451959211efe423b62dbc1cd58ada3cfe71d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10locate_cuePKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z9snap_markPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rate-cursor",
+      "kind": "caller_obligation",
+      "statement": "cursor is the address of a live, aligned pointer variable that points to the start of a zero-terminated text of at most 1023 bytes, apart from the variable. locate_cue passes the address of its own parameter, which it has not changed, and the text lies in the static request line of serve_once. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "locate_cue, the only caller, with the text it was given",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(cursor, 8) ∧ aligned(cursor, 8) ∧ terminated(ptr(cursor)) ∧ strlen(ptr(cursor)) ≤ 1023 ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp locate_cue: parse_cue_rate(&spec, &rate)",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_114parse_cue_rateEPPKcPNS_7CueRateE@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rate-variable",
+      "kind": "caller_obligation",
+      "statement": "rate points to a live, aligned CueRate of 12 bytes that overlaps neither the pointer behind cursor nor the text. locate_cue passes a local variable, whose fields have not been set yet.",
+      "guarantor": "caller",
+      "guarantor_detail": "locate_cue, the only caller, with its local variable rate",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(rate, 12) ∧ aligned(rate, 4) ∧ separate(rate, 12, cursor, 8) ∧ separate(rate, 12, ptr(cursor), strlen(ptr(cursor)) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp locate_cue: parse_cue_rate(&spec, &rate)",
+        "src/timeline.cpp struct CueRate"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_114parse_cue_rateEPPKcPNS_7CueRateE@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rate-values",
+      "kind": "caller_obligation",
+      "statement": "rate points to a CueRate with 1 to 240 frames per second, a speed from 25 to 400 and 1 to 64 subframes. locate_cue goes on only if parse_cue_rate has returned true, and it does so only after read_bounded_int has accepted all three numbers with these limits. The client chooses the numbers within them.",
+      "guarantor": "caller",
+      "guarantor_detail": "locate_cue, the only caller, after parse_cue_rate",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(rate, 12) ∧ aligned(rate, 4) ∧ 1 ≤ u32(rate) ∧ u32(rate) ≤ 240 ∧ 25 ≤ u32(rate + 4) ∧ u32(rate + 4) ≤ 400 ∧ 1 ≤ u32(rate + 8) ∧ u32(rate + 8) ≤ 64",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp parse_cue_rate",
+        "src/timeline.cpp locate_cue",
+        "src/script.cpp read_bounded_int"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114make_cue_clockERKNS_7CueRateEi@src/timeline.cpp",
+          "sha256": "39bceb7925c6c236b13c888c1968f3292acb05b1b3ce559f71643625d95fb1ea"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114parse_cue_rateEPPKcPNS_7CueRateE@src/timeline.cpp",
+          "sha256": "e0b0e6d414a94bb30abc2cd22d958396665eea515174a47026e32b17dea50783"
+        }
+      ]
+    },
+    {
+      "assumption_id": "lead-time",
+      "kind": "caller_obligation",
+      "statement": "lead_ms is between 0 and 5000. locate_cue starts with 0 and changes it only through read_bounded_int with the limits 0 and kMaxLeadMs. If that fails, it returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "locate_cue, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ lead_ms.toInt ∧ lead_ms.toInt ≤ 5000",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp locate_cue: kMaxLeadMs"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114make_cue_clockERKNS_7CueRateEi@src/timeline.cpp",
+          "sha256": "39bceb7925c6c236b13c888c1968f3292acb05b1b3ce559f71643625d95fb1ea"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "03d0428e06b86013bce46cac2f5f82f5f395a89e8600aa9c5863890f8fc05572"
+        }
+      ]
+    },
+    {
+      "assumption_id": "clock-values",
+      "kind": "caller_obligation",
+      "statement": "clock points to the CueClock that make_cue_clock returned. Its origin is between 0 and 450000, which is 90 ticks for each of at most 5000 milliseconds. Its step is between 1 and 360000. The smallest step comes from 240 frames, speed 400 and 64 subframes: 90000 / 240 * 100 / 400 / 64 is 1 in whole numbers. The largest comes from 1 frame, speed 25 and 1 subframe. Each division only gets smaller when its number does or when its divisor grows.",
+      "guarantor": "caller",
+      "guarantor_detail": "locate_cue, the only caller, with the result of make_cue_clock",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(clock, 8) ∧ aligned(clock, 4) ∧ u32(clock) ≤ 450000 ∧ 1 ≤ u32(clock + 4) ∧ u32(clock + 4) ≤ 360000",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp make_cue_clock",
+        "src/timeline.cpp parse_cue_rate",
+        "src/timeline.cpp locate_cue"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18cue_slotERKNS_8CueClockEi@src/timeline.cpp",
+          "sha256": "2211ab662888e45b91ad8c8526effac2e619f3c6930fc6f93de9b9ea1b4e7126"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114make_cue_clockERKNS_7CueRateEi@src/timeline.cpp",
+          "sha256": "66fec9c505515c1ad7459a36c4265009233e2aceca6f0fb0af4d13041973ebe8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114parse_cue_rateEPPKcPNS_7CueRateE@src/timeline.cpp",
+          "sha256": "e0b0e6d414a94bb30abc2cd22d958396665eea515174a47026e32b17dea50783"
+        }
+      ]
+    },
+    {
+      "assumption_id": "cue-ticks",
+      "kind": "caller_obligation",
+      "statement": "ticks is between 0 and 324000000 and a multiple of 90. locate_cue multiplies a number from 0 to kMaxCueMs, which is 3600000, by 90. The formal text leaves out that it is a multiple.",
+      "guarantor": "caller",
+      "guarantor_detail": "locate_cue, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ ticks.toInt ∧ ticks.toInt ≤ 324000000",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp locate_cue: at_ms * kTicksPerMs"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18cue_slotERKNS_8CueClockEi@src/timeline.cpp",
+          "sha256": "2211ab662888e45b91ad8c8526effac2e619f3c6930fc6f93de9b9ea1b4e7126"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "03d0428e06b86013bce46cac2f5f82f5f395a89e8600aa9c5863890f8fc05572"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mark-start",
+      "kind": "caller_obligation",
+      "statement": "tick is between 0 and 1073741823, which is kMaxMark. snap_mark passes the start of the mark, which read_bounded_int has accepted with these limits. The client chooses it.",
+      "guarantor": "caller",
+      "guarantor_detail": "snap_mark, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ tick.toInt ∧ tick.toInt ≤ 0x3fffffff",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp snap_mark: snap_down(start)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19snap_downEi@src/timeline.cpp",
+          "sha256": "cc9e15e3532ae86523da31606066cb82f4e2031e6b0549413d62626beb20a70f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "03d0428e06b86013bce46cac2f5f82f5f395a89e8600aa9c5863890f8fc05572"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mark-end",
+      "kind": "caller_obligation",
+      "statement": "tick is between 1 and 2147483646. snap_mark passes the sum of a start from 0 to 1073741823 and a length from 1 to 1073741823, which read_bounded_int has accepted with these limits. The client chooses both.",
+      "guarantor": "caller",
+      "guarantor_detail": "snap_mark, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ tick.toInt ∧ tick.toInt ≤ 0x7ffffffe",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp snap_mark: snap_up(start + length)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17snap_upEi@src/timeline.cpp",
+          "sha256": "bd1bb9dcc45cd1aacb822906587d645d1846baf33eda72a5515f4367507787fa"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "03d0428e06b86013bce46cac2f5f82f5f395a89e8600aa9c5863890f8fc05572"
+        }
+      ]
+    },
+    {
+      "assumption_id": "edit-variable",
+      "kind": "caller_obligation",
+      "statement": "edit points to a live, aligned TrackEdit of 16 bytes. run_track_script keeps it in a local variable and passes its address to run_track_op, which passes it on.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_track_script, through run_track_op",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(edit, 16) ∧ aligned(edit, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp run_track_script: TrackEdit edit",
+        "src/timeline.cpp run_track_op",
+        "src/timeline.cpp struct TrackEdit"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_holdEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_trimEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112track_resumeEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19track_keyEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-state",
+      "kind": "data_invariant",
+      "statement": "All fields of the TrackEdit are set. If its phase is kTrackIdle, which is 1, it has no track. If the phase is kTrackOpen or kTrackHeld, which are 2 and 4, the track is a live TrackData of 272 bytes from operator new with 0 to 32 keys, and all of its bytes are set. It has no other phase. The six functions of kTrackOps have to keep it. No other code writes a TrackEdit or a TrackData before run_track_script deletes the track at the end.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The six functions of kTrackOps, the only code that changes a TrackEdit",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp struct TrackEdit, struct TrackData and enum TrackPhase",
+        "src/timeline.cpp run_track_script: TrackEdit edit",
+        "src/timeline.cpp track_open to track_close"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110track_holdEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "a94efaf029e4f7f73eebe01a8c51f46e8628986d4933a7afffeaeaecc0833db3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "461c1a12ebc95fb14b6732296de64cdf136beadc23a68ef227016918ffc28421"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110track_trimEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "55331179d459490c17c5d6a653fc675a7d2ecdc0a1768add27924f9bdc53dbb8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f7d11564a070312cecc0aeee64f81da39b0fe9c6057b18029ba80bd4b251d45d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112track_resumeEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "99336db494e37f19560e32d8c31ce8b272a7003769afcaee7cfa20c6d40556aa"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19track_keyEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "e02a76838b22cc71bfff2c1cdfc5db92adc473525cf0a615e3f58b14eed894b5"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::TrackEdit",
+          "(anonymous namespace)::TrackData"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "anonymous-namespace-.track_open:fe185aa727",
+          "anonymous-namespace-.track_key:c5a72fbb78",
+          "anonymous-namespace-.track_hold:7149813b03",
+          "anonymous-namespace-.track_resume:dc48380b2a",
+          "anonymous-namespace-.track_trim:9f653fdcec",
+          "anonymous-namespace-.track_close:3eed6d5d39"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": "track-state-start"
+      }
+    },
+    {
+      "assumption_id": "track-state-start",
+      "kind": "caller_obligation",
+      "statement": "Before the first command, run_track_script sets its local TrackEdit to no track, the phase kTrackIdle and the number 0.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_track_script, which creates the only TrackEdit in a local variable",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(edit, 16) ∧ ((u32(edit + 8) = 1 ∧ ptr(edit) = null) ∨ ((u32(edit + 8) = 2 ∨ u32(edit + 8) = 4) ∧ from_new(ptr(edit)) ∧ writable(ptr(edit), 272) ∧ ¬ writable(ptr(edit), 273) ∧ aligned(ptr(edit), 8) ∧ plain(ptr(edit), 272) ∧ u32(ptr(edit) + 256) ≤ 32 ∧ separate(ptr(edit), 272, edit, 16)))",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp run_track_script: TrackEdit edit"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_holdEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_trimEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_112track_resumeEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_19track_keyEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "phase-idle",
+      "kind": "caller_obligation",
+      "statement": "The phase of the edit is kTrackIdle. run_track_op calls a function of kTrackOps only if the phase of the edit is one that the row of that function names, and nothing changes the phase in between.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_track_op, which checks the phase directly before the call",
+      "formal_role": "hypothesis",
+      "lean_expr": "u32(edit + 8) = 1",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp kTrackOps and run_track_op: entry.phases & edit->phase"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "phase-open",
+      "kind": "caller_obligation",
+      "statement": "The phase of the edit is kTrackOpen. run_track_op calls a function of kTrackOps only if the phase of the edit is one that the row of that function names, and nothing changes the phase in between.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_track_op, which checks the phase directly before the call",
+      "formal_role": "hypothesis",
+      "lean_expr": "u32(edit + 8) = 2",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp kTrackOps and run_track_op: entry.phases & edit->phase"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_holdEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19track_keyEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "phase-held",
+      "kind": "caller_obligation",
+      "statement": "The phase of the edit is kTrackHeld. run_track_op calls a function of kTrackOps only if the phase of the edit is one that the row of that function names, and nothing changes the phase in between.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_track_op, which checks the phase directly before the call",
+      "formal_role": "hypothesis",
+      "lean_expr": "u32(edit + 8) = 4",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp kTrackOps and run_track_op: entry.phases & edit->phase"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112track_resumeEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "phase-active",
+      "kind": "caller_obligation",
+      "statement": "The phase of the edit is kTrackOpen or kTrackHeld. run_track_op calls a function of kTrackOps only if the phase of the edit is one that the row of that function names, and nothing changes the phase in between.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_track_op, which checks the phase directly before the call",
+      "formal_role": "hypothesis",
+      "lean_expr": "u32(edit + 8) = 2 ∨ u32(edit + 8) = 4",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp kTrackOps and run_track_op: entry.phases & edit->phase"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_trimEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. track_open makes one TrackData of 272 bytes, and at most one exists at a time. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for one block of 272 bytes",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp track_open: new TrackData()",
+        "src/timeline.cpp kTrackOps and run_track_op: entry.phases & edit->phase"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "461c1a12ebc95fb14b6732296de64cdf136beadc23a68ef227016918ffc28421"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110track_openEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "saved-keys",
+      "kind": "caller_obligation",
+      "statement": "The number of saved keys is not negative, and together with the keys of the track it is at most 254. run_track_script starts with 0 saved keys, and each key comes from one key command. A key command takes at least 4 bytes with its separator, and the script has at most 1017.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_track_script, which runs one command for each part of the script",
+      "formal_role": "hypothesis",
+      "lean_expr": "u32(edit + 12) ≤ 254 ∧ (ptr(edit) = null ∨ u32(edit + 12) + u32(ptr(edit) + 256) ≤ 254)",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp run_track_script",
+        "src/timeline.cpp track_key",
+        "src/script.cpp next_script_op",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112run_track_opEPNS_9TrackEditERK8ScriptOp@src/timeline.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111track_closeEPNS_9TrackEditEl@src/timeline.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-text",
+      "kind": "caller_obligation",
+      "statement": "script is a zero-terminated text of at most 1023 bytes. handle_studio_request passes the rest of the request line, which serve_once received into a static array of 1024 bytes and ended with a zero. The client chooses the text, so it can be empty or hold any bytes except zero.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-result",
+      "kind": "caller_obligation",
+      "statement": "out points to a new, empty std::string that does not overlap script. handle_studio_request declares it directly before the call and passes it on unchanged. The text of an empty string is stored inside the object, after a pointer and a length.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, with its new local string out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-length",
+      "kind": "caller_obligation",
+      "statement": "The text has at most 1017 bytes and does not end with a line feed or a carriage return. A request has at most 1023 bytes, the command word TRACK and the space after it take 6 of them, and trim_line_end removes line ends before the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1017 ∧ (strlen(script) = 0 ∨ (u8(script + strlen(script) - 1) ≠ 10 ∧ u8(script + strlen(script) - 1) ≠ 13))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/studio.cpp trim_line_end"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function joins short constants and numbers, and its commands keep at most one track of 272 bytes. It needs less than 4 KiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 4 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/timeline.cpp run_track_script"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_track_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:__isoc23_strtol",
+      "kind": "library_behavior",
+      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. It changes nothing else except errno, which neither this contract's functions nor those of src/script.cpp read. This covers calls with base 10 and an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8); changes arg2, 8; ensures 0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0)",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp read_bounded_int: strtol",
+        "src/timeline.cpp parse_cue_rate, locate_cue and snap_mark"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "__isoc23_strtol",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

@@ -9,7 +9,7 @@
     "content_sha256": null,
     "git_sha": "176fc2f9ab85ace703c6ec10da0249b01995ba94"
   },
-  "build_profile": "linux-x86_64-clang18-relwithdebinfo-server",
+  "build_profile": "linux-x86_64-clang18-relwithdebinfo",
   "functions": [
     {
       "function_id": "CVariableInt.Unpack:823170c21c",
@@ -941,7 +941,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt4PackEPhii",
-          "sha256": "baaacdddd0e0404cc2b7c90c6fa429d578007983dcd3774c148b71d8c22b4140"
+          "sha256": "295f3e8aa4394838849c610ac2175f0198ff8f359b9dec487d755d875a02af6c"
         }
       ],
       "keepers": null
@@ -963,7 +963,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt6UnpackEPKhPii",
-          "sha256": "b260392f1630245a26d5171a781730243a667b005e7e156ae8dba5e7db570cfc"
+          "sha256": "93f0edf1c5212d8553e7d7aad532b84580eab957b10d143486bda4f84b87bb11"
         }
       ],
       "keepers": null
@@ -985,7 +985,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt6UnpackEPKhPii",
-          "sha256": "b260392f1630245a26d5171a781730243a667b005e7e156ae8dba5e7db570cfc"
+          "sha256": "93f0edf1c5212d8553e7d7aad532b84580eab957b10d143486bda4f84b87bb11"
         }
       ],
       "keepers": null
@@ -1008,17 +1008,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
-          "sha256": "a06fa9c64006f9ffa82fbf59c562cb099254e285ba54ba301065447885b5d0c1"
+          "sha256": "278ece64f5a0c99365d25559ec2562170a4536bb98c8cfb3bcac11688f200999"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt8CompressEPKviPvi",
-          "sha256": "c9afc1f3d82a0107d36671497b2a7ff084350cef0508086ac6db97a45ecdf50d"
+          "sha256": "b0274dd8f6a35af06deb4a01ec3ca255b33151339105cb614a2dbd10e825522d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN13CDemoRecorder5WriteEiPKvi",
-          "sha256": "134b07ed685024ade8d5529e8e607b1c5612a773193acdfbda3c5dd646eb6e7e"
+          "sha256": "4f6220ad3a02a155bbdb5873aa6bce443fb2d23331d359f23de1d9ec7e997450"
         }
       ],
       "keepers": null
@@ -1041,12 +1041,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt8CompressEPKviPvi",
-          "sha256": "c9afc1f3d82a0107d36671497b2a7ff084350cef0508086ac6db97a45ecdf50d"
+          "sha256": "b0274dd8f6a35af06deb4a01ec3ca255b33151339105cb614a2dbd10e825522d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN13CDemoRecorder5WriteEiPKvi",
-          "sha256": "134b07ed685024ade8d5529e8e607b1c5612a773193acdfbda3c5dd646eb6e7e"
+          "sha256": "4f6220ad3a02a155bbdb5873aa6bce443fb2d23331d359f23de1d9ec7e997450"
         }
       ],
       "keepers": null
@@ -1068,7 +1068,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
-          "sha256": "a06fa9c64006f9ffa82fbf59c562cb099254e285ba54ba301065447885b5d0c1"
+          "sha256": "278ece64f5a0c99365d25559ec2562170a4536bb98c8cfb3bcac11688f200999"
         }
       ],
       "keepers": null
@@ -1093,12 +1093,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker5ResetEPKvi",
-          "sha256": "e062870ac479de317d892b716a4a6383ebc1a06d17daf64bea9b54cd51a28854"
+          "sha256": "a9509f0fb802c74bf262477a5d422dc39ac8eac8f972484153ebd1f2aa92a9a8"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "51d783ac1d51f1df3611c2c870fb9b39eb330f20efea5caca4aa9fa9e06e47d2"
+          "sha256": "f95938496249f1e79f6a31759404581d386cc19b6a78fd3b605b531969232ccc"
         }
       ],
       "keepers": null
@@ -1161,32 +1161,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "c4f5f950d99b81f6485d8499437b8d8232cfb8ffe4aad8c3d9e6abf611f8e68f"
+          "sha256": "a7736ef1e1c7b8ee0a9d6f626e7900e77603ad3ff837ee4f46a512b16a153d8f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "2b16440d9de8347d645e5f5d22ee33210a92f5946575ee93d024d633ab3aebf2"
+          "sha256": "b8c37cae985d1afa6535a44d8619d745b5cab64488a89142dd30da04760875a1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "4736460297fcdafaa567679e53f6106337ad875484cefa85f8191fe30d15a0b8"
+          "sha256": "b108868df2b058bb8f6091d6077c495550bccacced35d6baa75d700e623375d4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteDataEv",
-          "sha256": "e3e659e25edc014d78aa32a7b281198ff525c96c94e4db1e57a1c41ece024b44"
+          "sha256": "501d79f41df5944e67a6579481cec413735d8f63dccb9d9e7844b54ef21f0cef"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteSizeEv",
-          "sha256": "3460f9ecbeaac7594774f7d6d021a7ba06005701ea5221fb440b143880586cd4"
+          "sha256": "da6d452a9b3e857fafaf7adb929f2effcfb3a81ca251ed2fa05abba8399237e7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker5ErrorEv",
-          "sha256": "af4aabf38176477f8764d50e3cc1948e569c173fe2cad291b2dcf36274ed95d7"
+          "sha256": "1714b098f3f3cfbf51e6f35cd381480984083eef6eb45b93c2ffc8e7f1abe7d7"
         }
       ],
       "keepers": null
@@ -1225,17 +1225,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "c4f5f950d99b81f6485d8499437b8d8232cfb8ffe4aad8c3d9e6abf611f8e68f"
+          "sha256": "a7736ef1e1c7b8ee0a9d6f626e7900e77603ad3ff837ee4f46a512b16a153d8f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "2b16440d9de8347d645e5f5d22ee33210a92f5946575ee93d024d633ab3aebf2"
+          "sha256": "b8c37cae985d1afa6535a44d8619d745b5cab64488a89142dd30da04760875a1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "4736460297fcdafaa567679e53f6106337ad875484cefa85f8191fe30d15a0b8"
+          "sha256": "b108868df2b058bb8f6091d6077c495550bccacced35d6baa75d700e623375d4"
         }
       ],
       "keepers": null
@@ -1257,7 +1257,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": {
@@ -1279,7 +1279,9 @@
           "CUnpacker.CompleteData:6d03328961"
         ],
         "ended_by": [],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -1321,22 +1323,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker5ResetEv",
-          "sha256": "9d6daaafeaad150db37860a8c3b121dfec756365b7cb0777f325a6359589403b"
+          "sha256": "8f39c6bd1fda4733c1a8e99a06019f884171582b7055f8969784f63a13e74988"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "3709601bd1b35e3f18d4fb83b0e8679e941400c9a266fad11ab381796bbd1cf0"
+          "sha256": "a0cc07c6e885bf568580c36beefa01cb12550edaabe704a6c2788aff53c70db2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "11a16a70ed56b7cdd9057448253fb89e64184f0895187c194599a05b5def2b07"
+          "sha256": "03541734f36fe98e8ad7b0bea0eddfeacfde571e19d537200e16400deb3a738b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "158b5857470e269b73cf24f5377797537aa80ea321e6f92d59725d5a4472be25"
+          "sha256": "4c3bdec426e13ef749d8e46d686d8e9ce9149ffca9fc9941e3744b18dbe79daf"
         },
         {
           "kind": "direct_callers",
@@ -1346,12 +1348,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4DataEv",
-          "sha256": "06dc7cb310da262adadb356a98657cb6912fec3222e3612ac5b08bc67977ffa2"
+          "sha256": "b36533e82975d8a8ce9121621907d2e78da3f66fdb3be1d4c31913e29a75eba8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "4027a6dff288135ad538bcfb9099b9a76e6cb23d5257113c51e1d785d89bcabf"
+          "sha256": "10422b63a1c1d797ffce313e86baef66e81f8407deaeeced902f9f0b287d1753"
         }
       ],
       "keepers": null
@@ -1375,27 +1377,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "3709601bd1b35e3f18d4fb83b0e8679e941400c9a266fad11ab381796bbd1cf0"
+          "sha256": "a0cc07c6e885bf568580c36beefa01cb12550edaabe704a6c2788aff53c70db2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "11a16a70ed56b7cdd9057448253fb89e64184f0895187c194599a05b5def2b07"
+          "sha256": "03541734f36fe98e8ad7b0bea0eddfeacfde571e19d537200e16400deb3a738b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "158b5857470e269b73cf24f5377797537aa80ea321e6f92d59725d5a4472be25"
+          "sha256": "4c3bdec426e13ef749d8e46d686d8e9ce9149ffca9fc9941e3744b18dbe79daf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "4027a6dff288135ad538bcfb9099b9a76e6cb23d5257113c51e1d785d89bcabf"
+          "sha256": "10422b63a1c1d797ffce313e86baef66e81f8407deaeeced902f9f0b287d1753"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker5ErrorEv",
-          "sha256": "e213b28baac574f517be0f2f025e5b03f759385d0cfae0351f786b0e40f80b58"
+          "sha256": "7b6297d9b8eb4ad0b1336e9cdd23f9cb49f6820a882dee25fdb2ed075ed48917"
         }
       ],
       "keepers": null
@@ -1417,7 +1419,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": {
@@ -1440,7 +1442,9 @@
           "CAbstractPacker.CAbstractPacker:ddbcded241",
           "CPacker.CPacker:dec3f88f27"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -1461,7 +1465,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "158b5857470e269b73cf24f5377797537aa80ea321e6f92d59725d5a4472be25"
+          "sha256": "4c3bdec426e13ef749d8e46d686d8e9ce9149ffca9fc9941e3744b18dbe79daf"
         }
       ],
       "keepers": null
@@ -1485,7 +1489,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "11a16a70ed56b7cdd9057448253fb89e64184f0895187c194599a05b5def2b07"
+          "sha256": "03541734f36fe98e8ad7b0bea0eddfeacfde571e19d537200e16400deb3a738b"
         }
       ],
       "keepers": null
@@ -1504,22 +1508,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker5ResetEv",
-          "sha256": "9d6daaafeaad150db37860a8c3b121dfec756365b7cb0777f325a6359589403b"
+          "sha256": "8f39c6bd1fda4733c1a8e99a06019f884171582b7055f8969784f63a13e74988"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "3709601bd1b35e3f18d4fb83b0e8679e941400c9a266fad11ab381796bbd1cf0"
+          "sha256": "a0cc07c6e885bf568580c36beefa01cb12550edaabe704a6c2788aff53c70db2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "11a16a70ed56b7cdd9057448253fb89e64184f0895187c194599a05b5def2b07"
+          "sha256": "03541734f36fe98e8ad7b0bea0eddfeacfde571e19d537200e16400deb3a738b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "158b5857470e269b73cf24f5377797537aa80ea321e6f92d59725d5a4472be25"
+          "sha256": "4c3bdec426e13ef749d8e46d686d8e9ce9149ffca9fc9941e3744b18dbe79daf"
         },
         {
           "kind": "direct_callers",
@@ -1529,17 +1533,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4DataEv",
-          "sha256": "06dc7cb310da262adadb356a98657cb6912fec3222e3612ac5b08bc67977ffa2"
+          "sha256": "b36533e82975d8a8ce9121621907d2e78da3f66fdb3be1d4c31913e29a75eba8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "4027a6dff288135ad538bcfb9099b9a76e6cb23d5257113c51e1d785d89bcabf"
+          "sha256": "10422b63a1c1d797ffce313e86baef66e81f8407deaeeced902f9f0b287d1753"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker5ErrorEv",
-          "sha256": "e213b28baac574f517be0f2f025e5b03f759385d0cfae0351f786b0e40f80b58"
+          "sha256": "7b6297d9b8eb4ad0b1336e9cdd23f9cb49f6820a882dee25fdb2ed075ed48917"
         }
       ],
       "keepers": null
@@ -1573,37 +1577,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker5ResetEPKvi",
-          "sha256": "e062870ac479de317d892b716a4a6383ebc1a06d17daf64bea9b54cd51a28854"
+          "sha256": "a9509f0fb802c74bf262477a5d422dc39ac8eac8f972484153ebd1f2aa92a9a8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "c4f5f950d99b81f6485d8499437b8d8232cfb8ffe4aad8c3d9e6abf611f8e68f"
+          "sha256": "a7736ef1e1c7b8ee0a9d6f626e7900e77603ad3ff837ee4f46a512b16a153d8f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "2b16440d9de8347d645e5f5d22ee33210a92f5946575ee93d024d633ab3aebf2"
+          "sha256": "b8c37cae985d1afa6535a44d8619d745b5cab64488a89142dd30da04760875a1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "4736460297fcdafaa567679e53f6106337ad875484cefa85f8191fe30d15a0b8"
+          "sha256": "b108868df2b058bb8f6091d6077c495550bccacced35d6baa75d700e623375d4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteDataEv",
-          "sha256": "e3e659e25edc014d78aa32a7b281198ff525c96c94e4db1e57a1c41ece024b44"
+          "sha256": "501d79f41df5944e67a6579481cec413735d8f63dccb9d9e7844b54ef21f0cef"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteSizeEv",
-          "sha256": "3460f9ecbeaac7594774f7d6d021a7ba06005701ea5221fb440b143880586cd4"
+          "sha256": "da6d452a9b3e857fafaf7adb929f2effcfb3a81ca251ed2fa05abba8399237e7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker5ErrorEv",
-          "sha256": "af4aabf38176477f8764d50e3cc1948e569c173fe2cad291b2dcf36274ed95d7"
+          "sha256": "1714b098f3f3cfbf51e6f35cd381480984083eef6eb45b93c2ffc8e7f1abe7d7"
         }
       ],
       "keepers": null
@@ -1622,7 +1626,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN7CPackerC2Ev",
-          "sha256": "5dd628ead2e37b49c54b1c8e13baa3c92062958ee8ba045d535f02dafec4b27e"
+          "sha256": "cc08c0a907e6647ee955fc4ccafe27136d389a347a18bbf5f978eb6710684817"
         }
       ],
       "keepers": null
@@ -1630,9 +1634,9 @@
     {
       "assumption_id": "external:dbg_assert_imp",
       "kind": "library_behavior",
-      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process.",
+      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process. It never returns.",
       "guarantor": "library",
-      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop and nothing after it runs.",
+      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
       "formal_role": "ambient",
       "lean_expr": null,
       "origin": "model",
@@ -1644,12 +1648,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -1658,14 +1662,18 @@
   "exclusions": [
     {
       "subject": "Callers in the game client and in the tools",
-      "reason": "Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The game client and the tools of DDNet also use the UDP code, but they are not compiled here."
+      "reason": "Dedicated server only: what this contract says about callers was checked for the dedicated server and for no other program. The game client and the tools of DDNet also use the UDP code."
+    },
+    {
+      "subject": "Rust code and the tool map_render",
+      "reason": "Neither is compiled here, so neither is in the call graph. The bindings of the Rust code reach only IConsole and dbg_assert_imp, and none of map_render's own files refers to a function of the UDP code."
     },
     {
       "subject": "Limits on arguments that no condition states",
       "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
     },
     {
-      "subject": "Inline functions of the UDP headers that no file of the server calls",
+      "subject": "Inline functions of the UDP headers that no compiled file calls",
       "reason": "The compiler produces no code for them, so there is nothing to model."
     },
     {
@@ -1685,6 +1693,603 @@
       "reason": "Not established from the source, so no condition mentions it."
     }
   ],
-  "differences": [],
-  "programs": []
+  "differences": [
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimization, with DDNet's other options for the build type RelWithDebInfo.",
+      "deployed": "DDNet does not fix the compiler. Whoever builds or packages it chooses one, normally with -O2 and _FORTIFY_SOURCE.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "platform",
+      "analysed": "Linux on 64-bit x86.",
+      "deployed": "DDNet also runs on Windows, macOS, Android and other processors, where other code replaces parts of src/base.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "build-options",
+      "analysed": "MYSQL, UPNP, WEBSOCKETS, ANTIBOT, AUTOUPDATE, STEAM and DISCORD are off, which is the default in CMakeLists.txt.",
+      "deployed": "A build can switch each of them on, which adds or replaces code around the UDP code.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "DDNet",
+      "main_path": "src/engine/client/client.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CAbstractPacker.Error:daa316ffc9",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "DDNet-Server",
+      "main_path": "src/engine/server/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "config_retrieve",
+      "main_path": "src/tools/config_retrieve.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "config_store",
+      "main_path": "src/tools/config_store.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "crapnet",
+      "main_path": "src/tools/crapnet.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "demo_extract_chat",
+      "main_path": "src/tools/demo_extract_chat.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "dilate",
+      "main_path": "src/tools/dilate.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "dummy_map",
+      "main_path": "src/tools/dummy_map.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "map_convert_07",
+      "main_path": "src/tools/map_convert_07.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "map_diff",
+      "main_path": "src/tools/map_diff.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "map_extract",
+      "main_path": "src/tools/map_extract.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "map_find_env",
+      "main_path": "src/tools/map_find_env.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "map_optimize",
+      "main_path": "src/tools/map_optimize.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "map_replace_area",
+      "main_path": "src/tools/map_replace_area.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "map_replace_image",
+      "main_path": "src/tools/map_replace_image.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "map_resave",
+      "main_path": "src/tools/map_resave.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "map_test",
+      "main_path": "src/tools/map_test.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "packetgen",
+      "main_path": "src/tools/packetgen.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "stun",
+      "main_path": "src/tools/stun.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "twping",
+      "main_path": "src/tools/twping.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "unicode_confusables",
+      "main_path": "src/tools/unicode_confusables.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    },
+    {
+      "program_id": "uuid",
+      "main_path": "src/tools/uuid.cpp",
+      "callers_checked": false,
+      "function_ids": [
+        "CVariableInt.Unpack:823170c21c",
+        "CVariableInt.Decompress:d5733e60ba",
+        "CVariableInt.Compress:556bb699a2",
+        "CVariableInt.Pack:8b06061119",
+        "CAbstractPacker.CAbstractPacker:ddbcded241",
+        "CAbstractPacker.Reset:e4cf5d6626",
+        "CAbstractPacker.AddInt:c9e7f02842",
+        "CAbstractPacker.AddString:182a0b46d5",
+        "CAbstractPacker.AddRaw:05f1bdc5b2",
+        "CUnpacker.Reset:6214f845f5",
+        "CUnpacker.GetInt:6ca4ed891a",
+        "CUnpacker.GetIntOrDefault:6d4890e5c1",
+        "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+        "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+        "CUnpacker.GetString:869ff499c3",
+        "CUnpacker.GetRaw:51ac302703",
+        "CAbstractPacker.Size:d4479b4a42",
+        "CAbstractPacker.Data:55eefd7821",
+        "CPacker.CPacker:dec3f88f27",
+        "CUnpacker.Error:f95120f315"
+      ]
+    }
+  ]
 }

@@ -263,6 +263,9 @@ def test_n3_infer_uses_keep_going_rewrites_sysroot_and_flags_zero_captured(tmp_p
     assert "--keep-going" in captured_reqs[0].argv
     infer_res = cpp_job._infer_index(unit, "unit-1", cat, infer_exec)
     assert any("Infer captured 0 of 1 source files" in g for g in infer_res["gaps"])
+    cat["compile_commands"][0]["dropped_options"] = ["@more.rsp"]
+    affected = cpp_job._infer_index(unit, "unit-1", cat, infer_exec)
+    assert set(affected["gaps"]) - set(infer_res["gaps"]) == set(cpp_job.lost_context_gaps(compile_commands)) != set()
 
 
 def test_n3_ansi_sequences_stripped_from_replay_failure_diagnostics(tmp_path: Path) -> None:

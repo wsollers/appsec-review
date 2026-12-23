@@ -546,6 +546,13 @@
         "transcript_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "replaced": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/replaced_calls"
+          }
         }
       }
     },
@@ -650,6 +657,49 @@
         "binary_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "replaced_calls": {
+      "type": "object",
+      "description": "Calls that a stand-in answered, so the called function did not run.",
+      "additionalProperties": false,
+      "required": [
+        "symbol",
+        "recorded",
+        "chosen"
+      ],
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S",
+          "description": "The name that the models use, with the file when the function is not exported."
+        },
+        "assumption_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null when no assumption describes the function."
+        },
+        "recorded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807,
+          "description": "Answers that the real function had given to the same call."
+        },
+        "chosen": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807,
+          "description": "Answers picked because they satisfy the description."
         }
       }
     }

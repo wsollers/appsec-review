@@ -640,7 +640,9 @@
         "ended_by": [
           "StreamAssembler.-StreamAssembler:5350dfaae9"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -679,7 +681,9 @@
         "ended_by": [
           "StreamAssembler.-StreamAssembler:5350dfaae9"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -718,7 +722,9 @@
         "ended_by": [
           "StreamAssembler.-StreamAssembler:5350dfaae9"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {

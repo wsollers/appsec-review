@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_claim_intake", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_statement_check"]
+jobs: ["job_lean_claim_intake", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_statement_check"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -91,6 +91,21 @@ assumption it relies on. Only `yes` lets a later result count. The files in
 - `job.py` runs this for a review, and `src/appsec_review/lean/statement_check_cli.py` for
   `appsec-review lean check-statement`. Both send the same requests.
 
+## Optional determination (`job_lean_determination`)
+
+[The determination job](../operations/job_lean_determination.md) is off by default. It gives each claim
+one result: `refuted`, `confirmed`, `code_removed` or `undecided`. The rules are in
+`src/appsec_review/lean/determination/acceptance.py`. The files in
+`src/appsec_review/jobs/job_lean_determination/` split the work:
+
+- `inputs.py` reads the claims, statements, checks, models and earlier rounds, and plans what to keep.
+- `facts.py` proves facts about objects, for all contracts, before any claim is decided.
+- `decide.py` takes each claim through the search for a failing input and then the proof search.
+- `proving.py` asks a model for proofs and gives each one to the proof checker. The model never sees
+  where a claim came from or what another tool said about it.
+- `outcome.py` builds the results and applies the acceptance rules to each one.
+- `measure.py` and `records.py` keep the time, Lean time and model use of every step.
+
 ## Optional metadata branch (`job_lean_history`)
 
 [Declaration history](../operations/job_lean_history.md) is a separate, disabled-by-default
@@ -165,6 +180,11 @@ flowchart LR
   statements --> check["job_lean_statement_check (opt-in)"]
   models -. "Contract and models" .-> check
   check --> answers["Yes, no or cannot tell, for each statement and assumption"]
+  statements --> determine["job_lean_determination (opt-in)"]
+  answers --> determine
+  models -. "Contract and models" .-> determine
+  comparison["job_lean_correspondence (opt-in)"] -. "Model comparison" .-> determine
+  determine --> decisions["One result for each claim"]
   form --> fork
   isr --> rem["job_remediation_planning -> job_remediation_validation"]
   isr --> poc["job_poc_generation"]
