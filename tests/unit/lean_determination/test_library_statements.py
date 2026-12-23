@@ -78,6 +78,16 @@ def test_library_named_only_in_a_condition_is_part_of_the_statement(need: str) -
     assert "ext'" not in statement.source
 
 
+@pytest.mark.parametrize("need", ["string(b)", "has_text(b)"])
+def test_word_that_every_library_has_needs_no_library(need: str) -> None:
+    statement = without_calls(need).statement(NO_UB)
+    assert statement.imports[-1] == "CxxObjects" and [row.name for row in statement.modules] == ["CxxObjects"]
+    assert LIB not in statement.source
+    # Together with a library, that library's module brings the definitions.
+    both = without_calls(need, "box(q)").statement(NO_UB)
+    assert both.imports[-1] == MODULE and [row.name for row in both.modules] == ["CxxObjects", MODULE]
+
+
 def test_statement_brings_the_modules_it_needs() -> None:
     scene = calling("box(b)", "box(q)")
     frozen = scene.frozen(CLAIM)
@@ -120,7 +130,8 @@ def test_long_preconditions_get_the_library_too() -> None:
 
 def test_description_reads_the_same_as_in_the_statement_for_the_stand_in() -> None:
     library, use = box()
-    source, shared = calling("box(b)").statement(NO_UB).source, stand_in_statement(library, use).source
+    source = calling("box(b)").statement(NO_UB).source
+    shared = stand_in_statement(library, use).source.replace("library'", "library_box_1'")
     number = [row.entry_id for row in library.functions].index("add")
     for name in ("Covered", "Returned", "Raised", "Answer", "Outside"):
         here, there = definition(source, f"{name}0"), definition(shared, f"{name}{number}")

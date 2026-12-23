@@ -115,6 +115,14 @@
         "$ref": "#/$defs/program_exceptions"
       }
     },
+    "named_functions": {
+      "type": "array",
+      "description": "The functions that conditions of the contract name with is_function(p, \"name\"), and the only ones that a statement can name like this. Absent when there are none.",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/named_function"
+      }
+    },
     "variable_starts": {
       "type": "array",
       "description": "What the variables of the models hold before any code of the program runs. There is a row for each variable of a function that is not constant, and for those that the contents of another row lead to. Absent when there are none.",
@@ -409,7 +417,7 @@
             "null"
           ],
           "minLength": 1,
-          "maxLength": 2000,
+          "maxLength": 8000,
           "pattern": "\\S"
         },
         "origin": {
@@ -1316,7 +1324,7 @@
               "lean_expr": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 2000,
+                "maxLength": 8000,
                 "pattern": "\\S"
               },
               "object": {
@@ -1387,6 +1395,34 @@
           "minLength": 1,
           "maxLength": 1000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "named_function": {
+      "type": "object",
+      "description": "name is how the models call the address of the function: its linkage name, followed by @ and its unit if only that unit can call it. keys are its rows in the inventory, or empty if the build only declares it.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "keys"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "^[^\"\\\\\\s]+$"
+        },
+        "keys": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
         }
       }
     },

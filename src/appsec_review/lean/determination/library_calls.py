@@ -423,7 +423,7 @@ def _when(when: Term | None) -> tuple[Term, ...]:
 
 
 def _aligned(words: LibraryWords, thing: Thing) -> Term:
-    return Term("fact", Sort.CONDITION, (thing.args[0], number(words.sizes[thing.kind].align)), name="aligned")
+    return Term("fact", Sort.CONDITION, (thing.args[0], number(words.layout(thing.kind).align)), name="aligned")
 
 
 def _apart(words: LibraryWords, made: tuple[Thing, ...], altered: tuple[Thing, ...],

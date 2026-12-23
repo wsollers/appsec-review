@@ -27,9 +27,13 @@ SOURCE = """#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+struct StopsAtStart { StopsAtStart() { __builtin_trap(); } };
+StopsAtStart with_the_program, before_others __attribute__((init_priority(101)));
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
 extern "C" char *by_new(unsigned char n) { return static_cast<char *>(::operator new(n % 4)); }
 extern "C" char *too_much(unsigned char n) { return static_cast<char *>(::operator new((1ul << 40) + n)); }
@@ -48,11 +52,17 @@ unsigned long after_next(unsigned long x) { return Box::next(x) + 1; }
 extern "C" int order(const char *p, const char *q, unsigned char n) { return memcmp(p, q, n % 4); }
 extern "C" int order_text(const char *p, const char *q) { return strcmp(p, q); }
 extern "C" int digit(unsigned char c) { return isdigit(c); }
+extern "C" int order_start(const char *p, const char *q, unsigned char n) { return strncmp(p, q, n % 8); }
+extern "C" int letter(unsigned char c) { return isalnum(c); }
 extern "C" int order_string(const char *p, const char *q) {
   std::string s(p);
   return s.compare(q);
 }
 extern "C" unsigned long length(const std::string &s) { return s.size(); }
+extern "C" unsigned long ends_with(const std::string &s) {
+  std::string_view v = s;
+  return v.size() * 256 + (v.empty() ? 0 : (unsigned char)v[v.size() - 1]);
+}
 unsigned long smaller(unsigned long a, unsigned long b) { return std::min(a, b); }
 extern "C" bool freed_block(unsigned char n) {
   char *p = static_cast<char *>(malloc(16 + n % 4));
@@ -204,6 +214,76 @@ struct Above {
 };
 static bool ask(int, int, int, int, int, int x, Above above) { return above(x); }
 extern "C" bool ask_last(const int *limit, int x) { return ask(1, 2, 3, 4, 5, x, Above{limit}); }
+extern "C" int lower(signed char c) { return tolower(c > 0 && c < 32 ? c + 64 : c); }
+extern "C" char *copy_text(char *to, const char *from) { return strcpy(to, from); }
+extern "C" char *extend(char *to, const char *from, unsigned char n) { return strncat(to, from, n % 8); }
+struct Digits { unsigned char at[14]; };
+extern "C" int parsed(const Digits &d) {
+  char text[15] = {};
+  for (int i = 0; i < 14; i++) text[i] = "\\t +-0123456789"[d.at[i] % 14];
+  return atoi(text);
+}
+std::map<int, int> whole_type() { return {}; }  // Without it the unit has no description of the type.
+struct Moves { unsigned char node[24]; };
+struct Shape { signed char links[9][4], up[8], down[8]; };
+extern "C" void grow_tree(const Moves &moves, Shape &out) {
+  using Node = std::_Rb_tree_node_base;
+  Node nodes[9] = {}, &header = nodes[8];
+  bool in[8] = {};
+  header._M_left = header._M_right = &header;
+  for (unsigned char move : moves.node) {
+    const int k = move % 8;
+    if (in[k]) {
+      std::_Rb_tree_rebalance_for_erase(&nodes[k], header);
+    } else {
+      Node *p = &header;
+      bool left = true;
+      for (Node *at = header._M_parent; at; at = left ? at->_M_left : at->_M_right) {
+        p = at;
+        left = k < at - nodes;
+      }
+      std::_Rb_tree_insert_and_rebalance(left, &nodes[k], p, header);
+    }
+    in[k] = !in[k];
+  }
+  for (int i = 0; i < 9; i++) {
+    const Node &n = nodes[i];
+    out.links[i][0] = n._M_color;
+    out.links[i][1] = n._M_parent ? n._M_parent - nodes : -1;
+    out.links[i][2] = n._M_left ? n._M_left - nodes : -1;
+    out.links[i][3] = n._M_right ? n._M_right - nodes : -1;
+  }
+  int count = 0;
+  for (Node *at = header._M_left; at != &header; at = std::_Rb_tree_increment(at)) out.up[count++] = at - nodes;
+  while (count < 8) out.up[count++] = -1;
+  const Node *back = &header;
+  for (count = 0; count < 8 && (back = std::_Rb_tree_decrement(back)) != &header; count++) out.down[count] = back - nodes;
+  while (count < 8) out.down[count++] = -1;
+}
+extern "C" int key_after(const std::map<int, int> &m, unsigned char n) {
+  auto at = m.begin();
+  for (int i = 0; i < n % 4; i++) ++at;
+  return at == m.end() ? -1 : at->first;
+}
+extern "C" int key_before(std::map<int, int> &m, unsigned char n) {
+  auto at = m.end();
+  for (int i = 0; i < n % 4; i++) --at;
+  return at == m.end() ? -1 : at->first;
+}
+extern "C" bool leads_on(const std::_Rb_tree_node_base *x) { return std::_Rb_tree_increment(x) != x; }
+struct Counted { int n; };
+struct Named { const char *name; int length() const { return name[0] ? 2 : 1; } };
+struct Stepper : Counted, Named {
+  int (Stepper::*step)() const;
+  int up() const { return n + 1; }
+};
+extern "C" int step_once(const char *name, signed char n, bool up) {
+  Stepper s;
+  s.n = n;
+  s.name = name;
+  s.step = up ? &Stepper::up : &Stepper::length;
+  return (s.*s.step)();
+}
 """
 #: C passes the structure itself and leaves the copy to the call. C++ passes a temporary, which nobody else sees.
 PLAIN = "c.c"
@@ -222,7 +302,7 @@ extern "C" double step(double d) { return d > 0 ? 1.0 : 0.0; }
 """
 MIN = "_ZSt3minImERKT_S2_S2_"
 NEXT = "_ZN3Box4nextEm"
-SIGNS = ("order", "order_text", "digit", "order_string")
+SIGNS = ("order", "order_text", "order_start", "digit", "letter", "order_string")
 #: Answers that C++ leaves open. A run of the model picks "no" for each.
 OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_known")
 #: ``first_use`` sets a static variable up again after an exception kept it from being set up.
@@ -233,14 +313,27 @@ PLACES = ("freed_block", "block_end", "array_end", "two_texts")
 #: C++ forbids a null text here. The library throws instead, so no build can confirm the error.
 NULL_TEXT = ("order_string", "refuse")
 #: The one reason for which a case of these functions may prove nothing.
-UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
+UNDECIDED = {
+    **dict.fromkeys(PLACES, OTHER_PATH),
+    **dict.fromkeys((*NULL_TEXT, "lower", "parsed"), UNOBSERVED["libPrecondition"]),
+    "extend": "the model does not describe this step: strncat from the text that it extends",
+    # A step from the end of an empty map never finishes.
+    "key_after": "neither side finished within its limit",
+}
 #: Structures in a register, with three bytes that belong to no member.
 HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
 #: Bit counts, structures in two registers, and a pointer that is passed as an integer.
 SMALL = ("leading", "trailing", "distance", "digest", "spot", "place", "ask_last")
-NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, *CAUGHT, "refuse", MIN,
-         NEXT, *HELD, *SMALL)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, *CAUGHT, "refuse", "min", "inline", *HELD, *SMALL)
+#: A call through a pointer to a member function, once with an object that starts inside the given one.
+MEMBERS = ("step_once",)
+#: Functions for characters and texts.
+TEXTS = ("lower", "copy_text", "extend", "parsed", "ends_with")
+#: The functions of the shared library that walk and change the tree under std::map.
+TREE = ("grow_tree", "key_after", "key_before", "leads_on")
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN, NEXT,
+         *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS, *CAUGHT)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD, *SMALL,
+       *TEXTS, *TREE, *MEMBERS, *CAUGHT)
 
 
 @pytest.fixture(scope="module")
@@ -377,6 +470,39 @@ def test_the_copy_of_a_structure_is_the_callees_own(comparer: Comparer) -> None:
     [r] = comparer.compare(PLAIN, ["unchanged"], count=60, seed=1, controls=20)
     assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
     assert "a structure passed by value is not copied" in {c.name for c in r.controls if c.detected}
+
+
+def test_a_character_without_a_value_ends_a_copy(comparer: Comparer) -> None:
+    for r in comparer.compare(UNIT, ["copy_text", "extend"], count=300, seed=1, controls=0):
+        assert r.mismatches == [] and r.errors["uninitRead"] > 0
+
+
+def test_a_wrong_text_function_is_caught(comparer: Comparer) -> None:
+    names = ["order_start", "letter", "lower", "extend", "parsed"]
+    caught = [{c.name for c in r.controls if c.detected} for r in comparer.compare(UNIT, names, count=60, seed=1, controls=40)]
+    wrong = ["a comparison of texts ignores its limit", "a digit is not alphanumeric", "a capital letter stays one",
+             "one character too many is added to a text", "a number in a text loses its sign"]
+    assert [w for w, c in zip(wrong, caught, strict=True) if w not in c] == []
+
+
+def test_a_wrong_step_in_a_tree_is_caught(comparer: Comparer) -> None:
+    r, after, before, loose = comparer.compare(UNIT, list(TREE), count=60, seed=1, controls=40)
+    assert r.tested and after.tested and before.tested
+    caught = {c.name for x in (r, after, before) for c in x.controls if c.detected}
+    assert {
+        "the next node of a tree is at most one step up",
+        "the previous node of a tree is at most one step up",
+        "a new node leaves the root of its tree red",
+        "a removed node leaves its tree with a wrong last node",
+    } <= caught
+    assert loose.mismatches == [] and loose.errors
+
+
+def test_a_pointer_to_a_member_function_names_the_function_and_moves_the_object(comparer: Comparer) -> None:
+    [r] = comparer.compare(UNIT, ["step_once"], count=60, seed=1, controls=20)
+    assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
+    wrong = {"a pointer leads to another function", "a byte address is one off", "a call through a pointer is left out"}
+    assert wrong <= {c.name for c in r.controls if c.detected}
 
 
 def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:

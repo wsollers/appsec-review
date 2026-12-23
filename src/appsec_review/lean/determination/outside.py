@@ -227,18 +227,20 @@ class Outside:
 
     @classmethod
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
-             variables: Iterable[ModelVariable] = (), code: Code = Code()) -> Outside:
+             variables: Iterable[ModelVariable] = (), code: Code = Code(),
+             functions: tuple[str, ...] = ()) -> Outside:
         """Raises ``ExpressionError`` if the text has no exact meaning.
 
         ``variables`` are those of the model, and ``code`` is what the build shows about the function.
+        ``functions`` are the names that ``is_function`` can take.
         """
         variables = tuple(variables)
         known, unknown = {ERRNO, *(row.name for row in variables)}, set()
         first, *rows = [" ".join(row.split()) for row in text.split(";")]
         if first not in _FIRST:
             raise ExpressionError(f"it has to start with {' or '.join(map(repr, _FIRST))}, as in '{EXAMPLE}'")
-        before = Scope(signature.parameters, variables=None)
-        after = Scope(signature.parameters, signature.result, variables=None)
+        before = Scope(signature.parameters, variables=None, functions=functions)
+        after = Scope(signature.parameters, signature.result, variables=None, functions=functions)
         calls_back = False
         changes: list[tuple[Term, Term, Term | None]] = []
         found: dict[str, str] = {}
