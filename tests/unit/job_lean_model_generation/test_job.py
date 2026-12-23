@@ -13,6 +13,7 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import OutsideSource
 from appsec_review.lean.determination.model import ModelManifest
@@ -311,6 +312,8 @@ def test_a_failing_component_leaves_the_others(bench: Bench) -> None:
     got = bench.run(contracts, files, settings)
 
     assert got.component(NAME)["status"] == "failed" and got.component("second")["status"] == "generated"
+    assert {name: got.component(name)["configured_contract"] for name in contracts} == {
+        name: plain(ComponentContract.from_mapping(row).ref) for name, row in contracts.items()}
     assert set(functions_of(got, "second")) == {"other", "last"}
 
 
