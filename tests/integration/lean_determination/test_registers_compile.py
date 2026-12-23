@@ -108,12 +108,7 @@ example : ¬ FORGOT.statement := by
   exact absurd h (by simp only [FORGOT.Holds, FORGOT.outcome]; decide)
 
 -- What holds of a parameter can be used for the result.
-example : KEPT.statement := by
-  intro m x h
-  refine ⟨0, ?_⟩
-  simp only [KEPT.Allowed] at h
-  simp only [KEPT.Holds, KEPT.outcome, Model.t.passes.run]
-  simp_all
+example : KEPT.statement := fun _ _ h => ⟨0, h.2.2⟩
 example : KEPT.satisfiable := ⟨{}, held (num 7 ++ [.val 1]), by decide⟩
 example : KEPT.Allowed {} (held (num 7 ++ [.val 0])) := by decide
 example : KEPT.Allowed {} (held [.undef, .undef, .undef, .undef, .val 0]) := by decide
