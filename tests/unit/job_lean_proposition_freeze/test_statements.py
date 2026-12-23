@@ -17,15 +17,17 @@ from appsec_review.jobs.artifacts import (
     LEAN_PROPOSITION_FREEZE_TOOL_IO,
 )
 from appsec_review.jobs.job_lean_proposition_freeze import job as freeze_job
+from appsec_review.jobs.job_lean_proposition_freeze.author import describe_question, read_answer
 from appsec_review.jobs.job_lean_proposition_freeze.freeze import candidate_functions
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component
+from appsec_review.jobs.job_lean_proposition_freeze.source import Shown
 from appsec_review.lean.determination.claims import Alert, Claim
 from appsec_review.lean.determination.identity import DocumentRef, NamedValue, SourceLocation
 from appsec_review.lean.determination.render import NotRendered, describe
-from appsec_review.lean.determination.vocabulary import ClaimSourceKind
-from tests.unit.lean_determination.examples import FUNCTIONS, PATH, claim, lead, sha
+from appsec_review.lean.determination.vocabulary import AssumptionKind, ClaimSourceKind, FormalRole
+from tests.unit.lean_determination.examples import FACT, FUNCTIONS, PATH, claim, lead, sha
 
-from .run import NOTHING_FITS, Bench, Lean, Model, Outcome, answer
+from .run import NOTHING_FITS, Bench, Lean, Model, Outcome, answer, said
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPS: dict[str, Any] = {"cwe": "CWE-190", "hint": None, "title": "The size wraps around",
@@ -79,7 +81,7 @@ def test_no_model_is_asked_when_no_answer_could_be_used(
 @pytest.mark.parametrize("settings, line, reason, text", [
     ({"own": (("odd", "", "Odd"),)}, 3, "tool_failure", "the model manifest entry of read_u16 cannot be used"),
     ({"functions": (FUNCTIONS[0], *(replace(FUNCTIONS[1], unit=unit) for unit in ("b.cpp", "a.cpp"))),
-      "scope": ("read_u16",)}, 14, "function_not_in_scope", "several of the claimed code: parse in a.cpp, parse in b.cpp"),
+      "scope": ("read_u16",)}, 14, "function_not_in_scope", "no contract function reaches them all: parse in a.cpp, parse in b.cpp"),
 ], ids=["before-its-callers", "several-versions"])
 def test_a_reason_names_the_claimed_code(repository: Bench, settings: dict[str, Any], line: int, reason: str,
                                          text: str) -> None:
@@ -125,6 +127,27 @@ def test_every_try_is_recorded_and_their_number_is_limited(
     assert ("V-1" in outcome.frozen) == (reason is None) != ("V-1" in outcome.unfrozen)
 
 
+def test_every_model_call_is_in_the_telemetry_of_the_run_before_it_ends(repository: Bench) -> None:
+    logs = repository.root / "runs"
+
+    def events() -> list[dict[str, Any]]:
+        (log,) = logs.glob("*/data/logs/pipeline.jsonl")
+        rows = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+        return [row for row in rows if row["event_type"].startswith("MODEL_CALL_")]
+
+    def second(_request: Any) -> dict[str, Any]:
+        assert [row["event_type"] for row in events()] == [
+            "MODEL_CALL_STARTED", "MODEL_CALL_COMPLETED", "MODEL_CALL_STARTED"]
+        return answer()
+
+    target = repository.target()
+    repository.freeze(target, [claim(target)], Model([RuntimeError("down"), second]))
+    failed, done = (row for row in events() if row["event_type"] == "MODEL_CALL_COMPLETED")
+    assert {row["job_id"] for row in (failed, done)} == {freeze_job.JOB_ID} and done["attempt_id"] == "attempt_0001"
+    assert (failed["details"]["terminal_status"], failed["details"]["output_tokens"]) == ("FAILED", None)
+    assert (done["details"]["terminal_status"], done["details"]["output_tokens"]) == ("SUCCEEDED", 60)
+
+
 def test_after_lean_rejects_a_statement_only_its_expression_may_change(repository: Bench) -> None:
     target = repository.target()
     model = Model([ensures("result.toNat = n.toNat * 2"),
@@ -140,6 +163,51 @@ def test_after_lean_rejects_a_statement_only_its_expression_may_change(repositor
     assert second["fixed"]["template"] == "postcondition"
     assert second["fixed"]["may_throw"] is second["fixed"]["may_abort"] is False
     assert "error: no such term" in json.dumps(second["rejected_answers"])
+
+
+@pytest.mark.parametrize("excludes, problem", [
+    ({}, "assumptions must answer every ID in answer_for of parse, and leaves out caller-length"),
+    ({"caller-length": True, "caller-size": True}, "assumptions names caller-size, which the task does not list"),
+], ids=["missing", "unknown"])
+def test_the_author_has_to_say_of_each_condition_whether_it_excludes_the_reported_input(
+        repository: Bench, excludes: dict[str, bool], problem: str) -> None:
+    target = repository.target()
+    model = Model([answer(assumptions=said(excludes)), answer(assumptions=said({"caller-length": True}))])
+    outcome = repository.freeze(target, [claim(target)], model)
+    first, second = outcome.row().tries
+    assert (first.result, second.result) == ("bad_answer", "frozen") and problem in first.explanation
+    assert problem in " ".join(model.asked[1].repair_errors)
+    assert outcome.frozen["V-1"].disputed_assumption_ids == ("caller-length",)
+
+
+def test_an_assumption_the_source_cannot_settle_is_named_only_when_it_excludes_the_finding(repository: Bench) -> None:
+    target = repository.target()
+    given = target.contract
+    alone = replace(FACT, assumption_id="one-thread", kind=AssumptionKind.CONCURRENCY, formal_role=FormalRole.AMBIENT,
+                    lean_expr=None)
+    contract = replace(given, assumptions=(*given.assumptions, alone))
+    question = describe_question(claim(target), Component(contract, target.manifest, target.graph, target.modules),
+                                 {"parse": ("parse",)}, (), Shown((), ()))
+    (offered,) = question["functions"]
+    assert offered["answer_for"] == ["caller-length"] and "one-thread" in offered["also_assumes"]
+    for excludes in (True, False):
+        raw = answer(assumptions=said({"one-thread": excludes, "caller-length": False}))
+        read, problems = read_answer(raw, question, ROOT)
+        assert read is not None and problems == ()
+        assert read.disputed_assumption_ids == (("one-thread",) if excludes else ())
+        assert ("one-thread" in dict(read.assumptions)) == excludes
+
+
+def test_after_lean_rejects_a_statement_the_same_conditions_exclude_the_finding(repository: Bench) -> None:
+    target, model = repository.target(), Model([
+        ensures("result.toNat = n.toNat * 2", assumptions=said({"caller-length": True})),
+        ensures("result.toNat = n.toNat * 3")])
+    outcome = repository.freeze(target, [claim(target, **WRAPS)], model, rejecting("error: no such term",
+                                                                                   "Determination")(),
+                                max_statement_tries=2)
+    assert [row.result for row in outcome.row().tries] == ["compile_failed", "refused"]
+    assert model.asked[1].summary["fixed"]["assumptions"] == said({"caller-length": True})
+    assert "assumptions" in outcome.row().tries[1].explanation
 
 
 def test_a_claim_whose_statement_never_compiles_is_undecided(repository: Bench) -> None:
@@ -182,7 +250,8 @@ def test_a_finding_about_unset_data_is_asked_again_only_when_another_statement_c
                                outside=(("send", "i64 (i32, ptr, i64, i32)", described),))
     row = claim(target, cwe="CWE-457", hint=None, title="Bytes that were never set are sent",
                 statement="parse leaves bytes of out uninitialized.")
-    model = Model([answer(), ensures("result.toNat = 0 → initialized(out, 8)")])
+    both = said({"caller-length": False, "external:send": False})
+    model = Model([answer(assumptions=both), ensures("result.toNat = 0 → initialized(out, 8)", assumptions=both)])
     outcome = repository.freeze(target, [row], model)
     first = outcome.row().tries[0]
     assert ([item.result for item in outcome.row().tries], first.refusal) == (results, "unset_data_not_covered")

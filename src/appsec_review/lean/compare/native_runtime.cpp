@@ -1,8 +1,9 @@
 // Runs generated cases against sanitizer-built target functions, one forked child per case.
 //
-// The generated file "native_calls.cpp" supplies `lx_functions` and `lx_symbols`. judge.py reads the result
-// lines. Nothing here is instrumented for coverage, so the guard table holds target code only. Nothing here
-// uses a standard template either: the linker would take this file's copy of one the target does not define.
+// The generated file "native_calls.cpp" supplies `lx_functions`, `lx_symbols` and `lx_variables`. judge.py
+// reads the result lines. Nothing here is instrumented for coverage, so the guard table holds target code
+// only. Nothing here uses a standard template either: the linker would take this file's copy of one the
+// target does not define.
 //
 // It is built twice. The address build finds bad accesses and reports the resulting memory. The
 // memory build only answers whether the function loads an indeterminate value, and where.
@@ -284,7 +285,9 @@ static int g_nbuf;
 struct Region {
   uint8_t *base;
   size_t size;
-  char kind;   // 'b' input buffer, 'h' other heap block, 'g' global, 's' stack variable, 'l' the library's
+  /// 'b' input buffer, 'v' variable of the case, 'h' other heap block, 'g' other global, 's' stack
+  /// variable, 'l' storage of the library.
+  char kind;
   int object;  // its number among the objects that recorded calls returned, or -1
   char made;   // the function that made this object, as in an answer
 };
@@ -333,13 +336,16 @@ static void *reference(uint64_t b, int64_t off) {
 /// Index of the region that holds `v`, or -1 when it is not the address of an object.
 RAW static int region_of(uintptr_t v, int64_t *off) {
   if (v < 65536) return -1;
+  int found = -1;
   for (int i = 0; i < g_nbuf; i++) {
     uintptr_t b = reinterpret_cast<uintptr_t>(g_buf[i].base);
-    if (v >= b && v <= b + g_buf[i].size) {
-      *off = int64_t(v - b);
-      return i;
-    }
+    if (v < b || v > b + g_buf[i].size) continue;
+    *off = int64_t(v - b);
+    found = i;
+    // One variable can start where another ends.
+    if (v < b + g_buf[i].size) break;
   }
+  if (found >= 0) return found;
   for (int i = g_nbuf; i < g_nregion; i++) {
     uintptr_t b = reinterpret_cast<uintptr_t>(g_region[i].base);
     if (g_region[i].kind == 'l' && v >= b && v <= b + g_region[i].size) {
@@ -457,6 +463,20 @@ RAW static void stopped() {
   g_out->stopped = !g_out->overflow;
 }
 
+/// A variable of the program, with indeterminate contents.
+static uint8_t *variable(const char *name, size_t size) {
+  for (const LxVariable *v = lx_variables; v->name; v++) {
+    void *at = strcmp(v->name, name) ? nullptr : v->at();
+    if (!at) continue;
+    memset(at, 190, size);  // What both allocators fill fresh memory with.
+#if LX_MEMORY
+    __msan_poison(at, size);
+#endif
+    return static_cast<uint8_t *>(at);
+  }
+  bad("a variable of the case has no address in the native build");
+  return nullptr;
+}
 #include "native_outside.h"
 
 static void run_case() {
@@ -472,11 +492,13 @@ static void run_case() {
     int64_t off;
   };
   static Link links[4096];
-  static char *content[MAX_BUFFERS];
+  static char *content[MAX_BUFFERS], *name[MAX_BUFFERS];
   int nlinks = 0;
   for (int i = 0; i < g_nbuf; i++) {
     Buffer &b = g_buf[i];
-    b.kind = *word();
+    char *kind = word();
+    b.kind = *kind;
+    name[i] = kind[1] == ':' ? kind + 2 : nullptr;
     b.align = number();
     b.size = number();
     content[i] = word();
@@ -499,7 +521,7 @@ static void run_case() {
   g_spacing = true;
   for (int i = 0; i < g_nbuf; i++) {
     Buffer &b = g_buf[i];
-    b.base = static_cast<uint8_t *>(allocate(b.kind, b.align, b.size));
+    b.base = name[i] ? variable(name[i], b.size) : static_cast<uint8_t *>(allocate(b.kind, b.align, b.size));
     if (!b.base) bad("allocation");
     if (content[i][0] != '-')
       for (size_t k = 0; k < b.size; k++)
@@ -507,7 +529,7 @@ static void run_case() {
           b.base[k] = uint8_t(nibble(content[i][2 * k]) << 4 | nibble(content[i][2 * k + 1]));
     // ASan rounds an empty block up to one readable byte.
     if (!b.size) forbid(b.base, 1);
-    g_region[i] = {b.base, b.size, 'b', -1, 0};
+    g_region[i] = {b.base, b.size, name[i] ? 'v' : 'b', -1, 0};
   }
   g_nregion = g_nbuf;
   for (int i = 0; i < nlinks; i++) {
@@ -589,6 +611,8 @@ int main(int argc, char **argv) {
   fprintf(out, "symbols addresses");
   for (const LxSymbol *s = lx_symbols; s->name; s++)
     fprintf(out, " %s=%llx", s->name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(s->at)));
+  for (const LxVariable *v = lx_variables; v->name; v++)
+    fprintf(out, " g:%s=%llx", v->name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(v->at())));
   fputc('\n', out);
 
   char *line = nullptr;

@@ -15,6 +15,7 @@ from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import libraries
 import skipped
 
 SYMBOLIZER = "/usr/bin/llvm-symbolizer-18"
@@ -273,7 +274,8 @@ def compare(request: dict) -> dict:
 
 def main() -> int:
     request = json.loads(Path("request.json").read_text())
-    result = {"capture": capture, "compare": compare, "regions": skipped.regions}[request["operation"]](request)
+    operations = {"capture": capture, "compare": compare, "regions": skipped.regions, "libraries": libraries.libraries}
+    result = operations[request["operation"]](request)
     Path("result.json").write_text(json.dumps(result, sort_keys=True))
     return 0
 

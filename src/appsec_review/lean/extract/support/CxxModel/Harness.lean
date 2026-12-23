@@ -54,6 +54,7 @@ def buffer : P Block := do
   if data.size ≠ size then throw "buffer content does not match its size"
   let data := links.foldl (fun d (l : Nat × Nat × Int) =>
     Mem.writeAt d l.1 (ptrBytes (.loc (.dyn l.2.1) l.2.2))) data
+  if k.startsWith "g:" then return { kind := .global, align, data }
   let kind := if k == "n" then Kind.new else if k == "a" then .newArray else .malloc
   pure { kind, align := max align 16, data }
 
@@ -64,18 +65,48 @@ def argument : P Val := do
   | "n" => pure (.ptr .null)
   | t => throw s!"unknown argument kind {t}"
 
+/-- `vars` holds the program's variables by name. In the text of a case they are the last buffers. -/
 structure Case where
   id : String
   fn : Nat
   blocks : List Block
   args : List Val
+  vars : List (String × Block) := []
+
+/-- The block that buffer `i` of a case is in memory. -/
+def blockId (c : Case) (i : Nat) : BlockId :=
+  if i < c.blocks.length then .dyn i else
+    match c.vars[i - c.blocks.length]? with
+    | some v => .glob v.1
+    | none => .dyn i
+
+/-- `c` with pointers to variables that use the variable's name instead of a buffer number. -/
+def Case.named (c : Case) : Case :=
+  if c.vars.isEmpty then c else
+    let target : Ptr → Ptr
+      | .loc (.dyn i) off => .loc (blockId c i) off
+      | p => p
+    let block (b : Block) : Block := { b with data := b.data.map fun
+      | .frag p k => .frag (target p) k
+      | x => x }
+    { c with
+      blocks := c.blocks.map block
+      vars := c.vars.map fun v => (v.1, block v.2)
+      args := c.args.map fun
+        | .ptr p => .ptr (target p)
+        | v => v }
 
 def case : P Case := do
   let id ← tok
   let fn ← nat
-  let blocks ← many (← nat) buffer
+  let found ← many (← nat) do
+    let kind := (← get).headD ""
+    pure (kind, ← buffer)
+  let (blocks, vars) := found.span fun b => !b.1.startsWith "g:"
+  if vars.any fun b => !b.1.startsWith "g:" then throw "a buffer follows a variable"
   let args ← many (← nat) argument
-  pure { id, fn, blocks, args }
+  let c : Case := { id, fn, args, blocks := blocks.map (·.2), vars := vars.map fun b => ((b.1.drop 2).toString, b.2) }
+  pure c.named
 
 def hexChar (n : Nat) : Char := Char.ofNat (if n < 10 then 48 + n else 87 + n)
 
@@ -113,6 +144,8 @@ def showMem (m : Mem) (stack : Bool := false) : String := Id.run do
     | .stack => if stack && b.live then out := out ++ showBlock (toString i) "b" b
     | .exn _ => pure ()
     | _ => out := out ++ showBlock (toString i) "b" b
+  for (g, b) in m.glob do
+    if b.kind matches .global then out := out ++ showBlock s!"g:{g}" "v" b
   return out
 
 def constantOf : Ptr → Option String
@@ -134,6 +167,8 @@ def showConstants (m : Mem) (vs : List Val) : String := Id.run do
     match b.kind with
     | .stack | .exn _ => pure ()
     | _ => next := next ++ constantsIn b
+  for (_, b) in m.glob do
+    if b.kind matches .global then next := next ++ constantsIn b
   let mut out := ""
   let mut seen : List String := []
   for _ in m.glob do
@@ -142,6 +177,7 @@ def showConstants (m : Mem) (vs : List Val) : String := Id.run do
       if seen.contains g then continue
       seen := g :: seen
       if let some b := m.glob.lookup g then
+        if b.kind matches .global then continue
         out := out ++ showBlock s!"g:{g}" "c" b
         found := found ++ constantsIn b
     if found.isEmpty then break
@@ -163,9 +199,11 @@ def showOutcome : Outcome (List Val) → String
   | .stuck w s => s!"stuck {if s.fn == "" then "-" else s.fn} {s.id} {w}"
   | .outOfFuel => "fuel"
 
-/-- `limit` is the largest heap request that succeeds, matching the native allocator setting. -/
+/-- `limit` is the largest heap request that succeeds, matching the native allocator setting. What the
+case says about a variable replaces what `globals` says. -/
 def initial (globals : List (String × Block)) (limit : Nat) (c : Case) (strict : Bool) : Mem :=
-  { dyn := c.blocks.toArray, glob := globals, strict, oom := fun _ n => decide (limit < n) }
+  let others := if c.vars.isEmpty then globals else globals.filter fun g => (c.vars.lookup g.1).isNone
+  { dyn := c.blocks.toArray, glob := c.vars ++ others, strict, oom := fun _ n => decide (limit < n) }
 
 def dedup (gs : List (String × Block)) : List (String × Block) :=
   gs.foldl (fun acc g => if (acc.lookup g.1).isSome then acc else g :: acc) []

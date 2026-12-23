@@ -81,6 +81,7 @@
         "unset_data_not_covered",
         "stack_use_not_modeled",
         "disputed_assumption",
+        "input_not_ruled_out",
         "assumptions_not_satisfiable",
         "correspondence_missing",
         "correspondence_disagrees",
@@ -312,6 +313,14 @@
         "$ref": "#/$defs/shared_part"
       },
       "description": "What the decision rests on in other contracts, whose functions keep the same facts."
+    },
+    "ruled_out_inputs": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/ruled_out_input"
+      },
+      "description": "Only in a refutation, and in every one: the conditions of the contract that it needs because they leave out the reported input. The finding is then not real because no caller passes that input, not because the code handles it. An empty list means that no condition leaves it out."
     }
   },
   "$defs": {
@@ -651,6 +660,37 @@
         }
       }
     },
+    "ruled_out_input": {
+      "type": "object",
+      "description": "A condition that leaves out the reported input, with the two answers that allowed it: that the condition is true, and that the source shows the input never arrives.",
+      "additionalProperties": false,
+      "required": [
+        "assumption_id",
+        "kind",
+        "assumption_check",
+        "input_check"
+      ],
+      "properties": {
+        "assumption_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "caller_obligation",
+            "library_behavior",
+            "data_invariant"
+          ]
+        },
+        "assumption_check": {
+          "$ref": "#/$defs/reference"
+        },
+        "input_check": {
+          "$ref": "#/$defs/reference"
+        }
+      }
+    },
     "check_use": {
       "type": "object",
       "description": "What the independent check answered. It is a model's judgement, never a person's approval. A null answer means it was not asked.",
@@ -666,6 +706,7 @@
             "lean_statement",
             "assumption",
             "assumption_kind",
+            "reported_input",
             "outside_answer",
             "harness",
             "harness_condition",

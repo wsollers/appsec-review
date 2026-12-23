@@ -284,10 +284,26 @@
           "minItems": 1,
           "maxItems": 1024,
           "items": {
-            "type": "string",
-            "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
-          },
-          "uniqueItems": true
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "symbol",
+              "compiled"
+            ],
+            "properties": {
+              "symbol": {
+                "type": "string",
+                "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+              },
+              "compiled": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500,
+                "pattern": "^[^()\\s][^()]* \\([^()]*\\)$",
+                "description": "The type a generated assumption gives after \"compiled as\", with ... for variable arguments."
+              }
+            }
+          }
         },
         "statement": {
           "type": "string",

@@ -27,10 +27,12 @@ from appsec_review.lean.determination.model import (
     BoundaryFunction,
     CompiledBody,
     LeanModule,
+    LinkedLibrary,
     ModelBuild,
     ModelFunction,
     ModelManifest,
     ModelParameter,
+    ModelVariable,
     ProgramExceptions,
     TranslationUnit,
 )
@@ -51,12 +53,13 @@ from appsec_review.lean.determination.vocabulary import (
 
 from . import contracts
 from .capture import CAPTURE_FLAGS
-from .debuginfo import parameter_types
+from .debuginfo import parameter_types, variable_text
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
+from .statics import Storage
 from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
 
@@ -419,6 +422,19 @@ class _Outside:
             rows,
         )
 
+    def storage(self, s: Storage) -> ExternalAssumption:
+        """What a declaration says about storage that no unit of the build defines."""
+        rows, detail = self.pins(s.unit, s.symbol)
+        return _assumption(
+            outside_id("storage", s.symbol),
+            AssumptionKind.LIBRARY_BEHAVIOR,
+            f"The program has one {'constant' if s.constant else 'variable'} {s.symbol} of {s.size} bytes, aligned to "
+            f"{s.align}, that shares no byte with another variable. The build declares it and does not define it.",
+            Guarantor.LIBRARY,
+            detail,
+            rows,
+        )
+
     def external(self, unit: str, symbol: str, signature: str, fixed: int | None = None) -> ExternalAssumption:
         """``fixed`` is the number of arguments before the variable ones, for a function that has those."""
         rows, detail = self.pins(unit, symbol)
@@ -594,6 +610,14 @@ class _Builder:
             rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit))
         return tuple(rows)
 
+    def linked(self, libraries: Iterable[LinkedLibrary], used: Iterable[str]) -> tuple[LinkedLibrary, ...]:
+        """``libraries`` with only the functions that a model takes from the image. ``used`` as in ``boundary``."""
+        image = self.chain.image.sha256
+        taken = {pin.subject for name in used for pin in self.assumptions[name].describes
+                 if pin.kind is DependencyKind.LIBRARY and pin.sha256 == image}
+        rows = (replace(row, symbols=tuple(symbol for symbol in row.symbols if symbol in taken)) for row in libraries)
+        return tuple(row for row in rows if row.symbols)
+
     def about(self, used: Iterable[str]) -> dict[str, tuple[str, ...]]:
         """All assumptions by the ID they have without the ending for the type. ``used`` as in ``boundary``."""
         out: dict[str, list[str]] = {}
@@ -611,6 +635,7 @@ class _Builder:
         used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
         for s, sigs in t.externals.items():
             used |= {self.note(self.outside.external(t.unit, s, sig, t.variadic.get((s, sig)))) for sig in sigs}
+        used |= {self.note(self.outside.storage(s)) for s in t.state.values() if not s.defined}
         for s, sigs in t.endings.items():
             used |= {self.note(self.outside.ending(t.unit, s, sig)) for sig in sigs}
             if s in t.unread:
@@ -633,6 +658,14 @@ class _Builder:
             rows.append(ModelParameter(name, printable(text, 5000), lean_type(ty)))
         return tuple(rows)
 
+    def variables(self, t: Translated) -> tuple[ModelVariable, ...]:
+        rows = []
+        for _, s in sorted(t.state.items()):
+            module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
+            name, text = variable_text(module, s.symbol, scope)
+            rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant))
+        return tuple(rows)
+
     def row(self, key: str, ids: Mapping[str, str]) -> ModelFunction:
         place = self.graph.rows[key]
         definition = self.program.by_key[key]
@@ -647,8 +680,8 @@ class _Builder:
             callees = tuple(sorted(ids[c] for c in place.callees if c in ids))
             reason, detail = failed
             return ModelFunction(
-                *common, FunctionModelStatus.NOT_MODELED, None, None, (), None, callees[:LIMIT], (), (), reason, detail,
-                self.depends(key, ()),
+                *common, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), callees[:LIMIT], (), (), reason,
+                detail, self.depends(key, ()),
             )  # fmt: skip
         module = self.library.module(definition)
         closure = [self.library.module(k) for k in self.library.closure(definition)]
@@ -661,7 +694,7 @@ class _Builder:
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             model_digest(self.library, definition, self.support.sha256),
             self.parameters(t, module.needs_ext, module.needs_fuel, bool(self.library.recursive(definition))),
-            lean_type(t.program.ret), callees, names,
+            lean_type(t.program.ret), self.variables(t), callees, names,
             error_kinds(errors), None, None, self.depends(key, names),
         )  # fmt: skip
 
@@ -717,7 +750,7 @@ class _Builder:
         return ModelFunction(
             item.function_id, re.sub(r"[^A-Za-z0-9_$.@?]", "_", name), None, item.qualified_name, item.source_path,
             item.start_line, item.end_line, False, None, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), (),
-            (), NotModeledReason.SOURCE_UNAVAILABLE, printable(why), self.depends(name, ()),
+            (), (), NotModeledReason.SOURCE_UNAVAILABLE, printable(why), self.depends(name, ()),
         )  # fmt: skip
 
     def sites(self, key: str) -> tuple[tuple[str, int, int] | None, ...]:
@@ -726,7 +759,8 @@ class _Builder:
         out: list[tuple[str, int, int] | None] = []
         for ref in self.library.module(definition).sites:
             found = module.location(ref) if ref is not None else None
-            out.append((self.origins.locate(found[0])[0], found[1], found[2]) if found and found[0] else None)
+            path = self.origins.locate(posixpath.normpath(found[0]))[0] if found and found[0] else None
+            out.append((path, found[1], found[2]) if found and path else None)
         return tuple(out)
 
 
@@ -743,6 +777,7 @@ def build_manifest(
     rejected: Mapping[str, str] | None = None,
     blocking: Mapping[str, Sequence[BlockingFunction]] | None = None,
     exceptions: Exceptions | None = None,
+    libraries: Sequence[LinkedLibrary] = (),
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -752,7 +787,7 @@ def build_manifest(
     function that needs one of them is reported as not modeled. Without it, nothing here shows that
     Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
     adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
-    code again for each manifest.
+    code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked`` returned.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -804,6 +839,7 @@ def build_manifest(
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
         boundary_functions=make.boundary(boundary, used),
+        linked_libraries=make.linked(libraries, used),
         uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})

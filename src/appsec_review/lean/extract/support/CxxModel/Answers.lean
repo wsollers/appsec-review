@@ -302,9 +302,9 @@ def main (table : Ext → Nat → List Val → M (List Val)) (globals : List (St
     | .ok ((c, given), _) =>
       let run (strict : Bool) (ext : Ext) : Outcome (List Val) :=
         table ext c.fn c.args (withOwned given (initial globals limit c strict)).2
-      let (found, objects) := calls (run false) given .dyn (withOwned given (initial globals limit c false)).1
+      let (found, objects) := calls (run false) given (blockId c) (withOwned given (initial globals limit c false)).1
       for w in found, n in [0:found.size] do h.putStrLn s!"{c.id}@{n} {w}"
-      let ext := answering given objects .dyn none
+      let ext := answering given objects (blockId c) none
       let r := run true ext
       h.putStrLn s!"{c.id} {showOutcome r}"
       if r.isUB then h.putStrLn s!"{c.id}~ {showOutcome (run false ext)}"

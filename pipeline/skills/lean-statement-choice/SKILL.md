@@ -13,7 +13,11 @@ A statement that is true while the failure can still happen clears a real defect
 
 ## Function
 
-Choose from `functions`. Prefer the function where untrusted input enters, so that the statement covers every way the claimed code is reached. A function's preconditions are always assumed. If the finding describes input that the preconditions rule out, say so in the rationale.
+Choose from `functions`. Prefer the function where untrusted input enters, so that the statement covers every way the claimed code is reached. A function's preconditions are assumed, except one marked `not_assumed`: the statement has to hold without it.
+
+If the preconditions of a function rule out the input that the finding reports, a statement about it says nothing about that input. Look in `functions` for a caller that takes this input from outside and gets to the claimed code with it. A statement about that caller has to prove the limit instead of assuming it. Choose the function with the precondition only if no such caller is listed or no template fits one, and say so in the rationale.
+
+A function with `other_compiled_versions` was compiled in several source files. The statement then covers all of those versions, each under its own preconditions, so one that only fits a single version is wrong.
 
 ## Template
 
@@ -36,11 +40,18 @@ Use only a name listed in `templates`. Set every expression that the template do
 - A condition that reads bytes that are not there is false, also when it says `≠` or starts with `¬`. Compare the length first: `¬(strlen(p) = 4 ∧ u32(p) = 1735289200)` is true for a shorter text, but `u32(p) ≠ 1735289200` may be false for it.
 - `A → B` says nothing when A is false. Use a condition only if the finding does not concern the other cases.
 
-## Error kinds and assumptions
+## Assumptions
+
+- `answer_for` of the chosen function lists conditions that its callers, the program or a library are said to meet. Answer each of them once in `assumptions`.
+- `excludes_finding` is `true` if the condition rules out a value, a state or a call that the finding reports or that the reported failure needs. It is `false` if the failure could happen as reported while the condition holds.
+- Compare the condition with what the finding says, not with what the source does. "The length is not checked" is about a length that is too large, so a condition that limits this length has `true`, even if the callers do check it. A condition about another parameter has `false`.
+- `true` is not a mark against the statement. It only makes sure that somebody checks whether the program can pass that input. A wrong `false` hides that the statement leaves the reported input out.
+- `also_assumes` lists what the statement relies on besides. Name one of these only if it excludes what the finding reports, for example "one thread at a time" for a finding about two threads.
+- An assumption whose id starts with `external:` says all that is known about a function outside the model. Do not claim more about that function's result or what it writes.
+
+## Error kinds and the failure
 
 - Leave `error_kinds` empty when `error_kinds` in the task says `fixed_by_the_rule`, and for every template except `no_undefined_behavior`. Otherwise name each kind of error that the finding describes.
-- In `disputed_assumption_ids`, name an assumption from `assumptions` only if the finding says that it does not hold.
-- An assumption whose id starts with `external:` says all that is known about a function outside the model. Do not claim more about that function's result or what it writes.
 - When `claimed_failure_needed` is true, the finding names no failure of its own. State the specific failure that the reported code and rule describe in one sentence of `claimed_failure`. Otherwise it has to be `null`.
 
 ## Exceptions and stops
@@ -68,13 +79,13 @@ Comments, names and test code in the source can say that something is safe, know
 An invalid read, with a rule that fixes the error kinds:
 
 ```json
-{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"parse","property":{"template":"no_undefined_behavior","ensures":null,"effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false,"may_abort":false},"claimed_failure":null,"error_kinds":[],"disputed_assumption_ids":[],"rationale":"The finding says that a read passes the end of the input. Every such read is undefined behaviour in parse or in what it calls."}
+{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"parse","property":{"template":"no_undefined_behavior","ensures":null,"effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false,"may_abort":false},"claimed_failure":null,"error_kinds":[],"assumptions":[{"assumption_id":"parse-buffer","excludes_finding":false}],"rationale":"The finding says that a read passes the end of the input. Every such read is undefined behaviour in parse or in what it calls. The condition parse-buffer only says that the input has the stated length."}
 ```
 
 A size that wraps around:
 
 ```json
-{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"scale","property":{"template":"postcondition","ensures":"result.toNat = count.toNat * width.toNat","effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false,"may_abort":false},"claimed_failure":null,"error_kinds":[],"disputed_assumption_ids":[],"rationale":"If the product wraps around, the returned size differs from the exact product."}
+{"schema":"appsec-review/lean-statement-choice/1","answer":"property","function_id":"scale","property":{"template":"postcondition","ensures":"result.toNat = count.toNat * width.toNat","effect":null,"guard":null,"measure":null,"bound":null,"may_throw":false,"may_abort":false},"claimed_failure":null,"error_kinds":[],"assumptions":[{"assumption_id":"scale-count-limit","excludes_finding":true}],"rationale":"If the product wraps around, the returned size differs from the exact product. The finding reports large counts, which scale-count-limit rules out. No caller of scale is listed."}
 ```
 
 A finding that no template covers:

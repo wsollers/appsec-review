@@ -10,12 +10,13 @@ from appsec_review.inference import Infer
 from appsec_review.lean import asking, validate_lean_document
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.determination.expressions import EVERY, FACTS, Sort
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import Property, used_assumptions
 from appsec_review.lean.determination.render import read_question
 from appsec_review.lean.determination.rules import hint_for
-from appsec_review.lean.determination.statement_check import FindingText
+from appsec_review.lean.determination.statement_check import FindingText, may_rule_out
 from appsec_review.lean.determination.vocabulary import ModelErrorKind, PropertyTemplate
 
 from .inputs import Component
@@ -29,31 +30,68 @@ AGENT_NAME = "statement-author"
 
 @dataclass(frozen=True, slots=True)
 class Answer:
-    """``property`` is null when the author says that no template fits the finding."""
+    """``property`` is null when the author says that no template fits the finding.
+
+    ``assumptions`` says of each one that had to be answered, and of any other that does, whether it
+    excludes what the finding reports.
+    """
 
     function_id: str | None
     property: Property | None
     claimed_failure: str | None
     error_kinds: tuple[ModelErrorKind, ...]
-    disputed_assumption_ids: tuple[str, ...]
+    assumptions: tuple[tuple[str, bool], ...]
     rationale: str
+
+    @property
+    def disputed_assumption_ids(self) -> tuple[str, ...]:
+        return tuple(name for name, excludes in self.assumptions if excludes)
 
 
 Reply = asking.Reply[Answer]
 
 
-def _function(function_id: str, component: Component) -> dict[str, Any]:
+_Conditions = tuple[tuple[str, str | None, bool], ...]
+
+
+def _conditions(rows: Iterable[Precondition]) -> _Conditions:
+    return tuple((row.statement, row.lean_expr, row.confirms_only) for row in rows)
+
+
+def _written(rows: _Conditions) -> list[dict[str, Any]]:
+    return [{"statement": statement, "expression": text, **({"not_assumed": True} if confirms_only else {})}
+            for statement, text, confirms_only in rows]
+
+
+def _function(function_id: str, others: Iterable[str], component: Component) -> dict[str, Any]:
+    """``others`` are the other compiled versions that a statement about this function covers.
+
+    ``answer_for`` lists the conditions of the contract that may turn out to be the reason why the
+    finding is not real. The author has to take a position on each, so that none is missed.
+    """
+    others = tuple(others)
     scoped, modeled = component.contract.function(function_id), component.manifest.function(function_id)
     assert scoped is not None and modeled is not None
     question = read_question(Property(PropertyTemplate.NO_UNDEFINED_BEHAVIOR), modeled, component.contract,
                              component.manifest)
+    used = used_assumptions(function_id, component.contract, component.manifest, others)
+    asked = [item for item in used
+             if (listed := component.contract.assumption(item)) is not None and may_rule_out(listed)]
+    units: dict[_Conditions, list[str]] = {}
+    for item in others:
+        row = component.contract.function(item)
+        assert row is not None
+        units.setdefault(_conditions(row.preconditions), []).append(row.unit or "an unnamed unit")
     return {
         "function_id": function_id, "name": modeled.qualified_name, "role": scoped.role,
         "place": f"{modeled.source_path}:{modeled.start_line}-{modeled.end_line}",
         "parameters": [{"name": row.name, "source_type": row.source_type, "lean_type": row.lean_type}
                        for row in question.inputs],
         "result_lean_type": modeled.result_type,
-        "preconditions": [{"statement": row.statement, "expression": row.lean_expr} for row in scoped.preconditions],
+        "preconditions": _written(_conditions(scoped.preconditions)),
+        "answer_for": asked, "also_assumes": [item for item in used if item not in asked],
+        **({"unit": scoped.unit or "an unnamed unit", "other_compiled_versions": [
+            {"units": names, "preconditions": _written(needs)} for needs, names in units.items()]} if units else {}),
     }
 
 
@@ -68,27 +106,28 @@ def memory_facts() -> list[dict[str, Any]]:
     return [*rows, {"write": "every(i, n, C)", "gives": Sort.CONDITION.value, "means": EVERY}]
 
 
-def describe_question(claim: Claim, component: Component, functions: Iterable[str],
+def describe_question(claim: Claim, component: Component, functions: Mapping[str, tuple[str, ...]],
                       templates: Iterable[PropertyTemplate], shown: Shown) -> dict[str, Any]:
-    """Everything the author is told.
+    """Everything the author is told. ``functions`` gives each one's compiled versions, itself first.
 
     Record IDs, scanner severity, alert state, commits and earlier decisions are left out, because
     they can tell the author what others think of the finding.
     """
-    contract, manifest, chosen = component.contract, component.manifest, tuple(functions)
+    contract, manifest = component.contract, component.manifest
     finding = plain(FindingText.of(claim))
     hint = claim.hint or hint_for(claim.alert.rule_id if claim.alert else None, claim.cwe)
     named = assumption_index(contract, manifest)
-    used = sorted({item for function in chosen for item in used_assumptions(function, contract, manifest)})
-    symbols = {row.model_symbol.removesuffix(".run") for item in chosen for row in manifest.closure(item)
-               if row.model_symbol}
+    used = sorted({item for first, *others in functions.values()
+                   for item in used_assumptions(first, contract, manifest, tuple(others))})
+    symbols = {row.model_symbol.removesuffix(".run") for versions in functions.values() for item in versions
+               for row in manifest.closure(item) if row.model_symbol}
     return {
         "finding": finding,
         "claimed_failure_needed": claim.statement is None,
         "templates": [row.value for row in templates],
         "error_kinds": ({"fixed_by_the_rule": [row.value for row in hint.error_kinds]} if hint else
                         {"choose_from": [row.value for row in ModelErrorKind]}),
-        "functions": [_function(item, component) for item in chosen],
+        "functions": [_function(first, others, component) for first, *others in functions.values()],
         "assumptions": [{"assumption_id": item, "kind": named[item].kind.value, "statement": named[item].statement,
                          **({"formal_text": named[item].lean_expr} if named[item].lean_expr else {})}
                         for item in used if item in named],
@@ -113,18 +152,30 @@ def read_answer(raw: Any, summary: Mapping[str, Any], repository_root: Path) -> 
         chosen = Property.from_mapping(raw["property"], "property")
     except ValueError as error:
         return None, (str(error),)
-    if raw["function_id"] not in {row["function_id"] for row in summary["functions"]}:
+    function = next((row for row in summary["functions"] if row["function_id"] == raw["function_id"]), None)
+    said = {row["assumption_id"]: row["excludes_finding"] for row in raw["assumptions"]}
+    if function is None:
         errors.append(f"function_id {raw['function_id']} is not one of the listed functions")
+    elif missing := [item for item in function["answer_for"] if item not in said]:
+        errors.append(f"assumptions must answer every ID in answer_for of {raw['function_id']}, and leaves out "
+                      + ", ".join(missing))
+    if unknown := sorted(set(said) - {row["assumption_id"] for row in summary["assumptions"]}):
+        errors.append(f"assumptions names {', '.join(unknown)}, which the task does not list")
+    if len(said) != len(raw["assumptions"]):
+        errors.append("assumptions names an assumption twice")
     failure = raw["claimed_failure"]
     pinned = summary.get("fixed", {}).get("claimed_failure")
     if summary["claimed_failure_needed"] and not failure and pinned is None:
         errors.append("claimed_failure must state the specific failure, because the finding states none")
     if not summary["claimed_failure_needed"] and failure is not None:
         errors.append("claimed_failure must be null, because the finding states its own failure")
-    if errors:
+    if errors or function is None:
         return None, tuple(errors)
-    return Answer(raw["function_id"], chosen, pinned or failure, tuple(ModelErrorKind(row) for row in raw["error_kinds"]),
-                  tuple(raw["disputed_assumption_ids"]), raw["rationale"]), ()
+    # What is said about an assumption that only another function relies on has no meaning here.
+    kept = tuple((item, said[item]) for item in sorted(said) if item in function["answer_for"]
+                 or said[item] and item in function["also_assumes"])
+    return Answer(raw["function_id"], chosen, pinned or failure,
+                  tuple(ModelErrorKind(row) for row in raw["error_kinds"]), kept, raw["rationale"]), ()
 
 
 class Author(asking.ModelAgent[Answer]):

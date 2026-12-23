@@ -16,6 +16,7 @@ from appsec_review.lean.determination.libraries import (
     LibraryDescriptions,
     LibraryFunction,
     LibraryQuestion,
+    LibrarySymbol,
     LibraryTerms,
     LibraryType,
     LibraryUse,
@@ -38,13 +39,14 @@ KIND = LibraryQuestion("kind", (QuestionParameter("o", "json"),), None, ("null",
 HAS = LibraryQuestion("has", (QuestionParameter("o", "json"), QuestionParameter("key", "text")), V.AnswerKind.TRUTH, None,
                       "Whether o has a member with this name. Then kind of o is other.")
 SIZE = LibraryQuestion("size_of", (QuestionParameter("o", "json"),), V.AnswerKind.NUMBER, None, "The number of members.")
-CONTAINS = LibraryFunction("contains", ("json_contains_a", "json_contains_b"), "It says whether the member exists.",
+CONTAINS = LibraryFunction("contains", (LibrarySymbol("json_contains_a", "i1 (ptr, ptr)"),
+                                        LibrarySymbol("json_contains_b", "i1 (ptr, ptr, ...)")), "It says whether the member exists.",
                            "returns; requires terminated(key); ensures result = has(o, key)", "api/contains")
 JSON = LibraryDescriptions(
     "nlohmann-json-3.11.3", "https://json.nlohmann.me", V.AuthorKind.MODEL, (FileRef("nlohmann/json.hpp", sha("json.hpp")),),
     LibraryTerms("nlohmann-json", "3.11.3", (LibraryType("json", "nlohmann::json", V.TypeForm.OBJECT, "A JSON value."),),
                  (KIND, HAS, SIZE), StandIn("lean/Json.lean", sha("stand-in"), "Json.possible")),
-    (CONTAINS, LibraryFunction("at", ("json_at",), "It returns the member.", "returns", "api/at", True)))
+    (CONTAINS, LibraryFunction("at", (LibrarySymbol("json_at", "{ptr, i8} (ptr)"),), "It returns the member.", "returns", "api/at", True)))
 USE = LibraryUse(JSON.library_id, JSON.identity_sha256, (TypeSize("json", 136, 8),))
 
 
@@ -52,8 +54,9 @@ def described(**changes: Any) -> ComponentContract:
     return closed(expand(replace(Target().contract, libraries=(USE,), **changes), {JSON.library_id: JSON}))
 
 
-def generated(assumption_id: str, pin: str) -> ExternalAssumption:
-    return ExternalAssumption(assumption_id, V.AssumptionKind.LIBRARY_BEHAVIOR, "It is not modeled.", V.Guarantor.LIBRARY,
+def generated(assumption_id: str, pin: str, compiled: str = "i1 (ptr, ptr)", more: str = "") -> ExternalAssumption:
+    text = f"{assumption_id.split(':')[1]}, compiled as {compiled}, is not modeled.{more}"
+    return ExternalAssumption(assumption_id, V.AssumptionKind.LIBRARY_BEHAVIOR, text, V.Guarantor.LIBRARY,
                               "json", V.FormalRole.AMBIENT, None, V.AuthorKind.DETERMINISTIC, (),
                               (Dependency(V.DependencyKind.LIBRARY, assumption_id.split(":")[1], sha(pin)),))
 
@@ -63,7 +66,7 @@ def test_a_contract_gets_a_copy_of_every_description_and_the_words_it_uses():
     rows = {row.assumption_id: row for row in contract.assumptions if row.library}
     assert sorted(rows) == ["external:json_at", "external:json_contains_a", "external:json_contains_b"]
     assert rows["external:json_at"].ends_by_exception and not rows["external:json_contains_a"].ends_by_exception
-    assert rows["external:json_contains_a"].library == rows["external:json_contains_b"].library
+    assert rows["external:json_contains_a"].library.sha256 == rows["external:json_contains_b"].library.sha256
     assert contract.libraries[0].terms == JSON.terms
 
 
@@ -104,15 +107,28 @@ def test_a_judgement_covers_exactly_the_words_that_the_description_uses(
     assert (digest(change(JSON.terms)) == digest(JSON.terms)) is same
 
 
-def test_a_description_is_pinned_to_each_compiled_type_and_dropped_when_nothing_calls_it():
-    contract, other = described(), "external:json_contains_a/0123456789"
+MORE = " It takes 2 fixed arguments and then a variable number of others."
+
+
+def test_a_description_is_pinned_to_the_code_that_is_called_and_dropped_when_nothing_calls_it():
+    contract, other = described(), "external:json_contains_b/0123456789"
     manifest = replace(Target().manifest, generated_assumptions=(
-        generated("external:json_contains_a", "first"), generated(other, "second")))
+        generated("external:json_contains_b", "first", "i1 (ptr, ptr, {ptr, i8}, i32)", MORE),
+        generated(other, "second", "i1 (ptr, ptr)", MORE)))
     rows = {row.assumption_id: row for row in pin_descriptions(contract, manifest).assumptions}
-    assert sorted(rows) == ["caller-length", "external:json_contains_a", other]
-    assert [rows[name].describes[0].sha256 for name in ("external:json_contains_a", other)] == [
+    assert sorted(rows) == ["caller-length", "external:json_contains_b", other]
+    assert [rows[name].describes[0].sha256 for name in ("external:json_contains_b", other)] == [
         sha("first"), sha("second")]
-    assert rows[other].library == rows["external:json_contains_a"].library
+
+
+@pytest.mark.parametrize("row", [
+    generated("external:json_at", "x", "ptr (ptr)"), generated("external:json_contains_b", "x"),
+    generated("external:json_contains_a", "x", "i1 (ptr, ptr, i32)", MORE),
+    generated("external:json_contains_b", "x", "i1 (ptr, {ptr, ptr}, i32)", MORE)],
+    ids=["result", "no-variable-arguments", "variable-arguments", "struct"])
+def test_a_description_of_another_compiled_type_is_refused(row: ExternalAssumption):
+    with pytest.raises(ValueError, match="but the build calls it as"):
+        pin_descriptions(described(), replace(Target().manifest, generated_assumptions=(row,)))
 
 
 @pytest.mark.parametrize(("change", "text"), [

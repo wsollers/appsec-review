@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: []
-last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # DDNet UDP stack: components and contracts
 
@@ -254,3 +254,7 @@ python tools/ddnet/udp_model.py lean 20.2.1       # compile a statement for each
 `list` prints every function, or those of one component (`list 20.2.1 codec`): its parameters, the facts it
 needs, its callers and the programs they run in. A `+` marks a caller that the server never runs. `features`
 orders the missing generator features by how many functions they block.
+
+The first command that uses a capture reads all of its files once and saves what every later command needs to
+know about them (`saved.jsonl` in the capture's folder, written by `saved_build.py`). Later commands read only the
+files that they look into. A new capture or a new version of the generator is measured again.
