@@ -105,6 +105,44 @@ def test_strings_can_be_described_in_a_contract_without_a_library(need: str) -> 
     assert not about_contents(statement)
 
 
+# Conditions about a std::map from numbers to numbers, which has 16 bytes in an entry, or from strings to strings.
+@pytest.mark.parametrize("need, said", [
+    ("map(b, 16)", "(CxxMaps.map mem' 16 b).isSome = true"),
+    ("ptr(b) = null ∨ map(ptr(b), 16)", "(CxxMaps.map mem' 16 ((pointer' mem' b).getD .null)).isSome = true"),
+    ("every(i, 3, map(b + 48 * i, 16))", "(CxxMaps.map mem' 16 (moved' b ((48 : Int) * (i'' : Int)))).isSome = true"),
+    ("apart(map(b, 16), string(b + 48))", "CxxObjects.apart b 48 (CxxObjects.owns (CxxMaps.map mem' 16 b)) (moved' b (48 : Int)) 32"),
+    ("entry(b, 16, 0) = q", "(CxxMaps.hasEntry mem' 16 b (0 : Int) = true) ∧ ((CxxMaps.entry mem' 16 b (0 : Int)) = q)"),
+    ("map(b, 64) ∧ each(i, u64(b + 40), string(entry(b, 64, i)))", "CxxObjects.string mem' (CxxMaps.entry mem' 64 b (i'' : Int))"),
+    ("map(b, 64) ∧ each(i, u64(b + 40), each(j, u64(b + 40), i < j → "
+     "apart(string(entry(b, 64, i)), string(entry(b, 64, j)))))", "CxxMaps.hasEntry mem' 64 b (j'' : Int) = true")])
+def test_maps_and_their_entries_can_be_described_without_a_library(need: str, said: str) -> None:
+    statement = Scene.of(need, parameters=BOX).statement(NO_UB)
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects", "CxxMaps"]
+    assert statement.imports[-2:] == ("CxxObjects", "CxxMaps")
+    assert said in definition(statement.source, "Allowed")
+    assert not about_contents(statement)
+
+
+@pytest.mark.parametrize("need, why", [
+    ("map(b)", "expected ','"), ("map(b, n.toNat)", r"map\(p, SIZE\): the size of an entry has to be written as a number"),
+    ("map(b, 0)", "at least 1; 0 is not"), ("entry(b, 0) = q", r"entry\(p, SIZE, i\): the size of an entry"),
+    ("distinct(map(b, 16))", r"map\(p, SIZE\) is one"), ("map(b, 16, 3)", r"expected '\)'")])
+def test_map_without_the_size_of_its_entries_is_refused(need: str, why: str) -> None:
+    with pytest.raises(NotRendered, match=why):
+        Scene.of(need, parameters=BOX).statement(NO_UB)
+
+
+def test_map_together_with_a_library_imports_both() -> None:
+    statement = without_calls("map(b, 16)", "box(q)", "apart(map(b, 16), box(q))").statement(NO_UB)
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects", "CxxMaps", MODULE]
+    # Only the description of a call has the word here.
+    library = box(described("empty", "returns; requires box(arg1) ∧ map(arg1 + 24, 16)"))
+    statement = calling(calls=("empty",), library=library).statement(NO_UB)
+    assert [row.name for row in statement.modules][1:3] == ["CxxObjects", "CxxMaps"] and "CxxMaps" in statement.imports
+    alone = stand_in_statement(*library)
+    assert "CxxMaps" in alone.imports and [row.name for row in alone.modules][1:3] == ["CxxObjects", "CxxMaps"]
+
+
 @pytest.mark.parametrize("need, why", [
     ("box(b)", "not a known fact"), ("inside(string(b), string(q))", "not a known fact"), ("at(q) = at(b)", "not a known fact"),
     ("distinct(string(b))", r"as in distinct\(string\(p, n\)\)"), ("apart(q, 4, b, 8)", "at least one object"),
