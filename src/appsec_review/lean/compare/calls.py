@@ -15,6 +15,7 @@ from .inputs import NoGenerator
 REGISTER_ARGUMENTS = 6
 #: Types that fill a returned register, so that a plain structure of them is returned the same way.
 WHOLE = (("ptr",), ("int", 64), ("float", "double"))
+
 #: Loop iterations that a wrong model gets on a case which the right model finishes within as many.
 #: A wrong model often never ends. With the ordinary limit it would fill Lean's stack or use up the time,
 #: which ends the run of every function in the file.

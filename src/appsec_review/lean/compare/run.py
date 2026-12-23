@@ -574,7 +574,7 @@ class Comparer:
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
             at = variables.places(case)
-            context = Case(len(case.buffers) - len(at), private, contracts, locate, *blind, at)
+            context = Case(len(case.buffers) - len(at), private, contracts, locate, at, *blind)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
                 mine = model.get(f"{n}.{i}.{k}", missing)

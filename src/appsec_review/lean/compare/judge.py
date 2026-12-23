@@ -124,19 +124,18 @@ class Run:
 class Case:
     """What is needed to judge one case besides the two runs. ``private`` buffers are not compared.
 
-    ``unwatched`` tells why the memory build does not check a site; empty if it does. ``prints`` tells
-    whether a site is a call of the ``printf`` family.
-
     ``variables`` holds the native number of each variable that the case sets, by its name in the
-    model. Their numbers follow those of the ``buffers`` other buffers."""
+    model. Their numbers follow those of the ``buffers`` other buffers. ``unwatched`` tells why the
+    memory build does not check a site; empty if it does. ``prints`` tells whether a site is a call
+    of the ``printf`` family."""
 
     buffers: int
     private: frozenset[int]
     contracts: Set[str]
     locate: Callable[[tuple[str, int]], tuple[str, int] | None]
+    variables: Mapping[str, int] = field(default_factory=dict)
     unwatched: Callable[[tuple[str, int]], str] = lambda site: ""
     prints: Callable[[tuple[str, int]], bool] = lambda site: False
-    variables: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
