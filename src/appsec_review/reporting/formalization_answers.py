@@ -6,6 +6,7 @@ same format, so the scorer holds all of them to one standard. The rules are in
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 import json
@@ -18,7 +19,7 @@ from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.facts import index_facts
+from appsec_review.lean.determination.facts import NOT_ATTEMPTED, index_facts
 from appsec_review.lean.determination.identity import Cost, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.model import assumption_index
@@ -241,7 +242,9 @@ _WORST_FIRST = (CheckAnswer.NO, CheckAnswer.CANNOT_TELL, None, CheckAnswer.YES)
 _BUILD = (ItemKind.MODEL, ItemKind.CORRESPONDENCE)
 _BUILD_JOBS = ("job_lean_model_generation", "job_lean_correspondence")
 _TOOL_FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK)
-# The share of the covered claims that a tool must have stopped before the failed jobs may run once more.
+# Why the work on a claim ended early. A claim that used up a limit had its attempt, the others did not.
+FAILED_TOOL, NEVER_TRIED, USED_UP_LIMIT = "failed_tool", "never_tried", "used_up_limit"
+# The share of the covered claims that must have missed their attempt before the failed jobs may run once more.
 BROAD_FAILURE = 0.10
 _NOT_YES = "the independent check of "
 _NOT_SUPPORTED = "which the independent check did not support"
@@ -251,6 +254,17 @@ _STANDARD = {"C++ standard library": ("C++ library", "C++ standard library"),
 
 def _worst(answers: Iterable[CheckAnswer | None], otherwise: CheckAnswer | None) -> CheckAnswer | None:
     return min(answers, key=_WORST_FIRST.index, default=otherwise)
+
+
+def _cut_off(result: DeterminationResult) -> str | None:
+    """A claim is also never tried if it needs a fact about an object that nobody tried to prove."""
+    reason = result.undecided_reason
+    if reason in _TOOL_FAILED:
+        return FAILED_TOOL
+    if reason is UndecidedReason.NOT_REACHED or (reason is UndecidedReason.INTERNAL_FACT_NOT_PROVED and any(
+            use.problem == NOT_ATTEMPTED for part in (result, *result.shared) for use in part.facts)):
+        return NEVER_TRIED
+    return USED_UP_LIMIT if reason is UndecidedReason.RESOURCE_LIMIT else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -541,7 +555,7 @@ class _Saved:
 
     @property
     def state(self) -> dict[str, Any]:
-        """How the run went. It finished if every job ended, also if a job reported gaps or a tool stopped claims."""
+        """How the run went. It finished if every job ended, also if a job reported gaps or claims were cut off."""
         unfinished = [row.job_id for row in self.record.jobs if row.status not in ENDED]
         checks = [row for part in self.parts for row in part.statement_checks]
         return {
@@ -553,8 +567,8 @@ class _Saved:
             "follows": self.record.previous_run.id if self.record.previous_run else None,
             "finished": not unfinished, "unfinished_jobs": unfinished,
             "contracts_without_round": [row.contract.id for row in self.record.without_round],
-            "claims_stopped_by_a_tool": sum(
-                row.undecided_reason in _TOOL_FAILED for part in self.parts for row in part.results),
+            "claims_cut_off": dict(Counter(
+                kind for part in self.parts for row in part.results if (kind := _cut_off(row)) is not None)),
             "gaps": {row.job_id: {gap.code.value: gap.count for gap in row.gaps} for row in self.record.jobs if row.gaps}}
 
 
@@ -593,7 +607,7 @@ def _without_round(list_id: str, list_sha256: str, output: Path) -> tuple[dict[s
             if job_id == ROUND_JOB]
     return {
         "run_id": run.name, "attempt": None, "follows": None, "finished": not unfinished,
-        "unfinished_jobs": sorted(unfinished), "contracts_without_round": [], "claims_stopped_by_a_tool": 0, "gaps": {},
+        "unfinished_jobs": sorted(unfinished), "contracts_without_round": [], "claims_cut_off": {}, "gaps": {},
         "attempts": [asdict(row) for row in attempts], "ran_again": [],
         "nothing_saved": [json.loads(line)["reason"] for path in said if path.is_file()
                           for line in path.read_text(encoding="utf-8").splitlines()],
@@ -653,7 +667,9 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
         runs=tuple({**row.state, "commits": commits[run_id], **(history if row is tries[0] else {})}
                    for run_id, tries in runs.items() for history in (_history(tries),) for row in tries))
     again = [tries for tries in runs.values() if len(tries) == 2]
-    found = _with_second_attempt(first, again, lists, bundled) if again else first
+    missed = {(row.claim.id, row.undecided_reason) for tries in runs.values() for part in tries[0].parts
+              for row in part.results if _cut_off(row) in (FAILED_TOOL, NEVER_TRIED)}
+    found = _with_second_attempt(first, again, missed, lists, bundled) if again else first
     if not runs:
         found = replace(found, total=None, build=None)
     # Another run may have read the same claim only to say that it is about another version of the code.
@@ -663,13 +679,16 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
         **found.rows, **{key: Answer(key, UNDECIDED, NO_SAVED_ROUND, modelled=False) for key in sorted(missing)}})
 
 
-def _with_second_attempt(first: Answers, again: Sequence[Sequence[_Saved]], lists: Mapping[str, str],
-                         bundled: Sequence[BundledLibrary]) -> Answers:
-    """Take the second attempt's answers to the claims that a tool had stopped. Every other answer stays."""
-    stopped = {key for key, row in first.rows.items() if row.reason in _TOOL_FAILED}
+def _with_second_attempt(first: Answers, again: Sequence[Sequence[_Saved]], missed: Collection[tuple[str, object]],
+                         lists: Mapping[str, str], bundled: Sequence[BundledLibrary]) -> Answers:
+    """Take the second attempt's answers to the claims that missed their attempt. Every other answer stays.
+
+    ``missed`` has them with the reason given. A claim that another component decided or tried is not one.
+    """
+    stopped = {key for key, row in first.rows.items() if (key, row.reason) in missed}
     covered = sum(row.reason != UndecidedReason.NO_COMPONENT_CONTRACT for row in first.rows.values())
     if not stopped or len(stopped) < BROAD_FAILURE * covered:
-        raise ValueError(f"a tool stopped {len(stopped)} of {covered} covered claims of {first.list_id}. "
+        raise ValueError(f"{len(stopped)} of {covered} covered claims of {first.list_id} missed their attempt. "
                          "That is too few for a second attempt")
     later = answers_from_parts(
         first.list_id, [tries[1].parts for tries in again], lists, bundled,

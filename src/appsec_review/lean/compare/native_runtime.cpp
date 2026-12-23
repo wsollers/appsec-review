@@ -19,6 +19,7 @@
 #endif
 
 #include <cerrno>
+#include <climits>
 #include <csignal>
 #include <cstdarg>
 #include <cstdint>
@@ -35,6 +36,17 @@
 #include <unistd.h>
 
 #include "native_case.h"
+
+// The library's own class, without <stdexcept>, which brings in the templates of `std::string`.
+namespace std {
+class runtime_error : public exception {
+  const char *text;
+
+ public:
+  virtual ~runtime_error() noexcept;
+  virtual const char *what() const noexcept;
+};
+}  // namespace std
 
 #define RAW __attribute__((no_sanitize("address", "undefined", "memory")))
 
@@ -53,6 +65,26 @@ static const int MAX_EMPTY = 256;
 static void *g_empty[MAX_EMPTY];
 static int g_nempty;  // may exceed MAX_EMPTY, and the case then has no answer
 
+// What the target requested from `operator new`, to find what it left behind.
+struct Made {
+  void *base;
+  size_t size;
+};
+static const int MAX_MADE = 4096;
+static Made g_made[MAX_MADE];
+static int g_nmade;  // may exceed MAX_MADE, and what is left behind is then not known
+static bool g_active, g_spacing;
+
+static void made(void *p, size_t n) {
+  if (!g_active || !g_spacing) return;
+  for (int i = 0; i < g_nmade && i < MAX_MADE; i++)
+    if (g_made[i].base == p) {
+      g_made[i].size = n;
+      return;
+    }
+  if (g_nmade++ < MAX_MADE) g_made[g_nmade - 1] = {p, n};
+}
+
 static void *asked(void *p, size_t n) {
   if (p && !n) {
     forbid(p, 1);
@@ -70,14 +102,17 @@ extern "C" void *__wrap_calloc(size_t n, size_t each) { return asked(__real_call
 void *operator new(size_t n) {
   void *p = ::operator new(n, std::nothrow);
   if (!p) throw std::bad_alloc();
+  made(p, n);
   return asked(p, n);
 }
 void *operator new[](size_t n) {
   void *p = ::operator new[](n, std::nothrow);
   if (!p) throw std::bad_alloc();
+  made(p, n);
   return asked(p, n);
 }
 #else
+static bool g_active, g_spacing;
 // MemorySanitizer does not allow the operators to be replaced, so the build passes --wrap for them.
 extern "C" void *__wrap__Znwm(size_t n) {
   void *p = ::operator new(n, std::nothrow);
@@ -122,9 +157,6 @@ LX_RANGE(void *, __asan_memset, int, out)
 // Only the sign of these results is specified, or only whether they are zero. The model allows every
 // such value and runs with the smallest, so a comparison makes the native functions return it too. A
 // replay of a finding does not: the finding must not depend on a value that was put there.
-//
-// The memory build compiles the functions of std::string into the unit, where --wrap has no effect.
-// There a comparison of strings can still return the difference of their lengths.
 static int sign(int r) { return lx_signs ? (r > 0) - (r < 0) : r; }
 LX_RANGE(int, memcmp, const void *, sign(out))
 LX_RANGE(int, bcmp, const void *, lx_signs ? out != 0 : out)
@@ -139,12 +171,38 @@ LX_SIGN(strcmp, sign(out), (const char *a, const char *b), a, b)
 LX_SIGN(isdigit, lx_signs ? out != 0 : out, (int c), c)
 
 // std::string::compare(string), (const char *), (at, n, string) and (at, n, const char *)
-#define LX_COMPARE(tail, parameters, ...) \
-  LX_SIGN(_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compare##tail, sign(out), parameters, __VA_ARGS__)
-LX_COMPARE(ERKS4_, (const void *s, const void *t), s, t)
-LX_COMPARE(EPKc, (const void *s, const char *t), s, t)
-LX_COMPARE(EmmRKS4_, (const void *s, size_t at, size_t n, const void *t), s, at, n, t)
-LX_COMPARE(EmmPKc, (const void *s, size_t at, size_t n, const char *t), s, at, n, t)
+//
+// A build can compile these into the unit, where --wrap has no effect. The linker takes a definition from here
+// before that one and before the library's. <string> would bring in the templates that LX_LOCAL below defines.
+struct Text {
+  const char *at;
+  size_t size;
+};
+namespace std {
+[[noreturn]] void __throw_out_of_range_fmt(const char *, ...);
+}
+#define LX_PLAIN [[clang::no_sanitize("undefined")]]
+LX_PLAIN static void has(const Text &s, size_t at) {
+  if (at > s.size)
+    std::__throw_out_of_range_fmt("%s: __pos (which is %zu) > this->size() (which is %zu)", "basic_string::compare", at, s.size);
+}
+LX_PLAIN static int order(const Text &s, size_t at, size_t n, const char *q, size_t m) {
+  n = n < s.size - at ? n : s.size - at;
+  size_t both = n < m ? n : m;
+  int r = both ? memcmp(s.at + at, q, both) : 0;
+  ptrdiff_t more = n - m;
+  return sign(r ? r : more > INT_MAX ? INT_MAX : more < INT_MIN ? INT_MIN : int(more));
+}
+#define LX_COMPARE(tail, parameters, at, ...)                                                        \
+  extern "C" LX_PLAIN int _ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compare##tail      \
+      parameters {                                                                                  \
+    has(s, at);                                                                                     \
+    return order(s, at, __VA_ARGS__);                                                               \
+  }
+LX_COMPARE(ERKS4_, (const Text &s, const Text &t), 0, SIZE_MAX, t.at, t.size)
+LX_COMPARE(EPKc, (const Text &s, const char *t), 0, SIZE_MAX, t, strlen(t))
+LX_COMPARE(EmmRKS4_, (const Text &s, size_t from, size_t n, const Text &t), from, n, t.at, t.size)
+LX_COMPARE(EmmPKc, (const Text &s, size_t from, size_t n, const char *t), from, n, t, strlen(t))
 
 // ---- functions that nothing else provides
 //
@@ -173,8 +231,6 @@ extern "C" __attribute__((weak)) void _ZNSaIcE10deallocateEPcm(void *, char *p, 
 // A redzone catches small overruns only. Every block is followed by poisoned neighbours of the same
 // size, so an access that jumps far past a block does not land in another live one.
 
-static bool g_spacing;
-
 static void space_after(size_t size) {
   if (LX_MEMORY) return;
   if (!g_spacing || size > (1 << 16)) return;
@@ -191,7 +247,6 @@ extern "C" void __sanitizer_free_hook(const volatile void *) {}
 static uint8_t *g_hits;
 static size_t g_guards;
 static const uintptr_t *g_pcs, *g_pcs_end;
-static bool g_active;
 static const size_t MAX_GUARDS = 1 << 20;
 
 extern "C" void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop) {
@@ -434,6 +489,36 @@ RAW static void dump_state() {
   }
 }
 
+/// Write down what a finished call left behind: whether the C++ runtime still counts an exception as
+/// being handled, and the size and region of each live block from `operator new`.
+RAW static void dump_left() {
+#if !LX_MEMORY
+  if (g_nmade > MAX_MADE) return;
+  put(" L %d", *reinterpret_cast<void **>(abi::__cxa_get_globals()) ? 1 : 0);
+  for (int i = 0; i < g_nmade; i++) {
+    if (!__sanitizer_get_ownership(g_made[i].base)) continue;
+    int r = g_nregion - 1;
+    while (r >= 0 && g_region[r].base != g_made[i].base) r--;
+    put(" %zu %d", g_made[i].size, r);
+  }
+#endif
+}
+
+/// Write down the exception that the target threw: the symbol of its type information, as the model names
+/// a class, and its message if it is derived from `std::runtime_error`.
+RAW static void dump_thrown(const std::runtime_error *e) {
+  const std::type_info *t = abi::__cxa_current_exception_type();
+  put("threw %s%s", t ? "_ZTI" : "unknown", t ? t->name() : "");
+#if !LX_MEMORY
+  if (!e) return;
+  const char *what = e->std::runtime_error::what();
+  size_t n = 0;
+  while (what[n]) n++;
+  put(" w %s", n ? "" : "-");
+  put_hex(reinterpret_cast<const uint8_t *>(what), n);
+#endif
+}
+
 /// Write down the memory of a target that ended the program itself, for example in a failed assertion.
 RAW static void stopped() {
   if (!g_active) return;
@@ -578,23 +663,17 @@ static void run_case() {
         put(" @%llx", static_cast<unsigned long long>(result[k].i));
       }
     }
+  } catch (const std::runtime_error &e) {
+    g_active = false;
+    dump_thrown(&e);
   } catch (...) {
     g_active = false;
-    const std::type_info *t = abi::__cxa_current_exception_type();
-    int status = 0;
-    char *name = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &status) : nullptr;
-#if LX_MEMORY
-    // The library that wrote the name is not part of this build, so its stores were not seen.
-    if (name) __msan_unpoison_string(name);
-#endif
-    for (char *c = name; c && *c; c++)
-      if (*c == ' ') *c = '_';
-    put("threw %s", name ? name : "unknown");
-    if (LX_MEMORY) finish();
-    dump_state();
-    finish();
+    dump_thrown(nullptr);
   }
+  if (LX_MEMORY) finish();
+  // The exception is destroyed by now, so its own storage is not left behind.
   dump_state();
+  dump_left();
   finish();
 }
 

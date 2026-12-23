@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from appsec_review.reporting.formalization_answers import READINGS
+from appsec_review.reporting.formalization_answers import FAILED_TOOL, NEVER_TRIED, READINGS, USED_UP_LIMIT
 from appsec_review.reporting.formalization_attempts import ALL_CLAIMS, NO_CLAIM, STOPPED_CLAIMS
 from appsec_review.reporting.formalization_score import score_manifest
 
@@ -124,6 +124,11 @@ def _verdict(name: str, row: Mapping[str, Any], tested: Mapping[str, Any]) -> li
         for key, value in row["figures"].items()))]
 
 
+_CUT_OFF = {FAILED_TOOL: "Claims that a failed tool stopped",
+            NEVER_TRIED: "Claims that were never tried, or that need a fact that was never tried",
+            USED_UP_LIMIT: "Claims that used up a time or memory limit"}
+
+
 def _run(row: Mapping[str, Any]) -> str:
     commit, *repaired = (name[:9] for name in row["commits"])
     gaps = "; ".join(f"{name}: " + ", ".join(f"{count} {code.replace('_', ' ')}" for code, count in codes.items())
@@ -136,13 +141,13 @@ def _run(row: Mapping[str, Any]) -> str:
         f"not finished ({unfinished} did not finish)." if unfinished else "finished.",
         "It saved no round, so all its claims are undecided." if "nothing_saved" in row else "",
         f"Reasons given: {'; '.join(row['nothing_saved'])}." if row.get("nothing_saved") else "",
-        f"Claims that a tool stopped: {row['claims_stopped_by_a_tool']}." if row["claims_stopped_by_a_tool"] else "",
+        *(f"{_CUT_OFF[kind]}: {count}." for kind, count in sorted(row["claims_cut_off"].items())),
         f"Contracts without a saved round: {', '.join(row['contracts_without_round'])}."
         if row["contracts_without_round"] else "",
         f"Gaps that jobs reported: {gaps}." if gaps else "")))
 
 
-_COUNTS_FOR = {ALL_CLAIMS: "all claims", STOPPED_CLAIMS: "claims a tool had stopped", NO_CLAIM: "nothing"}
+_COUNTS_FOR = {ALL_CLAIMS: "all claims", STOPPED_CLAIMS: "claims that had missed their attempt", NO_CLAIM: "nothing"}
 
 
 def _attempts(run: Mapping[str, Any]) -> list[str]:
