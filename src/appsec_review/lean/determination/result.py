@@ -231,7 +231,13 @@ class SatisfiabilityCheck:
 
 @dataclass(frozen=True, slots=True)
 class SensitivityCheck:
-    """The same statement failing on code where the claimed issue is real."""
+    """The same statement failing on code where the claimed issue is real.
+
+    ``still_running`` is the evidence for a claim about a call that never ends: the original code ended
+    within the step limit, and the variant did not, neither in the model nor in the native run within
+    its time limit. That does not prove that the variant never ends, only that the search could tell
+    the two apart.
+    """
 
     statement_sha256: str
     variant: VariantKind
@@ -242,6 +248,7 @@ class SensitivityCheck:
     model_error: ModelErrorKind | None
     native: NativeReproduction
     log_sha256: str
+    still_running: bool = optional_field(False)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> SensitivityCheck:
@@ -253,8 +260,11 @@ class SensitivityCheck:
             read.text("description"), read.sha256("variant_model_sha256"), read.boolean("statement_fails"),
             read.optional("model_error", lambda name: read.enum(name, ModelErrorKind)),
             NativeReproduction.from_mapping(read.take("native"), f"{where}.native"), read.sha256("log_sha256"),
+            bool(read.optional("still_running", read.boolean)),
         )
         read.done()
+        if result.still_running and (result.model_error is not None or not result.statement_fails):
+            raise ValueError(f"{where} was still running, so the statement has to fail without a model_error")
         return result
 
 

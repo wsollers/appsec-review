@@ -51,6 +51,7 @@ from .result import (
     RemovalEvidence,
     RuledOutInput,
     RunUse,
+    SensitivityCheck,
     SharedPart,
 )
 from .statement_check import has_known_caller, input_limits_sha256, reported_inputs, start_problem
@@ -113,6 +114,19 @@ def _kind_matches(proposition: FrozenProposition, error: ModelErrorKind | None) 
     if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         return error in proposition.claimed_error_kinds
     return error is None or error in proposition.claimed_error_kinds
+
+
+def _variant_matches(claim: Claim, proposition: FrozenProposition, check: SensitivityCheck) -> bool:
+    """Whether the broken variant fails as claimed.
+
+    One that was still running at its limits counts only for a claim about a call that never ends. For
+    such a claim nothing else counts, not even an exception, which is no fault of the model either.
+    """
+    if check.still_running or not proposition.claimed_error_kinds and (
+            proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR):
+        return (check.still_running and not proposition.claimed_error_kinds
+                and never_ends(claim, proposition.mapping.derived_failure))
+    return _kind_matches(proposition, check.model_error)
 
 
 def counterexample_matches(claim: Claim, proposition: FrozenProposition, example: Counterexample) -> bool:
@@ -507,7 +521,7 @@ def _refutation_problems(result: DeterminationResult, claim: Claim, proposition:
         if sensitive.statement_sha256 != proposition.statement_sha256:
             yield f"sensitivity was checked with a different statement{where}"
         if not (sensitive.statement_fails and sensitive.native.reproduced
-                and _kind_matches(proposition, sensitive.model_error)):
+                and _variant_matches(claim, proposition, sensitive)):
             yield f"the statement was not shown to fail where the claimed issue is real{where}"
         modeled = state.manifest.function(name)
         if modeled is not None and sensitive.variant_model_sha256 == modeled.model_sha256:
