@@ -97,7 +97,8 @@ def test_the_repository_configuration_still_accepts_every_override(ddnet, monkey
     (["python", "tools/ddnet/ddnet.py", "github-scan", "20.2.1", "--build-only"], False),
     (["appsec-review", "logs", "r"], False),
     (["bash", "start"], False),
-], ids=["start", "module-resume", "facts", "scan", "history", "check", "build-only", "logs", "unrelated"])
+    (["bash", "queue.sh", "python", "tools/ddnet/ddnet.py", "history", "20.2.1"], False),
+], ids=["start", "module-resume", "facts", "scan", "history", "check", "build-only", "logs", "unrelated", "queued"])
 def test_only_commands_that_start_work_count_as_an_active_run(ddnet, argv, expected):
     assert ddnet.starts_work(argv) is expected
 

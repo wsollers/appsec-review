@@ -86,7 +86,12 @@ def active_reviews() -> list[str]:
 
 
 def starts_work(argv: Sequence[str]) -> bool:
-    """Whether a command line is a review run outside Dagster, or this tool's own run or scan."""
+    """Whether a command line is a review run outside Dagster, or this tool's own run or scan.
+
+    A shell only names the command it will start, for example while it queues; the command has its own process.
+    """
+    if argv and Path(argv[0]).name in ("bash", "sh", "dash"):
+        return False
     for index, item in enumerate(argv):
         rest = argv[index + 1:]
         if Path(item).name == "appsec-review" or item in ("appsec_review", "appsec_review.cli"):
