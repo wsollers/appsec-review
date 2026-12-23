@@ -31,6 +31,7 @@ from appsec_review.lean.determination.model import (
     ModelFunction,
     ModelManifest,
     ModelParameter,
+    ProgramExceptions,
     TranslationUnit,
 )
 from appsec_review.lean.determination.outside import ends_program
@@ -56,6 +57,7 @@ from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
+from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
 
 #: The shared format lists at most this many modules, assumptions and callees.
@@ -580,9 +582,7 @@ class _Builder:
 
     def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str]) -> tuple[BoundaryFunction, ...]:
         """The functions left to assumptions. ``used`` are the generated assumptions that the manifest has."""
-        about: dict[str, set[str]] = {}
-        for name in {*used, *(row.assumption_id for row in self.contract.assumptions)}:
-            about.setdefault(without_type(name), set()).add(name)
+        about = self.about(used)
         bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
         rows = []
@@ -593,6 +593,18 @@ class _Builder:
             symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
             rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit))
         return tuple(rows)
+
+    def about(self, used: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        """All assumptions by the ID they have without the ending for the type. ``used`` as in ``boundary``."""
+        out: dict[str, list[str]] = {}
+        for name in sorted({*used, *(row.assumption_id for row in self.contract.assumptions)}):
+            out.setdefault(without_type(name), []).append(name)
+        return {stem: tuple(names) for stem, names in out.items()}
+
+    def uncaught(self, code: Exceptions, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramExceptions, ...]:
+        about, name_of = self.about(used), self.program.project.outside_name
+        return code.programs(self.contract, {row.function_id: row.key for row in rows if row.key in self.graph.rows},
+                             lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
 
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
@@ -730,6 +742,7 @@ def build_manifest(
     library: Library | None = None,
     rejected: Mapping[str, str] | None = None,
     blocking: Mapping[str, Sequence[BlockingFunction]] | None = None,
+    exceptions: Exceptions | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -738,7 +751,8 @@ def build_manifest(
     report on. ``rejected`` is what ``LeanBuild.compile`` returned for the modules of this library: a
     function that needs one of them is reported as not modeled. Without it, nothing here shows that
     Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
-    adds to the reasons of the functions it names.
+    adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
+    code again for each manifest.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -790,5 +804,6 @@ def build_manifest(
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
         boundary_functions=make.boundary(boundary, used),
+        uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})
