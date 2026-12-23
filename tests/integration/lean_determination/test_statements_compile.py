@@ -190,6 +190,7 @@ STATEMENTS = {
     "ENDSONLY": Scene.of(parameters=COPY, model="Model.t.ends").ending("assert_failed").statement(STOPS),
 }
 VERDICTS = """
+set_option maxRecDepth 10000
 open CxxModel
 def bytes (l : List Nat) (k : Kind := .malloc) : Block :=
   { kind := k, data := (l.map fun b => Byte.val (BitVec.ofNat 8 b)).toArray }
