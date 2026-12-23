@@ -515,7 +515,7 @@
       "symbols": [
         {
           "symbol": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE17_S_to_string_viewESt17basic_string_viewIcS2_E",
-          "compiled": "{ i64, ptr } (i64, ptr)"
+          "compiled": "{i64, ptr} (i64, ptr)"
         }
       ],
       "statement": "This helper of std::string returns the std::string_view that it is given: arg1 is the number of characters, and arg2 says where they are. They have to be there, as for every std::string_view, but it reads none of them. If arg1 is 0, arg2 can be any pointer. It changes nothing and never throws. Calls with the same arguments and the same memory behind them always have the same result.",
