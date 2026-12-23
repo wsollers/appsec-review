@@ -75,16 +75,13 @@ class Printer:
 
 @dataclass
 class LeanModule:
-    """``sites`` maps each site number to the debug location the statement came from.
-
-    ``inside_library`` holds the sites of calls into the installed C++ library."""
+    """``sites`` maps each site number to the debug location the statement came from."""
 
     name: str
     text: str
     sites: list[int | None]
     needs_fuel: bool
     needs_ext: bool
-    inside_library: frozenset[int] = frozenset()
 
 
 #: Name and Lean type of a parameter.
@@ -174,7 +171,6 @@ class FunctionPrinter:
         self.peer = peer
         self.sites: list[int | None] = []
         self.site_of: dict[int, int] = {}
-        self.inside_library: set[int] = set()
         self.joints = f.program.joints
         self.names: dict[str, str] = {}
         self.live: dict[str, list[tuple[str, Ty]]] = {}
@@ -312,8 +308,6 @@ class FunctionPrinter:
         if k is None:
             k = self.site_of[id(s)] = len(self.sites)
             self.sites.append(s.dbg)
-            if s.op.startswith("StdString."):
-                self.inside_library.add(k)
         return f"(site {k})"
 
     def action(self, s: S) -> str:
@@ -466,7 +460,7 @@ class FunctionPrinter:
         return self.result("\n".join(lines), own.fuel, own.ext)
 
     def result(self, text: str, fuel: bool, ext: bool) -> LeanModule:
-        return LeanModule(self.module, text, self.sites, fuel, ext, frozenset(self.inside_library))
+        return LeanModule(self.module, text, self.sites, fuel, ext)
 
     def packed(self, j: Joint) -> str:
         tys = [lean_type(t) for _, t in j.params]

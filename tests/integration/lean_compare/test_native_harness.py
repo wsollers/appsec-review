@@ -13,6 +13,7 @@ import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.lean.compare.judge import OTHER_PATH, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.extract.capture import CompileUnit, capture
@@ -23,9 +24,11 @@ from appsec_review.lean.runner import LeanContainerRunner
 ROOT = Path(__file__).resolve().parents[3]
 UNIT = "a.cpp"
 SOURCE = """#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string>
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
 extern "C" char *by_new(unsigned char n) { return static_cast<char *>(::operator new(n % 4)); }
 extern "C" char *too_much(unsigned char n) { return static_cast<char *>(::operator new((1ul << 40) + n)); }
@@ -41,15 +44,63 @@ struct Box {
   __attribute__((__always_inline__)) static unsigned long next(unsigned long x) { return x + 1; }
 };
 unsigned long after_next(unsigned long x) { return Box::next(x) + 1; }
+extern "C" int order(const char *p, const char *q, unsigned char n) { return memcmp(p, q, n % 4); }
+extern "C" int order_text(const char *p, const char *q) { return strcmp(p, q); }
+extern "C" int digit(unsigned char c) { return isdigit(c); }
+extern "C" int order_string(const char *p, const char *q) {
+  std::string s(p);
+  return s.compare(q);
+}
+extern "C" unsigned long length(const std::string &s) { return s.size(); }
 unsigned long smaller(unsigned long a, unsigned long b) { return std::min(a, b); }
+extern "C" bool freed_block(unsigned char n) {
+  char *p = static_cast<char *>(malloc(16 + n % 4));
+  free(p);
+  char *q = static_cast<char *>(malloc(16 + n % 4));
+  bool same = p == q;
+  free(q);
+  return same;
+}
+extern "C" bool block_end(unsigned char n) {
+  char *p = static_cast<char *>(malloc(16)), *q = static_cast<char *>(malloc(16 + n % 4));
+  bool same = p + 16 == q || q + 16 + n % 4 == p;
+  free(p);
+  free(q);
+  return same;
+}
+extern "C" bool array_end(unsigned char n) {
+  char a[16], b[16];
+  a[n % 16] = b[n % 16] = 0;
+  char *p = a, *q = b;
+  return p + 16 == q || q + 16 == p;
+}
+extern "C" bool two_texts(unsigned char n) {
+  const char *p = n % 2 ? "same end" : "other", *q = "end";
+  return p + 5 == q;
+}
+static const int FIRST[] = {1, 2}, SECOND[] = {1, 2};
+extern "C" bool two_tables(unsigned char n) {
+  const int *p = FIRST, *q = SECOND;
+  return p + n % 2 == q + n % 2;
+}
+extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
+extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
 """
 MIN = "_ZSt3minImERKT_S2_S2_"
 NEXT = "_ZN3Box4nextEm"
-NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", MIN, NEXT)
+SIGNS = ("order", "order_text", "digit", "order_string")
+#: Answers that C++ leaves open. A run of the model picks "no" for each.
+OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_known")
+#: Those that the memory build can answer with "yes", because it places blocks closer together and gives
+#: freed storage out again. It then ran other code than the rest, and the case proves nothing.
+PLACES = ("freed_block", "block_end", "array_end", "two_texts")
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
+         NEXT)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline")
 
 
 @pytest.fixture(scope="module")
-def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Comparison]:
+def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
     docker = shutil.which("docker")
     if docker is None:
         pytest.skip("docker is not on this machine")
@@ -68,16 +119,40 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Comparison]:
     project = Project()
     project.add_unit(UNIT, captured.units[UNIT].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
-    comparer = Comparer(Library(project), captured, executor, build, folder / "work")
-    found = comparer.compare(UNIT, list(NAMES), count=60, seed=1, controls=4)
+    return Comparer(Library(project), captured, executor, build, folder / "work")
+
+
+@pytest.fixture(scope="module")
+def results(comparer: Comparer) -> dict[str, Comparison]:
+    found = comparer.compare(UNIT, [*NAMES, "length"], count=60, seed=1, controls=4)
     return {r.key[1]: r for r in found}
 
 
-@pytest.mark.parametrize("name", NAMES, ids=["malloc", "new", "refused", "access", "read", "write", "min", "inline"])
+@pytest.fixture(scope="module")
+def native(comparer: Comparer) -> dict[str, list[Run]]:
+    """The native half on its own. It does not wait for Lean."""
+    plans = [comparer.plan((UNIT, name), 60, 1, 1) for name in NAMES]
+    kept = [p for p in plans if not isinstance(p, Comparison)]
+    assert len(kept) == len(NAMES)
+    lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(kept) for i, c in enumerate(p.cases)]
+    folder = comparer.work / "alone"
+    folder.mkdir(parents=True)
+    runs, _ = comparer.native(UNIT, kept, folder, lines, signs=True)
+    return {name: [runs[f"{n}.{i}"] for i in range(60)] for n, name in enumerate(NAMES)}
+
+
+@pytest.mark.parametrize("name", [n for n in NAMES if n not in PLACES], ids=[i for i in IDS if i not in PLACES])
+def test_both_native_builds_answer_alike(native: dict[str, list[Run]], name: str) -> None:
+    """A difference says that the second build ran other code, and makes the case prove nothing."""
+    ended = [r for r in native[name] if r.status != "report" and r.memory and r.memory.status != "report"]
+    assert [r for r in ended if r.memory and not same_path(r, r.memory)] == []
+
+
+@pytest.mark.parametrize("name", NAMES, ids=IDS)
 def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     r = results[name]
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
-    assert r.agreed == 60
+    assert r.agreed + (r.inconclusive[OTHER_PATH] if name in PLACES else 0) == 60
 
 
 def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -> None:
@@ -95,3 +170,20 @@ def test_a_function_compiled_into_its_callers_only_is_compared(results: dict[str
 
 def test_a_library_template_is_compared_in_the_copy_of_the_target(results: dict[str, Comparison]) -> None:
     assert results[MIN].covered > 0
+
+
+@pytest.mark.parametrize("name", SIGNS)
+def test_a_result_that_cpp_leaves_open_is_the_one_the_model_picks(results: dict[str, Comparison], name: str) -> None:
+    """Without that, 39 from memcmp and 1 from the model count as different."""
+    r = results[name]
+    assert r.agreed > sum(r.errors.values())
+
+
+def test_an_undefined_byte_in_the_message_of_an_exception_is_seen(results: dict[str, Comparison]) -> None:
+    assert results["refuse"].errors["uninitRead"] > 0
+
+
+def test_an_undefined_length_of_a_string_is_seen(results: dict[str, Comparison]) -> None:
+    """The memory build cannot see it when std::string comes from the shared library."""
+    r = results["length"]
+    assert r.mismatches == [] and r.errors["uninitRead"] > 0
