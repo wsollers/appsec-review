@@ -138,8 +138,8 @@ def still_stands(state: DecisionState, row: Described, record: FunctionCorrespon
 
     A missing document doesn't mean that the calls fit: a saved round has only the documents of its own records,
     while a record can come from an earlier one. And a function that could not be compared may only have lacked this
-    very description. A document has to say what it is about, because a later round needs that to tell whether a
-    contradiction still counts.
+    very description. A document has to say what it is about, because a later round needs that to tell which
+    description a contradiction counts against.
     """
     if row.why:
         return not_run(state, row, record, row.why)

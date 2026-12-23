@@ -292,6 +292,19 @@ def test_an_incomplete_run_says_so_before_anything_else() -> None:
     assert "1 finding undecided for the reason [A tool failed]" in top
 
 
+def test_a_job_without_a_status_may_never_have_run_unless_it_left_gaps() -> None:
+    run = full_run()
+    correspondence, _ = run.saved.record.jobs
+    off = replace(correspondence, job_id="job_lean_fact_proof", status=None, gaps=())
+    jobs = (replace(correspondence, status=None), off)
+    text = page(LeanDecisions.of(replace(run.saved, record=replace(run.saved.record, jobs=jobs)), run.bundles))
+    top, ended = text.split("\n## ")[0], section(text, "How the run ended")
+    assert "`job_lean_correspondence` did not finish and left 1 gap." in top
+    assert "`job_lean_fact_proof` did not run or did not finish." in top
+    assert "| `job_lean_correspondence` | did not finish |" in ended
+    assert "| `job_lean_fact_proof` | did not run or did not finish |" in ended
+
+
 def test_the_words_never_make_an_agent_a_reviewer() -> None:
     text = page(decisions(full_run()))
     assert not re.search(r"approved|reviewed|verified", text, re.I)

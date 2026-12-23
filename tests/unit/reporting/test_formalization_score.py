@@ -5,6 +5,7 @@ from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,7 +21,7 @@ from appsec_review.lean.determination.facts import NOT_ATTEMPTED
 from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
-from appsec_review.lean.determination.result import FactUse, ScriptedAnswer
+from appsec_review.lean.determination.result import CheckUse, FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import GapCount, JobState, save_run
 from appsec_review.lean.determination.statement_check import failure_check, index_checks, outside_answer_task
@@ -45,6 +46,7 @@ from appsec_review.reporting.formalization_score import (
     Case,
     FindingSet,
     Label,
+    agents,
     decide_github,
     decide_value,
     exact_interval,
@@ -1127,7 +1129,7 @@ def test_planted_tests_name_the_models_and_count_only_for_the_agent_that_was_ask
     state = {"run_id": "run-1", "attempt": None, "follows": None, "finished": True, "unfinished_jobs": [],
              "contracts_without_round": [], "claims_cut_off": {}, "gaps": {}, "commits": ["c0ffee123456"],
              "attempts": [], "ran_again": [], "written_by": ["claude-opus-5.6"], "checked_by": [checker],
-             "failures_read_by": ["claude-haiku-5.5"]}
+             "refutations_rest_on": [checker], "failures_read_by": ["claude-haiku-5.5"]}
     rows = group(20, 20, 12)
     found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {
         "pipeline": Answers("L", "pipeline", {}, runs=(state,))})], planted={
@@ -1146,7 +1148,32 @@ def test_the_agent_that_reads_the_failures_is_not_the_checking_agent() -> None:
     read = failure_check(FindingWords.of(row), reader, (V.FailureClass.OUT_OF_BOUNDS,), "The text says so.",
                          response_sha256=sha("reply"), cost=Cost(model_calls=1))
     found = who_answered((*target.checks(row, freeze(target, row)), read))
-    assert found == {"written_by": [AUTHOR.model], "checked_by": [ASKED], "failures_read_by": [reader.model]}
+    assert found == {"written_by": [AUTHOR.model], "checked_by": [ASKED], "refutations_rest_on": [],
+                     "failures_read_by": [reader.model]}
+
+
+def test_only_a_yes_behind_a_refutation_makes_the_planted_tests_count_as_not_run() -> None:
+    target = Target()
+    row = claim(target)
+    checks = target.checks(row, freeze(target, row))
+    other = replace(CHECKER, model="gemini-4-neon")
+    mixed = (*checks[:-1], replace(checks[-1], checker=other))
+    [stood_in] = [item for item in who_answered(mixed)["checked_by"] if item != ASKED]
+    uses = tuple(CheckUse(item.subject, item.subject_id, item.answer, item.ref) for item in mixed)
+    result = SimpleNamespace(outcome=V.Outcome.REFUTED, checks=uses, shared=())
+
+    def judged(result: SimpleNamespace) -> dict[str, Any]:
+        state = {**who_answered(mixed, [result]), "run_id": "run-1"}  # type: ignore[list-item]
+        return agents([FindingSet("L", "ddnet", "fix_history", 0, (), {
+            "pipeline": Answers("L", "pipeline", {}, runs=(state,))})], ASKED)
+
+    found = judged(result)
+    assert found["tested_another"] and found["stepped_in"] == [stood_in["model"]] == ["gemini-4-neon"]
+    without = SimpleNamespace(**{**vars(result), "checks": uses[:-1]})
+    refused = SimpleNamespace(**{**vars(result), "checks": (*uses[:-1], replace(uses[-1], answer=V.CheckAnswer.NO))})
+    confirmed = SimpleNamespace(**{**vars(result), "outcome": V.Outcome.CONFIRMED})
+    assert not any(judged(item)["tested_another"] for item in (without, refused, confirmed))
+    assert judged(without)["stepped_in"] == ["gemini-4-neon"]
 
 
 def test_run_without_a_saved_round_leaves_every_claim_it_read_undecided(tmp_path: Path) -> None:

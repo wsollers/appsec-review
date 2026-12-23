@@ -97,35 +97,16 @@ class DescriptionRecord:
     missing: list[tuple[str, str]] = field(default_factory=list)
 
 
-def cleared(old: DescriptionTests, now: DescriptionTests) -> bool:
-    """Whether a newer comparison shows that an old contradiction came from the comparison itself.
-
-    It has to be the same code with the same inputs in another test environment, with no fewer calls
-    checked. If the function changed, the call may only no longer happen in it.
-    """
-    before, after = old.basis, now.basis
-    return (before is not None and after is not None and now.passed and now.checked >= old.checked
-            and None not in (before.code_sha256, before.environment_sha256, after.environment_sha256)
-            and (before.description_sha256, before.contract_id, before.function_id, before.code_sha256)
-            == (after.description_sha256, after.contract_id, after.function_id, after.code_sha256)
-            and before.environment_sha256 != after.environment_sha256
-            and (old.generator, old.seed) == (now.generator, now.seed))
-
-
 def still_counting(earlier: Iterable[DescriptionTests],
                    current: Iterable[DescriptionTests]) -> tuple[DescriptionTests, ...]:
-    """The tests of earlier rounds with a contradiction that no test of this round repeats or clears.
+    """The tests of earlier rounds with a contradiction, without those that are among the tests of this round.
 
-    ``current`` has to be the tests of all contracts of this round.
+    Nothing that passes later ends a contradiction. The tests don't say which calls they checked, so the call that
+    contradicted the description may not have been made again, or may not have been decided.
     """
-    now: dict[str, list[DescriptionTests]] = {}
-    for row in current:
-        if row.basis is not None:
-            now.setdefault(row.basis.description_sha256, []).append(row)
-    known = {row.ref for rows in now.values() for row in rows}
+    known = {row.ref for row in current}
     return tuple({row.ref: row for row in earlier if row.contradictions and row.basis is not None
-                  and row.ref not in known
-                  and not any(cleared(row, new) for new in now.get(row.basis.description_sha256, ()))}.values())
+                  and row.ref not in known}.values())
 
 
 def index_tests(parts: Iterable[ComparedPart],

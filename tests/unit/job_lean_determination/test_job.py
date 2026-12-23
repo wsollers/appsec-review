@@ -40,8 +40,10 @@ from tests.unit.job_lean_determination.run import (
     run,
     satisfiable,
     target,
+    usable,
     varies,
 )
+from tests.unit.job_lean_statement_check.scene import BUFFER_SOURCE, buffer_target
 from tests.unit.lean_determination.examples import CLAIM_PLACE, FACT, PATH, Target, freeze, native
 from tests.unit.lean_determination.scenes import Scene
 
@@ -204,10 +206,58 @@ def test_a_search_that_casts_doubt_ends_the_claim(tmp_path: Path, found: dict[st
     assert not done.used("sensitivity") and not done.writer.requests
 
 
-def test_an_open_result_that_matches_no_run_is_reported_and_decides_nothing(tmp_path: Path) -> None:
-    done = run(tmp_path, one(), searched=lambda _, statement: passes(statement, unmatched=("case 3: 1 and 2",)))
-    assert done.decided == {"V-1": ("refuted", None)}
-    assert "On 1 inputs whose result the language leaves open" in done.row().steps[0].detail
+@pytest.mark.parametrize("found, reason, said", [
+    ({"unmatched": ("case 3: 1 and 2",)}, "native_result_not_modeled",
+     "On 1 inputs whose result the language leaves open"),
+    ({"compared": 0, "not_compared": {"the native build has no memcpy": 40}}, "inputs_not_compared",
+     "the native build has no memcpy"),
+], ids=["matches-no-run", "never-compared"])
+def test_nothing_is_refuted_when_no_model_run_shows_what_the_code_does(
+        tmp_path: Path, found: dict[str, Any], reason: str, said: str) -> None:
+    done = run(tmp_path, one(), searched=lambda _, statement: passes(statement, **found))
+    assert done.decided == {"V-1": ("undecided", reason)} and not done.writer.requests
+    assert done.results["V-1"].undecided_subject == "parse" and done.unit["undecided"] == {reason: 1}
+    assert said in done.row().steps[0].detail
+
+
+WRONG = {"disagreements": ("n = 3: the model returned 0 and the code 7",)}
+
+
+def with_facts() -> Target:
+    """``parse`` relies on what the functions of the class ``net::Buffer`` keep true."""
+    return usable(buffer_target(called=("parse",), scope=("buffer_drop",), proved=False,
+                                keepers={"kept_by": ("buffer_add", "buffer_drop", "parse")}))
+
+
+def beside(place: Target, function_id: str) -> Given:
+    """A claim about ``parse`` and one about another function."""
+    def frozen(place: Target, row: Claim) -> FrozenProposition:
+        return freeze(place, row, function_id="parse" if row.claim_id == "V-1" else function_id)
+
+    line = next(row.start_line for row in place.functions if row.linkage_name == function_id)
+    return Given.of(place, finding(place), finding(place, 2, locations=(SourceLocation(PATH, line, line),)),
+                    freezes=frozen)
+
+
+@pytest.mark.parametrize(("place", "function_id", "found"), [
+    (target, "parse", WRONG), (target, "parse", {"unmatched": ("case 3: 1 and 2",)}),
+    (target, "read_u16", WRONG), (with_facts, "buffer_add", WRONG),
+], ids=["same-function", "same-function-unmatched", "called-function", "function-of-a-fact"])
+def test_a_wrong_model_refutes_no_other_claim_that_uses_it(
+        tmp_path: Path, place: Callable[[], Target], function_id: str, found: dict[str, Any]) -> None:
+    done = run(tmp_path, beside(place(), function_id), source=BUFFER_SOURCE, searched=lambda row, statement: passes(
+        statement, **(found if row.claim_id == "V-2" else {})))
+    assert done.results["V-2"].outcome is V.Outcome.UNDECIDED
+    assert done.results["V-1"].outcome is V.Outcome.UNDECIDED
+
+
+@pytest.mark.parametrize(("function_id", "searched", "outcome"), [
+    ("unrelated", passes, "refuted"), ("parse", fails, "confirmed")])
+def test_a_wrong_model_leaves_a_claim_alone_that_does_not_rest_on_it(
+        tmp_path: Path, function_id: str, searched: Callable[[FrozenProposition], SearchResult], outcome: str) -> None:
+    done = run(tmp_path, beside(target(scope=("parse", "unrelated")), function_id), searched=lambda row, statement: (
+        passes(statement, **WRONG) if row.claim_id == "V-2" else searched(statement)))
+    assert done.decided == {"V-1": (outcome, None), "V-2": ("undecided", "correspondence_disagrees")}
 
 
 def test_a_statement_that_is_false_only_for_unset_bytes_gets_no_proof_search(tmp_path: Path) -> None:
