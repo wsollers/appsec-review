@@ -78,15 +78,16 @@ def test_nothing_is_listed_where_the_model_checks_every_access(name: str) -> Non
 
 
 @pytest.mark.parametrize("name", functions("fine_"))
-def test_a_length_is_not_followed_into_a_called_function(name: str) -> None:
+def test_an_access_that_fits_can_be_listed(name: str) -> None:
     # Listing too much only leaves a finding undecided. This records where that happens.
     assert [p.access for p in places(name)] == ["library_call"]
 
 
 def test_the_list_names_the_access_and_the_call_that_leads_there() -> None:
-    (found,) = places("wrong_parameter")
+    (found,) = places("wrong_struct_two_calls")
+    assert compiled()[1]["clear_any"] == found.function[1]
     assert (SOURCE[line(found.dbg) - 1].strip(), found.access) == ("memset(p, 0, n); // unchecked", "library_call")
-    assert [line(call) for call in found.called_from] == list(body("wrong_parameter"))
+    assert [line(call) for call in found.called_from] == list(body("wrong_struct_two_calls"))
     assert [p.access for p in places("wrong_outside_result")] == ["outside_call", "write"]
 
 
@@ -99,10 +100,10 @@ define dso_local void @first(i64 noundef %n) {
   ret void
 }
 define dso_local void @clear(ptr noundef %p, i64 noundef %n) {
-  call void @llvm.memset.p0.i64(ptr align 1 %p, i8 0, i64 %n, i1 false)
+  %last = getelementptr inbounds i8, ptr %p, i64 %n
+  store i8 0, ptr %last, align 1
   ret void
 }
-declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 """
 DEFINED = """
 %struct.Packet = type { [8 x i8], [8 x i8] }
@@ -112,7 +113,7 @@ DEFINED = """
 
 def test_an_array_declared_without_a_length_may_be_longer_than_its_first_part() -> None:
     limits = Limits(Library(project(DECLARED, DEFINED)))
-    assert [(p.function[1], p.access) for p in limits.places(("0.cpp", "first"))] == [("clear", "library_call")]
+    assert [(p.function[1], p.access) for p in limits.places(("0.cpp", "first"))] == [("clear", "write")]
 
 
 FROZEN = """

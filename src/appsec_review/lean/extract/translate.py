@@ -758,6 +758,20 @@ class _Translator:
                 ty = ty[2][a.data]
         return left
 
+    def own_pointer(self, v: Value) -> int | None:
+        """The parameter of this function that ``v`` is, if the caller knows what it points into."""
+        for k, q in enumerate(self.fn.params):
+            if v.kind == "local" and v.data == q.name:
+                given = q.ty == ("ptr",) and k not in self.registers.pointers
+                return k if given and not {"byval", "sret"} & q.attrs.keys() else None
+        return None
+
+    def limit(self, v: Value) -> E:
+        """Bytes left in the array member that ``v`` decayed from, here or in the caller."""
+        left = self.member_limit(v)
+        k = self.own_pointer(v) if left is None else None
+        return onat(left) if k is None else E("limit", "N?", (), k)
+
     # -- memory
 
     def check_coerced(self, p: Value, ty: Type) -> None:
@@ -1090,6 +1104,7 @@ class _Translator:
         if name in ("__cxa_begin_catch", "__cxa_end_catch", "__cxa_rethrow"):
             raise Refuse("exception handler")
         args: list[E] = []
+        limits: list[E] = []
         target = self.p.find(self.u.name, name)
         outside = self.p.outside_name(self.u.name, name)
         if target is None and self.ends_program(name, ins):
@@ -1112,15 +1127,17 @@ class _Translator:
                     if e.op != "ptrtoint":
                         raise Refuse("integer converted to a pointer", detail=f"argument {i + 1} of {target[1]}")
                     args.append(e.args[0])
+                    limits.append(onat(None))
                     continue
                 e = self.argument(v, at, ins.dbg, registers.params[i] if i < len(registers.params) else None)
                 args.append(self.passed(e, at, ins.dbg))
+                limits.append(onat(None) if e.ty != "p" or "byval" in at else self.limit(v))
             if target not in self.out.callees:
                 self.out.callees.append(target)
             if sub is not None:
                 self.out.globals.update(sub.globals)
                 self.out.state.update(sub.state)
-            return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
+            return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg, tuple(limits)))
         if isinstance(ret, tuple) and len(ret) != 2:
             raise Refuse("external function returning an aggregate", detail=name)
         for v, at in zip(ins.args, ins.info["attrs"], strict=True):
@@ -1240,7 +1257,7 @@ class _Translator:
                 break
             out.append(self.argument(v, ins.info["attrs"][i], ins.dbg))
             if code == "d":
-                limits.append(onat(self.member_limit(v)))
+                limits.append(self.limit(v))
         if c.ret not in ("u", "never") and scalar(ins.ty) != c.ret:
             raise Refuse("declaration that disagrees with its contract", detail=name)
         return self.result(ins, S(c.op, None, c.ret, (*out, *limits), ins.dbg))
@@ -1261,7 +1278,7 @@ class _Translator:
         copy = re.match(r"llvm\.(memcpy|memmove|memset)\.p0(?:\.p0)?\.i64$", name)
         if copy:
             op = copy.group(1)
-            lims = [onat(self.member_limit(v)) for v in (a[:1] if op == "memset" else a[:2])]
+            lims = [self.limit(v) for v in (a[:1] if op == "memset" else a[:2])]
             self.uses_contract(op)
             return S(f"Libc.{op}", None, "u", (*(self.val(v) for v in a[:3]), *lims), ins.dbg)
         if name == "llvm.ubsantrap":

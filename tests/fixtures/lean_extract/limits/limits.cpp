@@ -51,9 +51,6 @@ static void hold(Holder *h, char *p) { h->text = p; }
 
 // -- an array that is a member
 
-void wrong_parameter(Row *r, size_t n) { clear(r->name, n); }
-void wrong_first_member(Packet *p, size_t n) { clear(p->data, n); }
-void wrong_fixed_length(Row *r) { clear(r->name, 9); }
 void wrong_start(Row *r, unsigned i, size_t n) {
     if (i < 8)
         memset(&r->name[i], 0, n); // unchecked
@@ -313,10 +310,6 @@ int right_table_row(unsigned i) { return ROWS[i].last; }
 
 // -- variables that live as long as the program or a thread
 
-void wrong_thread_variable(size_t n) {
-    static thread_local Packet scratch;
-    clear(scratch.data, n);
-}
 void wrong_static_variable(size_t n) {
     static Packet scratch;
     clear(scratch.data, n);
@@ -326,14 +319,72 @@ void right_thread_variable(size_t n) {
     clear(scratch, n);
 }
 
-// -- fine, but listed: no length is followed into the called function
+// -- an access in a called function: the model gets the end of an array that is a member
 
-void fine_length(Row *r) { clear(r->name, 8); }
-void fine_rest(Row *r) {
+static void clear_through(char *p, size_t n) { clear(p, n); }
+static int print_name(char *to, size_t n, const char *name) { return snprintf(to, n, "name %s", name); }
+
+void right_parameter(Row *r, size_t n) { clear(r->name, n); }
+void right_two_calls(Row *r, size_t n) { clear_through(r->name, n); }
+void right_first_member(Packet *p, size_t n) { clear(p->data, n); }
+void right_fixed_length(Row *r) { clear(r->name, 9); }
+void right_variable(Row *r, size_t n) {
+    char *p = r->name;
+    clear(p, n);
+}
+void right_thread_member(size_t n) {
+    static thread_local Packet scratch;
+    clear(scratch.data, n);
+}
+void right_text(Row *from, Packet *to) { print_name(to->data, 16, from->name); }
+
+// -- an access in a called function: the length is known here and fits
+
+static void clear_number(void *p, int n) {
+    memset(p, 0, n); // unchecked
+}
+
+void right_length(Row *r) { clear(r->name, 8); }
+void right_rest(Row *r) {
     char *p = r->name + 4;
     clear(p, 4);
 }
-void fine_base_length(Derived *d) { clear_base(d, sizeof(Base)); }
+void right_base_length(Derived *d) { clear_base(d, sizeof(Base)); }
+void right_struct_length(Outer *o) { clear_any(&o->in, sizeof(Inner)); }
+void right_masked_length(Outer *o, unsigned n) { clear_any(&o->in, n & 7); }
+void right_small_length(Outer *o) { clear_number(&o->in, 8); }
+
+// -- an access in a called function that neither the model nor the length bounds
+
+static void clear_next(char *p, size_t n) {
+    p++;
+    memset(p, 0, n); // unchecked
+}
+static void clear_more(void *p, size_t n) {
+    memset(p, 0, n + 1); // unchecked
+}
+static void clear_again(char *p, size_t n, int times) {
+    memset(p, 0, n); // unchecked
+    if (times > 0)
+        clear_again(p, n, times - 1);
+}
+static void clear_any_through(void *p, size_t n) { clear_any(p, n); }
+
+void wrong_struct_parameter(Outer *o, size_t n) { clear_any(&o->in, n); }
+void wrong_struct_length(Outer *o) { clear_any(&o->in, sizeof(Inner) + 1); }
+void wrong_struct_two_calls(Outer *o) { clear_any_through(&o->in, sizeof(Inner) + 1); }
+void wrong_negative_length(Outer *o, int n) { clear_number(&o->in, n); }
+void wrong_moved_parameter(Row *r, unsigned i, size_t n) { clear(r->name + i, n); }
+void wrong_moved_inside(Row *r, size_t n) { clear_next(r->name, n); }
+void wrong_longer_inside(Outer *o) { clear_more(&o->in, sizeof(Inner)); }
+void wrong_repeated(Row *r, size_t n) { clear_again(r->name, n, 1); }
+void wrong_through_a_pointer(Row *r, size_t n, bool any) {
+    void (*how)(char *, size_t) = any ? clear : clear_next;
+    how(r->name, n); // unchecked
+}
+
+// -- fine, but listed
+
 // The compiled form is the same as that of wrong_base_cast.
 void fine_whole_derived(Derived *d, size_t n) { memset(d, 0, n); }
 // The compiled form is the same as that of a copy from ROWS[0].id.

@@ -90,11 +90,33 @@ STRICT = {
     "a string from null with a length": 'says "libPrecondition" (ctorCstrN (P 0) .null 3 none at\' (withString [] []))',
     "text inside the object has at most 15 characters": 'says "libPrecondition" (dtor (P 0) at\' '
     "(withString (text [65]) [] 16))",
+    "one character that was never set, appended": 'says "uninitRead" (appendN (P 0) (P 1) 1 none at\' '
+    "(withString (text [65]) [bad]))",
+    "one character that was never set, in a new string": 'says "uninitRead" (ctorCstrN (P 0) (P 1) 1 none at\' '
+    "(withString [] [bad]))",
+    "one character that was never set, in a copied string": 'says "uninitRead" (ctorCopy (P 1) (P 0) at\' '
+    "(withString bad [List.replicate 32 .undef]))",
+    "one character that was never set, moved to larger storage": 'says "uninitRead" (appendFill (P 0) 20 66 at\' '
+    "(withString bad []))",
+    "one character that was never set, moved along": 'says "uninitRead" (insertN (P 0) 0 (P 1) 1 none at\' '
+    "(withString bad [text [65]]))",
+    "one character that was never set, copied by a template": 'says "uninitRead" (copyChars (P 0) (P 1) (P 1 1) at\' '
+    "(mem [bad, bad]))",
+    "characters that were never set": 'says "libPrecondition" (appendN (P 0) (P 1) 2 none at\' '
+    "(withString (text [65]) [text [66] ++ bad]))",
+    "characters that were never set, copied by a template": 'says "libPrecondition" (copyChars (P 0) (P 1) (P 1 2) at\' '
+    "(mem [bad ++ bad, text [66] ++ bad]))",
 }
 #: Without the checks that no sanitizer has, the rules do what the installed library does.
 RELAXED = {
     "a string from null": 'says "std::logic_error" (ctorCstr (P 0) .null none at\' '
     "{ withString [] [] with strict := false })",
+    "one character that was never set": 'says "uninitRead" (appendN (P 0) (P 1) 1 none at\' '
+    "{ withString (text [65]) [bad] with strict := false })",
+    "characters that were never set": 'says "ok" (appendN (P 0) (P 1) 2 none at\' '
+    "{ withString (text [65]) [text [66] ++ bad] with strict := false })",
+    "a text that stays where it is": 'says "ok" (assignN (P 0) (P 1) 0 none at\' '
+    "{ withString bad [text [66]] with strict := false })",
     "insert at a bad position": 'says "std::out_of_range" (insertN (P 0) 9 (P 1) 3 none at\' '
     "{ withString (text [65]) [text [1, 2]] with strict := false })",
 }
