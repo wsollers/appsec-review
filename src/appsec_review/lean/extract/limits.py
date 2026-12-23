@@ -15,6 +15,10 @@ A call out of the model can use everything around a pointer that it gets. A call
 one only if a function that an assumption describes, or a library rule, can be behind it. A modeled
 function there has places of its own. At every other address the model may do anything at all, so no
 proof covers a call that can reach one.
+
+A second, strict pass answers another question: does the code use memory only through its arguments,
+its variables and what it creates itself? There a pointer that the code reads from memory, or gets
+from outside the model, counts as unknown, so each access through one is listed.
 """
 
 from __future__ import annotations
@@ -118,6 +122,12 @@ EXCEPTIONS = {
 HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap", "expect", "eh"}
 UNREAD = {"Exn.beginCatch", "Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
 FRESH = {"Libc.malloc": 0, "Libc.opNew": 0, "Libc.cxaAllocate": 0, "Libc.calloc": None, "Libc.realloc": None, "StdString.createAt": None}
+#: Rules for std::string that access nothing through the pointer to the text that the object holds.
+#: Every other one counts as following it.
+LEAVES_TEXT = {
+    "back", "begin_", "capacityOf", "copyChars", "createAt", "ctorCstr", "ctorCstrN", "ctorFill", "data", "dtor", "empty",
+    "end_", "getAllocator", "index", "init", "localData", "setCapacity", "setData", "size", "toText", "view",
+}  # fmt: skip
 #: Rules that return a pointer into the text of a string, and how far from its start.
 TEXT = {"data": 0, "view": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
 
@@ -158,7 +168,10 @@ class Argument:
 
 @dataclass(frozen=True)
 class Step:
-    """One effect on pointers. ``op`` is one of join, move, take, put, touch, call, through, outside, give."""
+    """One effect on pointers. ``op`` is one of join, move, take, put, touch, call, through, outside, give.
+
+    ``take`` gets a pointer from memory: from the text field of a string, from anywhere, or (``held``) one that
+    leads to memory in which nothing is a part of something larger."""
 
     op: str
     dst: str | None = None
@@ -225,6 +238,12 @@ class _Reader:
 
     def add(self, op: str, *src: Operand, **more: object) -> None:
         self.steps.append(Step(op, src=src, **more))  # type: ignore[arg-type]
+
+    def held(self) -> str:
+        """A pointer that a rule reads from memory. Nothing around it is a part of something larger."""
+        name = f"held{len(self.steps)}"
+        self.add("take", dst=name, kind="held")
+        return name
 
     def plain(self, v: Value) -> Value:
         """The value behind the marks for conversions, as the model sees it."""
@@ -452,13 +471,14 @@ class _Reader:
                 assert a
                 self.add("join", self.operand(a[1]), self.operand(a[2]), dst=ins.name)
         elif op in ("extractvalue", "insertvalue"):
-            if pointer:
-                assert a
-                self.add("join", *[self.operand(v) for v in a if carries(self.lay, v.ty)], dst=ins.name)
+            # These have no type of their own, so what they may hold is read from their operands.
+            assert a
+            if found := [self.operand(v) for v in a if carries(self.lay, v.ty)]:
+                self.add("join", *found, dst=ins.name)
         elif op == "inttoptr" and a and a[0].kind == "local" and a[0].data in self.numbers:
             self.add("join", a[0].data, dst=ins.name)
         elif op == "landingpad":
-            self.add("give", whole(inf), dst=ins.name)
+            self.add("take", dst=ins.name, kind="held")
         elif op in ("call", "invoke"):
             self.call(ins)
         elif op == "ret":
@@ -639,12 +659,15 @@ class _Reader:
                 self.add("put", self.operand(v), kind="text")
             else:
                 self.library_access(v, a[lengths[i]] if i in lengths else inf, ins.dbg, code in "df")
+        if kind == "StdString" and short not in LEAVES_TEXT:
+            self.add("touch", self.held(), size=1, kind="library_call", dbg=ins.dbg)
         if op == "Exn.endCatch":
             this = self.library.translated(self.key)
             assert isinstance(this, Translated)
             for body in this.releases.values():
-                given = (Argument(at=whole(inf)),)
-                self.add("call", whole(inf), dbg=ins.dbg, target=self.library.canonical(body), arguments=given)
+                thrown = self.held()
+                given = (Argument(at=thrown),)
+                self.add("call", thrown, dbg=ins.dbg, target=self.library.canonical(body), arguments=given)
         if result is None:
             return
         first = self.operand(a[0]) if a and a[0].ty[0] == "ptr" else UNKNOWN
@@ -657,7 +680,7 @@ class _Reader:
             path = (("move", INLINE_TEXT, INLINE_TEXT), ("part", INLINE_TEXT, 0), ("move", low, high))
             own = f"{result} inline"
             self.add("move", first, dst=own, path=path)
-            self.add("join", own, *(() if short == "localData" else (whole(inf),)), dst=result)
+            self.add("join", own, *(() if short == "localData" else (self.held(),)), dst=result)
         elif op == "Libc.strchr":
             left = self.t.member_limit(self.plain(a[0]))
             self.add("move", first, dst=result, path=(("move", 0, inf if left is None else left - 1),))
@@ -836,14 +859,15 @@ class Limits:
         text: Reach,
         results: dict[Key, _Cell],
         loose: bool,
+        strict: bool,
     ) -> _Outcome:
         steps = self.body(key)
         returned = [reduce(Reach.join, (results[k].value for k in self.targets(s, root)), NOTHING) for s in steps]
         away = [s.op == "outside" or (s.op == "through" and s.type in self.leaving(root)) for s in steps]
         inside = tuple((x, out) for s, x, out in zip(steps, returned, away, strict=True) if s.op in ("call", "through"))
-        known = (key, loose, params, memory, text, inside)
+        known = (key, loose, strict, params, memory, text, inside)
         if known not in self._known:
-            self._known[known] = self._run(key, steps, params, memory, text, returned, away, loose)
+            self._known[known] = self._run(key, steps, params, memory, text, returned, away, loose, strict)
         return self._known[known]
 
     def _run(
@@ -856,12 +880,19 @@ class Limits:
         returned: list[Reach],
         away: list[bool],
         loose: bool,
+        strict: bool,
     ) -> _Outcome:
+        takes = {"text": text, "memory": memory, "held": UNKNOWN if strict else whole(inf)}
         cells: dict[str, _Cell] = {name: _Cell(x) for name, x in zip(self.params(key), params, strict=True)}
         stored, in_text = _Cell(), _Cell()
 
+        made = {*cells, *(s.dst for s in steps)}
+
         def value(x: Operand) -> Reach:
-            return x if isinstance(x, Reach) else cells[x].value if x in cells else NOTHING
+            """What a pointer can be so far. One that no step makes is not described here, so it can be any."""
+            if isinstance(x, Reach):
+                return x
+            return cells[x].value if x in cells else NOTHING if x in made else UNKNOWN
 
         def exposed(given: list[Reach]) -> bool:
             """Whether a function outside the model may use a pointer into a part.
@@ -882,14 +913,14 @@ class Limits:
                 elif s.op == "move":
                     new = along(values[0], s.path)
                 elif s.op == "take":
-                    new = text if s.kind == "text" else memory
+                    new = takes[s.kind]
                 elif s.op == "put":
                     lost = s.kind == "lost" and values[0].limited
                     (in_text if s.kind == "text" else stored).add(UNKNOWN if lost else values[0])
                 elif s.op == "call":
                     new = back
                 elif s.op in ("outside", "through"):
-                    new = OUTSIDE.join(back)
+                    new = (UNKNOWN if strict else OUTSIDE).join(back)
                     if out and exposed(values):
                         new = UNKNOWN
                         stored.add(UNKNOWN)
@@ -912,11 +943,23 @@ class Limits:
                     if (loose or self.passed_on(d, s) not in later) and not self.certain(d, s, value):
                         left.append((d, s.dbg))
         lists = tuple(dict.fromkeys(touched)), tuple(dict.fromkeys(left))
-        return _Outcome(value("ret "), tuple(calls), stored.value, in_text.value, *lists)
+        returns = value("ret ") if "ret " in made else NOTHING
+        return _Outcome(returns, tuple(calls), stored.value, in_text.value, *lists)
 
     def places(self, key: Key) -> list[Place]:
         """The unchecked accesses in ``key`` and in everything it calls."""
+        return self._places(self.library.canonical(key), strict=False)
+
+    def uses_stored_pointers(self, key: Key) -> bool:
+        """Whether ``key``, or anything it calls, may access memory through a pointer that it reads from memory,
+        makes from a number, or gets from outside the model.
+
+        All other accesses go through an argument of ``key``, the name of a variable, or what the code creates itself.
+        Releasing memory is no access. An unchecked access counts, because nothing is certain about its pointer."""
         key = self.library.canonical(key)
+        return bool(self._places(key, strict=False) or self._places(key, strict=True))
+
+    def _places(self, key: Key, strict: bool) -> list[Place]:
         closure = self.library.closure(key)
         nodes = dict(self.reached(key, key))
         table = self.library.table(key)
@@ -929,6 +972,9 @@ class Limits:
         for c in given[key]:
             c.add(OUTSIDE)
         memory, text = _Cell(OUTSIDE), _Cell(whole(inf).join(OUTSIDE.part(INLINE_TEXT)))
+        if strict:
+            memory.add(UNKNOWN)
+            text.add(UNKNOWN)
         for k in closure:
             memory.add(self.constants(k))
         outcomes: dict[Key, _Outcome] = {}
@@ -936,7 +982,8 @@ class Limits:
         while changed:
             changed = False
             for node in order:
-                out = self.run(node, key, tuple(c.value for c in given[node]), memory.value, text.value, results, node in loose)
+                params = tuple(c.value for c in given[node])
+                out = self.run(node, key, params, memory.value, text.value, results, node in loose, strict)
                 outcomes[node] = out
                 changed |= results[node].add(out.result) | memory.add(out.memory) | text.add(out.text)
                 for target, values in out.calls:

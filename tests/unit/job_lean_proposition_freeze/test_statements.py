@@ -157,8 +157,8 @@ def test_after_lean_rejects_a_statement_only_its_expression_may_change(repositor
                    answer(template="bounded_output", measure="result.toNat", bound="n.toNat"),
                    ensures("result.toNat = n.toNat * 2", may_throw=True),
                    ensures("result.toNat = n.toNat * 3")])
-    lean = Lean(refuse=lambda name, text: "error: no such term" if name.startswith("Determination") and "3" not in
-                text.split("def statement", 1)[-1] else None)
+    lean = Lean(refuse=lambda name, text: "error: no such term" if name.startswith("Determination")
+                and "(3 : Int)" not in text else None)
     outcome = repository.freeze(target, [claim(target, **WRAPS)], model, lean, max_statement_tries=4)
     assert [row.result for row in outcome.row().tries] == ["compile_failed", "refused", "refused", "frozen"]
     assert "n.toNat * 3" in str(outcome.frozen["V-1"].property.ensures)

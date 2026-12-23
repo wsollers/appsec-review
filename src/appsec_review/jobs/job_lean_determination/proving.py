@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Protocol
 
-from appsec_review.inference import Infer
+from appsec_review.inference import Infer, ModelOutputError, ModelRequest, ModelResult, parse_model_payload
 from appsec_review.lean import validate_lean_document
 from appsec_review.lean.asking import ModelAgent, Reply, printable
 from appsec_review.lean.determination.checker import Compiled, ProofCheck, ProofModule, Question, Refusal
@@ -158,13 +158,37 @@ def _form_problems(raw: Mapping[str, Any], asked: Mapping[str, Any]) -> Iterable
         yield "the answer must not contain an import, because the needed ones are added to it"
 
 
+def joined(infer: Infer) -> Infer:
+    """Also take lemmas whose text was put together from two parts because the model reached its output limit.
+
+    The transport refuses such an answer when the first part ended inside a string, because a character may be
+    missing or repeated there. Lean reads every character of a lemma, so a wrong joint cannot go unnoticed here.
+    """
+    def call(request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        try:
+            return infer(request, timeout_seconds=timeout_seconds)
+        except ModelOutputError as error:
+            if error.failure_class != "truncated_output" or error.raw_response_truncated:
+                raise
+            try:
+                answer = parse_model_payload(error.raw_response or "", request.schema)
+            except ModelOutputError:
+                raise error from None
+            if answer.get("answer") != "lemmas":
+                raise
+            usage = error.usage or {}
+            return ModelResult(answer, usage.get("input_tokens"), usage.get("output_tokens"),
+                               raw_response=error.raw_response)
+    return call
+
+
 class ProofWriter(ModelAgent[Answer]):
     """The model that writes proofs. It never shares a session with the checker of the statement."""
 
     def __init__(self, repository_root: Path, run_root: Path, settings: DeterminationSettings, infer: Infer,
                  job_id: str | None = None) -> None:
         super().__init__(repository_root, run_root, WORKER_ID, AGENT_NAME, profile=settings.model,
-                         retry=settings.retry, infer=infer,
+                         retry=settings.retry, infer=joined(infer),
                          read=lambda raw, asked: read_answer(raw, asked, repository_root), job_id=job_id)
 
 

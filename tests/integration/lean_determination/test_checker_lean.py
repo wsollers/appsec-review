@@ -366,7 +366,7 @@ def {name}.run (i : BitVec 32) : M (BitVec 32) := do
     statement = frozen.statement
     done = checker.check(question, THEOREM, f"""\
 import {statement.module}
-open {statement.module} CxxModel
+open {statement.module} Determination CxxModel
 theorem {THEOREM} : {statement.constant} := by
   intro m i _
   refine ⟨0, ?_⟩
@@ -403,7 +403,7 @@ import {statement.module}
 import {group.name}
 set_option maxHeartbeats 0
 namespace AppsecReviewProof.Main
-open {statement.module} CxxModel
+open Determination {statement.module} CxxModel
 theorem holds : {statement.constant} := by
   intro m i _
   obtain ⟨a, m', h⟩ := AppsecReviewProof.Pick.returns i m
@@ -475,7 +475,7 @@ theorem half{number} : {base}.Version{number}.statement := by
     simp [BitVec.ult, h, low, high, checkIndex, bind, M.bind, pure, M.pure, returned', Claimed]
   · simp [BitVec.ult, h, bind, M.bind, pure, M.pure, returned', Claimed]
 """ for number, (name, size) in enumerate(zip(names, (4, 8))))
-    halves = f"import {statement.module}\nopen {statement.module} CxxModel\n{halves}theorem {THEOREM} : "
+    halves = f"import {statement.module}\nopen {statement.module} Determination CxxModel\n{halves}theorem {THEOREM} : "
     done = checker.check(question, THEOREM, f"{halves}{statement.constant} := ⟨half0, half1⟩\n")
     assert done.evidence is not None, done.detail
     assert done.evidence.proposition_sha256 == frozen.ref.sha256
@@ -504,7 +504,7 @@ def {name}.run (_p : Ptr) (_n : BitVec 64) : M (BitVec 32) := pure 0#32
         ("buffer-count", "buffer_add"), ("buffer-count", "buffer_new"), ("buffer-size", "buffer_add"))}
     (asked, about), *others = questions.items()
     mine = facts[asked].statement
-    proof = f"theorem {THEOREM} : {mine.constant} := fun _ _ _ allowed => ⟨0, allowed.2.2⟩\n"
+    proof = f"theorem {THEOREM} : {mine.constant} := fun _ _ _ allowed => ⟨0, .inr allowed.2.2⟩\n"
     done = checker.check(about, THEOREM, f"import {mine.module}\n{proof}")
     assert done.evidence is not None, done.detail
     allowed = SatisfiabilityCheck(facts[asked].ref.sha256, True, False, (), sha("not checked here"))

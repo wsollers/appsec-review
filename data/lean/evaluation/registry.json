@@ -121,9 +121,29 @@
       "commit": "f150c89013de944fe64c551aa83af8afb135864a"
     },
     {
-      "commit": null,
-      "target": "ddnet",
-      "still_missing": "the fix for job_project_build, which can't handle DDNet's build files yet"
+      "commit": "e9603a29429d54e7cfabae68ddbdccc86992c0bc"
+    },
+    {
+      "commit": "ffca3c179d365a30989bcb6977739c20b05b4d61"
+    },
+    {
+      "commit": "ac7c25c6cf3db58adaf520598e41d9d9af892f24"
+    },
+    {
+      "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
+      "target": "ddnet"
+    },
+    {
+      "commit": "6b2312ad014a0ab107da12355f0e32572e4797a2",
+      "target": "ddnet"
+    },
+    {
+      "commit": "d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d",
+      "target": "ddnet"
+    },
+    {
+      "commit": "4ee1b70cf7fa6146514384fcd56b789f9259dd3b",
+      "target": "ddnet"
     },
     {
       "commit": null,
@@ -132,19 +152,15 @@
     },
     {
       "commit": null,
-      "still_missing": "the model generator's fix for characters of a std::string that were never set"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix for the limit on the length of an output"
-    },
-    {
-      "commit": null,
       "still_missing": "the record of the kind of failure given to a finding without a rule"
     },
     {
       "commit": null,
       "still_missing": "the fix so that a wrong result confirms only a finding that reports one"
+    },
+    {
+      "commit": null,
+      "still_missing": "the higher limit on the number of assumptions, without which large contracts are refused"
     }
   ],
   "exposures": [

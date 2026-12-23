@@ -24,6 +24,9 @@
     "pthread_mutex_lock": "i32 (ptr)",
     "pthread_mutex_unlock": "i32 (ptr)",
     "_ZSt20__throw_system_errori": "void (i32)",
-    "_ZSt11_Hash_bytesPKvmm": "i64 (ptr, i64, i64)"
+    "_ZSt11_Hash_bytesPKvmm": "i64 (ptr, i64, i64)",
+    "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm": "{i8, i64} (ptr, i64, i64, i64)",
+    "_ZNSt10_Sp_lockerC1EPKv": "void (ptr, ptr)",
+    "_ZNSt10_Sp_lockerD1Ev": "void (ptr)"
   }
 }

@@ -499,6 +499,7 @@ listed function that has no model.
   `%20` for a space in the file. 1 to 16 names in double quotes. The job refuses a contract with a name that
   the build does not have, that is a variable, or that is a second name of another function. The message
   says which name to use instead.
+  A function that the build defines in several different ways is accepted, but a call to it stays undecided.
 - **Null:** if the pointer can also be null, write `ptr(p) = null ∨ is_function(ptr(p), ...)`.
 - **Data for the callback:** put it into the same condition. A `std::function` is 32 bytes with GCC's library:
   the captured data at 0, the manager at 16 and the invoker at 24. If it can hold two different handlers, each
@@ -516,6 +517,9 @@ listed function that has no model.
 - **Functions without code in the program:** `free` or a function of another library can be on the list. If the
   model has a rule for it, the rule runs. Otherwise the call counts as outside code, and the contract has to
   describe it with `external:<name>`.
+
+Naming a callback adds everything it calls to the model. The function that calls it can then need descriptions
+(`external:<name>`) for library functions that it did not reach before.
 
 `named_functions` in the manifest lists every name with the program's definitions of it in `keys`. For a
 function that the program only declares, `keys` is empty. No statement can name a function that is not there.
@@ -599,6 +603,17 @@ These stay in the list even if they are fine:
 - a pointer that was moved before it was passed on, or that points to a member that is no array, if the length is
   not known
 - anything passed on inside functions that call each other in a circle
+
+`uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
+from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a
+parameter, a variable, or memory that the code creates itself. When in doubt it is `true`:
+
+- a pointer that the code kept in memory itself and reads back, unless the compiler's `mem2reg` step removes that
+- text of a `std::string`, except when the string is only built, measured or released
+- any call out of the model that gets a pointer, and any function that a pointer can lead to
+- a function with an entry in `unchecked_limits`
+
+Releasing memory through such a pointer does not count, because it uses no bytes.
 
 ## What is kept from an earlier round
 
