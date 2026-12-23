@@ -207,9 +207,9 @@ define dso_local void @above(ptr noundef %r, i1 zeroext %b) {{
 @pytest.mark.parametrize(
     ("name", "found"),
     [
-        ("returned", [("returned", "library_call")]),
-        ("passed", [("clear", "library_call")]),
-        ("above", [("clear", "library_call")]),
+        ("returned", [("returned", "outside_call"), ("returned", "library_call")]),
+        ("passed", [("passed", "outside_call"), ("clear", "library_call")]),
+        ("above", [("passed", "outside_call"), ("clear", "library_call")]),
     ],
 )
 def test_a_function_behind_a_pointer_counts_like_one_called_by_name(name: str, found: list[tuple[str, str]]) -> None:
@@ -222,7 +222,7 @@ define dso_local void @_ZN4BaseD1Ev(ptr noundef %this) {{
   ret void
 }}
 """
-WHOLE = DESTROY.format(CLEAR.format("%this", 8))
+WHOLE = DESTROY.format("store i64 0, ptr %this")
 PART = DESTROY.format(
     "%p = getelementptr inbounds %struct.Row, ptr %this, i32 0, i32 1\n  " + CLEAR.format("%p", 9)
 )
