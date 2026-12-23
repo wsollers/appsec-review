@@ -646,7 +646,8 @@
         "tests/unit/job_lean_coverage_indexing/test_index.py",
         "tests/unit/job_lean_coverage_indexing/test_invisible.py",
         "tests/unit/job_lean_coverage_indexing/test_placement.py",
-        "tests/unit/job_lean_coverage_indexing/test_readers.py"
+        "tests/unit/job_lean_coverage_indexing/test_readers.py",
+        "tests/unit/job_lean_coverage_indexing/test_saved_run.py"
       ],
       "integration": [],
       "acceptance": [],

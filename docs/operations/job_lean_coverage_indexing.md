@@ -35,6 +35,9 @@ Lean statements. They could copy an earlier answer, and then nobody could tell w
 anything. Before you add a job to the list, check that nothing it writes can reach such a job, in the
 same run or a later one.
 
+`job_lean_round_record` is not on the list. It needs nothing from the index, and it exists to hand records
+to the next run, where they reach the jobs that write statements and proofs.
+
 A refused request never stops anything:
 
 - The answer is the one that an unknown tool or index name gets, and holds no data.
@@ -91,15 +94,19 @@ behaves like it. For each file, `function` shows the address ranges, how many se
 exist, where the function was inlined, and which compiler options the model and the file do not share.
 
 **Findings.** Each claim has its exact statement or the reason why there is none, the answers of the
-statement check, the decision with what it rests on, and what happened to it in this round. Facts about
-objects are listed with their proofs. Results of `job_lean_finding_verification` are kept apart under
-`earlier_jobs`. The text of generated models and proofs is not in the index.
+statement check, the decision with what it rests on, and what happened to it in this round
+(`this_round`). Facts about objects are listed with their proofs. If
+[`job_lean_round_record`](job_lean_round_record.md) saved the run, `saved_round` names the contract that
+now has the finding and the one that had it before. A finding that no job answered has its answer from
+there. Function changes and costs of a round are only in `lean_maintenance_round`. Results of
+`job_lean_finding_verification` are kept apart under `earlier_jobs`. The text of generated models and
+proofs is not in the index.
 
 ## Dataflow
 
 ```mermaid
 flowchart LR
-  lean["Lean jobs<br/>inventory, models, comparison,<br/>statements, checks, decisions"] --> job["job_lean_coverage_indexing"]
+  lean["Lean jobs<br/>inventory, models, comparison,<br/>statements, checks, decisions, saved run"] --> job["job_lean_coverage_indexing"]
   shipped["job_lean_formalization, job_lean_history<br/>Lean the target ships"] --> job
   build["Symbol tables, debug information,<br/>build commands of this run"] --> job
   job --> index["Function part and finding part<br/>SQLite"]
@@ -189,7 +196,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `index` | `index.lean_coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L127) |
+| `index` | `index.lean_coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L130) |
 
 ### Accepted input declarations
 
@@ -213,6 +220,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_determination` | `lean_fact_statement` | `appsec-review/lean-fact-statement/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_fact_proof` | `appsec-review/lean-fact-proof/1` | current_out | optional | gap |
 | `job_lean_finding_verification` | `lean_finding_results` | `appsec-review/lean-finding-result/1` | current_out | optional | gap |
+| `job_lean_round_record` | `lean_run_record` | `appsec-review/lean-run-record/1` | current_out | optional | gap |
+| `job_lean_round_record` | `lean_maintenance_round` | `appsec-review/lean-maintenance-round/1` | current_out | optional | gap |
 | `job_debug_symbol_indexing` | `normalized_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_debug_symbol_indexing` | `debug_symbol_summary` | `appsec-review/debug-symbol-indexing/1` | current_out | required | reject |
 | `job_debug_symbol_indexing` | `raw_artifact_refs` | `appsec-review/debug-symbol-inputs/1` | current_out | optional | gap |
@@ -242,13 +251,13 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_coverage_indexing/test_access.py`<br>`tests/unit/job_lean_coverage_indexing/test_decisions.py`<br>`tests/unit/job_lean_coverage_indexing/test_index.py`<br>`tests/unit/job_lean_coverage_indexing/test_invisible.py`<br>`tests/unit/job_lean_coverage_indexing/test_placement.py`<br>`tests/unit/job_lean_coverage_indexing/test_readers.py` |
+| unit | `tests/unit/job_lean_coverage_indexing/test_access.py`<br>`tests/unit/job_lean_coverage_indexing/test_decisions.py`<br>`tests/unit/job_lean_coverage_indexing/test_index.py`<br>`tests/unit/job_lean_coverage_indexing/test_invisible.py`<br>`tests/unit/job_lean_coverage_indexing/test_placement.py`<br>`tests/unit/job_lean_coverage_indexing/test_readers.py`<br>`tests/unit/job_lean_coverage_indexing/test_saved_run.py` |
 
 ### Dagster placement
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **false**.
 
-Declared predecessors: `job_lean_history`, `job_lean_determination`, `job_lean_finding_verification`.
+Declared predecessors: `job_lean_history`, `job_lean_finding_verification`, `job_lean_round_record`.
 
 ### Declared dataflow
 
@@ -345,46 +354,56 @@ flowchart LR
   input_schema17["appsec-review/lean-finding-result/1"]
   producer17 --> input17 --> job
   input17 -. schema .-> input_schema17
-  producer18["job_debug_symbol_indexing"]
-  input18["normalized_symbols"]
-  input_schema18["appsec-review/retrieval-index/2"]
+  producer18["job_lean_round_record"]
+  input18["lean_run_record"]
+  input_schema18["appsec-review/lean-run-record/1"]
   producer18 --> input18 --> job
   input18 -. schema .-> input_schema18
-  producer19["job_debug_symbol_indexing"]
-  input19["debug_symbol_summary"]
-  input_schema19["appsec-review/debug-symbol-indexing/1"]
+  producer19["job_lean_round_record"]
+  input19["lean_maintenance_round"]
+  input_schema19["appsec-review/lean-maintenance-round/1"]
   producer19 --> input19 --> job
   input19 -. schema .-> input_schema19
   producer20["job_debug_symbol_indexing"]
-  input20["raw_artifact_refs"]
-  input_schema20["appsec-review/debug-symbol-inputs/1"]
+  input20["normalized_symbols"]
+  input_schema20["appsec-review/retrieval-index/2"]
   producer20 --> input20 --> job
   input20 -. schema .-> input_schema20
   producer21["job_debug_symbol_indexing"]
-  input21["symbol_coverage"]
-  input_schema21["appsec-review/debug-symbol-coverage/1"]
+  input21["debug_symbol_summary"]
+  input_schema21["appsec-review/debug-symbol-indexing/1"]
   producer21 --> input21 --> job
   input21 -. schema .-> input_schema21
-  producer22["job_post_build_security_assessment"]
-  input22["build_security"]
-  input_schema22["appsec-review/retrieval-index/2"]
+  producer22["job_debug_symbol_indexing"]
+  input22["raw_artifact_refs"]
+  input_schema22["appsec-review/debug-symbol-inputs/1"]
   producer22 --> input22 --> job
   input22 -. schema .-> input_schema22
-  producer23["job_cpp_compiled_analysis"]
-  input23["binary_symbols"]
-  input_schema23["appsec-review/retrieval-index/2"]
+  producer23["job_debug_symbol_indexing"]
+  input23["symbol_coverage"]
+  input_schema23["appsec-review/debug-symbol-coverage/1"]
   producer23 --> input23 --> job
   input23 -. schema .-> input_schema23
-  producer24["job_target_catalog"]
-  input24["source_files"]
+  producer24["job_post_build_security_assessment"]
+  input24["build_security"]
   input_schema24["appsec-review/retrieval-index/2"]
   producer24 --> input24 --> job
   input24 -. schema .-> input_schema24
-  producer25["job_target_catalog"]
-  input25["declaration_symbols"]
+  producer25["job_cpp_compiled_analysis"]
+  input25["binary_symbols"]
   input_schema25["appsec-review/retrieval-index/2"]
   producer25 --> input25 --> job
   input25 -. schema .-> input_schema25
+  producer26["job_target_catalog"]
+  input26["source_files"]
+  input_schema26["appsec-review/retrieval-index/2"]
+  producer26 --> input26 --> job
+  input26 -. schema .-> input_schema26
+  producer27["job_target_catalog"]
+  input27["declaration_symbols"]
+  input_schema27["appsec-review/retrieval-index/2"]
+  producer27 --> input27 --> job
+  input27 -. schema .-> input_schema27
   output0["lean_coverage_index"]
   output_schema0["appsec-review/artifact-file/1"]
   job --> output0

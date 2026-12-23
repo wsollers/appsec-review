@@ -55,7 +55,7 @@ def _defect(index: LeanCoverage, defect: Mapping[str, Any]) -> Row:
     for name in (defect["finding_id"], defect["finding_package_id"]):
         for row in index.query("findings", limit=_ALL, finding=name)[0]:
             statements[row["claim_id"]] = {key: row[key] for key in (
-                "claim_id", "status", "outcome", "statements", "results", "checks", "this_round", "sources") if key in row}
+                "claim_id", "status", "outcome", "statements", "results", "checks", "this_round", "saved_round", "sources") if key in row}
     return {
         "finding_package_id": defect["finding_package_id"], "finding_id": defect["finding_id"], "location": dict(place),
         "functions": [{key: row[key] for key in (*_FUNCTION, "sources")} for row in functions],

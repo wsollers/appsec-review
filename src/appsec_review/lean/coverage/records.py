@@ -50,17 +50,20 @@ class Inputs:
 
     def files(self, artifact: Artifact, missing: str,
               only: str | None = None) -> list[tuple[ResolvedInput, dict[str, str]]]:
-        """The files of one artifact, or its one file ``only``. ``missing`` is what stays unknown without them."""
+        """The files of one artifact, or its one file ``only``. ``missing`` is what stays unknown without them.
+
+        For an artifact that is one folder, ``only`` is the file that lists everything else in it.
+        """
         name = f"{artifact.job}/{artifact.name}"
         if name in self._files:
             return self._files[name]
         try:
-            found = [row for row in self._read(artifact) if only in (None, row.relative_path)]
+            found = [row for row in self._read(artifact) if row.path.is_dir() or only in (None, row.relative_path)]
         except FileNotFoundError:
             found = []
         rows = []
         for item in found:
-            path = item.path.resolve()
+            path = (item.path / only if only is not None and item.path.is_dir() else item.path).resolve()
             relative = path.relative_to(self._root).as_posix() if self._root in path.parents else item.relative_path
             source = {"path": relative, "sha256": file_sha256(path)}
             self.sources[relative] = {**source, "job": artifact.job, "artifact": artifact.name,

@@ -1,6 +1,7 @@
 """How each finding was decided, what the decision rests on, and what changed since the last round.
 
-The one place that knows the files of the determination job. No model of a later round may see any of it.
+The one place that knows the files of the determination job and of the job that saves the run. No model of
+a later round may see any of it.
 """
 from __future__ import annotations
 
@@ -8,14 +9,17 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from appsec_review.jobs.artifacts import (
-    LEAN_DETERMINATION_RESULT, LEAN_DETERMINATION_ROUND_ITEMS, LEAN_FACT_PROOF, LEAN_FACT_STATEMENT, LEAN_UNFROZEN_RESULT,
+    LEAN_DETERMINATION_RESULT, LEAN_DETERMINATION_ROUND_ITEMS, LEAN_FACT_PROOF, LEAN_FACT_STATEMENT,
+    LEAN_MAINTENANCE_ROUND, LEAN_RUN_RECORD, LEAN_UNFROZEN_RESULT,
 )
 from appsec_review.jobs.job_lean_determination.records import ClaimRow, DeterminationRoundItems, FactRow, Step
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import DocumentRef
 from appsec_review.lean.determination.result import DeterminationResult
-from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.rounds import ClaimMove, MaintenanceRound, RoundItem
+from appsec_review.lean.determination.run_record import RUN_NAME, load_run
+from appsec_review.lean.determination.vocabulary import ItemKind
 
 from .records import Inputs, Parsed, Row
 
@@ -32,12 +36,45 @@ ComponentOf = Callable[[DocumentRef | None], str | None]
 KeyOf = Callable[[str | None, str], str | None]
 
 
-def read_results(inputs: Inputs) -> list[Parsed[DeterminationResult]]:
-    """Each result once. The determination job publishes the earlier ones again, unchanged."""
+class SavedRun:
+    """What the saved run says about each claim: the contract it is with now, and what became of the last decision."""
+
+    def __init__(self, inputs: Inputs) -> None:
+        self.claims: dict[str, Row] = {}
+        #: Only here are the answers for claims that no job of the run answered.
+        self.uncovered: list[Parsed[DeterminationResult]] = []
+        for item, source in inputs.files(LEAN_RUN_RECORD, "it is unknown which findings changed their contract, and "
+                                         "which ones no job answered", only=RUN_NAME):
+            try:
+                part = load_run(item.path, source["sha256"]).uncovered
+            except Exception as error:  # noqa: BLE001 - one bad file must not hide the others
+                inputs.unreadable(source, error)
+                continue
+            self.uncovered += [Parsed(row, source, "") for row in part.results]
+            self._add(None, part.round_id, part.items, part.moves, source)
+            for saved in inputs.parsed(LEAN_MAINTENANCE_ROUND, MaintenanceRound.from_mapping,
+                                       "it is unknown what changed for the findings of any contract"):
+                row = saved.value
+                self._add(row.contract.id, row.round_id, row.items, row.moves, saved.source)
+
+    def _add(self, contract_id: str | None, round_id: str, items: Iterable[RoundItem], moves: Iterable[ClaimMove],
+             source: Any) -> None:
+        moved = {row.claim_id: row for row in moves if row.to_contract == contract_id}
+        for item in items:
+            if item.kind is ItemKind.DECISION:
+                self.claims[item.subject] = {"contract_id": contract_id, "round_id": round_id, **_change(item),
+                                             "ended": plain(item.ended), "moved": plain(moved.get(item.subject)),
+                                             "source": source}
+
+
+def read_results(inputs: Inputs, saved: SavedRun) -> list[Parsed[DeterminationResult]]:
+    """Each result once. The later jobs publish the earlier results again, unchanged."""
     rows = {}
     for artifact, missing in RESULTS.items():
         for item in inputs.parsed(artifact, DeterminationResult.from_mapping, missing):
             rows[item.value.ref] = item
+    for item in saved.uncovered:
+        rows.setdefault(item.value.ref, item)
     return list(rows.values())
 
 
@@ -55,10 +92,14 @@ def result_row(item: Parsed[DeterminationResult], component_of: ComponentOf) -> 
     }
 
 
+def _change(item: RoundItem) -> Row:
+    return {"disposition": item.disposition.value, "reason": item.reason, "changes": plain(item.changes),
+            "previous": plain(item.previous)}
+
+
 def _round(item: RoundItem, steps: Iterable[Step]) -> Row:
     return {
-        "disposition": item.disposition.value, "reason": item.reason, "changes": plain(item.changes),
-        "previous": plain(item.previous),
+        **_change(item),
         "steps": [{"kind": row.kind.value, "result": row.result.value, "detail": row.detail, "tries": len(row.tries)}
                   for row in steps],
     }

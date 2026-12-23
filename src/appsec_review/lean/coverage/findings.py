@@ -20,7 +20,7 @@ from appsec_review.lean.determination.tracing import functions_at
 from appsec_review.retrieval.model import sanitize_producer_data
 
 from . import builder
-from .decisions import Round, read_results, result_row
+from .decisions import Round, SavedRun, read_results, result_row
 from .functions import FunctionPart
 from .records import Component, Inputs, Parsed, Row
 
@@ -115,7 +115,7 @@ class _Findings:
 
     def add(self, claim: Claim, source: Mapping[str, str], intake: Row | None, frozen: Sequence[Parsed[FrozenProposition]],
             results: Sequence[Parsed[DeterminationResult]], checks: Sequence[Parsed[StatementCheck]],
-            this_round: Row | None) -> None:
+            this_round: Row | None, saved_round: Row | None) -> None:
         name = claim.claim_id
         if any(item.value.claim != claim.ref for item in (*frozen, *results)):
             self.inputs.gap("record_of_another_claim_version", name,
@@ -146,10 +146,11 @@ class _Findings:
             "status": STATEMENT if statements else NO_STATEMENT if decided else NOT_EXAMINED,
             "outcome": decided[-1]["outcome"] if decided else None, "statements": statements, "results": decided,
             "checks": [_check(item, [row.value for row in frozen]) for item in checks], "this_round": this_round,
+            "saved_round": saved_round,
             "traced": sanitize_producer_data(intake) if intake else None,
             "functions_at_location": located, "location_is_of_the_analysed_source": same_source,
             "sources": [source, *(item.source for item in (*frozen, *results, *checks)),
-                        *([this_round["source"]] if this_round else [])],
+                        *(row["source"] for row in (this_round, saved_round) if row)],
         })
 
     def _link(self, claim: str, key: str | None, how: str, sources: list[Mapping[str, str]]) -> None:
@@ -189,7 +190,8 @@ def build_findings(inputs: Inputs, part: FunctionPart | None, *, required: bool 
     claim_sets = inputs.parsed(LEAN_CLAIM_SET, ClaimSet.from_mapping, "it is unknown which findings were taken up")
     intakes = inputs.parsed(LEAN_CLAIM_INTAKE, _mapping, "it is unknown how findings were traced to compiled code")
     frozen = inputs.parsed(LEAN_FROZEN_PROPOSITION, FrozenProposition.from_mapping, "no finding has a Lean statement here")
-    results, this_round = read_results(inputs), Round(inputs)
+    saved = SavedRun(inputs)
+    results, this_round = read_results(inputs, saved), Round(inputs)
     checks = inputs.parsed(LEAN_STATEMENT_CHECK, StatementCheck.from_mapping, "no statement was checked independently")
     earlier = _earlier_jobs(inputs)
     if not (claim_sets or frozen or results or checks or earlier or required):
@@ -201,13 +203,13 @@ def build_findings(inputs: Inputs, part: FunctionPart | None, *, required: bool 
     for item in claim_sets:
         for claim in item.value.claims:
             findings.add(claim, item.source, intake.get(claim.claim_id), *(rows.pop(claim.claim_id, []) for rows in of_claim),
-                         this_round.claims.pop(claim.claim_id, None))
+                         this_round.claims.pop(claim.claim_id, None), saved.claims.pop(claim.claim_id, None))
         findings.rows += [{
             "claim_id": f"excluded|{row.source_id}|{row.source_finding_id}|{number}", "source_id": row.source_id,
             "source_kind": None, "source_finding_id": row.source_finding_id, "status": EXCLUDED, "outcome": None,
             "excluded_because": row.reason.value, "detail": sanitize_producer_data(row.detail), "sources": [item.source],
         } for number, row in enumerate(item.value.excluded)]
-    for name in sorted({name for rows in (*of_claim, this_round.claims) for name in rows}):
+    for name in sorted({name for rows in (*of_claim, this_round.claims, saved.claims) for name in rows}):
         inputs.gap("record_without_claim", name, "a statement, result or check names a claim that no claim set here has")
     other = sum(not row["location_is_of_the_analysed_source"] for row in findings.rows if row["status"] != EXCLUDED)
     if other:
