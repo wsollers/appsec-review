@@ -39,7 +39,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -55,7 +55,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -106,7 +106,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -122,7 +122,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -174,7 +174,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -190,7 +190,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -222,7 +222,7 @@
         {
           "precondition_id": "player-invites-apart",
           "statement": "player and its text are apart from the invitations and their texts.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ different_objects(player, ptr(this_ + 48)) ∧ different_objects(ptr(player), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(player, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(player), ptr(ptr(this_ + 48) + 40 * i))))",
           "assumption_ids": [
             "player-invites-apart"
           ]
@@ -258,7 +258,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -274,7 +274,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -314,7 +314,7 @@
         {
           "precondition_id": "player-invites-apart",
           "statement": "player and its text are apart from the invitations and their texts.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ different_objects(player, ptr(this_ + 48)) ∧ different_objects(ptr(player), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(player, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(player), ptr(ptr(this_ + 48) + 40 * i))))",
           "assumption_ids": [
             "player-invites-apart"
           ]
@@ -350,7 +350,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -366,7 +366,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -406,7 +406,7 @@
         {
           "precondition_id": "player-invites-apart",
           "statement": "player and its text are apart from the invitations and their texts.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ different_objects(player, ptr(this_ + 48)) ∧ different_objects(ptr(player), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(player, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(player), ptr(ptr(this_ + 48) + 40 * i))))",
           "assumption_ids": [
             "player-invites-apart"
           ]
@@ -442,7 +442,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -458,7 +458,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -518,7 +518,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -534,7 +534,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -593,7 +593,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -609,7 +609,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -649,7 +649,7 @@
         {
           "precondition_id": "player-invites-apart",
           "statement": "player and its text are apart from the invitations and their texts.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ different_objects(player, ptr(this_ + 48)) ∧ different_objects(ptr(player), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(player, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(player), ptr(ptr(this_ + 48) + 40 * i))))",
           "assumption_ids": [
             "player-invites-apart"
           ]
@@ -693,7 +693,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -709,7 +709,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -749,7 +749,7 @@
         {
           "precondition_id": "leader-invites-apart",
           "statement": "leader and its text are apart from the invitations and their texts.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), leader, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(leader), u64(leader + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(leader, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(leader), u64(leader + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), leader, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(leader), u64(leader + 8) + 1) ∧ different_objects(leader, ptr(this_ + 48)) ∧ different_objects(ptr(leader), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(leader, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(leader), u64(leader + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(leader, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(leader), ptr(ptr(this_ + 48) + 40 * i))))",
           "assumption_ids": [
             "leader-invites-apart"
           ]
@@ -801,7 +801,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -817,7 +817,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -857,7 +857,7 @@
         {
           "precondition_id": "leader-invites-apart",
           "statement": "leader and its text are apart from the invitations and their texts.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), leader, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(leader), u64(leader + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(leader, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(leader), u64(leader + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), leader, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(leader), u64(leader + 8) + 1) ∧ different_objects(leader, ptr(this_ + 48)) ∧ different_objects(ptr(leader), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(leader, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(leader), u64(leader + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(leader, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(leader), ptr(ptr(this_ + 48) + 40 * i))))",
           "assumption_ids": [
             "leader-invites-apart"
           ]
@@ -908,7 +908,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -924,7 +924,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -964,7 +964,7 @@
         {
           "precondition_id": "player-invites-apart",
           "statement": "player and its text are apart from the invitations and their texts.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ different_objects(player, ptr(this_ + 48)) ∧ different_objects(ptr(player), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(player, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(player), ptr(ptr(this_ + 48) + 40 * i))))",
           "assumption_ids": [
             "player-invites-apart"
           ]
@@ -1008,7 +1008,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -1024,7 +1024,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -1076,7 +1076,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -1092,7 +1092,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -1163,7 +1163,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -1179,7 +1179,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -1231,7 +1231,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -1247,7 +1247,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -1290,7 +1290,7 @@
         {
           "precondition_id": "source",
           "statement": "x0 is a live SquadInvite with a player text that it owns.",
-          "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2) ∧ separate(x0, 40, ptr(x0), u64(x0 + 16) + 1))) ∧ initialized(x0 + 32, 8)",
+          "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2) ∧ separate(x0, 40, ptr(x0), u64(x0 + 16) + 1) ∧ different_objects(x0, ptr(x0)))) ∧ initialized(x0 + 32, 8)",
           "assumption_ids": [
             "invite-to-move"
           ]
@@ -1298,7 +1298,7 @@
         {
           "precondition_id": "separate",
           "statement": "The target overlaps neither the source nor its text.",
-          "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0), u64(x0 + 8) + 1)",
+          "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0), u64(x0 + 8) + 1) ∧ (ptr(x0) = x0 + 16 ∨ different_objects(this_, ptr(x0)))",
           "assumption_ids": [
             "invite-move-apart"
           ]
@@ -1325,7 +1325,7 @@
         {
           "precondition_id": "player",
           "statement": "The player text is live and stored as a std::string stores it, and the squad pointer is set.",
-          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 40, ptr(this_), u64(this_ + 16) + 1))) ∧ initialized(this_ + 32, 8)",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 40, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ initialized(this_ + 32, 8)",
           "assumption_ids": [
             "invite-player"
           ]
@@ -1352,7 +1352,7 @@
         {
           "precondition_id": "player",
           "statement": "The player text is live and stored as a std::string stores it, and the squad pointer is set.",
-          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 40, ptr(this_), u64(this_ + 16) + 1))) ∧ initialized(this_ + 32, 8)",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 40, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ initialized(this_ + 32, 8)",
           "assumption_ids": [
             "invite-player"
           ]
@@ -1360,7 +1360,7 @@
         {
           "precondition_id": "source",
           "statement": "x0 is a live SquadInvite with a player text that it owns.",
-          "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2) ∧ separate(x0, 40, ptr(x0), u64(x0 + 16) + 1))) ∧ initialized(x0 + 32, 8)",
+          "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2) ∧ separate(x0, 40, ptr(x0), u64(x0 + 16) + 1) ∧ different_objects(x0, ptr(x0)))) ∧ initialized(x0 + 32, 8)",
           "assumption_ids": [
             "invite-to-move"
           ]
@@ -1368,7 +1368,7 @@
         {
           "precondition_id": "separate",
           "statement": "The target overlaps neither the source nor its text.",
-          "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0), u64(x0 + 8) + 1)",
+          "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0), u64(x0 + 8) + 1) ∧ (ptr(x0) = x0 + 16 ∨ different_objects(this_, ptr(x0)))",
           "assumption_ids": [
             "invite-move-apart"
           ]
@@ -1422,7 +1422,7 @@
         {
           "precondition_id": "size",
           "statement": "The squad has a capacity from 2 to 8 and at most as many members.",
-          "lean_expr": "initialized(this_, 4) ∧ initialized(this_ + 8, 8) ∧ 2 ≤ u64(this_ + 8) ∧ u64(this_ + 8) ≤ 8 ∧ initialized(this_ + 16, 24) ∧ (ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∨ aligned(ptr(this_ + 16), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ ¬ every(n, 8, distance(ptr(this_ + 16), ptr(this_ + 24)) ≠ 32 * n + 32)) ∧ from_new(ptr(this_ + 16)) ∧ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ ¬ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)) + 1) ∧ separate(this_, 40, ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)))) ∧ (ptr(this_ + 16) = null ∨ distance(ptr(this_ + 16), ptr(this_ + 24)) ≤ 32 * u64(this_ + 8))",
+          "lean_expr": "initialized(this_, 4) ∧ initialized(this_ + 8, 8) ∧ 2 ≤ u64(this_ + 8) ∧ u64(this_ + 8) ≤ 8 ∧ initialized(this_ + 16, 24) ∧ (ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∨ aligned(ptr(this_ + 16), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ ¬ every(n, 8, distance(ptr(this_ + 16), ptr(this_ + 24)) ≠ 32 * n + 32)) ∧ from_new(ptr(this_ + 16)) ∧ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ ¬ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)) + 1) ∧ separate(this_, 40, ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ different_objects(this_, ptr(this_ + 16))) ∧ (ptr(this_ + 16) = null ∨ distance(ptr(this_ + 16), ptr(this_ + 24)) ≤ 32 * u64(this_ + 8))",
           "assumption_ids": [
             "squad-size"
           ]
@@ -1438,7 +1438,7 @@
         {
           "precondition_id": "member-owners",
           "statement": "Every member is in the list itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 16) = null ∨ every(i, 8, 32 * i < distance(ptr(this_ + 16), ptr(this_ + 24)) → ((ptr(ptr(this_ + 16) + 32 * i) = ptr(this_ + 16) + 32 * i + 16 ∧ u64(ptr(this_ + 16) + 32 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 16) + 32 * i)) ∧ writable(ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 2) ∧ separate(this_, 40, ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1) ∧ separate(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)), ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 16) = null ∨ every(i, 8, 32 * i < distance(ptr(this_ + 16), ptr(this_ + 24)) → ((ptr(ptr(this_ + 16) + 32 * i) = ptr(this_ + 16) + 32 * i + 16 ∧ u64(ptr(this_ + 16) + 32 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 16) + 32 * i)) ∧ writable(ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 2) ∧ separate(this_, 40, ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 16) + 32 * i)) ∧ different_objects(ptr(this_ + 16), ptr(ptr(this_ + 16) + 32 * i))))))",
           "assumption_ids": [
             "squad-member-owners"
           ]
@@ -1481,7 +1481,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -1497,7 +1497,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -1540,7 +1540,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -1556,7 +1556,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -1607,7 +1607,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -1623,7 +1623,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -1666,7 +1666,7 @@
         {
           "precondition_id": "invites",
           "statement": "invites_ is a std::vector with at most 64 invitations.",
-          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+          "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
           "assumption_ids": [
             "table-invites"
           ]
@@ -1682,7 +1682,7 @@
         {
           "precondition_id": "invite-owners",
           "statement": "Every player text in invites_ is in the invitation itself or in a block of its own.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
           "assumption_ids": [
             "table-invite-owners"
           ]
@@ -1722,7 +1722,7 @@
         {
           "precondition_id": "player-invites-apart",
           "statement": "player and its text are apart from the invitations and their texts.",
-          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+          "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ different_objects(player, ptr(this_ + 48)) ∧ different_objects(ptr(player), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(player, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(player), ptr(ptr(this_ + 48) + 40 * i))))",
           "assumption_ids": [
             "player-invites-apart"
           ]
@@ -2050,7 +2050,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable: its functions are the only ones that change the list",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))))",
+      "lean_expr": "initialized(this_ + 48, 24) ∧ (ptr(this_ + 48) = null ∧ ptr(this_ + 56) = null ∧ ptr(this_ + 64) = null ∨ aligned(ptr(this_ + 48), 8) ∧ 0 ≤ distance(ptr(this_ + 56), ptr(this_ + 64)) ∧ (distance(ptr(this_ + 48), ptr(this_ + 56)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 48), ptr(this_ + 56)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 48)) ∧ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ ¬ writable(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)) + 1) ∧ separate(this_, 80, ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64))) ∧ different_objects(this_, ptr(this_ + 48)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/squad_table.hpp: class SquadTable, invites_, invite, kMaxSquadInvites",
@@ -2271,7 +2271,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable and the std::string code of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1)))))",
+      "lean_expr": "(ptr(this_ + 48) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → ((ptr(ptr(this_ + 48) + 40 * i) = ptr(this_ + 48) + 40 * i + 16 ∧ u64(ptr(this_ + 48) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 48) + 40 * i)) ∧ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 2) ∧ separate(this_, 80, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(this_ + 48), ptr(ptr(this_ + 48) + 40 * i))))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/squad_table.hpp: class SquadTable, invites_, invite, kMaxSquadInvites",
@@ -2675,11 +2675,11 @@
     {
       "assumption_id": "player-invites-apart",
       "kind": "caller_obligation",
-      "statement": "player and its text are apart from the invitations and their texts. player is a local variable of on_squad with a text of its own.",
+      "statement": "player and its text are apart from the invitations and their texts, and stay when one of those is released. player is a local variable of on_squad with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_squad, through the functions of SquadTable and the C++ library's allocator",
       "formal_role": "hypothesis",
-      "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+      "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), player, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(player), u64(player + 8) + 1) ∧ different_objects(player, ptr(this_ + 48)) ∧ different_objects(ptr(player), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(player, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(player), u64(player + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(player, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(player), ptr(ptr(this_ + 48) + 40 * i))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_squad",
@@ -2773,11 +2773,11 @@
     {
       "assumption_id": "leader-invites-apart",
       "kind": "caller_obligation",
-      "statement": "leader and its text are apart from the invitations and their texts. leader is a local variable of on_squad with a text of its own.",
+      "statement": "leader and its text are apart from the invitations and their texts, and stay when one of those is released. leader is a local variable of on_squad with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_squad and the C++ library's allocator",
       "formal_role": "hypothesis",
-      "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), leader, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(leader), u64(leader + 8) + 1) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(leader, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(leader), u64(leader + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1)))",
+      "lean_expr": "(ptr(this_ + 48) = null ∨ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), leader, 32) ∧ separate(ptr(this_ + 48), distance(ptr(this_ + 48), ptr(this_ + 64)), ptr(leader), u64(leader + 8) + 1) ∧ different_objects(leader, ptr(this_ + 48)) ∧ different_objects(ptr(leader), ptr(this_ + 48)) ∧ every(i, 64, 40 * i < distance(ptr(this_ + 48), ptr(this_ + 56)) → separate(leader, 32, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ separate(ptr(leader), u64(leader + 8) + 1, ptr(ptr(this_ + 48) + 40 * i), u64(ptr(this_ + 48) + 40 * i + 8) + 1) ∧ different_objects(leader, ptr(ptr(this_ + 48) + 40 * i)) ∧ different_objects(ptr(leader), ptr(ptr(this_ + 48) + 40 * i))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_squad"
@@ -3012,7 +3012,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable: create, accept, leave and merge write the members of a squad",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_, 4) ∧ initialized(this_ + 8, 8) ∧ 2 ≤ u64(this_ + 8) ∧ u64(this_ + 8) ≤ 8 ∧ initialized(this_ + 16, 24) ∧ (ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∨ aligned(ptr(this_ + 16), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ ¬ every(n, 8, distance(ptr(this_ + 16), ptr(this_ + 24)) ≠ 32 * n + 32)) ∧ from_new(ptr(this_ + 16)) ∧ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ ¬ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)) + 1) ∧ separate(this_, 40, ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)))) ∧ (ptr(this_ + 16) = null ∨ distance(ptr(this_ + 16), ptr(this_ + 24)) ≤ 32 * u64(this_ + 8))",
+      "lean_expr": "initialized(this_, 4) ∧ initialized(this_ + 8, 8) ∧ 2 ≤ u64(this_ + 8) ∧ u64(this_ + 8) ≤ 8 ∧ initialized(this_ + 16, 24) ∧ (ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∨ aligned(ptr(this_ + 16), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ ¬ every(n, 8, distance(ptr(this_ + 16), ptr(this_ + 24)) ≠ 32 * n + 32)) ∧ from_new(ptr(this_ + 16)) ∧ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ ¬ writable(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)) + 1) ∧ separate(this_, 40, ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32))) ∧ different_objects(this_, ptr(this_ + 16))) ∧ (ptr(this_ + 16) = null ∨ distance(ptr(this_ + 16), ptr(this_ + 24)) ≤ 32 * u64(this_ + 8))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/squad_table.hpp: struct Squad, class SquadTable, kMaxSquadSize",
@@ -3176,7 +3176,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable and the std::string code of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "(ptr(this_ + 16) = null ∨ every(i, 8, 32 * i < distance(ptr(this_ + 16), ptr(this_ + 24)) → ((ptr(ptr(this_ + 16) + 32 * i) = ptr(this_ + 16) + 32 * i + 16 ∧ u64(ptr(this_ + 16) + 32 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 16) + 32 * i)) ∧ writable(ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 2) ∧ separate(this_, 40, ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1) ∧ separate(ptr(this_ + 16), distance(ptr(this_ + 16), ptr(this_ + 32)), ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1)))))",
+      "lean_expr": "(ptr(this_ + 16) = null ∨ every(i, 8, 32 * i < distance(ptr(this_ + 16), ptr(this_ + 24)) → ((ptr(ptr(this_ + 16) + 32 * i) = ptr(this_ + 16) + 32 * i + 16 ∧ u64(ptr(this_ + 16) + 32 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 16) + 32 * i)) ∧ writable(ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 2) ∧ separate(this_, 40, ptr(ptr(this_ + 16) + 32 * i), u64(ptr(this_ + 16) + 32 * i + 16) + 1) ∧ different_objects(this_, ptr(ptr(this_ + 16) + 32 * i)) ∧ different_objects(ptr(this_ + 16), ptr(ptr(this_ + 16) + 32 * i))))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/squad_table.hpp: struct Squad, class SquadTable, kMaxSquadSize",
@@ -3389,7 +3389,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadInvite and SquadTable::invite, which makes the invitations",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 40, ptr(this_), u64(this_ + 16) + 1))) ∧ initialized(this_ + 32, 8)",
+      "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 40, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ initialized(this_ + 32, 8)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/squad_table.hpp: struct SquadInvite, SquadTable::invite",
@@ -3449,7 +3449,7 @@
       "guarantor": "caller",
       "guarantor_detail": "The std::vector and std::remove_if code of the C++ library, for the functions of SquadTable",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2) ∧ separate(x0, 40, ptr(x0), u64(x0 + 16) + 1))) ∧ initialized(x0 + 32, 8)",
+      "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2) ∧ separate(x0, 40, ptr(x0), u64(x0 + 16) + 1) ∧ different_objects(x0, ptr(x0)))) ∧ initialized(x0 + 32, 8)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/squad_table.hpp: SquadTable::invite, accept, withdraw_invite, drop_invites",
@@ -3473,11 +3473,11 @@
     {
       "assumption_id": "invite-move-apart",
       "kind": "caller_obligation",
-      "statement": "The target overlaps neither the source nor its text. The library only moves an invitation to another place in invites_ or to a free place.",
+      "statement": "The target overlaps neither the source nor its text. A text that is not inside the source is in a block of its own, and the target takes it over. The library only moves an invitation to another place in invites_ or to a free place.",
       "guarantor": "caller",
       "guarantor_detail": "The std::vector and std::remove_if code of the C++ library, for the functions of SquadTable",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0), u64(x0 + 8) + 1)",
+      "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0), u64(x0 + 8) + 1) ∧ (ptr(x0) = x0 + 16 ∨ different_objects(this_, ptr(x0)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/squad_table.hpp: SquadTable::invite, accept, withdraw_invite, drop_invites",

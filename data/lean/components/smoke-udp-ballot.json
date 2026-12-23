@@ -47,7 +47,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -130,7 +130,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -153,8 +153,8 @@
         },
         {
           "precondition_id": "topic-apart",
-          "statement": "topic and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1)",
+          "statement": "topic and its text are no part of the object or of the text that it holds.",
+          "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1) ∧ different_objects(topic, ptr(this_ + 8)) ∧ different_objects(ptr(topic), ptr(this_ + 8))",
           "assumption_ids": [
             "topic-apart"
           ]
@@ -205,7 +205,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -248,7 +248,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -299,7 +299,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -342,7 +342,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -428,7 +428,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -479,7 +479,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -522,7 +522,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -573,7 +573,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -616,7 +616,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -659,7 +659,7 @@
         {
           "precondition_id": "text",
           "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
-          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
           ]
@@ -924,7 +924,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "Ballot: open is its only function that changes the topic",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+      "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/ballot.hpp: class Ballot, topic_, open",
@@ -1082,11 +1082,11 @@
     {
       "assumption_id": "topic-apart",
       "kind": "caller_obligation",
-      "statement": "topic and its text are no part of the object. topic is a local variable or a temporary value of the caller with a text of its own.",
+      "statement": "topic and its text are no part of the object or of the text that it holds. topic is a local variable or a temporary value of the caller with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_ballot",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1)",
+      "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1) ∧ different_objects(topic, ptr(this_ + 8)) ∧ different_objects(ptr(topic), ptr(this_ + 8))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_ballot"

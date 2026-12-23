@@ -31,7 +31,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -74,7 +74,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -98,7 +98,7 @@
         {
           "precondition_id": "new-track",
           "statement": "track is a live RailTrack with 1 to 64 keys.",
-          "lean_expr": "writable(track, 24) ∧ aligned(track, 8) ∧ initialized(track, 24) ∧ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8)))",
+          "lean_expr": "writable(track, 24) ∧ aligned(track, 8) ∧ initialized(track, 24) ∧ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ different_objects(track, ptr(track))",
           "assumption_ids": [
             "track-to-load"
           ]
@@ -114,7 +114,7 @@
         {
           "precondition_id": "separate",
           "statement": "The new track is apart from the player and from the track that it owns.",
-          "lean_expr": "separate(this_, 24, track, 24) ∧ separate(this_, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ (ptr(this_) = null ∨ separate(ptr(this_), 24, track, 24) ∧ separate(ptr(this_), 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ separate(track, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)), ptr(track), distance(ptr(track), ptr(track + 8))))",
+          "lean_expr": "separate(this_, 24, track, 24) ∧ separate(this_, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ (ptr(this_) = null ∨ separate(ptr(this_), 24, track, 24) ∧ separate(ptr(this_), 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ separate(track, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)), ptr(track), distance(ptr(track), ptr(track + 8))) ∧ different_objects(track, ptr(this_)) ∧ different_objects(track, ptr(ptr(this_))) ∧ different_objects(ptr(track), ptr(this_)) ∧ different_objects(ptr(track), ptr(ptr(this_))))",
           "assumption_ids": [
             "track-to-load-apart"
           ]
@@ -149,7 +149,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -192,7 +192,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -235,7 +235,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -278,7 +278,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -321,7 +321,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -391,7 +391,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -473,7 +473,7 @@
         {
           "precondition_id": "list",
           "statement": "keys is a live std::vector of 2 to 64 keys.",
-          "lean_expr": "writable(keys, 24) ∧ readable(keys, 24) ∧ aligned(keys, 8) ∧ initialized(keys, 24) ∧ distance(ptr(keys + 8), ptr(keys + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(keys), ptr(keys + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(keys), 8) ∧ 64 ≤ distance(ptr(keys), ptr(keys + 8)) ∧ from_new(ptr(keys)) ∧ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ ¬ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8)) + 1) ∧ separate(keys, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8)))",
+          "lean_expr": "writable(keys, 24) ∧ readable(keys, 24) ∧ aligned(keys, 8) ∧ initialized(keys, 24) ∧ distance(ptr(keys + 8), ptr(keys + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(keys), ptr(keys + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(keys), 8) ∧ 64 ≤ distance(ptr(keys), ptr(keys + 8)) ∧ from_new(ptr(keys)) ∧ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ ¬ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8)) + 1) ∧ separate(keys, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ different_objects(keys, ptr(keys))",
           "assumption_ids": [
             "keys-to-order"
           ]
@@ -551,7 +551,7 @@
         {
           "precondition_id": "room",
           "statement": "The track has no keys, or 1 to 64 keys in a block of its own.",
-          "lean_expr": "initialized(track, 24) ∧ (ptr(track) = null ∧ ptr(track + 8) = null ∧ ptr(track + 16) = null ∨ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8))))",
+          "lean_expr": "initialized(track, 24) ∧ (ptr(track) = null ∧ ptr(track + 8) = null ∧ ptr(track + 16) = null ∨ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ different_objects(track, ptr(track)))",
           "assumption_ids": [
             "track-room"
           ]
@@ -637,7 +637,7 @@
         {
           "precondition_id": "source",
           "statement": "x0 is a live RailTrack with 1 to 64 keys.",
-          "lean_expr": "writable(x0, 24) ∧ aligned(x0, 8) ∧ initialized(x0, 24) ∧ distance(ptr(x0 + 8), ptr(x0 + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(x0), ptr(x0 + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(x0), 8) ∧ from_new(ptr(x0)) ∧ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ ¬ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8)) + 1) ∧ separate(x0, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+          "lean_expr": "writable(x0, 24) ∧ aligned(x0, 8) ∧ initialized(x0, 24) ∧ distance(ptr(x0 + 8), ptr(x0 + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(x0), ptr(x0 + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(x0), 8) ∧ from_new(ptr(x0)) ∧ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ ¬ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8)) + 1) ∧ separate(x0, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ different_objects(x0, ptr(x0))",
           "assumption_ids": [
             "track-to-move"
           ]
@@ -653,7 +653,7 @@
         {
           "precondition_id": "separate",
           "statement": "The two tracks and the keys of the source do not overlap.",
-          "lean_expr": "separate(this_, 24, x0, 24) ∧ separate(this_, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+          "lean_expr": "separate(this_, 24, x0, 24) ∧ separate(this_, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ different_objects(this_, ptr(x0))",
           "assumption_ids": [
             "track-move-apart"
           ]
@@ -699,7 +699,7 @@
         {
           "precondition_id": "room",
           "statement": "The track has no keys, or 1 to 64 keys in a block of its own.",
-          "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+          "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ different_objects(this_, ptr(this_)))",
           "assumption_ids": [
             "track-room"
           ]
@@ -726,7 +726,7 @@
         {
           "precondition_id": "room",
           "statement": "The track has no keys, or 1 to 64 keys in a block of its own.",
-          "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+          "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ different_objects(this_, ptr(this_)))",
           "assumption_ids": [
             "track-room"
           ]
@@ -742,7 +742,7 @@
         {
           "precondition_id": "source",
           "statement": "x0 is a live RailTrack with 1 to 64 keys.",
-          "lean_expr": "writable(x0, 24) ∧ aligned(x0, 8) ∧ initialized(x0, 24) ∧ distance(ptr(x0 + 8), ptr(x0 + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(x0), ptr(x0 + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(x0), 8) ∧ from_new(ptr(x0)) ∧ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ ¬ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8)) + 1) ∧ separate(x0, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+          "lean_expr": "writable(x0, 24) ∧ aligned(x0, 8) ∧ initialized(x0, 24) ∧ distance(ptr(x0 + 8), ptr(x0 + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(x0), ptr(x0 + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(x0), 8) ∧ from_new(ptr(x0)) ∧ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ ¬ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8)) + 1) ∧ separate(x0, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ different_objects(x0, ptr(x0))",
           "assumption_ids": [
             "track-to-move"
           ]
@@ -758,7 +758,7 @@
         {
           "precondition_id": "separate",
           "statement": "The two tracks and the keys of the source do not overlap.",
-          "lean_expr": "separate(this_, 24, x0, 24) ∧ separate(this_, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+          "lean_expr": "separate(this_, 24, x0, 24) ∧ separate(this_, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ different_objects(this_, ptr(x0))",
           "assumption_ids": [
             "track-move-apart"
           ]
@@ -793,7 +793,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -844,7 +844,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -895,7 +895,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -938,7 +938,7 @@
         {
           "precondition_id": "track",
           "statement": "track_ is null or owns one track with 1 to 64 keys.",
-          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
           "assumption_ids": [
             "player-track"
           ]
@@ -973,7 +973,7 @@
         {
           "precondition_id": "room",
           "statement": "If this_ is not null, the track has no keys, or 1 to 64 keys in a block of its own.",
-          "lean_expr": "this_ = null ∨ initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+          "lean_expr": "this_ = null ∨ initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ different_objects(this_, ptr(this_)))",
           "assumption_ids": [
             "track-room"
           ]
@@ -1016,7 +1016,7 @@
         {
           "precondition_id": "room",
           "statement": "The track has no keys, or 1 to 64 keys in a block of its own.",
-          "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+          "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ different_objects(this_, ptr(this_)))",
           "assumption_ids": [
             "track-room"
           ]
@@ -1172,7 +1172,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "RailTrack, order_rail_keys and build_rail_track, which are the only functions that change its keys",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+      "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ different_objects(this_, ptr(this_)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/rail_track.hpp: struct RailTrack, order_rail_keys, build_rail_track",
@@ -1232,15 +1232,15 @@
         "wordings": [
           {
             "function_id": "studio_udp.order_rail_keys:a2ee88b8a2",
-            "lean_expr": "initialized(agg_result, 24) ∧ (ptr(agg_result) = null ∧ ptr(agg_result + 8) = null ∧ ptr(agg_result + 16) = null ∨ distance(ptr(agg_result + 8), ptr(agg_result + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(agg_result), ptr(agg_result + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(agg_result), 8) ∧ from_new(ptr(agg_result)) ∧ writable(ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8))) ∧ ¬ writable(ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8)) + 1) ∧ separate(agg_result, 24, ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8))))"
+            "lean_expr": "initialized(agg_result, 24) ∧ (ptr(agg_result) = null ∧ ptr(agg_result + 8) = null ∧ ptr(agg_result + 16) = null ∨ distance(ptr(agg_result + 8), ptr(agg_result + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(agg_result), ptr(agg_result + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(agg_result), 8) ∧ from_new(ptr(agg_result)) ∧ writable(ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8))) ∧ ¬ writable(ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8)) + 1) ∧ separate(agg_result, 24, ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8))) ∧ different_objects(agg_result, ptr(agg_result)))"
           },
           {
             "function_id": "studio_udp.build_rail_track:0541dbc2ad",
-            "lean_expr": "initialized(track, 24) ∧ (ptr(track) = null ∧ ptr(track + 8) = null ∧ ptr(track + 16) = null ∨ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8))))"
+            "lean_expr": "initialized(track, 24) ∧ (ptr(track) = null ∧ ptr(track + 8) = null ∧ ptr(track + 16) = null ∨ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ different_objects(track, ptr(track)))"
           },
           {
             "function_id": "studio_udp.RailTrack.end_ms:2644d24f2c",
-            "lean_expr": "this_ = null ∨ initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))"
+            "lean_expr": "this_ = null ∨ initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ different_objects(this_, ptr(this_)))"
           }
         ]
       }
@@ -1374,7 +1374,7 @@
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_camera_rail, build_rail_track and std::unique_ptr of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(x0, 24) ∧ aligned(x0, 8) ∧ initialized(x0, 24) ∧ distance(ptr(x0 + 8), ptr(x0 + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(x0), ptr(x0 + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(x0), 8) ∧ from_new(ptr(x0)) ∧ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ ¬ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8)) + 1) ∧ separate(x0, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+      "lean_expr": "writable(x0, 24) ∧ aligned(x0, 8) ∧ initialized(x0, 24) ∧ distance(ptr(x0 + 8), ptr(x0 + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(x0), ptr(x0 + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(x0), 8) ∧ from_new(ptr(x0)) ∧ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ ¬ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8)) + 1) ∧ separate(x0, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ different_objects(x0, ptr(x0))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/rail_track.hpp: build_rail_track, order_rail_keys, RailPlayer::load",
@@ -1434,11 +1434,11 @@
     {
       "assumption_id": "track-move-apart",
       "kind": "caller_obligation",
-      "statement": "The two tracks are different objects, and the keys of the source are no part of the target.",
+      "statement": "The two tracks are different objects. The keys of the source are in a block of their own, which the target takes over and is no part of.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_camera_rail, build_rail_track and std::unique_ptr of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 24, x0, 24) ∧ separate(this_, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+      "lean_expr": "separate(this_, 24, x0, 24) ∧ separate(this_, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ different_objects(this_, ptr(x0))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/rail_track.hpp: build_rail_track, RailPlayer::load",
@@ -1549,7 +1549,7 @@
       "guarantor": "caller",
       "guarantor_detail": "build_rail_track",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(keys, 24) ∧ readable(keys, 24) ∧ aligned(keys, 8) ∧ initialized(keys, 24) ∧ distance(ptr(keys + 8), ptr(keys + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(keys), ptr(keys + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(keys), 8) ∧ 64 ≤ distance(ptr(keys), ptr(keys + 8)) ∧ from_new(ptr(keys)) ∧ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ ¬ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8)) + 1) ∧ separate(keys, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8)))",
+      "lean_expr": "writable(keys, 24) ∧ readable(keys, 24) ∧ aligned(keys, 8) ∧ initialized(keys, 24) ∧ distance(ptr(keys + 8), ptr(keys + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(keys), ptr(keys + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(keys), 8) ∧ 64 ≤ distance(ptr(keys), ptr(keys + 8)) ∧ from_new(ptr(keys)) ∧ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ ¬ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8)) + 1) ∧ separate(keys, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ different_objects(keys, ptr(keys))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/rail_track.hpp: build_rail_track",
@@ -1951,7 +1951,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "RailPlayer: load and clear are its only functions that change track_",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+      "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ different_objects(this_, ptr(this_)) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(ptr(this_), ptr(ptr(this_))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ different_objects(this_, ptr(ptr(this_))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/rail_track.hpp: class RailPlayer, order_rail_keys",
@@ -2291,7 +2291,7 @@
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_camera_rail",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(track, 24) ∧ aligned(track, 8) ∧ initialized(track, 24) ∧ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8)))",
+      "lean_expr": "writable(track, 24) ∧ aligned(track, 8) ∧ initialized(track, 24) ∧ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ different_objects(track, ptr(track))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
@@ -2341,11 +2341,11 @@
     {
       "assumption_id": "track-to-load-apart",
       "kind": "caller_obligation",
-      "statement": "The new track and its keys are apart from the player and from the track that it owns. The new track is a temporary value of on_camera_rail with keys of its own.",
+      "statement": "The new track and its keys are apart from the player and from the track that it owns, and stay when that track is released. The new track is a temporary value of on_camera_rail with keys of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_camera_rail and the C++ library's allocator",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 24, track, 24) ∧ separate(this_, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ (ptr(this_) = null ∨ separate(ptr(this_), 24, track, 24) ∧ separate(ptr(this_), 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ separate(track, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)), ptr(track), distance(ptr(track), ptr(track + 8))))",
+      "lean_expr": "separate(this_, 24, track, 24) ∧ separate(this_, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ (ptr(this_) = null ∨ separate(ptr(this_), 24, track, 24) ∧ separate(ptr(this_), 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ separate(track, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)), ptr(track), distance(ptr(track), ptr(track + 8))) ∧ different_objects(track, ptr(this_)) ∧ different_objects(track, ptr(ptr(this_))) ∧ different_objects(ptr(track), ptr(this_)) ∧ different_objects(ptr(track), ptr(ptr(this_))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
@@ -2456,6 +2456,13 @@
       "main_path": "gameserver/src/udp_server.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "df6dab7eaecda3548d2bbe3f8659be7637fb61568c8ae10bb66382c16716e89b",
+      "sizes": []
     }
   ]
 }

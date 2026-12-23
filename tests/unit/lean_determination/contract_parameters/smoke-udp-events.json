@@ -15,9 +15,5 @@
     "studio_udp::EventLog::used": "this_:Ptr",
     "studio_udp::EventLog::records": "agg_result:Ptr this_:Ptr"
   },
-  "outside": {},
-  "in_words": [
-    "studio_udp.EventLog.append:f5afed3a3e whole-entries",
-    "studio_udp.EventLog.records:e8d43556dc whole-entries"
-  ]
+  "outside": {}
 }
