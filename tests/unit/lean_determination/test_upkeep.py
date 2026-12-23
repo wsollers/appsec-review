@@ -14,9 +14,10 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import ExternalAssumption, Program
+from appsec_review.lean.determination.component import ExternalAssumption, Precondition, Program
 from appsec_review.lean.determination.identity import Dependency, OutsideSource, SourceLocation
 from appsec_review.lean.determination.inventory import FunctionFingerprint, IncompleteUnit
+from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision, ProofPart
 from appsec_review.lean.determination.reuse import check_basis
 from appsec_review.lean.determination.rounds import RoundItem
@@ -472,6 +473,26 @@ def test_a_comparison_that_did_not_finish_is_done_again_though_nothing_changed()
     for wrong in (replace(record, unfinished=True), replace(stopped, tested=record.tested)):
         with pytest.raises(ValueError):
             closed(wrong)
+
+
+@pytest.mark.parametrize("change, compared_again", [
+    ({"functions": (function("on_packet", 61, "changed"),)}, {"parse"}),
+    ({"boundary": (BoundaryFunction.of("outside", V.BoundarySource.CONTRACT, (), (
+        BoundaryBody("outside", PATH, None, True, (), ()),), ()),)}, {"parse", "read_u16"}),
+], ids=["named by the contract", "one more without a model"])
+def test_other_callbacks_mean_a_new_comparison_with_the_same_model(
+        change: dict[str, Any], compared_again: set[str]) -> None:
+    """A pointer in the inputs can lead to another function now, so the decision waits for the comparison."""
+    hook = Precondition("hook", "p is on_packet", 'is_function(p, "on_packet")', ("caller-length",))
+    one = Target(functions=(*FUNCTIONS, function("on_packet", 61, "on")), on_entry=(hook,))
+    first = decided(one)
+    plan = planned(first, one.changed("two", *change.get("functions", ()), boundary=change.get("boundary", ())))
+    assert {name: action for (kind, name), action in actions(plan).items() if kind is I.MODEL} == {
+        "parse": A.KEEP, "read_u16": A.KEEP}
+    again = {item.subject: item for item in plan.items if item.kind is I.CORRESPONDENCE and not item.kept}
+    assert set(again) == compared_again and {item.action for item in again.values()} == {A.RECHECK}
+    assert {row.kind for item in again.values() for row in item.changes} == {K.CALLBACKS}
+    assert plan.claims[0].decision.action is A.RECHECK and plan.claims[0].result is None
 
 
 def test_code_moved_into_a_new_function_cannot_be_traced() -> None:
