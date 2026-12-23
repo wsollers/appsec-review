@@ -349,6 +349,18 @@ members use every byte stays a number.
 - **Still read as numbers:** structures with bit-fields, and those returned in two registers. For them the
   model can report an error that the C++ code does not have.
 
+## Structures passed by value and bit counts
+
+These also follow the compiled code exactly. Any other form leaves the function listed with its reason.
+
+| Compiled code | In the model | Refused |
+| --- | --- | --- |
+| A structure passed by value in memory | The called function gets the address of its own copy. For a function outside the model the copy ends with the call, so using its address later is an error. The assumption shows the type as `ptr to a copy of %struct.Name`. | A call of an outside function that has a handler for its exceptions |
+| A structure of up to 16 bytes that is read as a pair of numbers | Two numbers. A member without a value is reported at this read. | A structure with unused bytes, a pair of vectors, and an address whose member the code does not name |
+| A structure with one pointer, passed as a number because the registers for pointers are used up | The pointer | Any other conversion of a number to a pointer |
+| `__builtin_clz`, `__builtin_ctz` and `std::countl_zero` | The count. For zero, which has no defined count, undefined behavior `libPrecondition`. | The form of the instruction that has a result for zero |
+| `abs` | The absolute value. For the smallest number, undefined behavior `signedOverflow`. | The form of the instruction that wraps around |
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row

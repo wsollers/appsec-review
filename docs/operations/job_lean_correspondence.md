@@ -63,6 +63,10 @@ other bytes are not compared. Reading the whole structure into the register is n
 MemorySanitizer build does not check those reads either. It still reports a member without a value where the
 code uses it.
 
+Some functions cannot be called directly by the comparison: those that take a structure partly in registers
+and partly on the stack, and those that return one in registers of different kinds. They run only as part of a
+function that calls them, and have no record of their own that says `tested`.
+
 Some inputs cannot decide anything. They are counted as inconclusive with the reason, never as agreement:
 
 - The model stops because it does not describe the step, for example the text of a NaN, or a multiply and

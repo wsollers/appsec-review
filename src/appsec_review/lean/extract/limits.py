@@ -658,8 +658,9 @@ class Limits:
                 elif s.op == "call":
                     new = back
                 elif s.op in ("outside", "through"):
-                    new = UNKNOWN if exposed(values) else OUTSIDE.join(back)
-                    if new == UNKNOWN:
+                    new = OUTSIDE.join(back)
+                    if exposed(values):
+                        new = UNKNOWN
                         stored.add(UNKNOWN)
                 if s.dst is not None and new is not None:
                     changed |= cells.setdefault(s.dst, _Cell()).add(new)
