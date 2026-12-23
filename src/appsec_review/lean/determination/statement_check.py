@@ -479,9 +479,7 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
     if contract is None and keepers is not None and (
             keepers.contracts or keepers.starts_by or any(row.apart_by for row in keepers.wordings)):
         raise ValueError(f"asking about {assumption.assumption_id} requires its contract, which states what it names")
-    missing = [name for name in keepers.contracts if name not in others] if keepers is not None else []
-    if missing:
-        raise ValueError(f"asking about {assumption.assumption_id} requires contract {missing[0]}, which keeps it too")
+    _require_contracts(assumption, others)
     return CheckTask(
         CheckSubject.ASSUMPTION, assumption.assumption_id,
         assumption.content_sha256 if contract is None else assumption_sha256(assumption, contract, others), None,
@@ -490,6 +488,12 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
             (*_keepers(assumption, manifest, contract, others),
              *(describe_outside(assumption, manifest) if manifest is not None else ())),
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
+
+
+def _require_contracts(assumption: ExternalAssumption, others: Mapping[str, Modeled]) -> None:
+    for name in assumption.keepers.contracts if assumption.keepers is not None else ():
+        if name not in others:
+            raise ValueError(f"asking about {assumption.assumption_id} requires contract {name}, which keeps it too")
 
 
 def _keepers(assumption: ExternalAssumption, manifest: ModelManifest | None, contract: ComponentContract | None,
@@ -610,6 +614,7 @@ def reported_input_task(claim: Claim, proposition: FrozenProposition, assumption
     _same_claim(claim, proposition, proposition.proposition_id)
     if assumption.assumption_id not in reported_inputs(proposition, contract):
         raise ValueError(f"{proposition.proposition_id} has no question about {assumption.assumption_id}")
+    _require_contracts(assumption, others)
     digest = reported_input_sha256(proposition, assumption, contract, manifest, graph, others)
     if digest is None:
         uncalled = [item for item in proposition.stated_functions
