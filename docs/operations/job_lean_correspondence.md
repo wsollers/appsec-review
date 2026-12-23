@@ -52,7 +52,7 @@ the inventory and the correspondence records, and does not check the rest of the
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `total_seconds` | Time for all comparisons of the run, split over the components. Nothing new starts after it. A comparison that has started finishes, so the job can take longer by one group. |
+| `total_seconds` | Time for all comparisons of the run, split over the components. The smallest component goes first, and time it does not use passes on to the larger ones. Nothing new starts after it. A comparison that has started finishes, so the job can take longer by one group. |
 | `group_size` | How many functions of one source file are compared together. A smaller group loses less time when a function fails. |
 | `cases` | Inputs for each function. |
 | `seed` | Start value of the input generator. |

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +142,27 @@ def test_a_component_that_cannot_be_read_does_not_stop_the_others(tmp_path: Path
     assert [row["contract_id"] for row in result["components"]] == ["packet"]
     gap, = result["gaps"]
     assert gap["scope_id"] == "another" and "no model was generated for this contract" in gap["reason"]
+
+
+def test_the_largest_component_goes_last_and_gets_the_time_the_others_left(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    small, large = Target(), Target(scope=("serve",))
+    install(monkeypatch, Fake())
+    deadlines = []
+    update = correspondence_job.update_component
+
+    def watched(state: Any, harness: Any, start: Any, budget: Any, previous: Any) -> Any:
+        deadlines.append((state.contract.contract_id, budget.deadline - time.monotonic()))
+        return update(state, harness, start, budget, previous)
+
+    monkeypatch.setattr(correspondence_job, "update_component", watched)
+    outputs = {**published(large, "a", "another"), **published(small, "p")}
+
+    execute(context(tmp_path / "run", outputs, small.graph.inventory, total_seconds=1000))
+
+    (first, share), (last, rest) = deadlines
+    assert (first, last) == ("packet", "another")
+    assert share <= 500 < 900 < rest
 
 
 def test_each_component_is_compared_with_the_boundary_its_models_were_made_with(
