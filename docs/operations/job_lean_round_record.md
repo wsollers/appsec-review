@@ -161,4 +161,190 @@ paths in `next-run.toml` differ, because each attempt names its own folder. When
 job has to run again too. A later run that already started from the older files is not affected.
 
 <!-- generated:begin job=job_lean_round_record -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+## Declared job contract
+
+Save the round of each component contract, and the claims no contract covers, so that a later run can continue from them.
+
+Job: `job_lean_round_record`. Enabled in the dev recipe: **false**.
+Declarations describe possible work, not successful execution or consumed evidence.
+
+### Steps and tasks
+
+| Step | Task | Workers | Pool | Bound tool or gap | Handler |
+| --- | --- | --- | --- | --- | --- |
+| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L67) |
+
+### Accepted input declarations
+
+| Producer | Dataset | Schema | Channel | Availability | Missing policy |
+| --- | --- | --- | --- | --- | --- |
+| `job_lean_claim_intake` | `lean_claim_intake` | `appsec-review/lean-claim-intake/1` | current_out | required | reject |
+| `job_lean_claim_intake` | `lean_claim_set` | `appsec-review/lean-claim-set/1` | current_out | required | reject |
+| `job_lean_model_generation` | `lean_component_contract` | `appsec-review/lean-component-contract/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_model_round_items` | `appsec-review/lean-model-round-items/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
+| `job_lean_correspondence` | `lean_function_correspondence` | `appsec-review/lean-function-correspondence/1` | current_out | optional | gap |
+| `job_lean_correspondence` | `lean_correspondence_round_items` | `appsec-review/lean-correspondence-round-items/1` | current_out | optional | gap |
+| `job_lean_proposition_freeze` | `lean_frozen_proposition` | `appsec-review/lean-frozen-proposition/1` | current_out | optional | gap |
+| `job_lean_proposition_freeze` | `lean_unfrozen_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
+| `job_lean_proposition_freeze` | `lean_freeze_round_items` | `appsec-review/lean-freeze-round-items/1` | current_out | optional | gap |
+| `job_lean_statement_check` | `lean_statement_check` | `appsec-review/lean-statement-check/1` | current_out | optional | gap |
+| `job_lean_statement_check` | `lean_statement_check_round_items` | `appsec-review/lean-statement-check-round-items/1` | current_out | optional | gap |
+| `job_lean_determination` | `lean_determination_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
+| `job_lean_determination` | `lean_fact_statement` | `appsec-review/lean-fact-statement/1` | current_out | optional | gap |
+| `job_lean_determination` | `lean_fact_proof` | `appsec-review/lean-fact-proof/1` | current_out | optional | gap |
+| `job_lean_determination` | `lean_proof_source` | `appsec-review/lean-proof-source/1` | current_out | optional | gap |
+| `job_lean_determination` | `lean_determination_round_items` | `appsec-review/lean-determination-round-items/1` | current_out | optional | gap |
+
+### Published dataset declarations
+
+| Dataset | Step | Schema | Stage | Indexes | MCP route |
+| --- | --- | --- | --- | --- | --- |
+| `lean_maintenance_round` | `publish` | `appsec-review/lean-maintenance-round/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_next_run_settings` | `publish` | `appsec-review/lean-next-run-settings/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_round_bundle` | `publish` | `appsec-review/lean-round-bundle/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_run_record` | `publish` | `appsec-review/lean-run-record/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+
+Protected and artifact-only routes expose sanitized metadata, not payload access.
+
+### Model and guidance declarations
+
+No job-level model declaration; absence of a task binding remains [T-147](../TODO.md), not a nonexecution claim.
+
+### Test selection
+
+| Tier | Files or selectors |
+| --- | --- |
+| acceptance | None declared |
+| integration | None declared |
+| live | None declared |
+| unit | `tests/unit/job_lean_round_record/test_after_determination.py`<br>`tests/unit/job_lean_round_record/test_contract.py`<br>`tests/unit/job_lean_round_record/test_job.py`<br>`tests/unit/job_lean_round_record/test_records.py`<br>`tests/unit/lean_determination/test_run_record.py`<br>`tests/unit/lean_determination/test_uncovered_claims.py` |
+
+### Dagster placement
+
+Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **false**.
+
+Declared predecessors: `job_lean_determination`.
+
+### Declared dataflow
+
+```mermaid
+flowchart LR
+  job["job_lean_round_record"]
+  producer0["job_lean_claim_intake"]
+  input0["lean_claim_intake"]
+  input_schema0["appsec-review/lean-claim-intake/1"]
+  producer0 --> input0 --> job
+  input0 -. schema .-> input_schema0
+  producer1["job_lean_claim_intake"]
+  input1["lean_claim_set"]
+  input_schema1["appsec-review/lean-claim-set/1"]
+  producer1 --> input1 --> job
+  input1 -. schema .-> input_schema1
+  producer2["job_lean_model_generation"]
+  input2["lean_component_contract"]
+  input_schema2["appsec-review/lean-component-contract/1"]
+  producer2 --> input2 --> job
+  input2 -. schema .-> input_schema2
+  producer3["job_lean_model_generation"]
+  input3["lean_snapshot_inventory"]
+  input_schema3["appsec-review/lean-snapshot-inventory/1"]
+  producer3 --> input3 --> job
+  input3 -. schema .-> input_schema3
+  producer4["job_lean_model_generation"]
+  input4["lean_model_manifest"]
+  input_schema4["appsec-review/lean-model-manifest/1"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
+  producer5["job_lean_model_generation"]
+  input5["lean_model_round_items"]
+  input_schema5["appsec-review/lean-model-round-items/1"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
+  producer6["job_lean_model_generation"]
+  input6["lean_model_generation_tool_io"]
+  input_schema6["appsec-review/container-execution/1"]
+  producer6 --> input6 --> job
+  input6 -. schema .-> input_schema6
+  producer7["job_lean_correspondence"]
+  input7["lean_function_correspondence"]
+  input_schema7["appsec-review/lean-function-correspondence/1"]
+  producer7 --> input7 --> job
+  input7 -. schema .-> input_schema7
+  producer8["job_lean_correspondence"]
+  input8["lean_correspondence_round_items"]
+  input_schema8["appsec-review/lean-correspondence-round-items/1"]
+  producer8 --> input8 --> job
+  input8 -. schema .-> input_schema8
+  producer9["job_lean_proposition_freeze"]
+  input9["lean_frozen_proposition"]
+  input_schema9["appsec-review/lean-frozen-proposition/1"]
+  producer9 --> input9 --> job
+  input9 -. schema .-> input_schema9
+  producer10["job_lean_proposition_freeze"]
+  input10["lean_unfrozen_result"]
+  input_schema10["appsec-review/lean-determination-result/1"]
+  producer10 --> input10 --> job
+  input10 -. schema .-> input_schema10
+  producer11["job_lean_proposition_freeze"]
+  input11["lean_freeze_round_items"]
+  input_schema11["appsec-review/lean-freeze-round-items/1"]
+  producer11 --> input11 --> job
+  input11 -. schema .-> input_schema11
+  producer12["job_lean_statement_check"]
+  input12["lean_statement_check"]
+  input_schema12["appsec-review/lean-statement-check/1"]
+  producer12 --> input12 --> job
+  input12 -. schema .-> input_schema12
+  producer13["job_lean_statement_check"]
+  input13["lean_statement_check_round_items"]
+  input_schema13["appsec-review/lean-statement-check-round-items/1"]
+  producer13 --> input13 --> job
+  input13 -. schema .-> input_schema13
+  producer14["job_lean_determination"]
+  input14["lean_determination_result"]
+  input_schema14["appsec-review/lean-determination-result/1"]
+  producer14 --> input14 --> job
+  input14 -. schema .-> input_schema14
+  producer15["job_lean_determination"]
+  input15["lean_fact_statement"]
+  input_schema15["appsec-review/lean-fact-statement/1"]
+  producer15 --> input15 --> job
+  input15 -. schema .-> input_schema15
+  producer16["job_lean_determination"]
+  input16["lean_fact_proof"]
+  input_schema16["appsec-review/lean-fact-proof/1"]
+  producer16 --> input16 --> job
+  input16 -. schema .-> input_schema16
+  producer17["job_lean_determination"]
+  input17["lean_proof_source"]
+  input_schema17["appsec-review/lean-proof-source/1"]
+  producer17 --> input17 --> job
+  input17 -. schema .-> input_schema17
+  producer18["job_lean_determination"]
+  input18["lean_determination_round_items"]
+  input_schema18["appsec-review/lean-determination-round-items/1"]
+  producer18 --> input18 --> job
+  input18 -. schema .-> input_schema18
+  output0["lean_maintenance_round"]
+  output_schema0["appsec-review/lean-maintenance-round/1"]
+  job --> output0
+  output0 -. schema .-> output_schema0
+  output1["lean_next_run_settings"]
+  output_schema1["appsec-review/lean-next-run-settings/1"]
+  job --> output1
+  output1 -. schema .-> output_schema1
+  output2["lean_round_bundle"]
+  output_schema2["appsec-review/lean-round-bundle/1"]
+  job --> output2
+  output2 -. schema .-> output_schema2
+  output3["lean_run_record"]
+  output_schema3["appsec-review/lean-run-record/1"]
+  job --> output3
+  output3 -. schema .-> output_schema3
+```
+
 <!-- generated:end -->
