@@ -131,6 +131,34 @@ def count_items(items: Iterable[RoundItem]) -> tuple[RoundCount, ...]:
 
 
 @dataclass(frozen=True, slots=True)
+class RefutationCount:
+    """The refuted claims of a round, and how many of them have each limit a reader has to know.
+
+    ``judged`` ones rest on something about the target that was judged and not proved.
+    ``not_carried_over`` ones rest on a stated difference from the deployed program. With
+    ``remaining_effects`` the code may still throw or stop. One claim can have several of these.
+    """
+
+    refuted: int = 0
+    judged: int = 0
+    not_carried_over: int = 0
+    remaining_effects: int = 0
+
+    @classmethod
+    def of(cls, results: Iterable[DeterminationResult]) -> RefutationCount:
+        rows = [row for row in results if row.outcome is Outcome.REFUTED]
+        return cls(len(rows), sum(bool(row.judged) for row in rows), sum(not row.carries_over for row in rows),
+                   sum(bool(row.remaining_effects) for row in rows))
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RefutationCount:
+        read = Fields(raw, where)
+        result = cls(*(read.integer(name) for name in ("refuted", "judged", "not_carried_over", "remaining_effects")))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class MaintenanceRound(Document):
     """What one round reused, regenerated, invalidated or left undecided.
 
@@ -154,6 +182,7 @@ class MaintenanceRound(Document):
     items: tuple[RoundItem, ...]
     counts: tuple[RoundCount, ...]
     cost: Cost
+    refutations: RefutationCount = RefutationCount()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> MaintenanceRound:
@@ -169,6 +198,7 @@ class MaintenanceRound(Document):
             read.items("function_changes", FunctionChange.from_mapping, limit=1_000_000),
             read.items("items", RoundItem.from_mapping, limit=1_000_000),
             read.items("counts", RoundCount.from_mapping), read_cost(read),
+            RefutationCount.from_mapping(read.take("refutations"), "round.refutations"),
         )
         read.done()
         unique_by(result.function_changes, lambda row: row.key, "round.function_changes")
@@ -218,4 +248,6 @@ def check_round(record: MaintenanceRound, previous: Iterable[DeterminationResult
             problems.append(f"the round does not record the decision for claim {row.claim.id}")
     problems.extend(f"the earlier decision for claim {row.claim.id} is followed {successors[row.ref]} times"
                     for row in before if successors[row.ref] != 1)
+    if record.refutations != RefutationCount.of(after):
+        problems.append("the round miscounts its refutations or their limits")
     return tuple(problems)

@@ -1869,6 +1869,88 @@ CBMC_RAW = Artifact(
     description='Raw CBMC XML/JSON traces.',
 )
 
+# 28a. job_esbmc_analysis
+ESBMC_PLAN = Artifact(
+    job='job_esbmc_analysis',
+    name='esbmc_plan',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/esbmc-plan/1',
+    step='load',
+    family='scanner_findings',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Selected scanner findings and the source units ESBMC will check.',
+)
+ESBMC_RESULTS = Artifact(
+    job='job_esbmc_analysis',
+    name='esbmc_results',
+    pattern='**/*.sqlite',
+    kind='sqlite',
+    schema='appsec-review/retrieval-index/2',
+    step='acceptance',
+    family='scanner_findings',
+    disposition='indexed',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    indexes=('observations',),
+    query_route='find/search index=observations; review-package bounded_analysis context',
+    description='Retrieval index shard of bounded ESBMC results, each with its limits and gaps.',
+)
+ESBMC_COVERAGE = Artifact(
+    job='job_esbmc_analysis',
+    name='esbmc_coverage',
+    pattern='**/*.sqlite',
+    kind='sqlite',
+    optional=True,
+    schema='appsec-review/retrieval-index/2',
+    step='acceptance',
+    family='scanner_findings',
+    disposition='indexed',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    indexes=('observations',),
+    query_route='coverage index=observations',
+    description='Retrieval index shard of ESBMC bounded verification coverage.',
+)
+ESBMC_SUMMARY = Artifact(
+    job='job_esbmc_analysis',
+    name='esbmc_summary',
+    pattern='*.json',
+    kind='json',
+    schema='appsec-review/esbmc-summary/1',
+    step='acceptance',
+    family='scanner_findings',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='ESBMC bounded model checking summary.',
+)
+ESBMC_RAW = Artifact(
+    job='job_esbmc_analysis',
+    name='esbmc_raw',
+    pattern='**/*',
+    kind='file',
+    optional=True,
+    schema='application/octet-stream',
+    step='analyze',
+    family='scanner_findings',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Generated ESBMC harnesses and raw checker output.',
+)
+
 # 28b. job_lean_formalization
 LEAN_FORMALIZATION_SUMMARY = Artifact(
     job='job_lean_formalization',
@@ -4164,6 +4246,13 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         CBMC_COVERAGE,
         CBMC_SUMMARY,
         CBMC_RAW,
+    ),
+    "job_esbmc_analysis": (
+        ESBMC_PLAN,
+        ESBMC_RESULTS,
+        ESBMC_COVERAGE,
+        ESBMC_SUMMARY,
+        ESBMC_RAW,
     ),
     "job_lean_formalization": (
         LEAN_FORMALIZATION_SUMMARY,

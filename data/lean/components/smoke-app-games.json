@@ -1741,7 +1741,32 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "camera::register_game_routes::(unnamed)"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "camera.register_game_routes.-unnamed-.operator:cab07ef9b2",
+          "camera.register_game_routes.-unnamed-.operator:39e365b6ee",
+          "camera.register_game_routes.-unnamed-.operator:1dac148f42",
+          "camera.register_game_routes.-unnamed-.operator:0edb09207e",
+          "camera.register_game_routes.-unnamed-.operator:09ab0483c2",
+          "camera.register_game_routes.-unnamed-.operator:94a2b378b5",
+          "camera.register_game_routes.-unnamed-.operator:6ee67a92f0",
+          "camera.register_game_routes.-unnamed-.operator:f65358a467",
+          "camera.register_game_routes.-unnamed-.operator:67d9f9ef7d",
+          "camera.register_game_routes.-unnamed-.operator:6ac314ed38",
+          "camera.register_game_routes.-unnamed-.operator:bca885f61a",
+          "camera.register_game_routes.-unnamed-.operator:17cefc63a6",
+          "camera.register_game_routes.-unnamed-.operator:b13783fcab",
+          "camera.register_game_routes.-unnamed-.operator:267f4231e1",
+          "camera.register_game_routes.-unnamed-.operator:173b8f3479"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "settings-memory",
@@ -1900,6 +1925,33 @@
     {
       "subject": "functions that the compiler writes",
       "reason": "The copy constructors and destructors of the route handlers have no source text here and are not in scope."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat.",
+      "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "source_paths": [
+        "third_party/studio_compat"
+      ],
+      "assumptions": []
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang without optimization.",
+      "deployed": "app/Dockerfile builds the server with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
     }
   ]
 }

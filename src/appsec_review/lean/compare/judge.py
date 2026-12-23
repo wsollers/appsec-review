@@ -17,6 +17,8 @@ WILD = (
     *("-buffer-overflow", "negative-size-param", "insufficient space", "SEGV"),
     *("use-after-poison", "unknown-crash"),
 )
+#: Reports of an address that wraps around.
+WRAPS = ("pointer index expression", "addition of unsigned offset", "subtraction of unsigned offset")
 #: What each kind of undefined behaviour looks like in a sanitizer report.
 REPORTS: dict[str, tuple[str, ...]] = {
     "signedOverflow": ("signed integer overflow", "negation of"),
@@ -28,9 +30,9 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "nullArith": ("to null pointer", "null pointer"),
     "oobRead": WILD,
     "oobWrite": WILD,
-    "indexOob": ("out of bounds",),
+    "indexOob": ("out of bounds", *WRAPS),
     "subobjectOob": ("out of bounds", "-buffer-overflow"),
-    "ptrArith": ("pointer index expression", "addition of unsigned offset", "subtraction of unsigned offset"),
+    "ptrArith": WRAPS,
     "misaligned": ("misaligned address",),
     "useAfterFree": ("heap-use-after-free",),
     "useAfterScope": ("stack-use-after-scope", "stack-use-after-return"),
@@ -38,7 +40,7 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "doubleFree": ("attempting double-free",),
     "freeMismatch": ("alloc-dealloc-mismatch", "new-delete-type-mismatch"),
     "overlap": ("param-overlap",),
-    "nonnullArg": ("null pointer passed as argument", "null pointer returned"),
+    "nonnullArg": ("null pointer passed as argument", "null pointer returned", "SEGV"),
     "badBool": ("is not a valid value for type",),
     "badEnum": ("is not a valid value for type",),
     "floatCast": ("outside the range of representable values",),
@@ -61,6 +63,8 @@ UNOBSERVED = {
 
 
 UNWATCHED = "reads an indeterminate value inside the installed C++ library, which is built without that check"
+
+ELSEWHERE = "the check for indeterminate values reports code that is not part of the program"
 
 UNREADABLE = "the program ended in a way that left no memory to read"
 
@@ -362,11 +366,17 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     why = same_memory(native, model, case.buffers, case.private, case.variables)
     if why:
         return Verdict("mismatch", why)
-    memory = native.memory
-    if memory is not None and memory.report.get("tool") == "memory":
-        there = report_location(memory.report, case.contracts)
-        return Verdict("mismatch", f"native reads an indeterminate value at {there}, model does not")
-    return Verdict("value")
+    return judge_quiet(native.memory, case) or Verdict("value")
+
+
+def judge_quiet(memory: Run | None, case: Case) -> Verdict | None:
+    """The model reads no indeterminate value. None if the memory build found none either."""
+    if memory is None or memory.report.get("tool") != "memory":
+        return None
+    there = report_location(memory.report, case.contracts)
+    if there is None:
+        return Verdict("inconclusive", ELSEWHERE)
+    return Verdict("mismatch", f"native reads an indeterminate value at {there}, model does not")
 
 
 def judge_stop(native: Run, model: Run, case: Case) -> Verdict:
@@ -377,12 +387,10 @@ def judge_stop(native: Run, model: Run, case: Case) -> Verdict:
     if why:
         return Verdict("mismatch", f"when the program stops, {why}")
     memory = native.memory
-    if memory is not None and memory.report.get("tool") == "memory":
-        # The function that ends the program is not modeled, so what it reads is an assumption.
-        if all(f[0] != model.detail for f in memory.report.get("frames", [])):
-            there = report_location(memory.report, case.contracts)
-            return Verdict("mismatch", f"native reads an indeterminate value at {there}, model does not")
-    return Verdict("error")
+    # The function that ends the program is not modeled, so what it reads is an assumption.
+    if memory is not None and any(f[0] == model.detail for f in memory.report.get("frames", [])):
+        return Verdict("error")
+    return judge_quiet(memory, case) or Verdict("error")
 
 
 def judge_load(model: Run, memory: Run | None, case: Case) -> Verdict:
@@ -393,14 +401,21 @@ def judge_load(model: Run, memory: Run | None, case: Case) -> Verdict:
         there = report_location(memory.report, case.contracts)
         if there == here:
             return Verdict("error", model.kind)
-        if case.unwatched(model.site):
-            return Verdict("inconclusive", UNWATCHED)
+        if there is None or case.unwatched(model.site):
+            return Verdict("inconclusive", UNWATCHED if there else ELSEWHERE)
         return Verdict("mismatch", f"indeterminate value read at {here} in the model, at {there} in native")
     if memory is not None and memory.status in ("ok", "threw"):
         if case.unwatched(model.site):
             return Verdict("inconclusive", UNWATCHED)
         return Verdict("mismatch", f"model reads an indeterminate value at {here}, native does not")
     return Verdict("inconclusive", UNOBSERVED[model.kind])
+
+
+def _leaves_blocks(model: Run) -> bool:
+    """Whether the model's result holds an address outside the block it was formed from."""
+    found = [v for _, v in model.values if isinstance(v, tuple)]
+    found += [link for r in model.regions.values() for link in r.links.values()]
+    return any(b in model.regions and not 0 <= at <= model.regions[b].size for b, at in found)
 
 
 def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
@@ -417,16 +432,18 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
             if kind not in UNOBSERVED:
                 return Verdict("mismatch", f"{kind} at {here} in the model, {there} in native")
     if kind in UNOBSERVED:
-        if kind == "ptrArith" and native.status == "report":
+        if native.status == "report" and any(x in native.report.get("message", "") for x in WRAPS):
             # The sanitizer only sees an address that wraps around, so it passed the model's stop and
             # reports a later one. The relaxed run ignores both.
-            if any(x in native.report.get("message", "") for x in REPORTS["ptrArith"]):
-                return Verdict("inconclusive", UNOBSERVED[kind])
+            return Verdict("inconclusive", UNOBSERVED[kind])
         if relaxed is not None and relaxed.status == "ub" and relaxed.kind in UNOBSERVED:
             if relaxed.kind != "uninitRead":
                 return Verdict("inconclusive", UNOBSERVED[kind])
         if relaxed is not None:
             after = judge(native, relaxed, None, case)
+            if after.result == "mismatch" and _leaves_blocks(relaxed):
+                # Natively such an address is only a number, and it can fall into another block.
+                return Verdict("inconclusive", UNOBSERVED[kind])
             if after.result in ("mismatch", "failed"):
                 return Verdict(after.result, f"after {kind}: {after.why}")
             if after.result == "error":

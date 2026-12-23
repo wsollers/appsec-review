@@ -107,6 +107,8 @@ class Function:
     dbg: int | None
     blocks: list[BasicBlock]
     lines: list[str]
+    #: Attributes of the result, such as ``nonnull`` for a reference.
+    ret_attrs: dict[str, Any] = field(default_factory=dict)
 
 
 LINKAGE = {"private", "internal", "external", "extern_weak", "common", "available_externally"}
@@ -720,7 +722,7 @@ class Module:
             w = t.next()
             if w not in ("dso_local", "hidden", "protected", "dllexport"):
                 linkage = w
-        t.attributes()
+        ret_attrs = t.attributes()
         ret = t.type()
         t.next()
         t.expect("(")
@@ -764,7 +766,7 @@ class Module:
                 line += " " + lines[i].strip()
                 i += 1
             cur.instrs.append(parse_instruction(line))
-        return Function(name, ret, params, vararg, linkage, dbg, blocks, lines)
+        return Function(name, ret, params, vararg, linkage, dbg, blocks, lines, ret_attrs)
 
     # -- debug metadata --------------------------------------------------------
 

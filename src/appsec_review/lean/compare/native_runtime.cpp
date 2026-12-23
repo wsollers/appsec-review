@@ -422,13 +422,18 @@ static void run_case() {
     }
   } catch (...) {
     g_active = false;
+    if (LX_MEMORY) {
+      // The type's name comes from a library that this build does not check.
+      put("threw unknown");
+      finish();
+    }
     const std::type_info *t = abi::__cxa_current_exception_type();
     int status = 0;
     char *name = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &status) : nullptr;
     for (char *c = name; c && *c; c++)
       if (*c == ' ') *c = '_';
     put("threw %s", name ? name : "unknown");
-    if (!LX_MEMORY) dump_state();
+    dump_state();
     finish();
   }
   dump_state();

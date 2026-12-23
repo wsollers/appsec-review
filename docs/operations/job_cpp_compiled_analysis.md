@@ -464,7 +464,8 @@ does not approve analysis loss.
 `job_config_sha256` (up to compatible `[operational.*]` tuning), `input_identity`, and upstream
 `current` attempt bindings match. Topological `--restart-from-job` unlinks `current` on
 `job_cpp_compiled_analysis` and all transitive descendants (`job_cpp_symbol_index`,
-`job_clang_static_analysis`, `job_cpg_analysis`, `job_cbmc_analysis`, `job_code_graph_index`, and
+`job_clang_static_analysis`, `job_cpg_analysis`, `job_cbmc_analysis`,
+`job_esbmc_analysis`, `job_code_graph_index`, and
 downstream consumers) while keeping valid upstream `*/current` symlinks and historical
 `attempt_<NNNN>` directories intact; any rerun executes `prepare.projects` and all enabled
 compiler/analyzer branches in a fresh `attempt_<NNNN>/` directory without salvaging branch or unit

@@ -70,7 +70,8 @@ for _sym, _ty in {
     "_ZSt19__throw_logic_errorPKc": "std::logic_error",
     "_ZSt24__throw_invalid_argumentPKc": "std::invalid_argument",
 }.items():
-    LIBC[_sym] = _c("Libc.throwStd", "-", "never", f"throws {_ty}", f'"{_ty}"')
+    _about = f"throws {_ty}, or std::logic_error for a null message; the message is not read"
+    LIBC[_sym] = _c("Libc.throwMsg", "p", "never", _about, f'"{_ty}"')
 for _sym, _ty in {
     "_ZSt17__throw_bad_allocv": "std::bad_alloc",
     "_ZSt28__throw_bad_array_new_lengthv": "std::bad_array_new_length",
@@ -82,7 +83,8 @@ _ABOUT = "libstdc++ std::string on its documented ABI layout"
 
 
 def _string(name: str, op: str, args: str, ret: str, const: bool = False) -> None:
-    LIBC[f"_ZN{'K' if const else ''}{_S}{name}"] = _c(f"StdString.{op}", args, ret, _ABOUT)
+    about = f"{_ABOUT}; result is -1, 0 or 1" if op.startswith("compare") else _ABOUT
+    LIBC[f"_ZN{'K' if const else ''}{_S}{name}"] = _c(f"StdString.{op}", args, ret, about)
 
 
 for _n, _op, _a, _r in (
@@ -95,6 +97,16 @@ for _n, _op, _a, _r in (
     ("4dataEv", "data", "p", "p"),
     ("5c_strEv", "data", "p", "p"),
     ("4findEcm", "findChar", "pww", "i64"),
+    ("4findEPKcm", "findCstr", "ppw", "i64"),
+    ("5rfindEPKcm", "rfindCstr", "ppw", "i64"),
+    ("7compareERKS4_", "compareStr", "pp", "i32"),
+    ("7compareEPKc", "compareCstr", "pp", "i32"),
+    ("7compareEmmRKS4_", "comparePartStr", "pwwp", "i32"),
+    ("7compareEmmPKc", "comparePartCstr", "pwwp", "i32"),
+    ("8capacityEv", "capacityOf", "p", "i64"),
+    ("7_M_dataEv", "data", "p", "p"),
+    ("13_M_local_dataEv", "localData", "p", "p"),
+    ("13get_allocatorEv", "getAllocator", "-p", "u"),
 ):
     _string(_n, _op, _a, _r, True)
 for _n, _op, _a, _r in (
@@ -104,6 +116,8 @@ for _n, _op, _a, _r in (
     ("4dataEv", "data", "p", "p"),
     ("5clearEv", "clear", "p", "u"),
     ("7reserveEm", "reserve", "pw", "u"),
+    ("6resizeEm", "resize", "pw", "u"),
+    ("6resizeEmc", "resizeFill", "pww", "u"),
     ("9push_backEc", "pushBack", "pw", "u"),
     ("pLEc", "appendChar", "pw", "p"),
     ("pLEPKc", "appendCstr", "pp", "p"),
@@ -111,6 +125,27 @@ for _n, _op, _a, _r in (
     ("6appendERKS4_", "appendStr", "pp", "p"),
     ("6appendEPKc", "appendCstr", "pp", "p"),
     ("6appendEPKcm", "appendN", "ppw", "p"),
+    ("6appendEmc", "appendFill", "pww", "p"),
+    ("6assignEPKc", "assignCstr", "pp", "p"),
+    ("6assignEPKcm", "assignN", "ppw", "p"),
+    ("6assignEmc", "assignFill", "pww", "p"),
+    ("6insertEmPKc", "insertCstr", "pwp", "p"),
+    ("6insertEmPKcm", "insertN", "pwpw", "p"),
+    ("6insertEmRKS4_", "insertStr", "pwp", "p"),
+    ("4backEv", "back", "p", "p"),
+    ("10_M_disposeEv", "dtor", "p", "u"),
+    ("11_M_capacityEm", "setCapacity", "pw", "u"),
+    ("12_M_constructEmc", "constructFill", "pww", "u"),
+    ("12_Alloc_hiderC1EPcRKS3_", "setData", "pp-", "u"),
+    ("12_Alloc_hiderC1EPcOS3_", "setData", "pp-", "u"),
+    ("13_M_local_dataEv", "localData", "p", "p"),
+    ("13_M_set_lengthEm", "setLength", "pw", "u"),
+    ("7_M_dataEPc", "setData", "pp", "u"),
+    ("9_M_createERmm", "createAt", "-pw", "p"),
+    ("13_S_copy_charsEPcPKcS7_", "copyChars", "ppp", "u"),
+    ("13_S_copy_charsEPcS5_S5_", "copyChars", "ppp", "u"),
+    ("13_S_copy_charsEPcN9__gnu_cxx17__normal_iteratorIPKcS4_EESA_", "copyChars", "ppp", "u"),
+    ("13_S_copy_charsEPcN9__gnu_cxx17__normal_iteratorIS5_S4_EES8_", "copyChars", "ppp", "u"),
     ("aSERKS4_", "assign", "pp", "p"),
     ("aSEOS4_", "assignMove", "pp", "p"),
     ("aSEPKc", "assignCstr", "pp", "p"),
@@ -118,12 +153,14 @@ for _n, _op, _a, _r in (
     _string(_n, _op, _a, _r)
 for _k in "12":
     _string(f"C{_k}Ev", "init", "p", "u")
+    _string(f"C{_k}ERKS3_", "init", "p-", "u")
     _string(f"D{_k}Ev", "dtor", "p", "u")
     _string(f"C{_k}ERKS4_", "ctorCopy", "pp", "u")
     _string(f"C{_k}EOS4_", "ctorMove", "pp", "u")
     _string(f"C{_k}IS3_EEPKcRKS3_", "ctorCstr", "pp-", "u")
     _string(f"C{_k}EPKcmRKS3_", "ctorCstrN", "ppw-", "u")
     _string(f"C{_k}EmcRKS3_", "ctorFill", "pww-", "u")
+    _string(f"C{_k}IS3_EEmcRKS3_", "ctorFill", "pww-", "u")
 # substr returns through a hidden result pointer.
 LIBC[f"_ZNK{_S}6substrEmm"] = _c("StdString.substr", "ppww", "u", _ABOUT)
 

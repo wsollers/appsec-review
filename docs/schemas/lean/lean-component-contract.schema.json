@@ -14,7 +14,8 @@
     "functions",
     "interfaces",
     "assumptions",
-    "exclusions"
+    "exclusions",
+    "differences"
   ],
   "properties": {
     "schema": {
@@ -64,6 +65,13 @@
       "maxItems": 1024,
       "items": {
         "$ref": "#/$defs/exclusion"
+      }
+    },
+    "differences": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/build_difference"
       }
     }
   },
@@ -138,6 +146,7 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
             "checker",
             "settings"
           ]
@@ -159,7 +168,7 @@
     },
     "external_assumption": {
       "type": "object",
-      "description": "Something relied on that the component does not establish. describes pins the code the statement is about; a change there needs a new check.",
+      "description": "Something relied on that the statement does not establish. describes pins the code the statement is about; a change there needs a new check. keepers is given exactly for a data_invariant.",
       "additionalProperties": false,
       "required": [
         "assumption_id",
@@ -254,6 +263,16 @@
           "items": {
             "$ref": "#/$defs/dependency"
           }
+        },
+        "keepers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fact_keepers"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -294,6 +313,13 @@
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
           },
           "uniqueItems": true
+        },
+        "confirms_only": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "True for a limit that only the order of calls keeps. A proof does not use it; a counterexample has to meet it."
         }
       }
     },
@@ -420,6 +446,133 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "fact_keepers": {
+      "type": "object",
+      "description": "The functions that make a fact about an object true, leave it true, or end it. classes are the classes whose members can reach the object.",
+      "additionalProperties": false,
+      "required": [
+        "classes",
+        "established_by",
+        "kept_by",
+        "ended_by",
+        "wordings"
+      ],
+      "properties": {
+        "classes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "established_by": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "kept_by": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "ended_by": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "wordings": {
+          "type": "array",
+          "maxItems": 1024,
+          "description": "The same fact about the same object, for each function whose parameters name the object differently.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "function_id",
+              "lean_expr"
+            ],
+            "properties": {
+              "function_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+              },
+              "lean_expr": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
+              }
+            }
+          }
+        }
+      }
+    },
+    "build_difference": {
+      "type": "object",
+      "description": "One way the deployed program differs from the analysed build. With no assumptions and no source_paths it applies to every decision.",
+      "additionalProperties": false,
+      "required": [
+        "difference_id",
+        "analysed",
+        "deployed",
+        "assumptions",
+        "source_paths"
+      ],
+      "properties": {
+        "difference_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "analysed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "deployed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "source_paths": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "uniqueItems": true
         }
       }
     }

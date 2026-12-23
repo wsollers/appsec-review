@@ -12,7 +12,9 @@ import pytest
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.bundle import save_bundle
 from appsec_review.lean.determination.identity import Cost
+from appsec_review.lean.determination.result import ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.reporting.formalization_answers import (
     ANSWERS_SCHEMA,
     Answer,
@@ -47,7 +49,19 @@ from appsec_review.reporting.formalization_score import (
     without_judged_callers,
     wrongly_dismissed,
 )
-from tests.unit.lean_determination.examples import Target, claim, confirmed, finished, freeze, native, refuted, sha
+from tests.unit.lean_determination.examples import (
+    AUTHOR,
+    CHECKER,
+    Target,
+    buffered,
+    claim,
+    confirmed,
+    finished,
+    freeze,
+    native,
+    refuted,
+    sha,
+)
 
 YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
@@ -417,6 +431,44 @@ def test_bundle_confirmation_needs_the_input_limits_and_what_the_run_set_up(
     assert (found.started_at, found.problems, found.stale_check) == ("entry", (), False)
     assert (found.input_limits, found.setup) == read
     assert settle(found, unasked=False) == counts_as
+
+
+def test_bundle_refutation_that_rests_on_a_proved_fact_is_read_without_problems() -> None:
+    target = buffered()
+    row = claim(target)
+    proposition = freeze(target, row)
+    whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
+    found = answers_from_bundles("list-1", [whole], LISTED).rows["V-1"]
+    assert (found.outcome, found.assumptions, found.problems, found.judged_callers) == ("refuted", YES, (), True)
+
+
+def test_bundle_shows_a_duty_that_may_be_object_state_as_an_unsupported_assumption() -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    made = refuted(target, row, proposition, state=target.checked(row, proposition, kind=NO))
+    bundle = replace(finished(target, (row,), (proposition,), (refuted(target, row, proposition),)),
+                     results=(made,), statement_checks=target.checks(row, proposition, kind=NO))
+    found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+    assert (found.statement, found.assumptions, found.problems) == (YES, NO, ())
+    assert settle(found, unasked=False) == "undecided"
+
+
+def test_bundle_counts_an_impossible_answer_from_outside_against_the_setup() -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    answer = ScriptedAnswer("atoi", ("text at p: 12",), "2147483647", ())
+    said = outside_answer_task(answer, AUTHOR).answered(
+        CHECKER, V.CheckAnswer.NO, "It returns 12.", response_sha256=sha("answer"), cost=Cost(model_calls=1))
+    checks = (*target.checks(row, proposition), said)
+    made = confirmed(target, row, proposition, run=replace(native(), scripted=(answer,)),
+                     state=replace(target.state, checks=index_checks(checks)))
+    bundle = replace(finished(target, (row,), (proposition,), (confirmed(target, row, proposition),)),
+                     results=(made,), statement_checks=checks)
+    found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+    assert (found.input_limits, found.setup, found.problems) == (YES, NO, ())
+    assert settle(found, unasked=False) == "undecided"
 
 
 def test_bundle_shares_the_cost_of_an_assumption_between_its_findings() -> None:

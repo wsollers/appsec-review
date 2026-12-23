@@ -164,7 +164,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         _check_reportable(kinds, claimed, manifest, question)
     if question.template is PropertyTemplate.POSTCONDITION:
-        _check_postcondition(rule_of(claim), question)
+        _check_wraparound(rule_of(claim), question)
     try:
         draft = FrozenProposition(
             f"proposition:{claim.claim_id}", claim.ref, manifest.snapshot, contract.ref, manifest.ref,
@@ -232,8 +232,9 @@ def _check_may_abort(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, 
         why = f"{' and '.join(only)} does harm by stopping the program, so another stop does not answer the claim"
     else:
         return
-    raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                      f"may_abort: {why}, and the statement would accept that the program stops. Leave may_abort out")
+    raise NotRendered(UndecidedReason.STOP_NOT_ACCEPTED,
+                      f"may_abort: {why}, and the statement would accept that the program stops. Leave may_abort out",
+                      choice.function_id)
 
 
 def _said(claim: Claim, choice: Choice) -> tuple[str | None, PropertyHint | None, str]:
@@ -399,15 +400,9 @@ def _is_exact(term: Term, signs: tuple[str, ...]) -> bool:
                and (sign != "≥" or exact.low is not None and exact.low >= 0) for sign, output, exact in ways)
 
 
-def _check_postcondition(rule: str | None, question: Question) -> None:
-    ensures = question.term("ensures")
-    signs = _WRAPAROUND.get(rule or "")
-    if signs is None:
-        if not has_input(ensures):
-            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                              f"ensures: {show(ensures, False)} does not depend on the input")
-        return
-    if _is_exact(ensures, signs):
+def _check_wraparound(rule: str | None, question: Question) -> None:
+    ensures, signs = question.term("ensures"), _WRAPAROUND.get(rule or "")
+    if signs is None or _is_exact(ensures, signs):
         return
     also = {"≥": " or at least it, where it cannot be negative", "≤": " or at most it"}
     raise NotRendered(
