@@ -11,7 +11,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, optional_field, plain, unique_by
 from .identity import Dependency, DocumentRef, SnapshotRef, read_dependencies
-from .libraries import BundledLibrary, LibrarySource, LibraryUse, bundled_library
+from .libraries import BundledLibrary, LibrarySource, LibraryUse, bundled_library, may_end
 from .vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -222,6 +222,9 @@ class ExternalAssumption:
                 result.kind is not AssumptionKind.LIBRARY_BEHAVIOR or result.lean_expr is None):
             raise ValueError(f"{where} {result.assumption_id} has library or ends_by_exception, so it must be a "
                              "library_behavior with a formal expression")
+        if result.ends_by_exception and not may_end(result.lean_expr):
+            raise ValueError(f"{where} {result.assumption_id} has ends_by_exception, so its expression must start with "
+                             "returns or ends")
         return result
 
     @property

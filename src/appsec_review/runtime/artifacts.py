@@ -15,6 +15,7 @@ import stat
 from typing import Any, Literal
 import uuid
 
+from appsec_review import private_index
 from appsec_review.fault_context import activity
 from appsec_review.interchange import GAP_SCHEMA, GapCode, ProducerGap
 from appsec_review.storage.atomic import atomic_json
@@ -703,8 +704,15 @@ def completed_instances(run_root: Path, job_id: str) -> list[tuple[str, Path, di
     return results
 
 
-def resolve_artifact_inputs(run_root: Path, artifact: Artifact) -> list[ResolvedInput]:
-    """Deterministically resolve ``0..N`` completed upstream instances for ``artifact``."""
+def resolve_artifact_inputs(run_root: Path, artifact: Artifact, *, reader: str | None = None) -> list[ResolvedInput]:
+    """Deterministically resolve ``0..N`` completed upstream instances for ``artifact``.
+
+    ``reader`` names the job that reads. Only artifacts of ``private_index.PRIVATE_JOBS`` need it.
+    """
+    if private_index.is_private(artifact.job) and not private_index.may_read(reader):
+        private_index.record_issue(run_root, job_id=reader, asked="direct_open",
+                                   request=[artifact.job, artifact.name])
+        return []
     instances = completed_instances(run_root, artifact.job)
     if not instances:
         if artifact.optional:
