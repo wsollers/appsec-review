@@ -23,6 +23,7 @@
     "fclose": "i32 (ptr)",
     "strncmp": "i32 (ptr, ptr, i64)",
     "fork": "i32 ()",
-    "waitpid": "i32 (i32, ptr, i32)"
+    "waitpid": "i32 (i32, ptr, i32)",
+    "execv": "i32 (ptr, ptr)"
   }
 }

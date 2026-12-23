@@ -11,11 +11,12 @@ from appsec_review.lean.determination.environment_export import (
     MAX_NAME_PARTS,
     ExportError,
     Terms,
+    name_of,
     read_export,
     show,
 )
 
-from .tiny_environment import STATEMENT, Tiny, world
+from .tiny_environment import MODEL, STATEMENT, Tiny, world
 
 Rows = list[dict[str, Any]]
 ROOTS = ("Uses", "Regular", "Hidden", "Bit", "Quot.mk")
@@ -88,14 +89,14 @@ def test_equality_ignores_numbering_and_binder_names() -> None:
     other.add("axiom", "Unrelated", other.term("forallE", other.prop, other.term("sort", other.term("succ", 0))))
     plain, terms = world(), Terms()
     for kind, body in plain.environment.declarations:
-        if body["name"] in {("True",), ("Model", "check"), ("Frozen", "V1", "statement")}:
+        if body["name"] in {("True",), name_of(MODEL), ("Frozen", "V1", "statement")}:
             value = other.term("forallE", other.prop, other.term("bvar", 0)) if body["name"] == ("True",) else (
-                other.const("True" if body["name"] == ("Model", "check") else "Model.check"))
+                other.const("True" if body["name"] == name_of(MODEL) else MODEL))
             other.add(kind, show(body["name"]), other.prop, value)
     rows = rows_of(other.export("Unrelated", STATEMENT))
     first(rows, "forallE")["forallE"].update(name=1, binderInfo="implicit")
     mine, theirs = (read_export(data, terms) for data in (plain.export(STATEMENT), written(rows)))
-    for name in (("True",), ("Model", "check"), ("Frozen", "V1", "statement")):
+    for name in (("True",), name_of(MODEL), ("Frozen", "V1", "statement")):
         assert mine.find(name) == theirs.find(name) is not None
 
 

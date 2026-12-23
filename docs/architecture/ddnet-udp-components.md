@@ -67,7 +67,7 @@ uses them.
 | 1 | `codec`: variable-length integers, packer and unpacker | `compression`, `packer` | 23 | 23 | [published](../../data/lean/components/ddnet-udp-codec-20.2.1.json) |
 | 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 34 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
 | 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 17 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
-| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 56 | 47 | not yet (T2b) |
+| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 56 | 47 | [published](../../data/lean/components/ddnet-udp-snapshot-20.2.1.json) |
 | 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 78 | 46 | not yet (T2c) |
 | 6 | `server`: the server socket and its connections | `network_server` | 41 | 24 | not yet (T2c) |
 | 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 34 | 24 | not yet (T1e) |
@@ -156,7 +156,7 @@ starts at an entry or at the whole program.
 | `codec` | Message bytes from datagrams, demo files | `CUnpacker::Reset` and the `Get` functions, `CVariableInt::Decompress`. Received values are packed again by the `Add` functions |
 | `packet` | Datagrams, demo files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CPacketChunkUnpacker`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress`. Received data that is sent on passes through the sending functions, `CNetChunkHeader::Pack` and `CNetBase::Compress` |
 | `message-id` | Message numbers from datagrams; UUIDs from datagrams, map and demo files and the score database | `UnpackMessageId`, `CUuidManager::LookupUuid`, `ParseUuid` |
-| `snapshot` | Demo files, ticks and inputs from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotStorage::Get`, `CSnapshotDelta::DiffItem` |
+| `snapshot` | Demo files, acknowledged ticks from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotDelta::CreateDelta`, `CSnapshotStorage::Get`, `CSnapshotStorage::PurgeUntil` |
 | `connection` | Unpacked packets | `CNetConnection::Feed` |
 | `server` | Datagrams | `CNetServer::Recv` |
 | `client` | Datagrams | `CNetClient::Recv` |

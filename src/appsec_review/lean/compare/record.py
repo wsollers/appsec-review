@@ -53,7 +53,7 @@ class Harness:
     def sha256(self) -> str:
         """The native environment. A record is redone when it changes."""
         here = Path(__file__).resolve().parent
-        files = [p for p in here.iterdir() if p.suffix in (".py", ".cpp") and p.name not in ("__init__.py", "record.py")]
+        files = [p for p in here.iterdir() if p.suffix in (".py", ".cpp", ".h") and p.name not in ("__init__.py", "record.py")]
         files.append(here.parent / "extract" / "harness" / "native_driver.py")
         code = tool("lean-compare", GENERATOR, files)
         settings = (self.cases, self.seed, self.controls)

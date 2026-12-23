@@ -1,7 +1,8 @@
-"""Which compiled functions a contract leaves to an assumption, and which it is told it could."""
+"""Which compiled functions a contract leaves to an assumption, and which ones stop its functions."""
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +10,11 @@ import pytest
 
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.determination.model import BoundaryFunction, ModelManifest, check_manifest
-from appsec_review.lean.determination.vocabulary import BoundarySource
-from appsec_review.lean.extract.boundary import bounded_program, missing_assumptions, with_boundary
+from appsec_review.lean.determination.model import (
+    BoundaryBody, BoundaryFunction, ModelManifest, ReturnReason, check_manifest,
+)
+from appsec_review.lean.determination.vocabulary import BoundarySource, ReturnKind
+from appsec_review.lean.extract.boundary import blocking_functions, bounded_program, with_boundary
 from appsec_review.lean.extract.inventory import Origins, Program
 from appsec_review.lean.extract.manifest import ManifestError, Toolchain, build_manifest
 from tests.unit.job_lean_model_generation import fakes
@@ -33,19 +36,28 @@ class Code:
 
     def manifest(self, contract: ComponentContract, extra: Collection[str] = (), advice: bool = True) -> ModelManifest:
         program = bounded_program(contract, self.program, extra)
-        missing = missing_assumptions(contract, program, self.graph) if advice else {}
-        return self.built(contract, program, missing)
+        return self.built(contract, program, blocking_functions(contract, program, self.graph) if advice else {})
 
-    def built(self, contract: ComponentContract, program: Program, missing: Any = None) -> ModelManifest:
+    def built(self, contract: ComponentContract, program: Program, blocking: Any = None) -> ModelManifest:
         chain = Toolchain(fakes.LEAN, fakes.LEAN, fakes.IMAGE)
         origins = Origins(program.capture.source_root, {"/": fakes.IMAGE})
         return build_manifest(program, self.graph, contract, chain, origins, "manifest:packets",
-                              missing_assumptions=missing).manifest
+                              blocking=blocking).manifest
 
-    def suggested(self, *described: str) -> dict[str, list[str]]:
+    def blocked(self, *described: str) -> dict[str, list[str]]:
         contract = self.contract(*described)
-        found = missing_assumptions(contract, bounded_program(contract, self.program), self.graph)
-        return {name.split(":")[0]: [row.assumption_id for row in rows] for name, rows in found.items()}
+        found = blocking_functions(contract, bounded_program(contract, self.program), self.graph)
+        return {name.split(":")[0]: [row.symbol for row in rows] for name, rows in found.items()}
+
+    def reason(self, name: str) -> str:
+        row, = (row for row in self.manifest(self.contract()).functions if row.linkage_name == name)
+        assert not row.modeled
+        return str(row.not_modeled_detail)
+
+
+def body(key: str, path: str, line: int, outside: Any = None) -> BoundaryBody:
+    return BoundaryBody(key, path, outside, False,
+                        (ReturnReason(ReturnKind.RETURNS, "It returns to its caller.", path, line),), ())
 
 
 def modeled(manifest: ModelManifest) -> dict[str, bool]:
@@ -59,10 +71,51 @@ def test_the_contract_decides_and_the_setting_only_adds(tmp_path: Path) -> None:
     manifest = code.manifest(code.contract("low", "puts"), extra=("low", "high"))
 
     assert modeled(manifest) == {"next": True}
-    assert manifest.boundary_functions == (BoundaryFunction("high", BoundarySource.SETTING),
-                                           BoundaryFunction("low", BoundarySource.CONTRACT)), "the build lacks puts"
+    assert manifest.boundary_functions == (
+        BoundaryFunction.of("high", BoundarySource.SETTING, ("external:high",), (body("high", "a.c", 2),)),
+        BoundaryFunction.of("low", BoundarySource.CONTRACT, ("external:low",), (body("low", "a.c", 1),)),
+    ), "the build lacks puts"
     assert check_manifest(manifest, code.contract("low", "puts")) == ()
+    unknown = replace(manifest, boundary_functions=(replace(manifest.boundary_functions[1], assumption_ids=("external:lwo",)),))
+    assert check_manifest(unknown, code.contract("low", "puts")) == (
+        "boundary function low names unknown assumption external:lwo",)
     assert closed(manifest) == manifest, "read back through the published schema"
+
+
+def test_each_compiled_body_behind_an_assumption_is_listed_with_its_file(tmp_path: Path) -> None:
+    files = {"a.c": "low and 1\nzip and 1\n", "b.c": "low and 2\n", "c.c": "image head and 3\nnext call low head\n"}
+    code = Code(tmp_path, files, ("next",))
+    manifest = code.manifest(code.contract("low", "low/0123456789", "head"), extra=("zip",))
+    head, low, unused = manifest.boundary_functions
+
+    assert low.bodies == (body("low@a.c", "a.c", 1), body("low@b.c", "b.c", 1))
+    assert low.assumption_ids == ("external:low", "external:low/0123456789") and low.in_target
+    assert head.bodies == (body("head", "usr/include/lib.h", 1, fakes.IMAGE),) and not head.in_target
+    assert unused.symbol == "zip" and unused.assumption_ids == (), "no model calls it"
+    assert {body.key for row in manifest.boundary_functions for body in row.bodies} <= set(code.graph.rows)
+    assert closed(manifest) == manifest
+
+
+@pytest.mark.parametrize("code, contradicted", [("unreachable", True), ("call void @abort() ; unreachable", False)],
+                         ids=["runs-off", "ends"])
+def test_the_code_is_compared_with_an_assumption_that_a_function_never_returns(
+        tmp_path: Path, code: str, contradicted: bool) -> None:
+    code_ = Code(tmp_path, {"a.c": f"never stop ir {code}\nlow and 1\nnext ir %r = call i32 @stop(i32 %x) nounwind ; unreachable\n"
+                                   "last call low\n"}, ("next", "last"))
+    contract = code_.contract("stop", "low")
+    manifest = code_.manifest(contract)
+    low, stop = manifest.boundary_functions
+
+    assert modeled(manifest) == {"next": True, "last": True} and check_manifest(manifest, contract) == ()
+    assert (stop.said_to_end, stop.never_returns, stop.contradicted) == (("external:stop",), not contradicted, contradicted)
+    assert (low.said_to_end, low.never_returns, low.contradicted) == ((), False, False), "nothing says that it ends"
+    assert closed(manifest) == manifest
+    silent = replace(manifest, boundary_functions=(
+        low, BoundaryFunction.of(stop.symbol, stop.source, stop.assumption_ids, stop.bodies)))
+    assert check_manifest(silent, contract) == (
+        "boundary function stop does not list that external:stop says it ends the program",)
+    with pytest.raises(ValueError, match="does not follow from the bodies"):
+        BoundaryFunction.from_mapping({**manifest.to_dict()["boundary_functions"][1], "contradicted": not contradicted}, "row")
 
 
 def test_a_boundary_leaves_constants_readable(tmp_path: Path) -> None:
@@ -126,33 +179,55 @@ def test_the_program_with_a_boundary_leaves_the_first_one_as_it_was(tmp_path: Pa
 
 
 @pytest.mark.parametrize("text, entries, expected", [
-    ("unzip call inner\ninner asm\nnext call unzip\n", ("next",), {"next": ["external:unzip"]}),
-    ("unzip asm\nlocal mine call unzip\nnext call mine\n", ("next",), {"next": ["external:unzip"]}),
+    ("unzip call inner\ninner asm\nnext call unzip\n", ("next",), {"next": ["unzip"]}),
+    ("unzip asm\nlocal mine call unzip\nnext call mine\n", ("next",), {"next": ["unzip"]}),
     ("unzip asm\nmine call unzip\nnext call mine\n", ("next", "mine"),
-     {"next": ["external:unzip"], "mine": ["external:unzip"]}),
-    ("unzip asm\nhash asm\nnext call unzip hash\n", ("next",), {"next": ["external:hash", "external:unzip"]}),
+     {"next": ["unzip"], "mine": ["unzip"]}),
+    ("unzip asm\nhash asm\nnext call unzip hash\n", ("next",), {"next": ["hash", "unzip"]}),
     ("unzip asm\nmine asm\nnext call unzip mine\n", ("next", "mine"), {}),
     ("local unzip asm\nnext call unzip\n", ("next",), {}),
     ("low and 1\nnext call low\n", ("next",), {}),
 ], ids=["first-outside", "through-local", "through-contract", "two", "own-reason", "only-local", "modeled"])
-def test_suggestions_name_the_first_function_outside_the_contract(
+def test_the_first_function_outside_the_contract_is_named(
         tmp_path: Path, text: str, entries: tuple[str, ...], expected: dict[str, list[str]]) -> None:
-    assert Code(tmp_path, {"a.c": text}, entries).suggested() == expected
+    assert Code(tmp_path, {"a.c": text}, entries).blocked() == expected
 
 
-def test_following_a_suggestion_gives_the_model_it_promised(tmp_path: Path) -> None:
+@pytest.mark.parametrize("files, expected", [
+    ({"net/serve.c": "serve asm\n", "main.c": "next call serve\n"},
+     "serve (net/serve.c) is compiled from the target, so it belongs in this contract or in another one."),
+    ({"b.c": "unzip asm\n", "a.c": "hash asm\nnext call unzip hash\n"},
+     "hash (a.c) and unzip (b.c) are compiled from the target, so they belong in this contract or in others."),
+    ({"a.c": "low asm\n", "b.c": "low and 2\n", "c.c": "next call low\n"},
+     "low (a.c, b.c) is compiled from the target, so it belongs in this contract or in another one."),
+    ({"a.c": "image head asm\nnext call head\n"},
+     f"head (usr/include/lib.h in {fakes.IMAGE.name}) is not part of the target."),
+    ({"a.c": "image head asm\nlow asm\nnext call head low\n"},
+     "low (a.c) is compiled from the target, so it belongs in this contract or in another one. "
+     f"head (usr/include/lib.h in {fakes.IMAGE.name}) is not part of the target."),
+], ids=["one", "two", "several-bodies", "not-the-targets", "both"])
+def test_the_reason_says_where_the_code_that_stops_a_function_belongs(
+        tmp_path: Path, files: dict[str, str], expected: str) -> None:
+    reason = Code(tmp_path, files, ("next",)).reason("next")
+    assert reason.endswith(f"Only functions outside this contract stop it. {expected}") and "assumption" not in reason
+
+
+def test_a_symbol_without_a_compiled_body_never_stops_a_function(tmp_path: Path) -> None:
+    code = Code(tmp_path, {"a.c": "next call puts\n"}, ("next",))
+    manifest = code.manifest(code.contract())
+
+    assert code.blocked() == {} and modeled(manifest) == {"next": True} and manifest.boundary_functions == ()
+    assert "external:puts" in {row.assumption_id for row in manifest.generated_assumptions}
+
+
+def test_describing_every_function_that_stops_another_gives_it_a_model(tmp_path: Path) -> None:
     code = Code(tmp_path, {"a.c": "unzip asm\nhash asm\nnext call unzip hash\n"}, ("next",))
-    row = next(row for row in code.manifest(code.contract()).functions if row.linkage_name == "next")
-
-    assert not row.modeled and str(row.not_modeled_detail).endswith(
-        "Only functions outside this contract stop it. With the assumptions external:hash (a.c) and "
-        "external:unzip (a.c), it would have a model.")
-    assert code.suggested("unzip") == {"next": ["external:hash"]}
+    assert code.blocked("unzip") == {"next": ["hash"]}
     assert modeled(code.manifest(code.contract("unzip", "hash"))) == {"next": True}
 
 
 def test_several_different_definitions_of_one_name_can_be_described(tmp_path: Path) -> None:
     code = Code(tmp_path, {"a.c": "low and 1\n", "b.c": "low and 2\n", "c.c": "next call low\n"}, ("next",))
 
-    assert code.suggested() == {"next": ["external:low"]}
+    assert code.blocked() == {"next": ["low"]}
     assert modeled(code.manifest(code.contract("low"))) == {"next": True}
