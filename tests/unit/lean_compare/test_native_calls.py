@@ -11,6 +11,7 @@ import pytest
 
 from appsec_review.lean.compare import run
 from appsec_review.lean.compare.calls import native_shims, native_symbols
+from appsec_review.lean.compare.inputs import NoGenerator
 from appsec_review.lean.compare.judge import report_location
 
 from ..lean_extract.programs import project
@@ -55,6 +56,28 @@ def test_a_call_runs_the_copy_of_the_target(tmp_path: Path) -> None:
     done = subprocess.run(build, cwd=tmp_path, capture_output=True, text=True, check=False)
     assert not done.returncode, done.stderr
     assert subprocess.run([tmp_path / "check"], check=False).returncode == 0
+
+
+def shims(result: str) -> str:
+    unit = project(f"define {result} @f() {{\n  ret {result} zeroinitializer\n}}\n").units["0.cpp"]
+    return native_shims([(unit.module.function("f"), unit.layout)])
+
+
+@pytest.mark.parametrize(
+    ("result", "fields"),
+    [
+        ("{ ptr, i32 }", "void * v0; uint32_t v1;"),
+        ("{ i8, i64 }", "uint8_t v0; uint64_t v1;"),
+        ("{ ptr, ptr }", "void * v0; void * v1;"),
+    ],
+)
+def test_a_result_in_two_registers_is_a_structure_that_uses_both(result: str, fields: str) -> None:
+    assert f"struct LxR0 {{ {fields} }};" in shims(result)
+
+
+def test_two_small_results_would_share_a_register() -> None:
+    with pytest.raises(NoGenerator, match="plain structure"):
+        shims("{ i32, i32 }")
 
 
 #: Headers that define no function template of the C++ library, which this code would keep a copy of.
