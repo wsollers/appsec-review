@@ -563,6 +563,18 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
   In ESBMC, every game server and app file fails on the JSON or HTTP library it includes. The ESBMC session
   does not plan to change this, so both folders are recorded as gaps, like `store.cpp`. CBMC reads almost
   none of this code, so its own row says little about bounded checking in general. Read the combined row.
+
+  The same check on the code of the harder cases (`944563f`), without test programs. Here each game server
+  header was also tried by itself, because a harness can include one header without the rest:
+
+  | Code | ESBMC | CBMC |
+  |---|---|---|
+  | `src/` | 16 of 18 files, all but `store.cpp` and `script.cpp` | 1 of 18, the C file |
+  | `gameserver/src/` | 8 of 13 | 0 of 13 |
+  | `app/src/` | 0 of 12 | 0 of 12 |
+
+  `script.cpp` holds small parsing helpers that other files call. ESBMC treats them as functions without a
+  body, so the rule for those functions applies.
 - **When a tool cannot read the code**, a lead for the pipeline may only mean that the tool could not open
   the file. The report gives the number of findings each method could read. Beside each result against
   the best non-Lean check, it also gives the lead for only the findings that CBMC or ESBMC could read.
@@ -879,9 +891,9 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
   outside input, but no whole-program run confirmed it.
 - The confirmation standard depends on the entry lists. An entry missing from a list leaves some real
   findings undecided, for the pipeline and the baselines alike.
-- Neither CBMC nor ESBMC can read the Smoke C++ game server or app, which hold 24 of the 36 harder cases.
-  There the best non-Lean check is sanitizers alone, and they cannot refute. A lead for the pipeline on those
-  cases does not show that Lean beats bounded checking.
+- Neither CBMC nor ESBMC can read the Smoke C++ app, which holds 12 of the 36 harder cases, or 5 of the 13 game
+  server files. There the best non-Lean check is sanitizers alone, and they cannot refute. A lead for the
+  pipeline on those cases does not show that Lean beats bounded checking.
 - GitHub's results are a local reproduction and may differ from what DDNet's developers see.
 - The CBMC and ESBMC results depend on the skill of the session writing their harnesses, as the pipeline does on
   its own authors. The budgets are not equal: the pipeline also had build time.
@@ -916,3 +928,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | **Deviation, harder cases.** The list had been pushed to the shared branch at 01:08:27. Deleted it there, kept its hash, and said who could have seen it. The cases stay the same | As above |
 | 2026-12-23 | **Deviation, registered Smoke C++ list.** The session that writes the recursion model searched `data/lean` for "674" at 01:04:58 and saw one line of the list: that it has an entry with CWE-674. By its own account it saw no function, place or description and did not open the file. Its recursion model had been committed at 00:37:43 (`07b5f44b4`). CWE-674 has no statement template, so such findings are undecided either way. The list stays as registered | As above |
 | 2026-12-23 | Labelled refutations that rest on judged callers apart from those that rest on no other thread interfering. Every generated model assumes the second, so one shared label would have marked every refutation. Outcomes and thresholds are unchanged | As above |
+| 2026-12-23 | Checked which files at `944563f` CBMC and ESBMC can read. ESBMC reads 8 of the 13 game server files by themselves, so corrected the limit that said it could read none of the game server. Rules and thresholds are unchanged | As above. The source-reading model was answering the harder cases |
+| 2026-12-23 | Registered the hash of the source-reading model's answers on the 36 harder cases, before comparing them with the labels. Two model sessions read 18 cases each, in list order, from source without history, `openapi.yaml` or `design.md`. Their tool calls were checked afterwards: each read only its own folder and ran no command | As above |
