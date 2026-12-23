@@ -50,6 +50,7 @@ where = ["src"]
 "appsec_review.lean.extract" = ["support/*.lean", "support/CxxModel/*.lean", "harness/*.py"]
 "appsec_review.lean.compare" = ["native_runtime.cpp", "native_case.h", "native_tree.h"]
 "appsec_review.lean.determination" = ["*.lean", "support/*.lean"]
+"appsec_review.lean.map_lemmas" = ["AppsecReviewProof/*.lean", "AppsecReviewProof/Maps/*.lean"]
 "appsec_review.lean.proof_library" = ["*.lean", "CxxProof/*.lean"]
 
 [tool.setuptools.data-files]
