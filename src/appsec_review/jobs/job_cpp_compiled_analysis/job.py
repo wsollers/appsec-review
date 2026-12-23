@@ -24,6 +24,7 @@ from appsec_review.container_runtime import (
     ToolImage, derived_base_image_id, ensure_retained_project_image, load_catalog,
 )
 from appsec_review.container_runtime.executor import SignatureVerificationError, default_image_verifier
+from appsec_review.container_runtime.project_images import receipt_build_image
 from appsec_review.jobs.artifacts import (
     ANALYSIS_PLAN,
     ANALYSIS_PLAN_DOCUMENTS,
@@ -658,25 +659,6 @@ def _sysroot_digest(case_root: Path) -> str | None:
     return _scrub_staged_sysroot(case_root / "sysroot")
 
 
-def _receipt_build_image(receipt: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    if not isinstance(receipt, Mapping):
-        return None
-    merged: dict[str, Any] = {}
-    for key in ("accepted_image", "image"):
-        candidate = receipt.get(key)
-        if isinstance(candidate, Mapping):
-            merged.update(candidate)
-    tag = merged.get("image_tag") or merged.get("tag")
-    image_id = merged.get("image_id")
-    if not isinstance(tag, str) or not tag or not isinstance(image_id, str) or not image_id:
-        return None
-    merged["tag"] = tag
-    merged["image_tag"] = tag
-    merged.setdefault("family", receipt.get("family") or merged.get("profile") or "native")
-    merged.setdefault("user", "1000:1000")
-    return merged
-
-
 def _reuse_prior_attempt_sysroot(
     case_root: Path,
     *,
@@ -738,7 +720,7 @@ def stage_build_sysroot(case_root: Path, receipt: Mapping[str, Any], *,
     """
     if uses_windows_container(receipt):
         return None
-    image = _receipt_build_image(receipt)
+    image = receipt_build_image(receipt)
     if image is None:
         return None
     base_id = derived_base_image_id(image)
@@ -861,7 +843,7 @@ class _NativeCppExecutor(ContainerExecutor):
         self._derived_base_id: str | None = None
         self._metadata_root = metadata_root
         self.repository_root = repository_root
-        image = _receipt_build_image(build_receipt)
+        image = receipt_build_image(build_receipt)
         self._receipt_image = image
         base_id = derived_base_image_id(image) if (isinstance(image, Mapping)
                                                    and not uses_windows_container(build_receipt or {})) else None
@@ -1089,7 +1071,7 @@ def _case_headers_fingerprint(mapping: Mapping[str, Any]) -> tuple[list[tuple[st
 def _executor_cache_identity(cataloged: Mapping[str, Any], executor_factory: Any, default_tool: str) -> str:
     if executor_factory is not None:
         return f"factory:{id(executor_factory)}"
-    image = _receipt_build_image(cataloged.get("build_receipt"))
+    image = receipt_build_image(cataloged.get("build_receipt"))
     if default_tool == "tool-native-cpp" and isinstance(image, Mapping) and image.get("image_id"):
         return f"image:{image['image_id']}"
     return f"tool:{default_tool}"
@@ -3943,7 +3925,7 @@ def build_job(*, executor_factory=None) -> Job:
                        "compile_database_origin": action.get("compile_database_origin", "build-system")}
             sysroot_sha256 = None
             if stage_live_sysroot:
-                img_info = _receipt_build_image(receipt)
+                img_info = receipt_build_image(receipt)
                 sysroot_key = (
                     (
                         str(img_info.get("family") or "native"),

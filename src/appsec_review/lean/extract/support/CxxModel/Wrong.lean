@@ -39,6 +39,11 @@ def loadPtrPlusOne (p : Ptr) (al : Nat) (s : Site) : M Ptr := do
   | .loc b i => pure (.loc b (i + 1))
   | .null => pure .null
 
+/-- Exceptions with less text than they were given. -/
+def outOfRangeEmpty (this _what : Ptr) (_ : Option Nat) (s : Site) : M Unit := Exn.outOfRangeWith this (pure []) s
+def outOfRangeShort (this what : Ptr) (s : Site) : M Unit :=
+  Exn.outOfRangeWith this (do pure (← StdString.contents what s).tail) s
+
 /-- Releases that do nothing. -/
 def kept (_ : Ptr) (_ : Site) : M Unit := pure ()
 def deleteKept (_ : Kind) (_ : Ptr) (_ : Site) : M Unit := pure ()

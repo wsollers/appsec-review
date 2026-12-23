@@ -324,6 +324,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "containers/tools/native-cpp-packages/README.md",
+      "reason": "Image with library packages for configuring C++ projects the review did not build: packages, setting, build and limits.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "containers/tools/native-cpp/README.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "images and deployment"

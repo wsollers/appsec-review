@@ -11,7 +11,8 @@ program could have would make a failure look real. So the types decide what may 
 * A number can take any value, a ``bool`` only 0 and 1, and an enumeration only its enumerators.
 * A pointer can only lead to an object of its own type that the input already has. One to a function
   can only become null. Pointers to virtual tables stay as generated, and so do ``std::function``
-  objects and structures that arrive in a register.
+  objects.
+* A structure that arrives in a register changes member by member. Only its numbers do.
 * Only plain arrays of numbers grow. The characters of a ``std::string`` and the numbers in a
   ``std::vector`` can change, and their count changes together with everything that records it. The other
   links and counts of library objects stay as generated.
@@ -32,12 +33,14 @@ from ..compare.inputs import NODE_LINKS, Buffer, Case
 from ..compare.variables import PREFIX, places
 from ..extract.debuginfo import NoTypeInfo, Parameter, sizeof, strip
 from ..extract.llir import Module
-from .stated import Node, Stated
+from .stated import CHAINS, Node, Stated
 
 #: The size up to which an array of an input can grow.
 LARGEST = 1 << 16
 #: How often a case is changed at most, and how many terms are evaluated for that.
 STEPS, WORK = 60, 20_000
+#: The most entries of a chain that are looked at.
+ENTRIES = 64
 
 #: A buffer and a place in it. A function or a constant has a number below that of a null pointer.
 Pointer = tuple[int, int]
@@ -394,6 +397,9 @@ class Attempt:
             return pointer(x, y) if kind == "p" else NULL if kind == "n" else x
         if op == "null":
             return NULL
+        if op in ("member", "isSet"):
+            raw = self.member(t)
+            return raw is not None if op == "isSet" else None if raw is None else int.from_bytes(raw, "little")
         if op == "variable":
             return pointer(self.stored.get(kind := PREFIX + t.value, kind), 0)
         if op in ("∧", "∨"):
@@ -405,6 +411,8 @@ class Attempt:
         if op == "owned":
             p = self.value(t.args[1])
             return p[0] >= 0 and p[1] == 0 and self.case.buffers[p[0]].kind == t.args[0].value
+        if op in CHAINS:
+            return self.walk(t)[1]
         args = [self.value(a) for a in t.args]
         if op == "¬":
             return not args[0]
@@ -427,6 +435,13 @@ class Attempt:
             a, b = args
             return a + b if op == "+" else a - b if op == "-" else a * b
         return self.fact(op, args)
+
+    def member(self, t: Node) -> bytes | None:
+        """The bytes of a member of a structure in a register, or none if one of them has no value."""
+        name, at, size = t.value
+        kind, text, _ = self.case.args[self.index[name]]
+        part = str(text)[2 * at:2 * (at + size)] if kind == "h" else ""
+        return bytes.fromhex(part) if len(part) == 2 * size and "?" not in part else None
 
     def fact(self, op: str, args: list[Any]) -> Any:
         p, *rest = args
@@ -462,7 +477,31 @@ class Attempt:
             return q[1] - p[1] if p[0] == q[0] >= 0 and 0 <= p[1] <= top and 0 <= q[1] <= top else None
         if op == "heap":
             return p[0] >= 0 and p[1] == 0 and self.case.buffers[p[0]].kind in ("m", "n", "a")
+        if op == "differentObjects":
+            return NULL in (p, rest[0]) or p[0] != rest[0][0]
+        if op == "dangling":
+            return False  # a case has no object that is gone before the call
         raise ValueError(f"no meaning for {op}")
+
+    def walk(self, t: Node) -> tuple[int, bool]:
+        """Where the entries of a chain stop fitting, and whether the condition holds, as ``walk'`` decides it."""
+        end, low = self.value(t.args[0]), self.value(t.args[1])
+        start, other = 0, t.op == "chainThere"
+        if end < 0:
+            return start, other
+        for _ in range(ENTRIES):
+            if start == end:
+                return start, True
+            if start + low > end:
+                break
+            size, each = t.value.at(start)
+            if not self.value(each):
+                return start, False
+            step = self.value(size)
+            if not low <= step <= end - start:
+                break
+            start += step
+        return start, other
 
     def cost(self, t: Node, want: bool = True) -> float:
         """How much is wrong: 0 if the term is as wanted, and more for each part that is not."""
@@ -484,6 +523,8 @@ class Attempt:
         elif op in ("readable", "writable"):
             p, n = map(self.value, t.args)
             gap = max(p[1] + n - self.size_of(p), 0)
+        elif op in CHAINS:
+            gap = abs(self.value(t.args[0]) - self.walk(t)[0])
         return 2 - 1 / (1 + log2(1 + gap))
 
     # -- single changes. Each says whether it was possible.
@@ -658,8 +699,29 @@ class Attempt:
         self.reshaped()
         return True
 
+    def replaced(self, t: Node, to: int | None) -> bool:
+        """Gives a member of a structure in a register this number, or any that its type allows."""
+        name, at, size = t.value
+        n = self.index[name]
+        row, (kind, text, _) = self.rows[n], self.case.args[n]
+        if row is None or kind != "h":
+            return False
+        start, allowed = row.offset + at, None
+        for c in self.types.cells(row.type):
+            if c.kind == "number" and c.at <= start and start + size <= c.at + c.size:
+                allowed = range(1 << 8 * size)
+            elif c.kind in ("bool", "enum") and (c.at, c.size) == (start, size):
+                allowed = c.values
+        if not allowed or to is not None and to not in allowed:
+            return False
+        raw = (self.rng.choice(allowed) if to is None else to).to_bytes(size, "little").hex()
+        self.case.args[n] = "h", f"{str(text)[:2 * at]}{raw}{str(text)[2 * (at + size):]}", 0
+        return True
+
     def store(self, t: Node, to: Any) -> bool:
-        """Changes what is read from memory: a number, a pointer, a text length or a distance."""
+        """Changes what is read: a member, or from memory a number, a pointer, a text length or a distance."""
+        if t.op == "member":
+            return self.replaced(t, to)
         first = self.value(t.args[0])
         if t.op == "stored":
             size = self.value(t.args[1])
@@ -737,10 +799,39 @@ class Attempt:
             return self.compare(op if want else OPPOSITE[op], args)
         if op == "some":
             return want and self.present(args[0])
+        if op == "isSet":
+            return want and self.replaced(t, None)
+        if op in CHAINS:
+            return self.chain(t) if want else self.put(args[0], self.value(args[0]) + rng.choice((-1, 1)))
         if not want:
             at = 1 if op == "owned" else 0
             return self.put(args[at], NULL)
         return self.meet(op, args)
+
+    def chain(self, t: Node) -> bool:
+        """Goes from entry to entry and gives each what the condition asks of it and a size that fits, until they
+        fill the range exactly."""
+        end, low, start, rng = t.args[0], self.value(t.args[1]), 0, self.rng
+        for _ in range(ENTRIES):
+            left = self.value(end) - start
+            if left < low and left != 0 and t.op == "chained":
+                if not any(self.put(end, start + k) for k in rng.sample((0, low), 2)):
+                    return False
+                left = self.value(end) - start
+            if left < low:
+                return True
+            size, each = t.value.at(start)
+            if not self.make(each, True):
+                return False
+            if not low <= self.value(size) <= left:
+                if t.op == "chainThere":
+                    return True
+                some = [left, low, rng.randint(low, left)]
+                if not (any(self.put(size, k) for k in rng.sample(some, 3))
+                        or self.value(size) >= low and self.put(end, start + self.value(size))):
+                    return False
+            start += self.value(size)
+        return False
 
     def compare(self, op: str, args: Sequence[Node]) -> bool:
         for n in self.rng.sample((0, 1), 2):
@@ -769,7 +860,9 @@ class Attempt:
         return rng.randint(min(0, n), n) if less else n + rng.choice((1, 2, rng.randrange(256)))
 
     def present(self, t: Node) -> bool:
-        """Makes sure that a value can be read from memory."""
+        """Makes sure that a value can be read."""
+        if t.op == "member":
+            return self.replaced(t, None)
         if t.op == "stored":
             return self.meet("plain", t.args)
         if t.op == "pointer":
@@ -807,6 +900,8 @@ class Attempt:
             return p[0] >= 0 and step > 0 and self.put(args[0], (p[0], p[1] - p[1] % step)) or self.aim(args[0])
         if op == "heap":
             return self.put(args[0], (p[0], 0)) if p[0] >= 0 else self.aim(args[0])
+        if op == "differentObjects":
+            return any(self.aim(args[n]) for n in rng.sample((0, 1), 2))
         if op == "lacks":
             if self.length(p) is None and not self.present(Node("length", (args[0],))):
                 return False

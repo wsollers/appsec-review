@@ -1,13 +1,16 @@
 """Set up the comparison library for one component."""
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 from typing import Any
 
-from appsec_review.container_runtime.catalog import ContainerCatalog
-from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, ExecutionResult
+from appsec_review.container_runtime.catalog import ContainerCatalog, ToolImage
+from appsec_review.container_runtime.executor import (
+    ContainerExecutor, ExecutionRequest, ExecutionResult, ImageMismatchError, ImageUnavailableError,
+)
 from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
 from appsec_review.lean.compare.record import Harness
 from appsec_review.lean.compare.run import Comparer, Comparison
@@ -20,18 +23,45 @@ from appsec_review.lean.images import NATIVE_TOOL_ID, lean_toolchain, native_cat
 from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import SavedCapture
 
-from .correspond import ModelMismatch
+from .correspond import ImageNotUsable, ModelMismatch
 from .described import descriptions, readable
 
 KeepReceipt = Callable[[Path], None]
 
 
+class Images:
+    """Tells work that stopped because of an image from all other failures.
+
+    The type of the error is noted where it is raised, because the Lean runner reports every error as text.
+    """
+
+    def __init__(self) -> None:
+        self.fault = ""
+
+    @contextmanager
+    def watched(self) -> Iterator[None]:
+        self.fault = ""
+        try:
+            yield
+        except Exception as error:
+            if self.fault:
+                raise ImageNotUsable(self.fault) from error
+            raise
+
+
 class _RecordingExecutor(ContainerExecutor):
     """Hands over the receipt of every command, which the next command in the same folder overwrites."""
 
-    def __init__(self, catalog: ContainerCatalog, run_root: Path, keep: KeepReceipt) -> None:
+    def __init__(self, catalog: ContainerCatalog, run_root: Path, keep: KeepReceipt, images: Images) -> None:
         super().__init__(catalog, run_root)
-        self._keep = keep
+        self._keep, self._images = keep, images
+
+    def resolve_image(self, tool: ToolImage) -> str:
+        try:
+            return super().resolve_image(tool)
+        except (ImageMismatchError, ImageUnavailableError) as error:
+            self._images.fault = str(error)
+            raise
 
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
         result = super().execute(request)
@@ -54,8 +84,10 @@ def copy_compiled(source: Path, folder: Path) -> int:
 class LibraryComparisons:
     """Compares with ``Comparer``, after checking that it tests the models the manifest names."""
 
-    def __init__(self, state: DecisionState, harness: Harness, program: Program, comparer: Comparer) -> None:
+    def __init__(self, state: DecisionState, harness: Harness, program: Program, comparer: Comparer,
+                 images: Images) -> None:
         self.state, self.harness, self.program, self.comparer = state, harness, program, comparer
+        self.images = images
 
     def key(self, row: ModelFunction) -> Key:
         key = self.program.by_key.get(row.key)
@@ -67,7 +99,8 @@ class LibraryComparisons:
 
     def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]:
         harness = self.harness
-        return self.comparer.compare(unit, symbols, harness.cases, harness.seed, harness.controls)
+        with self.images.watched():
+            return self.comparer.compare(unit, symbols, harness.cases, harness.seed, harness.controls)
 
 
 def start_comparisons(state: DecisionState, harness: Harness, saved: SavedCapture, program: Program, compiled: Path,
@@ -80,22 +113,25 @@ def start_comparisons(state: DecisionState, harness: Harness, saved: SavedCaptur
     manifest = state.manifest
     if (manifest.translator, manifest.support_library) != (translator_tool(), support_tool()):
         raise ValueError("the models were made by another version of the generator")
-    executor = _RecordingExecutor(native_catalog(repository_root, saved.image), run_root, keep)
-    executor.resolve_image(executor.catalog.tool(NATIVE_TOOL_ID))
+    images = Images()
+    executor = _RecordingExecutor(native_catalog(repository_root, saved.image), run_root, keep, images)
     runner = LeanContainerRunner(
         repository_root=repository_root, run_root=run_root, resolved_config=resolved, tool_id=shared.tool_id,
         memory=shared.memory, memory_swap=shared.memory_swap, lean_num_threads=shared.lean_num_threads,
         lean_memory_mb=shared.lean_memory_mb, lean_max_heartbeats=shared.lean_max_heartbeats,
-        executor_factory=lambda catalog, root: _RecordingExecutor(catalog, root, keep))
-    lean = lean_toolchain(runner, work / "version")
-    if lean != manifest.lean_toolchain:
-        raise ValueError(f"the models were made for {manifest.lean_toolchain.version}, not for {lean.version} "
-                         f"in image {lean.sha256[:12]}")
-    copy_compiled(compiled, work / "lean")
-    build = LeanBuild(runner, work / "lean")
-    if rejected := build.compile(["CxxModel.Harness"]):
+        executor_factory=lambda catalog, root: _RecordingExecutor(catalog, root, keep, images))
+    with images.watched():
+        executor.resolve_image(executor.catalog.tool(NATIVE_TOOL_ID))
+        lean = lean_toolchain(runner, work / "version")
+        if lean != manifest.lean_toolchain:
+            raise ImageNotUsable(f"the models were made for {manifest.lean_toolchain.version} in image "
+                                 f"{manifest.lean_toolchain.sha256[:12]}, not for {lean.version} in image {lean.sha256[:12]}")
+        copy_compiled(compiled, work / "lean")
+        build = LeanBuild(runner, work / "lean")
+        rejected = build.compile(["CxxModel.Harness"])
+    if rejected:
         raise LeanBuildError(f"Lean rejected the support library: {next(iter(rejected.values()))[:600]}")
     known, silent = readable(descriptions(state).values())
     comparer = Comparer(component_library(state.contract, program, state.graph), saved.capture, executor, build, work / "native",
                         known, silent)
-    return LibraryComparisons(state, harness, program, comparer)
+    return LibraryComparisons(state, harness, program, comparer, images)

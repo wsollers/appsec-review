@@ -82,8 +82,11 @@ class FactAccess:
 
     ``listed`` are the inventory keys of the functions that keep the fact, in this contract and in the others
     that state it. ``programs`` are the files with the ``main`` of each program that was followed, or empty when
-    the contract names no program and everything in the build was followed together. ``obstacles`` say why the
-    answer may be incomplete.
+    the contract names no program and everything in the build was followed together. ``around`` are the
+    functions in which the order of calls matters: they call one of the listed functions, directly, through a
+    pointer or through library code, or they can reach one while the object exists and the fact may not be true,
+    because it was just made or because a listed function ended it. ``called_outside`` are the listed functions
+    that code outside the build can call too. ``obstacles`` say why the answer may be incomplete.
     """
 
     contract_id: str
@@ -93,6 +96,8 @@ class FactAccess:
     programs: tuple[str, ...]
     objects: tuple[FoundObject, ...]
     functions: tuple[FunctionAccess, ...]
+    around: tuple[str, ...]
+    called_outside: tuple[str, ...]
     obstacles: tuple[str, ...]
 
     @classmethod
@@ -102,9 +107,12 @@ class FactAccess:
             read.identifier("contract_id"), read.identifier("assumption_id"), read.sha256("content_sha256"),
             read.keys("listed"), read.scalars("programs", "path"),
             read.items("objects", FoundObject.from_mapping, limit=100_000),
-            read.items("functions", FunctionAccess.from_mapping, limit=1_000_000), read.scalars("obstacles", "text"))
+            read.items("functions", FunctionAccess.from_mapping, limit=1_000_000), read.keys("around"),
+            read.keys("called_outside"), read.scalars("obstacles", "text"))
         read.done()
         unique_by(result.functions, lambda row: row.key, f"{where}.functions")
+        if not set(result.called_outside) <= set(result.listed):
+            raise ValueError(f"{where}.called_outside has a function that is not listed")
         if not result.obstacles and not result.objects:
             raise ValueError(f"{where} found no object, so it needs an obstacle")
         return result

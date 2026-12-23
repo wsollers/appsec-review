@@ -7,7 +7,7 @@ import re
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import Document, Fields, optional_field, unique_by
+from ._fields import MODEL_LIST_LIMIT, Document, Fields, optional_field, unique_by
 from .component import ComponentContract, ExternalAssumption, limit_problems
 from .identity import (
     Cost,
@@ -26,6 +26,7 @@ from .identity import (
     symbol_key,
 )
 from .expressions import function_names
+from .other_builds import OtherBuild
 from .outside import ends_program
 from .searching import ProgramSearch
 from .vocabulary import (
@@ -66,17 +67,21 @@ class TranslationUnit:
 
 @dataclass(frozen=True, slots=True)
 class ModelBuild:
+    """``project`` is the folder of the project whose build this is, and ``.`` stands for the top folder."""
+
     profile: str
     compiler: Tool
     target_triple: str
     units: tuple[TranslationUnit, ...]
+    project: str | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelBuild:
         read = Fields(raw, where)
         result = cls(read.identifier("profile"), read_tool(read, "compiler"),
                      read.identifier("target_triple"),
-                     read.items("units", TranslationUnit.from_mapping, limit=100_000, minimum=1))
+                     read.items("units", TranslationUnit.from_mapping, limit=100_000, minimum=1),
+                     read.optional("project", lambda name: read.text(name, 512)))
         read.done()
         unique_by(result.units, lambda row: row.path, f"{where}.units")
         return result
@@ -281,8 +286,8 @@ class ModelFunction:
             read.optional("model_symbol", read.lean_name), read.optional("model_sha256", read.sha256),
             read.items("parameters", ModelParameter.from_mapping, limit=256),
             read.optional("result_type", read.text), read.items("variables", ModelVariable.from_mapping),
-            read.scalars("callees", "identifier"),
-            read.scalars("assumption_ids", "identifier"), read.enums("possible_errors", ModelErrorKind),
+            read.scalars("callees", "identifier", limit=MODEL_LIST_LIMIT),
+            read.scalars("assumption_ids", "identifier", limit=MODEL_LIST_LIMIT), read.enums("possible_errors", ModelErrorKind),
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
             read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
@@ -689,7 +694,8 @@ class ModelManifest(Document):
     variable of a model that is not constant, and for those that the contents of another row lead to.
     ``named_functions`` are the only functions whose address a condition or statement may name.
     ``searches`` has a row for each program when some condition of the contract is about names that no
-    program uses.
+    program uses. ``other_builds`` has a row for each function that another project of the target compiles from
+    a file of these functions. It is empty if there is none, and None if nothing looked for other projects.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -714,6 +720,7 @@ class ModelManifest(Document):
     named_functions: tuple[NamedFunction, ...] = optional_field(())
     variable_starts: tuple[VariableStart, ...] = optional_field(())
     searches: tuple[ProgramSearch, ...] = optional_field(())
+    other_builds: tuple[OtherBuild, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -725,21 +732,24 @@ class ModelManifest(Document):
             read.enum("representation", RepresentationKind),
             ModelBuild.from_mapping(read.take("build"), "manifest.build"), read_tool(read, "translator"),
             read_tool(read, "support_library"), read_tool(read, "lean_toolchain"),
-            read.items("modules", LeanModule.from_mapping),
+            read.items("modules", LeanModule.from_mapping, limit=MODEL_LIST_LIMIT),
             read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
-            read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
+            read.items("generated_assumptions", ExternalAssumption.from_mapping, limit=MODEL_LIST_LIMIT), read_cost(read),
             read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
             read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
             read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),
             read.optional("named_functions", lambda name: read.items(name, NamedFunction.from_mapping)) or (),
             read.optional("variable_starts", lambda name: read.items(name, VariableStart.from_mapping, limit=100_000)) or (),
             read.optional("searches", lambda name: read.items(name, ProgramSearch.from_mapping)) or (),
+            read.optional("other_builds", lambda name: read.items(name, OtherBuild.from_mapping, limit=100_000)),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
+        if named := next((row.assumption_id for row in result.generated_assumptions if row.searched), None):
+            raise ValueError(f"manifest: {named} names functions to search for, which only a contract can do")
         unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
         unique_by(result.searches, lambda row: row.program_id, "manifest.searches")
@@ -855,6 +865,8 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
                         if item is not None and item not in listed and item not in known)
     problems.extend(f"names were searched in {row.program_id}, which is not a program of the contract"
                     for row in manifest.searches if programs.get(row.program_id) != row.main_path)
+    problems.extend(f"the code of project {row.project} at {row.place} was compared with unknown function {item}"
+                    for row in manifest.other_builds or () for item in row.function_ids if item not in listed)
     problems.extend(f"the contract names library {row.library_id} without its terms, so its descriptions are missing"
                     for row in contract.libraries if row.terms is None)
     return tuple(problems)

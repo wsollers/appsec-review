@@ -152,15 +152,18 @@ def lean_module(number: int, d: Description, leaves_out_throws: bool = False) ->
     taken = f"[{', '.join(_pattern(kind, name) for name, kind in d.signature.parameters)}]"
     names = " ".join([BEFORE, *(name for name, _ in d.signature.parameters)])
     back, shown = _result(d)
+    returned = f"""
+    | {taken}, {BEFORE}, {back}, {AFTER} => {given}decide (Returned0 {names}{shown} {AFTER})""" if d.returns else ""
     text = [
         "/-! Written by code from an assumption of the component contract. Do not edit. -/",
         OPTIONS,
         f"namespace {module_name(number)}\nopen {NAMESPACE}",
-        *d.definitions(0, size > LONG)[:4],
+        *d.definitions(0, size > LONG)[:4 if d.returns else 2],
         f"""def description : CxxModel.Answers.Description where
   number := {number}
   symbol := "{d.symbol}"
   arguments := "{argument_letters(d)}"
+  returns := {str(d.returns).lower()}
   throws := {str(d.throws).lower()}
   leavesOutThrows := {str(leaves_out_throws).lower()}
   ends := {str(d.ends).lower()}
@@ -171,8 +174,7 @@ def lean_module(number: int, d: Description, leaves_out_throws: bool = False) ->
     | {taken}, true, {BEFORE}, {AFTER} => {given}({d.kept()})
     | {taken}, false, {BEFORE}, {AFTER} => {given}({d.kept(returned=False)})
     | _, _, {BEFORE}, _ => {BEFORE}
-  returned := fun
-    | {taken}, {BEFORE}, {back}, {AFTER} => {given}decide (Returned0 {names}{shown} {AFTER})
+  returned := fun{returned}
     | _, _, _, _ => false""",
         _rule(d, taken, given),
         f"end {module_name(number)}",
@@ -214,7 +216,7 @@ def check_calls(native: Run, model: Run, case: Case) -> Iterator[tuple[int, int,
             if result == "contradicted":
                 clause, _, why = why.partition(" ")
             elif result == "open":
-                result, clause, why = _open(native, there, why == "ends")
+                result, clause, why = _open(native, there, why)
             elif (
                 result == "kept"
                 and native.memory
@@ -224,8 +226,12 @@ def check_calls(native: Run, model: Run, case: Case) -> Iterator[tuple[int, int,
             yield int(number), n, result, clause, why
 
 
-def _open(native: Run, there: Run | None, may_end: bool) -> tuple[str, str, str]:
-    """The result for a covered call that has no answer, from how the native run ended."""
+def _open(native: Run, there: Run | None, but: str) -> tuple[str, str, str]:
+    """The result for a covered call that has no answer, from how the native run ended.
+
+    ``but`` is ``ends`` if the description lets the call end the program, and ``throws`` if it says that the
+    call always throws."""
+    broken = "throws" if but == "throws" else "returns"
     if there is not None:
         if there.answer is not None:
             return "undecided", "", f"no answer can hold what it did: {there.answer.detail}"
@@ -236,11 +242,11 @@ def _open(native: Run, there: Run | None, may_end: bool) -> tuple[str, str, str]
         if native.report.get("code") in LIMITS:
             return "undecided", "", "the call did not finish within its time or memory limit"
         if ended_itself(native.report):
-            if may_end:
+            if but == "ends":
                 return (
                     "undecided",
                     "",
                     "what the call left in memory when it ended the program is not compared",
                 )
-            return "contradicted", "returns", "ends the program"
-    return "contradicted", "returns", f"undefined behaviour: {native_kind(native)}"
+            return "contradicted", broken, "ends the program"
+    return "contradicted", broken, f"undefined behaviour: {native_kind(native)}"

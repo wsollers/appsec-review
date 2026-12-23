@@ -8,7 +8,7 @@ import pytest
 from appsec_review.lean.determination import stated
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.expressions import condition, lean_condition
-from appsec_review.lean.determination.model import ModelVariable
+from appsec_review.lean.determination.model import ModelVariable, RegisterLayout, RegisterMember
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import PropertyTemplate
 from tests.unit.lean_determination.boxes import box
@@ -60,6 +60,21 @@ def test_an_address_of_a_variable_is_read_but_not_that_of_errno() -> None:
     assert all(("variable", "tries@src/a-1.cpp") in leaves(t) for t in said.allowed)
 
 
+@pytest.mark.parametrize("need, member", (
+    ("mark.at.toNat = 5", stated.Node("member", value=("mark", 4, 2))), ("is_set(mark.at)", stated.Node("isSet", value=("mark", 4, 2))),
+    ("mark.at.toInt < -5", stated.Node("signed", (stated.Node("get", (stated.Node("member", value=("mark", 4, 2)),)),), 16)),
+    ("is_set(mark)", stated.Node("isSet", value=("mark", 0, 1)))), ids=("unsigned", "one set", "signed", "all set"))
+def test_a_member_of_a_structure_in_a_register_is_read(need: str, member: stated.Node) -> None:
+    layout = RegisterLayout("mark", 8, (RegisterMember("on", "bool", 0, 1, False), RegisterMember("at", "short", 4, 2, False)))
+    scene = Scene.of(need, parameters=(("mark", "Mark", "Held 8"),), result="Unit", registers=(layout,))
+    statement = scene.statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+
+    def parts(t: stated.Node) -> list[stated.Node]:
+        return [t, *(x for a in t.args for x in parts(a))]
+    assert len(said.allowed) == 1 and not said.unread and member in parts(said.allowed[0])
+
+
 @pytest.mark.parametrize("old, new", (("readable'", "odd'"), ("8", "8 - 2 - 1"), ("8", "other")))
 def test_a_condition_in_an_unknown_form_is_left_out(old: str, new: str) -> None:
     statement = Scene.of("n.toNat = 7", "readable(out, 8)", parameters=OUT, result="Unit").statement(NO_UB)
@@ -85,6 +100,17 @@ def test_a_long_sum_is_not_read_in_part() -> None:
     statement = Scene.of("total(i, 4000, u8(out + i)) = 9", "n.toNat = 7", parameters=OUT, result="Unit").statement(NO_UB)
     said = stated.read(statement, statement.constant.rpartition(".")[0])
     assert (len(said.allowed), len(said.unread)) == (1, 1)
+
+
+@pytest.mark.parametrize("need, conditions", (
+    ("chained(i, n.toNat, 4, 4 + u8(out + i), u8(out + i + 1) = 35)", 2), ("chained(i, n.toNat, 4, 4 + u8(out + i))", 2),
+    ("every(k, 3, chained(i, u8(out + k), 1, u8(out + 8 * k + i)))", 1),
+    ("different_objects(out, ptr(out)) /\\ !(dangling(ptr(out)))", 1)),
+    ids=["entries", "entries-without-a-condition", "chains-in-a-loop", "objects"])
+def test_the_newer_forms_are_read(need: str, conditions: int) -> None:
+    statement = Scene.of(need, parameters=OUT, result="Unit").statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert said.unread == () and len(said.allowed) == 1 and said.allowed[0].size > conditions
 
 
 @contracts

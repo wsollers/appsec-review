@@ -34,13 +34,14 @@ from appsec_review.lean.determination.counterexample import (
 from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ModelFunction
-from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.determination.render import fact_question, render_statement
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     FactPart,
     FunctionRole,
     ModelErrorKind,
+    PropertyTemplate,
     ReproductionLevel,
     RunEnding,
     VariantKind,
@@ -257,7 +258,8 @@ class Runs(Comparer):
         # The real build raises unless its output has every case of the plan under these numbers.
         if list(rows) != [f"0.{i}" for i in range(len(plans[0].cases))]:
             raise RuntimeError("the native address build stopped early")
-        for name in ("address", "address.out"):
+        built = ("address", "memory") if any(run.memory for run in rows.values()) else ("address",)
+        for name in (file for build in built for file in (build, f"{build}.out")):
             (folder / name).write_text(f"{name} {plans[0].translated.symbol}")
         return rows, None
 
@@ -550,6 +552,26 @@ def test_only_the_used_bytes_of_a_returned_structure_count(tmp_path: Path, nativ
     assert ".held r.bytes.toList" in (tmp_path / "lean/CounterexampleDriver.lean").read_text()
 
 
+@pytest.mark.parametrize(("memory", "shown", "why"), (
+    (Run("ok", values=[("h", "01??????????????")]), True, "The memory build shows that the bytes 4, 5, 6, 7 of the result were never set."),
+    (Run("ok", values=[("h", "01??????00000000")]), False, "result byte 4 was never set in the model, but it was in native"),
+    (Run("harness", "no result line"), False, "Not reproduced"),
+    (None, False, "only the memory build can show that the bytes 4, 5, 6, 7 of the result were never set")),
+    ids=("never set", "set", "failed", "not run"))
+def test_only_the_memory_build_shows_that_a_returned_member_was_never_set(
+        tmp_path: Path, memory: Run | None, shown: bool, why: str) -> None:
+    """The other build prints whatever is there, which here is even what the input was filled with."""
+    asked = question(tmp_path, kind=K.UNINITIALIZED_READ, ir=MARKED, lean=lambda *_: (True, False, "ok h 01??????????????"),
+                     native=lambda *_: Run("ok", values=[("h", "01be00be00000000")], memory=memory))
+    said = Property(PropertyTemplate.POSTCONDITION, ensures="is_set(result)")
+    result = search(replace(asked, proposition=replace(asked.proposition, property=said)), FEW)
+    example = result.counterexample
+    assert example is not None and example.native is not None and example.model_error is None
+    assert (result.as_claimed, example.native.reproduced) == (shown, shown) and why in example.native.observation
+    evidence = tmp_path.rglob("memory.out" if shown else "address.out")
+    assert example.native.log_sha256 in {C._digest(file) for file in evidence}
+
+
 def test_pointers_out_of_the_case_are_named_and_never_moved() -> None:
     table = Buffer("m", 8, [0] * 8, {0: ("g:_ZTV5shape", 16)})
     assert C._contents(table).endswith(", from byte 0 the address of byte 16 of constant _ZTV5shape")
@@ -701,6 +723,17 @@ def test_the_statement_file_reaches_lean_unchanged(tmp_path: Path) -> None:
     asked = question(tmp_path)
     search(asked, FEW)
     assert asked.comparer.build.texts["Determination.T"] == STATEMENT.source
+
+
+def test_the_modules_that_a_statement_imports_reach_lean_too(tmp_path: Path) -> None:
+    asked = question(tmp_path)
+    rendered = Scene.of("readable(p, 4)").statement(NO_UB)
+    assert rendered.modules
+    start = SimpleNamespace(key=(UNIT, "item"), space="Determination.T", statement=rendered)
+    with pytest.raises(C.NotRun, match="no answer"):
+        C.evaluate(asked.comparer, start, {})
+    texts = asked.comparer.build.texts
+    assert {row.name: texts[row.name] for row in rendered.modules} == {row.name: row.source for row in rendered.modules}
 
 
 def test_a_statement_that_lean_rejects_gives_only_a_reason(tmp_path: Path) -> None:

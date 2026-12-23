@@ -11,6 +11,7 @@ from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.facts import relied_on
+from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.statement_check import (
@@ -30,6 +31,7 @@ from appsec_review.lean.determination.statement_check import (
 )
 from appsec_review.lean.determination.vocabulary import FunctionRole
 
+from .asking import FailureTask, Task
 from .sources import Code, for_assumption, for_entry, for_harness, for_reported_input, for_statement
 
 
@@ -48,7 +50,7 @@ class Unasked:
 
 @dataclass(frozen=True, slots=True)
 class Questions:
-    tasks: tuple[CheckTask, ...]
+    tasks: tuple[Task, ...]
     unasked: tuple[Unasked, ...]
 
 
@@ -141,6 +143,8 @@ def questions_for(components: Iterable[Component], claims: Mapping[str, Claim]) 
     contract may keep the same fact, so a contract without statements can get questions as well. A fact
     about an object is not asked about twice, because it has to be proved anyway. A condition that a
     finding disputes gets one more question for each such finding: can what it describes really not happen.
+    Where the author of a statement had to name the kinds of failure that the finding reports, another agent
+    names them too, from the finding's words alone.
 
     A harness gets one question, one about limits it leaves out, and one more for each limit, assumption
     and chosen state.
@@ -152,6 +156,7 @@ def questions_for(components: Iterable[Component], claims: Mapping[str, Claim]) 
     relied = relied_on(needed, codes)
     for name, row in asking.items():
         others = {other: code for other, code in codes.items() if other != name}
+        row.failures()
         row.reported_inputs(others)
         row.assumptions(relied[name], others)
         row.limits_and_harnesses()
@@ -165,10 +170,10 @@ class _Asking:
         self._component, self._claims = component, claims
         self._reached: dict[str, None] = {}
         self._asked: list[tuple[Claim, FrozenProposition]] = []
-        self.tasks: list[CheckTask] = []
+        self.tasks: list[Task] = []
         self.unasked: list[Unasked] = []
 
-    def _add(self, kind: CheckSubject, subject: str, build: Callable[[], tuple[CheckTask, ...]],
+    def _add(self, kind: CheckSubject, subject: str, build: Callable[[], tuple[Task, ...]],
              claim_id: str | None = None) -> bool:
         try:
             self.tasks.extend(build())
@@ -194,6 +199,16 @@ class _Asking:
                 self._reached.update(dict.fromkeys(row.stated_functions))
                 self._asked.append((claim, row))
         return tuple(needed)
+
+    def failures(self) -> None:
+        """Findings with the same words are asked about once."""
+        def new(claim: Claim, row: FrozenProposition) -> tuple[Task, ...]:
+            task = FailureTask(FindingWords.of(claim, row.mapping.derived_failure))
+            return () if task in self.tasks else (task,)
+
+        for claim, row in self._asked:
+            if row.mapping.failure_classes:
+                self._add(CheckSubject.FAILURE_CLASS, row.proposition_id, partial(new, claim, row))
 
     def reported_inputs(self, others: Mapping[str, Code]) -> None:
         """Two statements about one finding can leave out the same input, which is then asked about once."""

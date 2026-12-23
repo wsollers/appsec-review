@@ -805,6 +805,7 @@ class ConnectionObservation:
     peak_input_tokens: int | None = None
     peak_output_tokens: int | None = None
     model_limits: Mapping[str, Any] | None = None
+    model_answer: Mapping[str, Any] | None = None
 
     def record_subcall_peaks(
         self,

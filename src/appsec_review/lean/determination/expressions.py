@@ -10,6 +10,9 @@ Values
   ``trunc(x)`` / ``finite(x)``  a ``double`` without its fraction / whether it is a finite number. No other
                               arithmetic or order of doubles can be written. ``x = y`` compares their bits.
   ``result``                  the returned value, read the same way. A pair is ``result.1``, ``result.2``.
+  ``x.pos.y.toNat``           a member of a structure that is passed in a register, or of ``result`` if one is returned
+                              there. An element of an array is ``x.arr[3].toNat``. The names are the ones the model's
+                              manifest lists under ``registers``.
   ``0x1F``, ``31``, ``-1``    numbers. All arithmetic is exact, so nothing wraps or saturates.
   ``null``, ``p + n``         pointers. ``p + n`` is n bytes further. ``null + n`` is null.
   ``variable(name)``          the address of a variable that exists for the whole run, as in
@@ -32,6 +35,10 @@ It says nothing about what the functions do, or about other pointers that they n
 both of its functions and what its data has to be, with one alternative for each callable:
 ``(is_function(ptr(f + 16), "manager1") ∧ is_function(ptr(f + 24), "invoker1") ∧ readable(ptr(f), 8)) ∨ ...``.
 
+``is_set(x.pos.y)`` says that every byte of such a member has a value, and ``is_set(x)`` says it for each member of x
+that is not a part of a union. A member can also hold a part of a pointer. ``x.pos.y.toNat ≥ 0`` rules that out as well.
+Bytes between the members never have a value, and nothing can be said about them.
+
 ``every(i, 16, C)`` says that C holds for each whole number i from 0 to 15, as in
 ``every(i, 16, readable(table + 24 * i, 24))``. The count is written as a number. It is for arrays, where
 the place of an element follows from its number. It cannot describe a linked list or the entries of a
@@ -46,8 +53,8 @@ own, as in ``chained(i, u64(log + 8), 40, 40 + u32(ptr(log) + i + 8))``. i is wh
 start of the first: 0, then E for i = 0, and so on. The last one has to end at exactly n, and E is at least 40. How
 many there are is open. C holds for each of them and may be left out.
 
-A contract that uses a described library adds words of its own, for the objects of that library. They come
-with ``Scope.words``, and ``library_words.py`` says what they mean.
+``Scope.words`` adds words that ``library_words.py`` explains. Every contract has those about a ``std::string``
+and its text, as in ``string(this_ + 24)``. A described library brings others, for its own objects.
 
 Reading a number or pointer that is not there makes the surrounding condition false, whichever way
 round the condition is written. It never yields a default value.
@@ -57,9 +64,15 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import reduce
 from itertools import product
+from operator import and_, or_
 import re
 from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .model import RegisterLayout, RegisterMember
 
 # Everything taken from the Lean support library is named here or in ``HELPERS``.
 MEM, POINTER, NULL, BYTE, BLOCK, KIND, VALUE = (
@@ -88,6 +101,7 @@ class Sort(StrEnum):
     TEXT = "a text"
     CHOICE = "a named answer"
     LIBRARY = "a value of a library's type"
+    STRUCTURE = "a structure in a register"
 
 
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
@@ -103,7 +117,8 @@ class Term:
     So has ``total``, whose ``args`` are the number to add up and, if there is one, the condition for it.
     ``each`` is the same with a count that is not written as a number. It has the count as its first argument,
     only a library's words can make one, and it may be about nothing at all.
-    ``meaning`` is set on a fact that is not in ``FACTS`` but comes from ``Scope.words``.
+    ``meaning`` is set on a fact that is not in ``FACTS`` but comes from ``Scope.words`` or ``Scope.registers``.
+    One about a structure in a register has a bit in ``value`` for each byte it is about.
     """
 
     op: str
@@ -547,6 +562,10 @@ _VARIABLE_MEANS = ("The address of the first byte of a variable that exists for 
                    "about what is stored there.")
 _ERRNO_MEANS = ("The address of the error number of the C library: 4 bytes that can be read and written, are separate from "
                 "every variable and constant, and always hold a number.")
+MEMBER = ("The number in the member m of x, a structure that is passed or returned in a register. m need not have a "
+                 "value. If one of its bytes was never set, or holds a part of a pointer, the condition is false.")
+MEMBERS_SET = ("Every byte of the member m of x was set. is_set(x) says so for each member of x that is not a part of a "
+                 "union, because only one part of a union is in use. Bytes that belong to no member never have a value.")
 
 
 # Reading the text
@@ -557,6 +576,7 @@ class Scope:
 
     ``variables`` are the names for ``variable(...)``. None takes any name, and the caller has to check them.
     ``functions`` are the names for ``is_function(...)``.
+    ``registers`` has the members of each parameter, and of the result, that is a structure in a register.
     Each of ``words`` reads what follows ``word(``, up to and with the closing bracket.
     """
 
@@ -565,6 +585,7 @@ class Scope:
     words: Mapping[str, Callable[[Parser], Term]] = field(default_factory=dict, compare=False, repr=False)
     variables: tuple[str, ...] | None = ()
     functions: tuple[str, ...] = ()
+    registers: tuple[RegisterLayout, ...] = ()
 
     @property
     def after(self) -> bool:
@@ -592,10 +613,17 @@ def value_types(lean_type: str) -> tuple[str, ...]:
     return tuple(parts)
 
 
+def held_size(lean_type: str) -> int | None:
+    """The number of bytes if it is the type of a structure in a register of which not every byte is used."""
+    found = _HELD.fullmatch(lean_type.strip())
+    return None if found is None else int(found[1])
+
+
+_HELD = re.compile(r"(?:CxxModel\.)?Held ([0-9]+)")
 _TYPES = MappingProxyType({"Bool": Sort.CONDITION, "Ptr": Sort.POINTER, DOUBLE: Sort.REAL,
                            **{f"BitVec {bits}": Sort.BITS for bits in (8, 16, 32, 64)}})
 _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_][A-Za-z0-9_]*)"
-                    r"|(->|→|\\/|∨|/\\|∧|!=|≠|<=|≤|>=|≥|[!¬=<>+\-*().,])"
+                    r"|(->|→|\\/|∨|/\\|∧|!=|≠|<=|≤|>=|≥|[!¬=<>+\-*().,\[\]])"
                     r'|"([^"\\\s]+)")')
 _NAMED = re.compile(r'"([^"\\\s]+)"')
 # A name with ``@``, ``/`` or ``-`` in it would otherwise fall apart into several tokens.
@@ -608,6 +636,8 @@ _COMPARE = ("=", "≠", "<", "≤", ">", "≥")
 _OPAQUE = (Sort.TEXT, Sort.CHOICE, Sort.LIBRARY, Sort.REAL)
 _OPPOSITE = MappingProxyType({"=": "≠", "≠": "=", "<": "≥", "≥": "<", ">": "≤", "≤": ">"})
 KEYWORDS = ("result", "null", "old", "errno")
+_MEMBER, IS_SET = "a member", "is_set"
+_NO_NUMBER = re.compile(r"[*&]|\b(?:float|double)\b")
 _REPEATED = MappingProxyType({"every": "C", "total": "E"})  # with what is said for each index
 _INDEXED = MappingProxyType({**{name: f"i, n, {what}" for name, what in _REPEATED.items()}, "chained": "i, n, k, E, C"})
 _OPEN = ("each", "chained")  # how often these repeat something is not written in the condition
@@ -797,7 +827,7 @@ class Parser:
         if kind != "name":
             raise ExpressionError(f"{what}({_INDEXED[what]}) starts with a name for the index, not {name!r}")
         if name in self.types or name in self.indices or name in FACTS or name in (
-                *KEYWORDS, *_INDEXED, "variable", "if", *self.scope.words):
+                *KEYWORDS, *_INDEXED, "variable", "if", *self.scope.words) or name == IS_SET and self.scope.registers:
             raise ExpressionError(f"{name} already has a meaning here, so {what}(...) needs another name for its index")
         if not name[0].isalpha():
             raise ExpressionError(f"the index of {what}(...) has to start with a letter, not {name}")
@@ -897,12 +927,15 @@ class Parser:
     def fact(self, name: str) -> Term:
         if name in self.scope.words:
             return self.scope.words[name](self)
+        if name == IS_SET and self.scope.registers:
+            return self.is_set()
         fact = FACTS.get(name)
         if fact is None and name == "variable":
             raise ExpressionError(_ONE_VARIABLE)
         if fact is None:
             raise ExpressionError(f"{name}(...) is not a known fact; known are "
-                                  + ", ".join(sorted((*FACTS, *_INDEXED, *self.scope.words))))
+                                  + ", ".join(sorted((*FACTS, *_INDEXED, *self.scope.words,
+                                                      *((IS_SET,) if self.scope.registers else ())))))
         if fact.after_only and self.before:
             raise ExpressionError(f"{name}(...) describes the call, so it cannot be used about memory before it")
         args: list[Term] = []
@@ -968,6 +1001,8 @@ class Parser:
         if name == "result":
             if self.scope.result is None:
                 raise ExpressionError("the result does not exist before the call")
+            if held_size(self.scope.result) is not None:
+                return self.member(name)
             types = value_types(self.scope.result)
             if not types:
                 raise ExpressionError("the function returns nothing")
@@ -982,6 +1017,8 @@ class Parser:
             raise ExpressionError("variable needs the name of the variable in brackets, as in variable(retries)")
         if name not in self.types:
             raise ExpressionError(f"{name} is not a parameter; the parameters are {', '.join(self.types) or 'none'}")
+        if held_size(self.types[name]) is not None:
+            return self.member(name)
         lean_type = value_types(self.types[name])
         if len(lean_type) != 1:
             raise ExpressionError(f"parameter {name} has no single value")
@@ -996,10 +1033,105 @@ class Parser:
         self.at += 1
         if term.sort is not Sort.BITS or kind != "name" or text not in ("toNat", "toInt"):
             raise ExpressionError(f"{show(term)}.{text} has no meaning here")
-        bits = int(lean_type.split()[1])
-        signed = text == "toInt"
+        return self.number(term, int(lean_type.split()[1]), text == "toInt")
+
+    def number(self, term: Term, bits: int, signed: bool) -> Term:
         return self.make("signed" if signed else "unsigned", N, (term,), value=bits,
                          low=-(1 << bits - 1) if signed else 0, high=(1 << bits - signed) - 1)
+
+    def register(self, name: str) -> tuple[Term, RegisterLayout, list[str]]:
+        """A structure in a register, its members, and the names and positions that follow it in the text."""
+        is_result = name == "result"
+        size = held_size((self.scope.result if is_result else self.types[name]) or "")
+        found = [row for row in self.scope.registers if row.parameter == (None if is_result else name)]
+        if len(found) != 1 or found[0].size != size:
+            raise ExpressionError(f"{name} is a structure in a register, and the model's manifest does not say which members "
+                                  "it has, so nothing can be said about its value")
+        path = []
+        while sign := self.take(".", "["):
+            kind, text = self.rows[self.at]
+            self.at += 1
+            if kind != ("name" if sign == "." else "number") or sign == "[" and not text.isdecimal():
+                raise ExpressionError(f"expected {'the name of a member' if sign == '.' else 'the number of an element'} "
+                                      f"but found {text!r}")
+            if sign == "[":
+                self.need("]")
+            path.append(f".{text}" if sign == "." else f"[{int(text)}]")
+        given = self.make("result", Sort.STRUCTURE) if is_result else self.make("parameter", Sort.STRUCTURE, name=name)
+        return given, found[0], path
+
+    def member(self, name: str) -> Term:
+        """The number in a member of a structure in a register."""
+        given, layout, path = self.register(name)
+        read = path.pop() if path and path[-1] in (".toNat", ".toInt") else ""
+        if not path:
+            raise ExpressionError(f"{name} is a structure in a register and has no value of its own. {_members(name, layout)}")
+        shown, row = f"{name}{''.join(path)}", _member(name, layout, path)
+        if row.size not in (1, 2, 4, 8) or _NO_NUMBER.search(row.source_type):
+            raise ExpressionError(f"{shown} has the type {row.source_type} and {row.size} bytes, so it cannot be read as a "
+                                  f"number; only {IS_SET}({shown}) can be asked")
+        if not read:
+            raise ExpressionError(f"write {shown}.toNat for its unsigned value or {shown}.toInt for its signed value")
+        value = f"{{0}}.int {row.offset} {row.size}"
+        return self.number(self.make("fact", Sort.BITS, (given,), name=_MEMBER, value=_bytes_of(row), meaning=Fact(
+            (Sort.STRUCTURE,), Sort.BITS, f"(({value}).getD 0)", f"the member {row.name} of {{0}}", MEMBER,
+            f"(({value}).isSome = true)", memory=False, shown=f"{{0}}.{row.name}")), 8 * row.size, read == ".toInt")
+
+    def is_set(self) -> Term:
+        """That a member of a structure in a register has a value, or each one that is not a part of a union."""
+        kind, name = self.rows[self.at]
+        self.at += 1
+        if name == "result" and self.scope.result is None:
+            raise ExpressionError("the result does not exist before the call")
+        lean_type = self.scope.result if name == "result" else self.types.get(name)
+        if kind != "name" or lean_type is None or held_size(lean_type) is None:
+            known = [*(row for row in self.types if held_size(self.types[row]) is not None),
+                     *["result"] * (held_size(self.scope.result or "") is not None)]
+            raise ExpressionError(f"{IS_SET}(...) takes a structure in a register or a member of one, not {name}; such "
+                                  f"structures are {', '.join(known) or 'none'}. For memory, use initialized(p, n)")
+        given, layout, path = self.register(name)
+        self.need(")")
+        rows = (_member(name, layout, path),) if path else tuple(row for row in layout.members if not row.variant)
+        if not rows:
+            raise ExpressionError(f"every member of {name} is a part of a union, and which of them is in use is not known. "
+                                  f"Name one of them. {_members(name, layout)}")
+        asked = [f"({{0}}.isSet {at} {size} = true)" for at, size in dict.fromkeys((row.offset, row.size) for row in rows)]
+        words = f"the member{'s' * (len(rows) > 1)} {', '.join(called(row, layout) for row in rows)} of {{0}} " + (
+            "have a value" if len(rows) > 1 else "has a value")
+        if open_ := [] if path else [called(row, layout) for row in layout.members if row.variant]:
+            words += f" (nothing is said about {', '.join(open_)}, which can be a part of a union that is not in use)"
+        covered = 0
+        for row in rows:
+            covered |= _bytes_of(row)
+        return self.make("fact", C, (given,), name=IS_SET, value=covered, meaning=Fact(
+            (Sort.STRUCTURE,), C, asked[0] if len(asked) == 1 else f"({' ∧ '.join(asked)})", words, MEMBERS_SET,
+            memory=False, shown=f"{IS_SET}({{0}}{''.join(path)})"))
+
+
+def _bytes_of(row: RegisterMember) -> int:
+    return (1 << row.size) - 1 << row.offset
+
+
+def called(row: RegisterMember, layout: RegisterLayout) -> str:
+    """The name of a member, with its place if another one has the same name."""
+    name = row.name or "without a name"
+    alone = sum(item.name == row.name for item in layout.members) == 1
+    return name if alone and row.name else f"{name} at byte {row.offset}"
+
+
+def _members(name: str, layout: RegisterLayout) -> str:
+    return f"The members of {name} are " + ", ".join(
+        f"{called(row, layout)} ({row.source_type}, {row.size} byte{'s' * (row.size > 1)})" for row in layout.members)
+
+
+def _member(name: str, layout: RegisterLayout, path: list[str]) -> RegisterMember:
+    """The one member with this name. Two with the same name are at different places, or have different types."""
+    found = [row for row in layout.members if f".{row.name}" == "".join(path)]
+    if len(found) == 1:
+        return found[0]
+    shown = f"{name}{''.join(path)}"
+    raise ExpressionError((f"{shown} is not one member" if not found else f"several members are called {shown}")
+                          + f". {_members(name, layout)}")
 
 
 def parse(text: str, scope: Scope) -> Term:
@@ -1135,6 +1267,10 @@ def has_output(term: Term) -> bool:
     return any(row.op == "result" for row in term.walk()) or reads_memory_after(term)
 
 
+def reads_memory(term: Term) -> bool:
+    return any(map(_is_memory, term.walk()))
+
+
 def reads_memory_after(term: Term) -> bool:
     return any(_is_memory(row) and not row.before for row in term.walk())
 
@@ -1152,6 +1288,31 @@ def without_result(term: Term) -> Term | None:
         elif reads_memory_after(row):
             raise ExpressionError(f"{show(row, False)} needs both the result and memory after the call")
     return term if len(kept) == len(rows) else either(*kept) if kept else None
+
+
+def set_in_result(term: Term) -> int | None:
+    """A bit for each byte of the result, a structure in a register, that the condition says has a value.
+
+    The cases that it says nothing about do not count. None if it does not say so of any member.
+    """
+    if term.op == "→":
+        return set_in_result(term.args[1])
+    if term.op == "every":
+        return set_in_result(term.args[0])
+    if term.op in ("∧", "∨"):
+        rows = [row for part in _parts(term, term.op) if (row := set_in_result(part)) is not None]
+        return reduce(or_ if term.op == "∧" else and_, rows) if rows else None
+    return term.value if term.op == "fact" and term.name == IS_SET and term.args[0].op == "result" else None
+
+
+def not_in(row: RegisterMember, covered: int) -> bool:
+    """Whether a byte of the member is not among those that ``covered`` has a bit for."""
+    return bool(_bytes_of(row) & ~covered)
+
+
+def member_reads(term: Term) -> tuple[Term, ...]:
+    """The members of structures in a register whose numbers the term reads."""
+    return tuple(dict.fromkeys(row for row in term.walk() if row.op == "fact" and row.name == _MEMBER))
 
 
 def has_input(term: Term, place: bool = False) -> bool:
@@ -1775,4 +1936,6 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
             *((f"total(i, n, E if C): {TOTAL}",) if "total" in repeats else ()),
             *((f"chained(i, n, k, E, C): {CHAINED}",) if "chained" in repeats else ()),
             *((f"variable(name): {_VARIABLE_MEANS}",) if named - {ERRNO} else ()),
-            *((f"errno: {_ERRNO_MEANS}",) if ERRNO in named else ()))
+            *((f"errno: {_ERRNO_MEANS}",) if ERRNO in named else ()),
+            *((f"x.m.toNat, x.m.toInt: {MEMBER}",) if _MEMBER in used else ()),
+            *((f"is_set(x.m), is_set(x): {MEMBERS_SET}",) if IS_SET in used else ()))

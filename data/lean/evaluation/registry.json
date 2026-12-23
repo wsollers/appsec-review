@@ -130,6 +130,18 @@
       "commit": "ac7c25c6cf3db58adaf520598e41d9d9af892f24"
     },
     {
+      "commit": "f655733e26b224ffeeb12730b955296003aadb9f"
+    },
+    {
+      "commit": "4df6a29d717ac1440d019e63bad185157646278e"
+    },
+    {
+      "commit": "64c4ccbaa8afc068c8dab73a016c99681aeee656"
+    },
+    {
+      "commit": "f1a0605ccfdb3aa98688c17e15538888e4bd6ad6"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -146,13 +158,17 @@
       "target": "ddnet"
     },
     {
+      "commit": "1d962823dfce1e15a04f189af94c2d10abf788c0",
+      "target": "ddnet"
+    },
+    {
       "commit": null,
       "target": "appsec-review-smoke-cpp",
       "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"
     },
     {
       "commit": null,
-      "still_missing": "the record of the kind of failure given to a finding without a rule"
+      "still_missing": "the comparison of the kinds of failure that the author and the second agent named with what the statement claims"
     },
     {
       "commit": null,
@@ -160,7 +176,7 @@
     },
     {
       "commit": null,
-      "still_missing": "the higher limit on the number of assumptions, without which large contracts are refused"
+      "still_missing": "the result of the program search on the real code of Smoke C++ and DDNet, which may need another commit"
     }
   ],
   "exposures": [
@@ -324,6 +340,14 @@
       "correct": 20,
       "replaced": 7,
       "sentence_corrected": 7
+    },
+    {
+      "planted_id": "ruled-out-inputs",
+      "kind": "ruled_out_inputs",
+      "conditions_sha256": "afada941cd2e75455b0d69124c2a3c96fff40dc40fda30e0b6319514862ec891",
+      "draw_script_sha256": "1912a6f39659b9ab3d52f0dc155afa1e5292f0a6728f99b431ce3c2c4cd4fbdc",
+      "functions": 45,
+      "conditions": 90
     }
   ]
 }

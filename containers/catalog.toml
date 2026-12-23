@@ -950,6 +950,24 @@ build_args = { TOOL_VERSION = "1.0.0" }
 purpose = "Offline Clang-Tidy and Clang Static Analyzer over accepted C/C++ compilation databases."
 
 [[images]]
+id = "tool-native-cpp-packages"
+state = "enabled"
+# Used only if a run sets jobs.job_lean_model_generation.settings.other_projects_tool_id to it.
+# Provisioned via `containers/build.py build tool-native-cpp-packages` and `update-image-pins --include-manual --write`.
+manual = true
+kind = "tool"
+version = "1.0.0"
+tag = "appsec-review/tool-native-cpp-packages:1.0.0"
+context = "containers/tools/native-cpp-packages"
+dockerfile = "Dockerfile"
+dependencies = ["tool-native-cpp"]
+architectures = ["linux/amd64"]
+tool_manifest = "containers/tools/native-cpp-packages/tool.toml"
+assets_lock = "containers/tools/native-cpp-packages/assets.lock.json"
+build_args = { TOOL_VERSION = "1.0.0" }
+purpose = "tool-native-cpp with library packages, to configure and compare C++ projects that the review did not build."
+
+[[images]]
 id = "tool-svf"
 state = "enabled"
 # Retired from default review runs due to OOM profile on large native targets and replaced by

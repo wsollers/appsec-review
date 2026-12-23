@@ -44,8 +44,8 @@ could not start. Such a record says nothing about the function, and the next rou
 ### What is compared
 
 - **How the function ends:** a return with its value, an error, a stop of the program, or an exception
-  with its type. A class derived from `std::runtime_error` also has its message compared, if the model
-  describes that text.
+  with its type. A class derived from `std::runtime_error` or `std::logic_error` also has its message
+  compared, if the model describes that text.
 - **Memory** that the caller can still reach through the arguments, the result and global data.
 - **What the function leaves behind:** heap storage that it allocated and that nothing reaches any more,
   and how many exceptions are still being handled. A handler that never ends, or a model that forgets to
@@ -156,11 +156,26 @@ same ones.
 
 ### Time and size to expect
 
-On Smoke C++, with the default settings and 2 CPUs, comparing took about 10 to 20 seconds for each
-function and wrote about 80 KiB of transcripts and receipts. The 103 modeled functions of `smoke-core`,
-`smoke-udp` and `smoke-app` took about 30 minutes, well within the default `total_seconds`. While other
-work kept the host busy, a function took 40 to 55 seconds, so allow for that when lowering the limit. A
-round in which nothing changed took 10 seconds for the first two, started no container and wrote no transcript.
+On Smoke C++, with the default settings and 2 CPUs, comparing takes about 20 seconds for each function and
+writes about 80 KiB of transcripts and receipts. On a busy host, waiting for other work comes on top and can take
+longer than the comparison. A round in which nothing changed took 10 seconds for two components, started
+no container and wrote no transcript.
+
+The default `total_seconds` is meant for a run on top of a saved round. It is far too short for a first run
+over all contracts: with 1,428 modeled functions on a busy host, 128 had a result after two hours, and one
+component got no time at all.
+
+| Run | `total_seconds` | What to expect |
+| --- | --- | --- |
+| On top of a complete saved round | 7200, the default | Enough for about 130 new or changed functions on a busy host, and about 350 on a quiet one. |
+| First run over all contracts of Smoke C++ | 86400, the maximum | About 8 hours on a quiet host, and 14 to 22 hours on a busy one. The job ends when it is done, so a high limit costs nothing. |
+
+**A function that was not compared cannot support a dismissal.** A claim about it stays undecided with
+`correspondence_missing`, and no proof is attempted. A failing input that the native code reproduces can still
+confirm the claim. So make one complete comparison first, let the run finish so that `job_lean_round_record`
+saves it, and name that round in `previous_rounds`. Later runs then only compare what changed. A new
+compiler, image or Lean version, or another value of `cases`, `seed` or `controls`, makes a new complete
+comparison necessary.
 
 ## Process
 
@@ -215,8 +230,8 @@ flowchart TD
 | Gap | Cause | What to do |
 | --- | --- | --- |
 | `PRODUCER_FAILED` | The comparison of one function failed, also when it was tried alone. | Read the reason and the receipts. The next round tries again. |
-| `TRUNCATED` | Functions were not reached in time. The functions the contract names go first. | Raise `total_seconds`, or run another round. |
-| `PRODUCER_BLOCKED` | No comparison could start for a component, for example because an image is missing or another Lean version made the models. | Fix the cause and rerun the job. |
+| `TRUNCATED` | Functions were not reached in time. The functions the contract names go first. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
+| `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
 | `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. | Each record says why. |
 | `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read. | Fix the named input. The other components are not affected. |
@@ -227,10 +242,13 @@ also rest on few inputs when the rest could not be judged: compare `compared` wi
 
 The job fails only when contracts exist and none of them could be handled.
 
-A resume repeats a finished job that has a retryable gap, and every job after it. So a gap is retryable
-only when no function of any component was compared or kept because no comparison could start, for example
-because an image is missing. When some functions have a result, the gaps of the others are not retryable:
-those functions are tried again in the next round, or when the job is rerun on purpose.
+A resume repeats a finished job that has a retryable gap, and every job after it. A gap is retryable in two cases:
+
+- An image was missing or not the one it should be. This has nothing to do with the functions, so the gap is
+  retryable even when other functions have a result. The gap says how many functions it affects and why.
+- No comparison could start for any component.
+
+All other gaps are not retryable. Those functions are tried again in the next round, or when the job is rerun on purpose.
 
 The native code is built in the image the models were made from. That image is named by the saved
 capture and checked by its ID. When image signing is `required`, that image needs a signature too.
@@ -270,7 +288,9 @@ The saved round holds claim IDs and earlier outcomes for other jobs. This job lo
 the inventory, the correspondence records and the results about assumptions, and does not check the rest of the
 round.
 
-Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round.
+Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round,
+but not those of its own earlier attempt: these comparisons are made again. After a complete saved round
+that is little work. In a first run over all contracts it can be many hours, so check the images before it starts.
 
 ## Published files
 

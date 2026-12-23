@@ -12,9 +12,10 @@ containers of different users stay apart. Its effects count as those of that use
 The order of statements is not used, so a function that may write an object is one that contains such
 a write, whether or not it can happen at a given time. What cannot be followed is reported with its
 reason and never left out: see ``Objects.lost`` and ``Objects.blind``. Beyond what ``pointers`` assumes, the result relies
-on three things: code outside the build only reaches addresses that the program gave to it, an
+on four things: code outside the build only reaches addresses that the program gave to it, an
 address that is stored as a number and read back as a pointer is seen only if it was stored whole,
-and the characters of a string are never used as an address.
+the characters of a string are never used as an address, and the library's hash table uses only its
+first bucket while that is a field of its own.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from math import gcd, lcm
 
 from .inventory import Program
-from .llir import Function, IRSyntaxError, Layout, Module, Type, Value
+from .llir import Function, IRSyntaxError, Module, Type, Value
 from .pointers import (
     ANYWHERE,
     INLINE,
@@ -39,6 +40,7 @@ from .pointers import (
     Operand,
     Reader,
     Shift,
+    Sizes,
     by_rule,
     outside,
     renamed,
@@ -63,8 +65,15 @@ GROUPS = 4
 #: Library functions with at most this many effects are repeated at every call.
 SMALL = 12
 
-#: At most this many addresses are passed on. That takes a few minutes and about 2 GB; a server of 100 MB needs 3 million.
+#: At most this many addresses are copied, which takes a few minutes. The game server of Smoke C++ needs 8 million, and
+#: half a minute.
 WORK = 40_000_000
+
+#: This many new links are followed one by one before circles among them are looked for.
+MERGE = 2_000
+
+#: Kinds of things that a program calls. It keeps no address in them.
+CODE = ("function", "versions")
 
 Key = tuple[str, str]
 Reg = int | Address | None
@@ -171,10 +180,12 @@ class Objects:
         self.program, self.asked, self.target, self.small = program, frozenset(asked), f"{target}/", small
         self.effects: dict[str, Effects] = {}
         self.codes: dict[str, Code] = {}
-        self.layouts: dict[str, Layout] = {}
+        self.layouts: dict[str, Sizes] = {}
         starts = None if mains is None else {unit for unit, _ in mains}
         self.units = {unit: d for unit, d in program.digests.items()
                       if starts is None or unit in starts or "main" not in d.m.defines}
+        #: Where each function is read. A copy in a file of another program would call that program's functions.
+        self.homes = {program.keys[k]: k for k in sorted(program.bodies, reverse=True) if k[0] in self.units}
         #: The units that define each variable.
         self.where: dict[str, list[str]] = {}
         #: The size of an element, for the instructions that make an array.
@@ -210,6 +221,7 @@ class Objects:
         self.lost: dict[str, set[str]] = defaultdict(set)
         self.steps = 0
         self.work = 0
+        self.links = 0
         self.merged = 0
         self.library = Thing("library", "library")
         self.text = Thing("constant", "constant", text=True)
@@ -226,13 +238,13 @@ class Objects:
 
     def in_target(self, key: str) -> bool:
         """Whether the target's own source has this function."""
-        unit, name = self.program.by_key[key]
+        unit, name = self.homes[key]
         place = self.program.places[unit].of(name)
         return not place.generated and (place.file or "").startswith(self.target)
 
     def body(self, key: str) -> Effects:
         if key not in self.effects:
-            unit, name = self.program.by_key[key]
+            unit, name = self.homes[key]
             m = self.program.digests[unit].m
             fn = m.function(name)
             found = Reader(m, self.layout(unit), fn).read()
@@ -261,9 +273,9 @@ class Objects:
                     if first.data in products:
                         self.elements[id(ins)] = products[first.data]
 
-    def layout(self, unit: str) -> Layout:
+    def layout(self, unit: str) -> Sizes:
         if unit not in self.layouts:
-            self.layouts[unit] = Layout(self.program.digests[unit].m)
+            self.layouts[unit] = Sizes(self.program.digests[unit].m)
         return self.layouts[unit]
 
     def placed(self, unit: str, e: Effect) -> Effect:
@@ -339,7 +351,9 @@ class Objects:
         return self.points[self.find(n)]
 
     def place(self, thing: Thing, at: Shift) -> int:
-        if thing.element:
+        if thing.kind in CODE:
+            at = ZERO  # a register that also holds data adds distances, and a call ignores them
+        elif thing.element:
             at = shift(at.at, gcd(at.every, thing.element))
         k = self.ids.get((thing, at))
         if k is None:
@@ -364,6 +378,7 @@ class Objects:
                 return
         waiting = self.fresh.get(n)
         tokens = new & self.tokens
+        self.spend(len(new) + (len(now) if tokens else 0))
         if tokens:
             self.grouped.setdefault(n, set()).update(tokens)
             covered = {p for p in now if p not in self.tokens and self.within(p, tokens)}
@@ -393,6 +408,7 @@ class Objects:
         if rule not in self.rules[n]:
             self.rules[n][rule] = None
             if self.points[n]:
+                self.spend(len(self.points[n]))
                 self.apply(rule, set(self.points[n]))
 
     def known(self, thing: Thing, at: Shift = ZERO) -> int:
@@ -435,6 +451,8 @@ class Objects:
             n = thing.readers[at] = self.node()
             if thing.kind == "library":
                 self.edge(self.known(thing, ANYWHERE), n)
+                if not thing.name.startswith(("_ZTV", "_ZTI")):  # tables that nobody changes
+                    self.edge(self.unknown, n)
             for c, cell in list(thing.cells.items()):
                 if c.meets(WORD, at, WORD):
                     self.edge(cell, n)
@@ -488,6 +506,7 @@ class Objects:
         """Hold the objects of a register as groups if there are many. Each group has objects of one size."""
         held: dict[object, list[int]] = defaultdict(list)
         single: dict[object, list[int]] = defaultdict(list)
+        self.spend(len(self.points[n]))
         for p in self.points[n]:
             thing = self.places[p][0]
             if isinstance(thing, Group):
@@ -556,6 +575,7 @@ class Objects:
         """Add an object to a group, and connect it with everything that uses the group."""
         if thing in group.members:
             return
+        self.spend(1 + len(group.entries) + len(group.exits) + len(group.loads))
         group.members[thing] = None
         thing.groups.append(group)
         if group.escaped:
@@ -750,33 +770,37 @@ class Objects:
 
     def settle(self) -> None:
         """Pass on every address until nothing new comes in."""
-        links = 0
         while self.fresh or self.waiting or self.big:
             self.prepare()
-            if len(self.linked) > links:
+            if len(self.linked) > self.links:
                 self.merge()
                 self.prepare()
-                links = len(self.linked) + len(self.linked) // 8
             for n in sorted(self.fresh, key=lambda n: self.rank.get(n, 0)):
                 new = self.fresh.pop(n, None)
                 if new is None:
                     continue
                 self.steps += 1
-                self.work += len(new) * (1 + len(self.out.get(n, ())))
-                if self.work > WORK:
-                    raise TooLarge(f"more than {WORK:,} steps are needed")
+                self.spend(len(new) * (1 + len(self.out.get(n, ()))))
                 for b in self.out.get(n, ()):
                     self.add(b, new)
                 for rule in tuple(self.rules.get(n, ())):
                     self.apply(rule, new)
                 self.prepare()
 
+    def spend(self, work: int) -> None:
+        """Stop before a program takes too much time or memory. Every address that is copied counts."""
+        self.work += work
+        if self.work > WORK:
+            raise TooLarge(f"more than {WORK:,} steps are needed")
+
     def prepare(self) -> None:
         while self.waiting or self.big:
             while self.waiting:
                 self.link(self.waiting.pop())
-            while self.big:
+            while self.big and not self.waiting:
                 self.compress(self.big.popitem()[0])
+            if len(self.linked) > self.links + MERGE:
+                self.merge()
 
     def merge(self) -> None:
         """Let one register stand for all that pass their places around in a circle, and order the rest."""
@@ -821,10 +845,12 @@ class Objects:
             if len(circle) > 1:
                 self.unite(circle)
             self.rank[find(circle[0])] = k
+        self.links = len(self.linked) + len(self.linked) // 8
 
     def unite(self, circle: list[int]) -> None:
         """Make these registers one."""
         self.merged += len(circle) - 1
+        self.spend(sum(len(self.points[n]) for n in circle))
         one, *others = circle
         passed = self.points[one] - self.fresh.pop(one, set())
         now, held = self.points[one], self.grouped.pop(one, set())
@@ -894,7 +920,7 @@ class Objects:
             if e.shift == ZERO:
                 self.edge(first, dst)  # type: ignore[arg-type]
             else:
-                self.rule(first, "move", dst, e.shift)  # type: ignore[arg-type]
+                self.rule(first, e.what or "move", dst, e.shift)  # type: ignore[arg-type]
         elif op in ("load", "text"):
             self.rule(first, op, dst, _is_aligned(e))  # type: ignore[arg-type]
         elif op == "store":
@@ -912,7 +938,8 @@ class Objects:
             if first is not None:
                 self.edge(first, self.exceptions if e.what == "exception" else self.unknown)
         elif op == "recall":
-            self.edge(self.exceptions if e.what == "exception" else self.known(self.library, ANYWHERE), dst)  # type: ignore[arg-type]
+            kept = {"exception": self.exceptions, "kept": self.unknown}.get(e.what)
+            self.edge(self.known(self.library, ANYWHERE) if kept is None else kept, dst)  # type: ignore[arg-type]
         elif op == "call":
             self.call(i, e, dst, src)
         elif op == "lost":
@@ -934,16 +961,19 @@ class Objects:
     def apply(self, rule: tuple, new: set[int]) -> None:
         kind = rule[0]
         places = self.places
-        if kind == "move":
+        if kind in ("move", "bucket"):
             _, dst, by = rule
             moved = set()
             for p in new:
                 thing, at = places[p]
-                moved.add(p if thing.kind in ("constant", "library") else self.place(thing, at.plus(by)))
+                stays = thing.kind in ("constant", "library") or kind == "bucket" and at != ZERO
+                moved.add(p if stays else self.place(thing, at.plus(by)))
             self.add_few(dst, moved)
         elif kind in ("load", "text"):
             for p in new:
                 thing, at = places[p]
+                if thing.kind in CODE:
+                    continue
                 if thing.text:
                     self.edge(self.nothing, rule[1])
                 elif isinstance(thing, Group):
@@ -959,7 +989,7 @@ class Objects:
         elif kind == "store":
             for p in new:
                 thing, at = places[p]
-                if thing.text:
+                if thing.text or thing.kind in CODE:
                     continue
                 if isinstance(thing, Group):
                     self.edge(rule[1], self.entry(thing, at, rule[2]))
@@ -970,7 +1000,7 @@ class Objects:
         elif kind == "inline":
             for p in new:
                 thing, at = places[p]
-                if thing.text or thing.kind == "library":
+                if thing.text or thing.kind in ("library", *CODE):
                     continue
                 if isinstance(thing, Group):
                     if at not in thing.inlines:
@@ -982,7 +1012,7 @@ class Objects:
         elif kind == "from":
             for p in new:
                 thing, at = places[p]
-                if thing.text:
+                if thing.text or thing.kind in CODE:
                     continue
                 if isinstance(thing, Group):
                     self.copy(self.source(thing, at, rule[2], rule[3]), ZERO, rule[2], rule[1], ZERO)
@@ -991,7 +1021,7 @@ class Objects:
         elif kind == "to":
             for p in new:
                 thing, at = places[p]
-                if thing.text:
+                if thing.text or thing.kind in CODE:
                     continue
                 if isinstance(thing, Group):
                     self.copy(rule[1], ZERO, None, self.sink(thing, at, rule[2]), ZERO)
@@ -1095,7 +1125,7 @@ class Objects:
         if thing.parent is not None:
             self.escape(thing.parent)
             return
-        if thing.kind in ("function", "versions"):
+        if thing.kind in CODE:
             for key in (thing.key or "").split("\0"):
                 if key:
                     i = self.instance(key, "")
@@ -1110,6 +1140,11 @@ class Objects:
             self.edge(self.unknown, n)
 
     # -- answers -----------------------------------------------------------------------------
+
+    def called_outside(self, keys: Collection[str]) -> set[str]:
+        """Which of these code outside the build can call, because it has their address."""
+        return {key for thing in self.things.values() if thing.escaped and thing.kind in CODE
+                for key in (thing.key or "").split("\0") if key in keys}
 
     def single(self, points: Iterable[int]) -> set[int]:
         """These places with every group replaced by its members."""
@@ -1158,8 +1193,9 @@ class Objects:
             user = owner, e.ins.dbg if e.ins is not None else None
             for p in self.leads(n):
                 thing, at = self.places[p]
-                if thing.kind not in ("constant", "function", "versions"):
-                    out.direct[thing][Access(e.op, at, e.size, e.what == "text")].add(user)
+                if thing.kind not in ("constant", *CODE):
+                    size = WORD if e.what == "bucket" and at != ZERO else e.size
+                    out.direct[thing][Access(e.op, at, size, e.what == "text")].add(user)
         return out
 
     def blind(self) -> dict[str, set[str]]:
@@ -1207,7 +1243,7 @@ class Changed:
 class _Constant(Reader):
     """Reads addresses in constants."""
 
-    def __init__(self, module: Module, layout: Layout) -> None:
+    def __init__(self, module: Module, layout: Sizes) -> None:
         self.m, self.lay, self.temps = module, layout, 0
         self.out = Effects(())
 
@@ -1349,7 +1385,7 @@ def _shortened(steps: list[Effect]) -> list[Effect]:
             if len(src) < 2:
                 same[e.dst] = src.pop() if src else None
                 continue
-        if e.op == "move" and isinstance(e.src[0], Address) and e.dst != RESULT and defined[e.dst] == 1:
+        if e.op == "move" and isinstance(e.src[0], Address) and e.dst != RESULT and defined[e.dst] == 1 and not e.what:
             same[e.dst] = Address(e.src[0].name, e.src[0].shift.plus(e.shift))
             continue
         kept.append(e)
@@ -1367,7 +1403,7 @@ def _shortened(steps: list[Effect]) -> list[Effect]:
     for k, e in enumerate(kept):
         if e.op == "move" and defined[e.dst] == 1:
             before = moves.get(e.src[0])
-            if before is not None:
+            if before is not None and not e.what and not before.what:
                 kept[k] = e = replace(e, src=before.src, shift=before.shift.plus(e.shift))
             moves[e.dst] = e
     while True:

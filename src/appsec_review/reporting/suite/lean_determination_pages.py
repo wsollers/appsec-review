@@ -491,6 +491,7 @@ _SUBJECTS: Mapping[CheckSubject, str] = {
     CheckSubject.HARNESS_LIMITS: "The listed limits of the test code are complete",
     CheckSubject.HARNESS_SETUP: "The setup of the test code can happen",
     CheckSubject.OUTSIDE_ANSWER: "The outside function can give this answer",
+    CheckSubject.FAILURE_CLASS: "A second agent reads failures in the words of the",
 }
 
 
@@ -576,7 +577,9 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
         lines.append(("Also covers these compiled versions: ",
                       *codes(row.function_name(item.function_id) for item in result.other_versions), "."))
     if result.build:
-        lines.append(("Build ", Code(result.build.build_profile), "."))
+        project = result.build.project
+        lines.append(("Build ", Code(result.build.build_profile), *(
+            (" of the project in ", Code(project) if project != "." else "the top folder") if project else ()), "."))
         lines.extend(("The deployed program differs", " in a way that matters here" if item.difference_id in
                       result.build.rests_on else "", f": {item.deployed} (analysed: {item.analysed})")
                      for item in result.build.differences)

@@ -352,7 +352,12 @@ class Comparer:
             return outside_calls(library, result.key)
         except NotRecorded as e:
             why = str(e)
-        described = {(d.symbol, argument_letters(d)) for d in rows if not result.described[d.assumption_id].not_run}
+        # A description that only allows an exception does not say which one.
+        described = {
+            (d.symbol, argument_letters(d))
+            for d in rows
+            if d.returns and not result.described[d.assumption_id].not_run
+        }
         for checks in result.described.values():
             checks.not_run = why
         try:

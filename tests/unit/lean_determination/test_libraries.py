@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption
 from appsec_review.lean.determination.describing import expand, pin_descriptions
 from appsec_review.lean.determination.identity import Cost, Dependency, DocumentRef, FileRef
@@ -48,7 +49,7 @@ CONTAINS = LibraryFunction("contains", (LibrarySymbol("json_contains_a", "i1 (pt
 JSON = LibraryDescriptions(
     "nlohmann-json-3.11.3", "https://json.nlohmann.me", V.AuthorKind.MODEL, (FileRef("nlohmann/json.hpp", sha("json.hpp")),),
     LibraryTerms("nlohmann-json", "3.11.3", (LibraryType("json", "nlohmann::json", V.TypeForm.OBJECT, "A JSON value."),),
-                 (KIND, HAS, SIZE), StandIn("lean/Json.lean", sha("stand-in"), "Json.possible")),
+                 (KIND, HAS, SIZE), StandIn(("data/lean/stand_ins/Json.lean",), "Json.possible")),
     (CONTAINS, LibraryFunction("at", (LibrarySymbol("json_at", "{ptr, i8} (ptr)"),), "It returns the member.", "returns or ends", "api/at",
                               True)))
 USE = LibraryUse(JSON.library_id, JSON.identity_sha256, (TypeSize("json", 136, 8),))
@@ -71,7 +72,7 @@ def test_a_contract_gets_a_copy_of_every_description_and_the_words_it_uses():
     assert sorted(rows) == ["external:json_at", "external:json_contains_a", "external:json_contains_b"]
     assert rows["external:json_at"].ends_by_exception and not rows["external:json_contains_a"].ends_by_exception
     assert rows["external:json_contains_a"].library.sha256 == rows["external:json_contains_b"].library.sha256
-    assert contract.libraries[0].terms == JSON.terms
+    assert contract.libraries[0].terms == replace(JSON.terms, stand_in=None)
 
 
 @pytest.mark.parametrize(("files", "changes", "text"), [
@@ -259,7 +260,8 @@ def test_a_library_file_whose_limits_and_entries_do_not_fit_is_refused(change: d
     ({"terms": replace(JSON.terms, questions=(KIND, replace(HAS, result=None)))}, "either result or values"),
     ({"terms": replace(JSON.terms, questions=(replace(KIND, name="json"),))}, "name of another one"),
     ({"terms": replace(JSON.terms, questions=(replace(KIND, name="text"),))}, "name of another one"),
-], ids=["symbol-twice", "unknown-type", "no-answer", "name-twice", "built-in-name"])
+    ({"terms": replace(JSON.terms, stand_in=StandIn(("data/lean/Json.lean",), "Json.possible"))}, "below data/lean/stand_ins"),
+], ids=["symbol-twice", "unknown-type", "no-answer", "name-twice", "built-in-name", "stand-in-elsewhere"])
 def test_a_library_file_that_cannot_be_read_one_way_is_refused(change, text):
     with pytest.raises(ValueError, match=text):
         LibraryDescriptions.from_mapping(replace(JSON, **change).to_dict())
@@ -268,6 +270,11 @@ def test_a_library_file_that_cannot_be_read_one_way_is_refused(change, text):
 def test_a_library_file_reads_back_and_its_proof_depends_on_the_sizes_of_the_build():
     assert closed(JSON) == JSON
     assert USE.stand_in_sha256 != replace(USE, sizes=(TypeSize("json", 16, 8),)).stand_in_sha256
+
+
+def test_a_new_stand_in_makes_no_contract_outdated():
+    without = replace(JSON, terms=replace(JSON.terms, stand_in=None))
+    assert without.identity_sha256 == JSON.identity_sha256 != replace(JSON, documentation="elsewhere").identity_sha256
 
 
 def test_a_contract_does_not_decide_about_third_party_code_but_about_what_the_project_changed_in_it():
@@ -314,3 +321,10 @@ def test_a_tested_function_says_which_calls_were_answered_for_it():
     with pytest.raises(ValueError, match="no assumption describes"):
         type(record).from_mapping(replace(record, tested=replace(
             record.tested, replaced=(replace(row, assumption_id=None),))).to_dict())
+
+
+def test_only_a_contract_names_functions_to_search_for():
+    limit = next(row for row in limited().assumptions if row.assumption_id == HOOK_ID)
+    manifest = Target().manifest.to_dict()
+    with pytest.raises(ValueError, match="which only a contract can do"):
+        ModelManifest.from_mapping({**manifest, "generated_assumptions": [*manifest["generated_assumptions"], plain(limit)]})

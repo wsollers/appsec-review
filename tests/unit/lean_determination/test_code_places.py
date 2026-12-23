@@ -10,7 +10,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import check_determination
 from appsec_review.lean.determination.changes import diff_inventories, rebind_contract
 from appsec_review.lean.determination.identity import OutsideSource, SourceLocation
-from appsec_review.lean.determination.inventory import CallGraph, Dependency, FunctionFingerprint
+from appsec_review.lean.determination.inventory import CallGraph, CodeLines, Dependency, FunctionFingerprint
 from appsec_review.lean.determination.model import (
     FunctionCorrespondence,
     InconclusiveCases,
@@ -119,6 +119,26 @@ def test_a_library_function_outside_the_program_needs_a_measured_digest() -> Non
         assert row is not None and row.describes[0].sha256 == digest
 
 
+def test_a_library_function_behind_a_described_one_needs_a_call_of_it() -> None:
+    row = replace(RECV, describes=(Dependency(V.DependencyKind.FUNCTION_CLOSURE, "parse", None), *RECV.describes))
+    measured = {("library", "recv"): sha("libnet")}
+
+    def pin(*functions: FunctionFingerprint) -> str | None:
+        target = Target(functions=functions)
+        contract = replace(target.contract, assumptions=(*target.contract.assumptions, row))
+        got = rebind_contract(contract, target.graph, measured).contract.assumption(RECV.assumption_id)
+        assert got is not None and got.describes[0].sha256 is not None
+        return got.describes[1].sha256
+
+    read, parse, serve = FUNCTIONS
+    other = function("other", 31, "other", external_callees=("recv",))
+    assert pin(replace(read, external_callees=("recv",)), parse, serve) == sha("libnet"), "parse calls read_u16"
+    assert pin(read, parse, serve, other) is None, "only code elsewhere calls it"
+    through_a_pointer = replace(parse, has_indirect_calls=True)
+    assert pin(read, through_a_pointer, serve, other) is None
+    assert pin(read, through_a_pointer, serve, replace(other, address_taken=True)) == sha("libnet")
+
+
 def test_outside_code_cannot_be_in_a_contract() -> None:
     target = Target()
     rows = tuple(replace(row, outside=IMAGE) if row.function_id == "parse" else row for row in target.manifest.functions)
@@ -151,6 +171,32 @@ def test_only_a_generated_function_may_lack_a_place(changes: dict[str, Any], mes
 def test_when_a_location_may_be_in_generated_code(place: SourceLocation, extra: FunctionFingerprint,
                                                   uncertain: bool) -> None:
     assert may_be_generated(place, Target(functions=(*FUNCTIONS, extra)).graph) is uncertain
+
+
+def test_code_compiled_into_a_function_is_found_outside_its_own_lines() -> None:
+    values = CodeLines(PATH, 14, 15)
+    target = Target(functions=(*FUNCTIONS, function("made", 41, "made", code_elsewhere=(values,)),
+                               hidden("Packet::Packet", code_elsewhere=(replace(values, end_line=14),))))
+    assert functions_at(SourceLocation(PATH, 14), target.graph) == {"parse", "made", "generated"}
+    assert functions_at(SourceLocation(PATH, 12, 14), target.graph) == {"parse", "made", "generated"}
+    assert functions_at(SourceLocation(PATH, 15), target.graph) == {"parse", "made"}
+    assert functions_at(SourceLocation(PATH, 16), target.graph) == {"parse"}
+    assert functions_at(SourceLocation("src/other.cpp", 14), target.graph) == set()
+    assert may_be_generated(SourceLocation(PATH, 14), target.graph) is False
+    assert problems(target, SourceLocation(PATH, 14)) == (f"the proof does not cover all code at {PATH}:14",)
+    assert problems(target, SourceLocation(PATH, 16)) == ()
+
+
+def test_an_inventory_lists_code_elsewhere_once_and_only_if_there_is_any() -> None:
+    values = (CodeLines(PATH, 1, 2), CodeLines(PATH, 60, 60), CodeLines(HEADER, 44, 44))
+    row = function("made", 41, "made", code_elsewhere=values)
+    inventory = closed(Target(functions=(*FUNCTIONS, row)).graph.inventory)
+    assert inventory.functions[3] == row and row.own_digest == replace(row, code_elsewhere=()).own_digest
+    assert [("code_elsewhere" in item) for item in inventory.to_dict()["functions"]] == [False, False, False, True, False]
+    for wrong, message in (((values[0], CodeLines(PATH, 2, 3)), "a line twice"), ((CodeLines(PATH, 50, 51),), "a line twice"),
+                           ((CodeLines(PATH, 9, 8),), "precedes start_line")):
+        with pytest.raises(ValueError, match=message):
+            Target(functions=(*FUNCTIONS, replace(row, code_elsewhere=wrong))).graph
 
 
 def test_one_line_may_hold_a_function_and_generated_code() -> None:
