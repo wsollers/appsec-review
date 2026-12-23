@@ -1,0 +1,2796 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-crash-trace",
+  "title": "Smoke C++ crash trace (app/src/crash_trace.cpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.ScopeFrame.ScopeFrame:ff826f3acf",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeFrame::ScopeFrame",
+      "linkage_name": "_ZN12_GLOBAL__N_110ScopeFrameC2Ev",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 57,
+      "end_line": 60,
+      "preconditions": [
+        {
+          "precondition_id": "new-frame",
+          "statement": "this_ has aligned storage for one ScopeFrame.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "new-frame"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeFrame.-ScopeFrame:9a61ae6ad0",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeFrame::~ScopeFrame",
+      "linkage_name": "_ZN12_GLOBAL__N_110ScopeFrameD2Ev",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 57,
+      "end_line": 57,
+      "preconditions": [
+        {
+          "precondition_id": "ended-frame",
+          "statement": "this_ is live storage for one ScopeFrame.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ended-frame"
+          ]
+        },
+        {
+          "precondition_id": "frame-content",
+          "statement": "The name, the parent and the closed flag are set.",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ (ptr(this_) = this_ + 16 ∨ from_new(ptr(this_))) ∧ initialized(this_ + 32, 9) ∧ u8(this_ + 40) ≤ 1 ∧ u64(this_ + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "frame-content"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CrumbWriter.walk:585db0f046",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CrumbWriter::walk",
+      "linkage_name": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 32,
+      "end_line": 39,
+      "preconditions": [
+        {
+          "precondition_id": "crumb-list",
+          "statement": "crumbs is a live JSON array of 1 to 1572864 entries.",
+          "lean_expr": "readable(crumbs, 136) ∧ aligned(crumbs, 8) ∧ initialized(crumbs, 4) ∧ initialized(crumbs + 8, 24) ∧ u32(crumbs) = 2 ∧ 136 ≤ distance(ptr(crumbs + 64), ptr(crumbs + 72)) ∧ distance(ptr(crumbs + 64), ptr(crumbs + 72)) ≤ 213909504",
+          "assumption_ids": [
+            "crumb-list"
+          ]
+        },
+        {
+          "precondition_id": "writer-storage",
+          "statement": "this_ is live storage for one CrumbWriter.",
+          "lean_expr": "writable(this_, 200) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "writer-storage"
+          ]
+        },
+        {
+          "precondition_id": "writer-state",
+          "statement": "The path of the writer is set and its rows are an array.",
+          "lean_expr": "initialized(this_, 68) ∧ u32(this_ + 64) = 2",
+          "assumption_ids": [
+            "writer-state"
+          ]
+        },
+        {
+          "precondition_id": "rows-so-far",
+          "statement": "The writer has at most 4096 rows.",
+          "lean_expr": "(ptr(this_ + 128) = null ∨ distance(ptr(this_ + 128), ptr(this_ + 136)) ≤ 557056)",
+          "assumption_ids": [
+            "rows-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "path-numbers",
+          "statement": "Every number of the path is from 0 to 4095.",
+          "lean_expr": "u32(this_) ≤ 4095 ∧ u32(this_ + 4) ≤ 4095 ∧ u32(this_ + 8) ≤ 4095 ∧ u32(this_ + 12) ≤ 4095 ∧ u32(this_ + 16) ≤ 4095 ∧ u32(this_ + 20) ≤ 4095 ∧ u32(this_ + 24) ≤ 4095 ∧ u32(this_ + 28) ≤ 4095 ∧ u32(this_ + 32) ≤ 4095 ∧ u32(this_ + 36) ≤ 4095 ∧ u32(this_ + 40) ≤ 4095 ∧ u32(this_ + 44) ≤ 4095 ∧ u32(this_ + 48) ≤ 4095 ∧ u32(this_ + 52) ≤ 4095 ∧ u32(this_ + 56) ≤ 4095 ∧ u32(this_ + 60) ≤ 4095",
+          "assumption_ids": [
+            "path-numbers"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "writer-depth",
+          "statement": "depth is from 0 to 15.",
+          "lean_expr": "0 ≤ depth.toInt ∧ depth.toInt ≤ 15",
+          "assumption_ids": [
+            "writer-depth"
+          ]
+        },
+        {
+          "precondition_id": "crumbs-apart",
+          "statement": "crumbs does not overlap the writer.",
+          "lean_expr": "separate(this_, 200, crumbs, 136)",
+          "assumption_ids": [
+            "crumbs-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CrumbWriter.enter:7277d589c5",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CrumbWriter::enter",
+      "linkage_name": "_ZN12_GLOBAL__N_111CrumbWriter5enterEii",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 41,
+      "end_line": 43,
+      "preconditions": [
+        {
+          "precondition_id": "writer-storage",
+          "statement": "this_ is live storage for one CrumbWriter.",
+          "lean_expr": "writable(this_, 200) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "writer-storage"
+          ]
+        },
+        {
+          "precondition_id": "writer-state",
+          "statement": "The path of the writer is set and its rows are an array.",
+          "lean_expr": "initialized(this_, 68) ∧ u32(this_ + 64) = 2",
+          "assumption_ids": [
+            "writer-state"
+          ]
+        },
+        {
+          "precondition_id": "rows-below-limit",
+          "statement": "The writer has at most 4095 rows.",
+          "lean_expr": "(ptr(this_ + 128) = null ∨ distance(ptr(this_ + 128), ptr(this_ + 136)) ≤ 556920)",
+          "assumption_ids": [
+            "rows-below-limit"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "path-numbers",
+          "statement": "Every number of the path is from 0 to 4095.",
+          "lean_expr": "u32(this_) ≤ 4095 ∧ u32(this_ + 4) ≤ 4095 ∧ u32(this_ + 8) ≤ 4095 ∧ u32(this_ + 12) ≤ 4095 ∧ u32(this_ + 16) ≤ 4095 ∧ u32(this_ + 20) ≤ 4095 ∧ u32(this_ + 24) ≤ 4095 ∧ u32(this_ + 28) ≤ 4095 ∧ u32(this_ + 32) ≤ 4095 ∧ u32(this_ + 36) ≤ 4095 ∧ u32(this_ + 40) ≤ 4095 ∧ u32(this_ + 44) ≤ 4095 ∧ u32(this_ + 48) ≤ 4095 ∧ u32(this_ + 52) ≤ 4095 ∧ u32(this_ + 56) ≤ 4095 ∧ u32(this_ + 60) ≤ 4095",
+          "assumption_ids": [
+            "path-numbers"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "writer-depth",
+          "statement": "depth is from 0 to 15.",
+          "lean_expr": "0 ≤ depth.toInt ∧ depth.toInt ≤ 15",
+          "assumption_ids": [
+            "writer-depth"
+          ]
+        },
+        {
+          "precondition_id": "crumb-position",
+          "statement": "position is from 0 to 4095.",
+          "lean_expr": "0 ≤ position.toInt ∧ position.toInt ≤ 4095",
+          "assumption_ids": [
+            "crumb-position"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CrumbWriter.write:681c26ae23",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CrumbWriter::write",
+      "linkage_name": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 26,
+      "end_line": 28,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "crumb-list",
+          "statement": "crumbs is a live JSON array of 1 to 1572864 entries.",
+          "lean_expr": "readable(crumbs, 136) ∧ aligned(crumbs, 8) ∧ initialized(crumbs, 4) ∧ initialized(crumbs + 8, 24) ∧ u32(crumbs) = 2 ∧ 136 ≤ distance(ptr(crumbs + 64), ptr(crumbs + 72)) ∧ distance(ptr(crumbs + 64), ptr(crumbs + 72)) ≤ 213909504",
+          "assumption_ids": [
+            "crumb-list"
+          ]
+        },
+        {
+          "precondition_id": "writer-storage",
+          "statement": "this_ is live storage for one CrumbWriter.",
+          "lean_expr": "writable(this_, 200) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "writer-storage"
+          ]
+        },
+        {
+          "precondition_id": "writer-state",
+          "statement": "The path of the writer is set and its rows are an array.",
+          "lean_expr": "initialized(this_, 68) ∧ u32(this_ + 64) = 2",
+          "assumption_ids": [
+            "writer-state"
+          ]
+        },
+        {
+          "precondition_id": "new-writer",
+          "statement": "The writer is as its constructor made it.",
+          "lean_expr": "i32(this_) = 0 ∧ i32(this_ + 4) = 0 ∧ i32(this_ + 8) = 0 ∧ i32(this_ + 12) = 0 ∧ i32(this_ + 16) = 0 ∧ i32(this_ + 20) = 0 ∧ i32(this_ + 24) = 0 ∧ i32(this_ + 28) = 0 ∧ i32(this_ + 32) = 0 ∧ i32(this_ + 36) = 0 ∧ i32(this_ + 40) = 0 ∧ i32(this_ + 44) = 0 ∧ i32(this_ + 48) = 0 ∧ i32(this_ + 52) = 0 ∧ i32(this_ + 56) = 0 ∧ i32(this_ + 60) = 0 ∧ ptr(this_ + 128) = ptr(this_ + 136)",
+          "assumption_ids": [
+            "new-writer"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "crumbs-apart",
+          "statement": "crumbs does not overlap the writer.",
+          "lean_expr": "separate(this_, 200, crumbs, 136)",
+          "assumption_ids": [
+            "crumbs-apart"
+          ]
+        },
+        {
+          "precondition_id": "crumbs-result",
+          "statement": "crumbs does not overlap the result.",
+          "lean_expr": "separate(agg_result, 136, crumbs, 136)",
+          "assumption_ids": [
+            "crumbs-result"
+          ]
+        },
+        {
+          "precondition_id": "writer-result",
+          "statement": "this_ does not overlap the result.",
+          "lean_expr": "separate(agg_result, 136, this_, 200)",
+          "assumption_ids": [
+            "writer-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CrumbWriter.CrumbWriter:1ac5818d93",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CrumbWriter::CrumbWriter",
+      "linkage_name": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 24,
+      "end_line": 54,
+      "preconditions": [
+        {
+          "precondition_id": "writer-storage",
+          "statement": "this_ is live storage for one CrumbWriter.",
+          "lean_expr": "writable(this_, 200) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "writer-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CrumbWriter.-CrumbWriter:efeb597e5d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CrumbWriter::~CrumbWriter",
+      "linkage_name": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 24,
+      "end_line": 24,
+      "preconditions": [
+        {
+          "precondition_id": "writer-storage",
+          "statement": "this_ is live storage for one CrumbWriter.",
+          "lean_expr": "writable(this_, 200) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "writer-storage"
+          ]
+        },
+        {
+          "precondition_id": "writer-state",
+          "statement": "The path of the writer is set and its rows are an array.",
+          "lean_expr": "initialized(this_, 68) ∧ u32(this_ + 64) = 2",
+          "assumption_ids": [
+            "writer-state"
+          ]
+        },
+        {
+          "precondition_id": "rows-so-far",
+          "statement": "The writer has at most 4096 rows.",
+          "lean_expr": "(ptr(this_ + 128) = null ∨ distance(ptr(this_ + 128), ptr(this_ + 136)) ≤ 557056)",
+          "assumption_ids": [
+            "rows-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "path-numbers",
+          "statement": "Every number of the path is from 0 to 4095.",
+          "lean_expr": "u32(this_) ≤ 4095 ∧ u32(this_ + 4) ≤ 4095 ∧ u32(this_ + 8) ≤ 4095 ∧ u32(this_ + 12) ≤ 4095 ∧ u32(this_ + 16) ≤ 4095 ∧ u32(this_ + 20) ≤ 4095 ∧ u32(this_ + 24) ≤ 4095 ∧ u32(this_ + 28) ≤ 4095 ∧ u32(this_ + 32) ≤ 4095 ∧ u32(this_ + 36) ≤ 4095 ∧ u32(this_ + 40) ≤ 4095 ∧ u32(this_ + 44) ≤ 4095 ∧ u32(this_ + 48) ≤ 4095 ∧ u32(this_ + 52) ≤ 4095 ∧ u32(this_ + 56) ≤ 4095 ∧ u32(this_ + 60) ≤ 4095",
+          "assumption_ids": [
+            "path-numbers"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.close_current:034410ac82",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::close_current",
+      "linkage_name": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 115,
+      "end_line": 119,
+      "preconditions": [
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        },
+        {
+          "precondition_id": "tracker-lists",
+          "statement": "The tracker holds a sound list and map.",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "assumption_ids": [
+            "tracker-lists"
+          ]
+        },
+        {
+          "precondition_id": "current-frame",
+          "statement": "current_ is null or an open frame.",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "assumption_ids": [
+            "current-frame"
+          ]
+        },
+        {
+          "precondition_id": "events-so-far",
+          "statement": "At most 255 events came before this one.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ u64(this_ + 64) ≤ 255",
+          "assumption_ids": [
+            "events-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "scope-is-open",
+          "statement": "A frame is open.",
+          "lean_expr": "ptr(this_ + 72) ≠ null",
+          "assumption_ids": [
+            "scope-is-open"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.enter:f476c21913",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::enter",
+      "linkage_name": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 65,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        },
+        {
+          "precondition_id": "tracker-lists",
+          "statement": "The tracker holds a sound list and map.",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "assumption_ids": [
+            "tracker-lists"
+          ]
+        },
+        {
+          "precondition_id": "current-frame",
+          "statement": "current_ is null or an open frame.",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "assumption_ids": [
+            "current-frame"
+          ]
+        },
+        {
+          "precondition_id": "events-so-far",
+          "statement": "At most 255 events came before this one.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ u64(this_ + 64) ≤ 255",
+          "assumption_ids": [
+            "events-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "scope-name",
+          "statement": "name is a live std::string of at most 3 MiB, apart from the tracker.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) ≤ 0x300000 ∧ separate(this_, 80, name, 32) ∧ separate(this_, 80, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "scope-name"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.leave:4f2372bfde",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::leave",
+      "linkage_name": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 75,
+      "end_line": 80,
+      "preconditions": [
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        },
+        {
+          "precondition_id": "tracker-lists",
+          "statement": "The tracker holds a sound list and map.",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "assumption_ids": [
+            "tracker-lists"
+          ]
+        },
+        {
+          "precondition_id": "current-frame",
+          "statement": "current_ is null or an open frame.",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "assumption_ids": [
+            "current-frame"
+          ]
+        },
+        {
+          "precondition_id": "events-so-far",
+          "statement": "At most 255 events came before this one.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ u64(this_ + 64) ≤ 255",
+          "assumption_ids": [
+            "events-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "scope-name",
+          "statement": "name is a live std::string of at most 3 MiB, apart from the tracker.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) ≤ 0x300000 ∧ separate(this_, 80, name, 32) ∧ separate(this_, 80, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "scope-name"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.reset:ca51ee6310",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::reset",
+      "linkage_name": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 90,
+      "end_line": 92,
+      "preconditions": [
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        },
+        {
+          "precondition_id": "tracker-lists",
+          "statement": "The tracker holds a sound list and map.",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "assumption_ids": [
+            "tracker-lists"
+          ]
+        },
+        {
+          "precondition_id": "current-frame",
+          "statement": "current_ is null or an open frame.",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "assumption_ids": [
+            "current-frame"
+          ]
+        },
+        {
+          "precondition_id": "events-so-far",
+          "statement": "At most 255 events came before this one.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ u64(this_ + 64) ≤ 255",
+          "assumption_ids": [
+            "events-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.retitle:c8a38f386e",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::retitle",
+      "linkage_name": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 82,
+      "end_line": 88,
+      "preconditions": [
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        },
+        {
+          "precondition_id": "tracker-lists",
+          "statement": "The tracker holds a sound list and map.",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "assumption_ids": [
+            "tracker-lists"
+          ]
+        },
+        {
+          "precondition_id": "current-frame",
+          "statement": "current_ is null or an open frame.",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "assumption_ids": [
+            "current-frame"
+          ]
+        },
+        {
+          "precondition_id": "events-so-far",
+          "statement": "At most 255 events came before this one.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ u64(this_ + 64) ≤ 255",
+          "assumption_ids": [
+            "events-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "scope-name",
+          "statement": "name is a live std::string of at most 3 MiB, apart from the tracker.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) ≤ 0x300000 ∧ separate(this_, 80, name, 32) ∧ separate(this_, 80, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "scope-name"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.unwind_to:7d38f98fef",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::unwind_to",
+      "linkage_name": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 109,
+      "end_line": 113,
+      "preconditions": [
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        },
+        {
+          "precondition_id": "tracker-lists",
+          "statement": "The tracker holds a sound list and map.",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "assumption_ids": [
+            "tracker-lists"
+          ]
+        },
+        {
+          "precondition_id": "current-frame",
+          "statement": "current_ is null or an open frame.",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "assumption_ids": [
+            "current-frame"
+          ]
+        },
+        {
+          "precondition_id": "events-so-far",
+          "statement": "At most 255 events came before this one.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ u64(this_ + 64) ≤ 255",
+          "assumption_ids": [
+            "events-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "scope-is-open",
+          "statement": "A frame is open.",
+          "lean_expr": "ptr(this_ + 72) ≠ null",
+          "assumption_ids": [
+            "scope-is-open"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "scope-name",
+          "statement": "name is a live std::string of at most 3 MiB, apart from the tracker.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) ≤ 0x300000 ∧ separate(this_, 80, name, 32) ∧ separate(this_, 80, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "scope-name"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.ScopeTracker:2cc6b93917",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::ScopeTracker",
+      "linkage_name": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 63,
+      "end_line": 123,
+      "preconditions": [
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.-ScopeTracker:362637b01c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::~ScopeTracker",
+      "linkage_name": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 63,
+      "end_line": 63,
+      "preconditions": [
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        },
+        {
+          "precondition_id": "tracker-lists",
+          "statement": "The tracker holds a sound list and map.",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "assumption_ids": [
+            "tracker-lists"
+          ]
+        },
+        {
+          "precondition_id": "current-frame",
+          "statement": "current_ is null or an open frame.",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "assumption_ids": [
+            "current-frame"
+          ]
+        },
+        {
+          "precondition_id": "frames-live",
+          "statement": "Every frame in the list is a live object with a live name.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 48) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 9) ∧ u8(ptr(ptr(this_) + 8 * i) + 40) ≤ 1 ∧ separate(this_, 80, ptr(ptr(this_) + 8 * i), 48) ∧ separate(this_, 80, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1))",
+          "assumption_ids": [
+            "frames-live"
+          ]
+        },
+        {
+          "precondition_id": "events-done",
+          "statement": "At most 256 events came before.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2048) ∧ u64(this_ + 64) ≤ 256",
+          "assumption_ids": [
+            "events-done"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.within_depth:4aaf11e520",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::within_depth",
+      "linkage_name": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 13,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "crumb-list",
+          "statement": "crumbs is a live JSON array of 1 to 1572864 entries.",
+          "lean_expr": "readable(crumbs, 136) ∧ aligned(crumbs, 8) ∧ initialized(crumbs, 4) ∧ initialized(crumbs + 8, 24) ∧ u32(crumbs) = 2 ∧ 136 ≤ distance(ptr(crumbs + 64), ptr(crumbs + 72)) ∧ distance(ptr(crumbs + 64), ptr(crumbs + 72)) ≤ 213909504",
+          "assumption_ids": [
+            "crumb-list"
+          ]
+        },
+        {
+          "precondition_id": "checked-depth",
+          "statement": "depth is from 1 to 17.",
+          "lean_expr": "1 ≤ depth.toInt ∧ depth.toInt ≤ 17",
+          "assumption_ids": [
+            "checked-depth"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.replay_scopes:cb8219717f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::replay_scopes",
+      "linkage_name": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 126,
+      "end_line": 140,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "scope-events",
+          "statement": "events is a live JSON array of 1 to 256 entries.",
+          "lean_expr": "readable(events, 136) ∧ aligned(events, 8) ∧ initialized(events, 4) ∧ initialized(events + 8, 24) ∧ u32(events) = 2 ∧ 136 ≤ distance(ptr(events + 64), ptr(events + 72)) ∧ distance(ptr(events + 64), ptr(events + 72)) ≤ 34816 ∧ every(i, 256, 136 * i < distance(ptr(events + 64), ptr(events + 72)) → readable(ptr(events + 64) + 136 * i, 136) ∧ aligned(ptr(events + 64) + 136 * i, 8) ∧ initialized(ptr(events + 64) + 136 * i, 4) ∧ initialized(ptr(events + 64) + 136 * i + 8, 24) ∧ u32(ptr(events + 64) + 136 * i) ≤ 7)",
+          "assumption_ids": [
+            "scope-events"
+          ]
+        },
+        {
+          "precondition_id": "events-result",
+          "statement": "events does not overlap the result.",
+          "lean_expr": "separate(agg_result, 136, events, 136)",
+          "assumption_ids": [
+            "events-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.build_crash_trace:ab65b87bc2",
+      "role": "entry",
+      "qualified_name": "camera::build_crash_trace",
+      "linkage_name": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 146,
+      "end_line": 156,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "body-object",
+          "statement": "body is a live JSON object apart from the result.",
+          "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1 ∧ separate(agg_result, 136, body, 136)",
+          "assumption_ids": [
+            "trace-body"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CrumbWriter.path_text:dccbf5e4b0",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CrumbWriter::path_text",
+      "linkage_name": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 45,
+      "end_line": 51,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "writer-storage",
+          "statement": "this_ is live storage for one CrumbWriter.",
+          "lean_expr": "writable(this_, 200) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "writer-storage"
+          ]
+        },
+        {
+          "precondition_id": "writer-state",
+          "statement": "The path of the writer is set and its rows are an array.",
+          "lean_expr": "initialized(this_, 68) ∧ u32(this_ + 64) = 2",
+          "assumption_ids": [
+            "writer-state"
+          ]
+        },
+        {
+          "precondition_id": "rows-below-limit",
+          "statement": "The writer has at most 4095 rows.",
+          "lean_expr": "(ptr(this_ + 128) = null ∨ distance(ptr(this_ + 128), ptr(this_ + 136)) ≤ 556920)",
+          "assumption_ids": [
+            "rows-below-limit"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "path-numbers",
+          "statement": "Every number of the path is from 0 to 4095.",
+          "lean_expr": "u32(this_) ≤ 4095 ∧ u32(this_ + 4) ≤ 4095 ∧ u32(this_ + 8) ≤ 4095 ∧ u32(this_ + 12) ≤ 4095 ∧ u32(this_ + 16) ≤ 4095 ∧ u32(this_ + 20) ≤ 4095 ∧ u32(this_ + 24) ≤ 4095 ∧ u32(this_ + 28) ≤ 4095 ∧ u32(this_ + 32) ≤ 4095 ∧ u32(this_ + 36) ≤ 4095 ∧ u32(this_ + 40) ≤ 4095 ∧ u32(this_ + 44) ≤ 4095 ∧ u32(this_ + 48) ≤ 4095 ∧ u32(this_ + 52) ≤ 4095 ∧ u32(this_ + 56) ≤ 4095 ∧ u32(this_ + 60) ≤ 4095",
+          "assumption_ids": [
+            "path-numbers"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "writer-depth",
+          "statement": "depth is from 0 to 15.",
+          "lean_expr": "0 ≤ depth.toInt ∧ depth.toInt ≤ 15",
+          "assumption_ids": [
+            "writer-depth"
+          ]
+        },
+        {
+          "precondition_id": "path-result",
+          "statement": "The writer does not overlap the result.",
+          "lean_expr": "separate(agg_result, 32, this_, 200)",
+          "assumption_ids": [
+            "path-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.open_count:f96633004f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::open_count",
+      "linkage_name": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 104,
+      "end_line": 107,
+      "preconditions": [
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        },
+        {
+          "precondition_id": "tracker-lists",
+          "statement": "The tracker holds a sound list and map.",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "assumption_ids": [
+            "tracker-lists"
+          ]
+        },
+        {
+          "precondition_id": "current-frame",
+          "statement": "current_ is null or an open frame.",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "assumption_ids": [
+            "current-frame"
+          ]
+        },
+        {
+          "precondition_id": "events-so-far",
+          "statement": "At most 255 events came before this one.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ u64(this_ + 64) ≤ 255",
+          "assumption_ids": [
+            "events-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "scope-name",
+          "statement": "name is a live std::string of at most 3 MiB, apart from the tracker.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) ≤ 0x300000 ∧ separate(this_, 80, name, 32) ∧ separate(this_, 80, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "scope-name"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ScopeTracker.frames:e0c9a4a0d1",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ScopeTracker::frames",
+      "linkage_name": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv",
+      "unit": "app/src/crash_trace.cpp",
+      "source_path": "app/src/crash_trace.cpp",
+      "start_line": 95,
+      "end_line": 101,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "tracker-storage",
+          "statement": "this_ is live storage for one ScopeTracker.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "tracker-storage"
+          ]
+        },
+        {
+          "precondition_id": "tracker-lists",
+          "statement": "The tracker holds a sound list and map.",
+          "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+          "assumption_ids": [
+            "tracker-lists"
+          ]
+        },
+        {
+          "precondition_id": "current-frame",
+          "statement": "current_ is null or an open frame.",
+          "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+          "assumption_ids": [
+            "current-frame"
+          ]
+        },
+        {
+          "precondition_id": "frames-live",
+          "statement": "Every frame in the list is a live object with a live name.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 48) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 9) ∧ u8(ptr(ptr(this_) + 8 * i) + 40) ≤ 1 ∧ separate(this_, 80, ptr(ptr(this_) + 8 * i), 48) ∧ separate(this_, 80, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1))",
+          "assumption_ids": [
+            "frames-live"
+          ]
+        },
+        {
+          "precondition_id": "events-done",
+          "statement": "At most 256 events came before.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2048) ∧ u64(this_ + 64) ≤ 256",
+          "assumption_ids": [
+            "events-done"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "tracker-result",
+          "statement": "this_ does not overlap the result.",
+          "lean_expr": "separate(agg_result, 136, this_, 80)",
+          "assumption_ids": [
+            "tracker-result"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "crash-trace-request",
+      "description": "A request to POST /api/crashes/trace on the server's HTTPS port 8443. Its handler in app/src/studio_routes.cpp parses the body as a JSON object and passes it to build_crash_trace. The client chooses the body. No login is needed.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "json-result",
+      "kind": "caller_obligation",
+      "statement": "The returned JSON value of 136 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: the callers of CrumbWriter::write, ScopeTracker::frames, camera::build_crash_trace, replay_scopes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "b5f35d5366c2426cbe773921b5a07eab310226a5d04952fd3baa08eabb1c9532"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
+          "sha256": "2af257adea1ff184029a43094f3853daa3b5afa176959148e7380b80a03c3b41"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "fe5a5f242d238b959edf6204d01b6f8b5e549c53b67949f8f1c31677ad0b0fc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
+          "sha256": "35323eac6d7ea16b6c6dbcddc332b2db5cadb829c163194a58ca6f8037dfd846"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+        }
+      ]
+    },
+    {
+      "assumption_id": "text-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: the callers of CrumbWriter::path_text"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "164496d4d2cc110278515f9874a20a7854743f6eb077d4954bb72f02ce5339c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "94968741b6a07c0361a97f8945cf02a091f1ce07728894062fdbf82a5eda7808"
+        }
+      ]
+    },
+    {
+      "assumption_id": "trace-body",
+      "kind": "caller_obligation",
+      "statement": "body is a live JSON object that does not overlap the result. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. The handler passes the value that parse_json_object made from the request body, which throws for anything but an object. The client chooses all of its members, their types and their values. The test program passes constant objects. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The crash trace handler and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1 ∧ separate(agg_result, 136, body, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes, parse_json_object",
+        "app/src/camera_tools_test.cpp: main",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
+          "sha256": "2af257adea1ff184029a43094f3853daa3b5afa176959148e7380b80a03c3b41"
+        }
+      ]
+    },
+    {
+      "assumption_id": "crumb-list",
+      "kind": "caller_obligation",
+      "statement": "crumbs is a live JSON array of 1 to 1572864 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. It is the member crumbs of the body or the member children of an entry, and each caller has checked that it is an array with at least one entry. The HTTP server refuses a body above 3 MiB, and an entry takes at least two of its characters. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_crash_trace, within_depth and CrumbWriter",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(crumbs, 136) ∧ aligned(crumbs, 8) ∧ initialized(crumbs, 4) ∧ initialized(crumbs + 8, 24) ∧ u32(crumbs) = 2 ∧ 136 ≤ distance(ptr(crumbs + 64), ptr(crumbs + 72)) ∧ distance(ptr(crumbs + 64), ptr(crumbs + 72)) ≤ 213909504",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: build_crash_trace, within_depth, CrumbWriter",
+        "app/src/json_fields.hpp: list_length",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "ab1200c45ffa8cfc4c9139ca19f0c85bd15550e8e14dafaf51d6660687a975b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "62e029fb5b5419771d6fbb5b7a3623826b076c25e7b46ff98de7676a0846476b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "7a311a1e209f446385eff45ffe80cbc4484cf79af9ec0a77f720bc6bca7e2de4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "fe5a5f242d238b959edf6204d01b6f8b5e549c53b67949f8f1c31677ad0b0fc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "0890306f0d5e59386008c0edcbd80d76529f79aa26cd8733e9c1d7a5a2e400e1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "checked-depth",
+      "kind": "caller_obligation",
+      "statement": "depth is from 1 to 17. build_crash_trace starts with 1, and within_depth calls itself with one more only while depth is at most 16.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_crash_trace and within_depth",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ depth.toInt ∧ depth.toInt ≤ 17",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: build_crash_trace, within_depth",
+        "app/src/crash_trace.hpp: kMaxCrumbDepth"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "62e029fb5b5419771d6fbb5b7a3623826b076c25e7b46ff98de7676a0846476b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "0890306f0d5e59386008c0edcbd80d76529f79aa26cd8733e9c1d7a5a2e400e1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "writer-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of the temporary CrumbWriter of build_crash_trace, 200 bytes in the analysed build, live during the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_crash_trace",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 200) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: build_crash_trace, CrumbWriter",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "ab1200c45ffa8cfc4c9139ca19f0c85bd15550e8e14dafaf51d6660687a975b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5enterEii@app/src/crash_trace.cpp",
+          "sha256": "bbfa43ac8840a988168cc30ed546a74e87f782daaec8610b1b17053fd70fc2e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev@app/src/crash_trace.cpp",
+          "sha256": "d34da4bbc4fa1acc016eef5788734f28e8bd872cf4ee52c75b01b0fa456fbc0c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
+          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "164496d4d2cc110278515f9874a20a7854743f6eb077d4954bb72f02ce5339c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev@app/src/crash_trace.cpp",
+          "sha256": "c0820b91eda180ac8ba43e02f8e3c602a53ec754005382709c41360a8308b35c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "writer-state",
+      "kind": "data_invariant",
+      "statement": "Every CrumbWriter has all 16 numbers of its path set, and its rows are a JSON array. In the analysed build the type of the rows is at offset 64, and 2 is an array.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The constructor and the member functions of CrumbWriter. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 68) ∧ u32(this_ + 64) = 2",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: CrumbWriter",
+        "third_party/studio_compat/nlohmann/json.hpp: json::array, push_back"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "ab1200c45ffa8cfc4c9139ca19f0c85bd15550e8e14dafaf51d6660687a975b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5enterEii@app/src/crash_trace.cpp",
+          "sha256": "bbfa43ac8840a988168cc30ed546a74e87f782daaec8610b1b17053fd70fc2e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev@app/src/crash_trace.cpp",
+          "sha256": "d34da4bbc4fa1acc016eef5788734f28e8bd872cf4ee52c75b01b0fa456fbc0c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
+          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "164496d4d2cc110278515f9874a20a7854743f6eb077d4954bb72f02ce5339c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "7a311a1e209f446385eff45ffe80cbc4484cf79af9ec0a77f720bc6bca7e2de4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5enterEii@app/src/crash_trace.cpp",
+          "sha256": "e5e828d296cb175e7f3cb38612904a066e9082b622023246522431094766a987"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "fe5a5f242d238b959edf6204d01b6f8b5e549c53b67949f8f1c31677ad0b0fc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev@app/src/crash_trace.cpp",
+          "sha256": "c0820b91eda180ac8ba43e02f8e3c602a53ec754005382709c41360a8308b35c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
+          "sha256": "aa47aa40a9bcb893242a8e9c695a28aee3587fc04814ae27bcd556fb021adaf3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "94968741b6a07c0361a97f8945cf02a091f1ce07728894062fdbf82a5eda7808"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::CrumbWriter"
+        ],
+        "established_by": [
+          "anonymous-namespace-.CrumbWriter.CrumbWriter:1ac5818d93"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.CrumbWriter.write:681c26ae23",
+          "anonymous-namespace-.CrumbWriter.walk:585db0f046",
+          "anonymous-namespace-.CrumbWriter.enter:7277d589c5",
+          "anonymous-namespace-.CrumbWriter.path_text:dccbf5e4b0"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.CrumbWriter.-CrumbWriter:efeb597e5d"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "rows-so-far",
+      "kind": "caller_obligation",
+      "statement": "walk adds a row for every entry it looks at and stops at 4096 rows. So there are at most 4096.",
+      "guarantor": "caller",
+      "guarantor_detail": "CrumbWriter::walk and build_crash_trace",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_ + 128) = null ∨ distance(ptr(this_ + 128), ptr(this_ + 136)) ≤ 557056)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: CrumbWriter::walk",
+        "app/src/crash_trace.hpp: kMaxCrumbRows",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "ab1200c45ffa8cfc4c9139ca19f0c85bd15550e8e14dafaf51d6660687a975b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
+          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "7a311a1e209f446385eff45ffe80cbc4484cf79af9ec0a77f720bc6bca7e2de4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rows-below-limit",
+      "kind": "caller_obligation",
+      "statement": "walk adds a row for every entry it looks at and stops at 4096 rows. So there are at most 4095 before another one.",
+      "guarantor": "caller",
+      "guarantor_detail": "CrumbWriter::walk",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_ + 128) = null ∨ distance(ptr(this_ + 128), ptr(this_ + 136)) ≤ 556920)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: CrumbWriter::walk",
+        "app/src/crash_trace.hpp: kMaxCrumbRows",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "ab1200c45ffa8cfc4c9139ca19f0c85bd15550e8e14dafaf51d6660687a975b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5enterEii@app/src/crash_trace.cpp",
+          "sha256": "bbfa43ac8840a988168cc30ed546a74e87f782daaec8610b1b17053fd70fc2e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "164496d4d2cc110278515f9874a20a7854743f6eb077d4954bb72f02ce5339c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "7a311a1e209f446385eff45ffe80cbc4484cf79af9ec0a77f720bc6bca7e2de4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "path-numbers",
+      "kind": "caller_obligation",
+      "statement": "Every number of the path is from 0 to 4095. It is the place of an entry in its list. walk adds a row for every entry it looks at and stops at 4096 rows, so it never gets to a later place.",
+      "guarantor": "caller",
+      "guarantor_detail": "CrumbWriter::walk and build_crash_trace",
+      "formal_role": "hypothesis",
+      "lean_expr": "u32(this_) ≤ 4095 ∧ u32(this_ + 4) ≤ 4095 ∧ u32(this_ + 8) ≤ 4095 ∧ u32(this_ + 12) ≤ 4095 ∧ u32(this_ + 16) ≤ 4095 ∧ u32(this_ + 20) ≤ 4095 ∧ u32(this_ + 24) ≤ 4095 ∧ u32(this_ + 28) ≤ 4095 ∧ u32(this_ + 32) ≤ 4095 ∧ u32(this_ + 36) ≤ 4095 ∧ u32(this_ + 40) ≤ 4095 ∧ u32(this_ + 44) ≤ 4095 ∧ u32(this_ + 48) ≤ 4095 ∧ u32(this_ + 52) ≤ 4095 ∧ u32(this_ + 56) ≤ 4095 ∧ u32(this_ + 60) ≤ 4095",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: CrumbWriter::walk, CrumbWriter::enter",
+        "app/src/crash_trace.hpp: kMaxCrumbRows"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "ab1200c45ffa8cfc4c9139ca19f0c85bd15550e8e14dafaf51d6660687a975b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5enterEii@app/src/crash_trace.cpp",
+          "sha256": "bbfa43ac8840a988168cc30ed546a74e87f782daaec8610b1b17053fd70fc2e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
+          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "164496d4d2cc110278515f9874a20a7854743f6eb077d4954bb72f02ce5339c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "7a311a1e209f446385eff45ffe80cbc4484cf79af9ec0a77f720bc6bca7e2de4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-writer",
+      "kind": "caller_obligation",
+      "statement": "The writer is new. build_crash_trace makes one for this one call, so its path is all zero and it has no rows.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_crash_trace",
+      "formal_role": "hypothesis",
+      "lean_expr": "i32(this_) = 0 ∧ i32(this_ + 4) = 0 ∧ i32(this_ + 8) = 0 ∧ i32(this_ + 12) = 0 ∧ i32(this_ + 16) = 0 ∧ i32(this_ + 20) = 0 ∧ i32(this_ + 24) = 0 ∧ i32(this_ + 28) = 0 ∧ i32(this_ + 32) = 0 ∧ i32(this_ + 36) = 0 ∧ i32(this_ + 40) = 0 ∧ i32(this_ + 44) = 0 ∧ i32(this_ + 48) = 0 ∧ i32(this_ + 52) = 0 ∧ i32(this_ + 56) = 0 ∧ i32(this_ + 60) = 0 ∧ ptr(this_ + 128) = ptr(this_ + 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: build_crash_trace, CrumbWriter"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev@app/src/crash_trace.cpp",
+          "sha256": "c0820b91eda180ac8ba43e02f8e3c602a53ec754005382709c41360a8308b35c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "writer-depth",
+      "kind": "caller_obligation",
+      "statement": "depth is from 0 to 15. build_crash_trace only starts to write after within_depth has accepted the whole tree with at most 16 levels. write starts with level 0, and walk goes one level deeper only where within_depth did.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_crash_trace and CrumbWriter::walk",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ depth.toInt ∧ depth.toInt ≤ 15",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: build_crash_trace, within_depth, CrumbWriter::write, CrumbWriter::walk",
+        "app/src/crash_trace.hpp: kMaxCrumbDepth"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "ab1200c45ffa8cfc4c9139ca19f0c85bd15550e8e14dafaf51d6660687a975b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5enterEii@app/src/crash_trace.cpp",
+          "sha256": "bbfa43ac8840a988168cc30ed546a74e87f782daaec8610b1b17053fd70fc2e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "164496d4d2cc110278515f9874a20a7854743f6eb077d4954bb72f02ce5339c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "0890306f0d5e59386008c0edcbd80d76529f79aa26cd8733e9c1d7a5a2e400e1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
+          "sha256": "35323eac6d7ea16b6c6dbcddc332b2db5cadb829c163194a58ca6f8037dfd846"
+        }
+      ]
+    },
+    {
+      "assumption_id": "crumb-position",
+      "kind": "caller_obligation",
+      "statement": "position is from 0 to 4095. walk counts the entries of one list, adds a row for each and stops at 4096 rows.",
+      "guarantor": "caller",
+      "guarantor_detail": "CrumbWriter::walk",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ position.toInt ∧ position.toInt ≤ 4095",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: CrumbWriter::walk",
+        "app/src/crash_trace.hpp: kMaxCrumbRows"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5enterEii@app/src/crash_trace.cpp",
+          "sha256": "bbfa43ac8840a988168cc30ed546a74e87f782daaec8610b1b17053fd70fc2e9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "7a311a1e209f446385eff45ffe80cbc4484cf79af9ec0a77f720bc6bca7e2de4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "crumbs-apart",
+      "kind": "caller_obligation",
+      "statement": "crumbs belongs to the client's body and does not overlap the writer, which is a temporary of build_crash_trace.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_crash_trace",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 200, crumbs, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: build_crash_trace"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "ab1200c45ffa8cfc4c9139ca19f0c85bd15550e8e14dafaf51d6660687a975b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "fe5a5f242d238b959edf6204d01b6f8b5e549c53b67949f8f1c31677ad0b0fc3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "crumbs-result",
+      "kind": "caller_obligation",
+      "statement": "crumbs does not overlap the storage for the result, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 136, crumbs, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: the callers of CrumbWriter::write"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "fe5a5f242d238b959edf6204d01b6f8b5e549c53b67949f8f1c31677ad0b0fc3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "writer-result",
+      "kind": "caller_obligation",
+      "statement": "this_ does not overlap the storage for the result, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 136, this_, 200)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: the callers of CrumbWriter::write"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "fe5a5f242d238b959edf6204d01b6f8b5e549c53b67949f8f1c31677ad0b0fc3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "path-result",
+      "kind": "caller_obligation",
+      "statement": "The writer does not overlap the storage for the returned text, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 32, this_, 200)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: CrumbWriter::walk"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "164496d4d2cc110278515f9874a20a7854743f6eb077d4954bb72f02ce5339c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "94968741b6a07c0361a97f8945cf02a091f1ce07728894062fdbf82a5eda7808"
+        }
+      ]
+    },
+    {
+      "assumption_id": "scope-events",
+      "kind": "caller_obligation",
+      "statement": "events is a live JSON array of 1 to 256 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. build_crash_trace passes the member scopes of the body after it has checked that it is an array and how long it is. Every entry is a live JSON value. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_crash_trace",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(events, 136) ∧ aligned(events, 8) ∧ initialized(events, 4) ∧ initialized(events + 8, 24) ∧ u32(events) = 2 ∧ 136 ≤ distance(ptr(events + 64), ptr(events + 72)) ∧ distance(ptr(events + 64), ptr(events + 72)) ≤ 34816 ∧ every(i, 256, 136 * i < distance(ptr(events + 64), ptr(events + 72)) → readable(ptr(events + 64) + 136 * i, 136) ∧ aligned(ptr(events + 64) + 136 * i, 8) ∧ initialized(ptr(events + 64) + 136 * i, 4) ∧ initialized(ptr(events + 64) + 136 * i + 8, 24) ∧ u32(ptr(events + 64) + 136 * i) ≤ 7)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: build_crash_trace",
+        "app/src/json_fields.hpp: list_length",
+        "app/src/crash_trace.hpp: kMaxScopeEvents",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "b5f35d5366c2426cbe773921b5a07eab310226a5d04952fd3baa08eabb1c9532"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+        }
+      ]
+    },
+    {
+      "assumption_id": "events-result",
+      "kind": "caller_obligation",
+      "statement": "events does not overlap the storage for the result, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 136, events, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: the callers of replay_scopes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "b5f35d5366c2426cbe773921b5a07eab310226a5d04952fd3baa08eabb1c9532"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+        }
+      ]
+    },
+    {
+      "assumption_id": "tracker-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of the local ScopeTracker of replay_scopes, 80 bytes, live during the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_scopes",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: replay_scopes, ScopeTracker"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "013310a9534c70cd12635978553d3e1b1cebd15a3d26a90a1ed909ad1994b673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "824f69083c60d9461c0c5142ad51f8c0da17541c0f32be5e7d8a00f7baf2be6b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "b5f35d5366c2426cbe773921b5a07eab310226a5d04952fd3baa08eabb1c9532"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "b2e21abfd1e062c2142ccf4b4c71099d9cf3bdc161afc2696d68d8794c031593"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+        }
+      ]
+    },
+    {
+      "assumption_id": "tracker-lists",
+      "kind": "data_invariant",
+      "statement": "Every ScopeTracker holds a list of frames that has either no memory or a block of its own from new, and a map that is either empty or has a first node from new. The nodes of the map are sound too, and the counts in the map are the numbers of open frames with each name, which no expression can say.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of ScopeTracker. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 24) ∧ initialized(this_ + 40, 40) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 80, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))))) ∧ ((ptr(this_ + 40) = null ∧ ptr(this_ + 48) = this_ + 32 ∧ ptr(this_ + 56) = this_ + 32 ∧ u64(this_ + 64) = 0) ∨ (from_new(ptr(this_ + 40)) ∧ 1 ≤ u64(this_ + 64)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: ScopeTracker, ScopeFrame",
+        "The C++ library header bits/stl_tree.h: _Rb_tree_header"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "013310a9534c70cd12635978553d3e1b1cebd15a3d26a90a1ed909ad1994b673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "824f69083c60d9461c0c5142ad51f8c0da17541c0f32be5e7d8a00f7baf2be6b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "b2e21abfd1e062c2142ccf4b4c71099d9cf3bdc161afc2696d68d8794c031593"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "89eb158c1d5903365faea45232cb10ef54c07aa6493d760936ccf0fc2c3f6dd8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "db34d2877e77e45a068826e99e56493851d2198c39f9201448bd996afd41e56c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "3a3bd8034b8f3bd99fa8600fec7488b677873314ba2e697e362cbd3b6e1a78c9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "2cf9d820efa4d393a120f10512a2dcf9cac3cdbce1311356ae8659e6cd5a53b8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "25a519899da7894d52a139cd57c05fb068449cbd0b07c39086b47359f3d118c5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "9613ebbe0ffbfa534e02844e64c3b4ec06c2fd0e947c2ee6b742b80a42fdb507"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::ScopeTracker"
+        ],
+        "established_by": [
+          "anonymous-namespace-.ScopeTracker.ScopeTracker:2cc6b93917"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.ScopeTracker.enter:f476c21913",
+          "anonymous-namespace-.ScopeTracker.leave:4f2372bfde",
+          "anonymous-namespace-.ScopeTracker.retitle:c8a38f386e",
+          "anonymous-namespace-.ScopeTracker.reset:ca51ee6310",
+          "anonymous-namespace-.ScopeTracker.open_count:f96633004f",
+          "anonymous-namespace-.ScopeTracker.unwind_to:7d38f98fef",
+          "anonymous-namespace-.ScopeTracker.close_current:034410ac82",
+          "anonymous-namespace-.ScopeTracker.frames:e0c9a4a0d1"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.ScopeTracker.-ScopeTracker:362637b01c"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "current-frame",
+      "kind": "data_invariant",
+      "statement": "current_ of every ScopeTracker is null, or it is a frame from new that is still open and has a live name. Then neither the list of frames nor the map is empty.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of ScopeTracker. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 72, 8) ∧ (ptr(this_ + 72) = null ∨ (from_new(ptr(this_ + 72)) ∧ readable(ptr(this_ + 72), 48) ∧ separate(this_, 80, ptr(this_ + 72), 48) ∧ aligned(ptr(this_ + 72), 8) ∧ u64(ptr(this_ + 72) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 72)), u64(ptr(this_ + 72) + 8) + 1) ∧ initialized(ptr(this_ + 72) + 32, 9) ∧ (ptr(ptr(this_ + 72) + 32) = null ∨ from_new(ptr(ptr(this_ + 72) + 32))) ∧ u8(ptr(this_ + 72) + 40) = 0 ∧ ptr(this_) ≠ null ∧ ptr(this_ + 40) ≠ null))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: ScopeTracker, ScopeFrame"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "013310a9534c70cd12635978553d3e1b1cebd15a3d26a90a1ed909ad1994b673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "824f69083c60d9461c0c5142ad51f8c0da17541c0f32be5e7d8a00f7baf2be6b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "b2e21abfd1e062c2142ccf4b4c71099d9cf3bdc161afc2696d68d8794c031593"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "89eb158c1d5903365faea45232cb10ef54c07aa6493d760936ccf0fc2c3f6dd8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "db34d2877e77e45a068826e99e56493851d2198c39f9201448bd996afd41e56c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "3a3bd8034b8f3bd99fa8600fec7488b677873314ba2e697e362cbd3b6e1a78c9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "2cf9d820efa4d393a120f10512a2dcf9cac3cdbce1311356ae8659e6cd5a53b8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "25a519899da7894d52a139cd57c05fb068449cbd0b07c39086b47359f3d118c5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "9613ebbe0ffbfa534e02844e64c3b4ec06c2fd0e947c2ee6b742b80a42fdb507"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::ScopeTracker"
+        ],
+        "established_by": [
+          "anonymous-namespace-.ScopeTracker.ScopeTracker:2cc6b93917"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.ScopeTracker.enter:f476c21913",
+          "anonymous-namespace-.ScopeTracker.leave:4f2372bfde",
+          "anonymous-namespace-.ScopeTracker.retitle:c8a38f386e",
+          "anonymous-namespace-.ScopeTracker.reset:ca51ee6310",
+          "anonymous-namespace-.ScopeTracker.open_count:f96633004f",
+          "anonymous-namespace-.ScopeTracker.unwind_to:7d38f98fef",
+          "anonymous-namespace-.ScopeTracker.close_current:034410ac82",
+          "anonymous-namespace-.ScopeTracker.frames:e0c9a4a0d1"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.ScopeTracker.-ScopeTracker:362637b01c"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "frames-live",
+      "kind": "data_invariant",
+      "statement": "Every frame in the list of a ScopeTracker is an object from new, 48 bytes, with a live name inside the object or in a block from new. Its parent and its closed flag are set. No two frames share memory either. Comparing every pair of them goes past the limit of an expression, so the condition leaves that out. The condition covers the first 256 frames, and build_crash_trace accepts no more events than that.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of ScopeTracker. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 48) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 9) ∧ u8(ptr(ptr(this_) + 8 * i) + 40) ≤ 1 ∧ separate(this_, 80, ptr(ptr(this_) + 8 * i), 48) ∧ separate(this_, 80, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: ScopeTracker, ScopeFrame",
+        "app/src/crash_trace.hpp: kMaxScopeEvents"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "013310a9534c70cd12635978553d3e1b1cebd15a3d26a90a1ed909ad1994b673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "824f69083c60d9461c0c5142ad51f8c0da17541c0f32be5e7d8a00f7baf2be6b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "b2e21abfd1e062c2142ccf4b4c71099d9cf3bdc161afc2696d68d8794c031593"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "89eb158c1d5903365faea45232cb10ef54c07aa6493d760936ccf0fc2c3f6dd8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "db34d2877e77e45a068826e99e56493851d2198c39f9201448bd996afd41e56c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "3a3bd8034b8f3bd99fa8600fec7488b677873314ba2e697e362cbd3b6e1a78c9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "2cf9d820efa4d393a120f10512a2dcf9cac3cdbce1311356ae8659e6cd5a53b8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "25a519899da7894d52a139cd57c05fb068449cbd0b07c39086b47359f3d118c5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
+          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "9613ebbe0ffbfa534e02844e64c3b4ec06c2fd0e947c2ee6b742b80a42fdb507"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::ScopeTracker"
+        ],
+        "established_by": [
+          "anonymous-namespace-.ScopeTracker.ScopeTracker:2cc6b93917"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.ScopeTracker.enter:f476c21913",
+          "anonymous-namespace-.ScopeTracker.leave:4f2372bfde",
+          "anonymous-namespace-.ScopeTracker.retitle:c8a38f386e",
+          "anonymous-namespace-.ScopeTracker.reset:ca51ee6310",
+          "anonymous-namespace-.ScopeTracker.open_count:f96633004f",
+          "anonymous-namespace-.ScopeTracker.unwind_to:7d38f98fef",
+          "anonymous-namespace-.ScopeTracker.close_current:034410ac82",
+          "anonymous-namespace-.ScopeTracker.frames:e0c9a4a0d1"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.ScopeTracker.-ScopeTracker:362637b01c"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "events-so-far",
+      "kind": "caller_obligation",
+      "statement": "build_crash_trace accepts at most 256 events, and replay_scopes applies each once to a new tracker. So at most 255 came before this one. An event adds at most one frame and one name, so there are at most 255 of each.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_scopes, for at most 256 events",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ u64(this_ + 64) ≤ 255",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: replay_scopes, build_crash_trace, ScopeTracker",
+        "app/src/crash_trace.hpp: kMaxScopeEvents"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "013310a9534c70cd12635978553d3e1b1cebd15a3d26a90a1ed909ad1994b673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "824f69083c60d9461c0c5142ad51f8c0da17541c0f32be5e7d8a00f7baf2be6b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "b5f35d5366c2426cbe773921b5a07eab310226a5d04952fd3baa08eabb1c9532"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "b2e21abfd1e062c2142ccf4b4c71099d9cf3bdc161afc2696d68d8794c031593"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+        }
+      ]
+    },
+    {
+      "assumption_id": "events-done",
+      "kind": "caller_obligation",
+      "statement": "replay_scopes calls this function, or ends the life of the tracker, after all of its events. There are at most 256, and each adds at most one frame and one name.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_scopes, for at most 256 events",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2048) ∧ u64(this_ + 64) ≤ 256",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: replay_scopes, build_crash_trace, ScopeTracker",
+        "app/src/crash_trace.hpp: kMaxScopeEvents"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
+          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "b5f35d5366c2426cbe773921b5a07eab310226a5d04952fd3baa08eabb1c9532"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+        }
+      ]
+    },
+    {
+      "assumption_id": "scope-is-open",
+      "kind": "caller_obligation",
+      "statement": "current_ is set. reset calls close_current only while it is. leave calls unwind_to and then close_current only if the map counts at least one open frame with that name. unwind_to stops at the first such frame, so it does not go past it. That a frame with the name is open is true as well, but no expression can say it.",
+      "guarantor": "caller",
+      "guarantor_detail": "ScopeTracker::reset, ScopeTracker::leave and ScopeTracker::unwind_to",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_ + 72) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: ScopeTracker::reset, ScopeTracker::leave, ScopeTracker::unwind_to"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "013310a9534c70cd12635978553d3e1b1cebd15a3d26a90a1ed909ad1994b673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "824f69083c60d9461c0c5142ad51f8c0da17541c0f32be5e7d8a00f7baf2be6b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "db34d2877e77e45a068826e99e56493851d2198c39f9201448bd996afd41e56c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "3a3bd8034b8f3bd99fa8600fec7488b677873314ba2e697e362cbd3b6e1a78c9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "scope-name",
+      "kind": "caller_obligation",
+      "statement": "name is a live std::string of at most 3 MiB, apart from the tracker. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. It is a local variable of replay_scopes with the name of the client's event or the text main. leave passes it on. The HTTP server refuses a body above 3 MiB.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_scopes, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) ≤ 0x300000 ∧ separate(this_, 80, name, 32) ∧ separate(this_, 80, ptr(name), u64(name + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: replay_scopes, ScopeTracker::leave",
+        "app/src/json_fields.hpp: text_field",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "824f69083c60d9461c0c5142ad51f8c0da17541c0f32be5e7d8a00f7baf2be6b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "b5f35d5366c2426cbe773921b5a07eab310226a5d04952fd3baa08eabb1c9532"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker10open_countERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "b2e21abfd1e062c2142ccf4b4c71099d9cf3bdc161afc2696d68d8794c031593"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "tracker-result",
+      "kind": "caller_obligation",
+      "statement": "this_ does not overlap the storage for the result, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 136, this_, 80)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: the callers of ScopeTracker::frames"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
+          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-frame",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of one ScopeFrame, 48 bytes, in memory that std::make_unique has just requested for ScopeTracker::enter. std::make_unique calls the constructor once for it.",
+      "guarantor": "caller",
+      "guarantor_detail": "memory that std::make_unique has just requested for ScopeTracker::enter",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: ScopeFrame"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110ScopeFrameC2Ev@app/src/crash_trace.cpp",
+          "sha256": "9e65ad42bb17233de5222d3125b5e50ae5604086d630ef4a186fb0b464331344"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110ScopeFrameC2Ev@app/src/crash_trace.cpp",
+          "sha256": "67fa06bcb6e71080b04248457e18e7b9572f1348afe9dafb45551f097c4e8fad"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ended-frame",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of a ScopeFrame, 48 bytes, that std::unique_ptr deletes. It is live until the destructor returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::unique_ptr, for a frame of ScopeTracker",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: ScopeTracker, ScopeFrame"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110ScopeFrameD2Ev@app/src/crash_trace.cpp",
+          "sha256": "8ff663a63c1fa52c31d4855ccf6933f8425574cd20bb52e7745a90c77a886bb8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110ScopeFrameD2Ev@app/src/crash_trace.cpp",
+          "sha256": "0f02d3e7a1b6159eec3d4f482db1770d5067201f2e91e8a23794079425c5aeb4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frame-content",
+      "kind": "caller_obligation",
+      "statement": "The frame has a live name of at most 3 MiB, inside the object or in a block from new, and its parent and its closed flag are set. The constructor sets them, and ScopeTracker only assigns new values.",
+      "guarantor": "caller",
+      "guarantor_detail": "ScopeTracker",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ (ptr(this_) = this_ + 16 ∨ from_new(ptr(this_))) ∧ initialized(this_ + 32, 9) ∧ u8(this_ + 40) ≤ 1 ∧ u64(this_ + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: ScopeTracker, ScopeFrame"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110ScopeFrameD2Ev@app/src/crash_trace.cpp",
+          "sha256": "8ff663a63c1fa52c31d4855ccf6933f8425574cd20bb52e7745a90c77a886bb8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110ScopeFrameC2Ev@app/src/crash_trace.cpp",
+          "sha256": "67fa06bcb6e71080b04248457e18e7b9572f1348afe9dafb45551f097c4e8fad"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "89eb158c1d5903365faea45232cb10ef54c07aa6493d760936ccf0fc2c3f6dd8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "2cf9d820efa4d393a120f10512a2dcf9cac3cdbce1311356ae8659e6cd5a53b8"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. path_text makes a text of at most 16 numbers. A call to the tracker copies one name of at most 3 MiB a few times and adds a frame, a list entry and a map node. None of these functions makes JSON, so a call needs a few tens of megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for a few tens of megabytes",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/crash_trace.cpp: CrumbWriter::path_text, ScopeTracker",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter4walkERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
+          "sha256": "ab1200c45ffa8cfc4c9139ca19f0c85bd15550e8e14dafaf51d6660687a975b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "013310a9534c70cd12635978553d3e1b1cebd15a3d26a90a1ed909ad1994b673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "824f69083c60d9461c0c5142ad51f8c0da17541c0f32be5e7d8a00f7baf2be6b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
+          "sha256": "b5f35d5366c2426cbe773921b5a07eab310226a5d04952fd3baa08eabb1c9532"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "164496d4d2cc110278515f9874a20a7854743f6eb077d4954bb72f02ce5339c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker13close_currentEv@app/src/crash_trace.cpp",
+          "sha256": "89eb158c1d5903365faea45232cb10ef54c07aa6493d760936ccf0fc2c3f6dd8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "db34d2877e77e45a068826e99e56493851d2198c39f9201448bd996afd41e56c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
+          "sha256": "3a3bd8034b8f3bd99fa8600fec7488b677873314ba2e697e362cbd3b6e1a78c9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "2cf9d820efa4d393a120f10512a2dcf9cac3cdbce1311356ae8659e6cd5a53b8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112ScopeTracker9unwind_toERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
+          "sha256": "25a519899da7894d52a139cd57c05fb068449cbd0b07c39086b47359f3d118c5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111CrumbWriter9path_textB5cxx11Ei@app/src/crash_trace.cpp",
+          "sha256": "94968741b6a07c0361a97f8945cf02a091f1ce07728894062fdbf82a5eda7808"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the numbers of the JSON types, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "build_crash_trace gets the body of a request to POST /api/crashes/trace, which needs no login. Everything in it comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two requests can be handled at once. The functions here keep no data from one request to the next."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "build_crash_trace, within_depth, CrumbWriter, replay_scopes and ScopeTracker::frames rely on the library to report the real type and number of entries of a value, to find a member by its exact name, and to build complete values. Clients choose the values, including how deeply they are nested. Identical calls give identical results."
+    },
+    {
+      "subject": "memory while JSON is built or copied",
+      "reason": "No assumption says that memory requests succeed in build_crash_trace, within_depth, CrumbWriter, replay_scopes and ScopeTracker::frames. A JSON body of 3 MiB can grow to more than 400 MiB of values in the analysed build."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The constructors and destructors of the classes defined in this file are in scope. Those of the library's classes are not."
+    },
+    {
+      "subject": "the exception handler of the server (app/src/api.cpp)",
+      "reason": "build_crash_trace throws camera::Problem on purpose for bad input. They rely on the server to catch it and on the handler that main registers to turn it into its status. A statement that they throw nothing is false by design."
+    },
+    {
+      "subject": "the entries of the map that counts open scopes",
+      "reason": "ScopeTracker keeps open_ as a std::map. Its entries lie in the nodes of a tree, which no expression can reach one by one. The contract states what the map object itself holds and that its first node is a block from new. It says nothing about the links, the names or the counts in the nodes."
+    },
+    {
+      "subject": "the stack of the thread that handles a request",
+      "reason": "within_depth and walk call themselves for each level of the tree, at most 17 times. The contract makes no assumption about how much stack a call has."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
+      "assumptions": [
+        "trace-body",
+        "crumb-list",
+        "writer-storage",
+        "writer-state",
+        "scope-events"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}
