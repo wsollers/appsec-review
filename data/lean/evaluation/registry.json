@@ -127,6 +127,9 @@
       "commit": "ffca3c179d365a30989bcb6977739c20b05b4d61"
     },
     {
+      "commit": "ac7c25c6cf3db58adaf520598e41d9d9af892f24"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -149,15 +152,15 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix for the limit on the length of an output"
-    },
-    {
-      "commit": null,
       "still_missing": "the record of the kind of failure given to a finding without a rule"
     },
     {
       "commit": null,
       "still_missing": "the fix so that a wrong result confirms only a finding that reports one"
+    },
+    {
+      "commit": null,
+      "still_missing": "the higher limit on the number of assumptions, without which large contracts are refused"
     }
   ],
   "exposures": [
