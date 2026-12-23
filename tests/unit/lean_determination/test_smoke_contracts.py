@@ -49,6 +49,18 @@ def test_each_contract_covers_its_sources() -> None:
             == {name: row["sources"] for name, row in FACTS.items()})
 
 
+def test_contracts_for_one_commit_share_no_function() -> None:
+    """Of several contracts for a function, the one for the commit of the run answers. It must be the only one."""
+    owners: dict[tuple[str, str | None, str], set[str]] = {}
+    for path in sorted((ROOT / "data/lean/components").glob("*.json")):
+        contract = ComponentContract.from_mapping(json.loads(path.read_text(encoding="utf-8")))
+        for row in contract.functions:
+            for name in (row.function_id, f"{row.source_path}: {row.linkage_name or row.qualified_name}"):
+                key = contract.snapshot.target, contract.snapshot.git_sha, name
+                owners.setdefault(key, set()).add(contract.contract_id)
+    assert {key: ids for key, ids in owners.items() if len(ids) > 1} == {}
+
+
 @contracts
 def test_every_outside_function_is_described_exactly(contract: ComponentContract) -> None:
     listed = {f"{PREFIX}{symbol}": Signature.read(f"{symbol}, compiled as {compiled}, is not modeled.")

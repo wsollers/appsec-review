@@ -245,6 +245,19 @@ def test_a_claim_that_names_no_fault_gets_no_statement() -> None:
         (R.PROPERTY_NOT_EXPRESSIBLE, None)]
 
 
+@pytest.mark.parametrize("rule", ["CWE-685", "CWE-686", "CWE-688"])
+def test_a_wrong_argument_is_answered_only_if_the_words_say_what_goes_wrong(rule: str) -> None:
+    """The wrong variable can give a wrong result and nothing more, which no proof of defined behaviour rules out."""
+    scene = Scene.of(*NEEDS, outside={"printf": ("i32 (ptr)", "returns; format arg1")})
+    named = scene.freeze(about("printf gets a length where its format asks for a string.", rule), NO_UB)
+    assert isinstance(named, FrozenProposition) and named.claimed_error_kinds == (K.CALLEE_PRECONDITION,)
+    wrong = about("has_access is asked about the owner instead of the user.", rule)
+    refused(scene.freeze(wrong, NO_UB), R.PROPERTY_NOT_EXPRESSIBLE, "name none of the chosen faults")
+    _, _, proposition, state = case()
+    assert [(item.reason, item.subject) for item in refutation_obstacles(wrong, proposition, state)] == [
+        (R.PROPERTY_NOT_EXPRESSIBLE, None)]
+
+
 def test_words_about_a_call_that_never_ends() -> None:
     assert {text: found for text in SAYS_ENDLESS if (found := not_modeled(about(text)))} == {}
     assert [text for text in SAYS_ENDLESS if not never_ends(about(text))] == []
@@ -314,8 +327,9 @@ def test_a_statement_that_was_frozen_earlier_refutes_nothing(reason: V.Undecided
     assert f"nothing shows that the finding is {reason.value}" in check_determination(wrong, row, proposition, state)
 
 
-def test_an_endless_loop_can_be_dismissed_but_not_confirmed() -> None:
-    scene, row = Scene.of(*NEEDS), about(ENDLESS)
+@pytest.mark.parametrize("row", [about(ENDLESS), about("A problem with records.", "CWE-835")], ids=["words", "rule"])
+def test_an_endless_loop_can_be_dismissed_but_not_confirmed(row: Claim) -> None:
+    scene = Scene.of(*NEEDS)
     frozen = scene.frozen(row, NO_UB, claimed_error_kinds=())
     assert frozen.claimed_error_kinds == () and "fuel'" in frozen.statement.source
     assert "- The finding is taken to report: a call that never ends." in frozen.reading

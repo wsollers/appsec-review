@@ -17,7 +17,9 @@ from .vocabulary import ModelErrorKind, PropertyTemplate
 
 STACK_ASSUMPTION = "model:stack-depth"
 
-_NAMES_NO_FAILURE = ("CWE-20",)
+# Rules that say what is wrong with the input or with an argument, but not what goes wrong then. It can be a wrong
+# result only, which a proof that nothing is undefined would not rule out.
+NAMES_NO_FAILURE = ("CWE-20", "CWE-685", "CWE-686", "CWE-688")
 _ABOUT_STACK = "CWE-674"
 _THE = r"(?:(?:the|its|a|this|that|available|whole|entire|call|thread|program|process|native|c|machine) )*"
 # Not the stack itself but something on it, or a data structure of that name.
@@ -106,7 +108,7 @@ def hint_of(claim: Claim) -> PropertyHint | None:
 
 def failure_of(claim: Claim) -> PropertyHint | None:
     """What the rule says that goes wrong, or None if it does not say."""
-    return None if rule_of(claim) in _NAMES_NO_FAILURE else hint_for(
+    return None if rule_of(claim) in NAMES_NO_FAILURE else hint_for(
         claim.alert.rule_id if claim.alert is not None else None, claim.cwe)
 
 
@@ -131,7 +133,7 @@ def out_of_stack(claim: Claim, derived_failure: str | None = None) -> str | None
         text = words_of(claim, derived_failure)
         said, overflows, maybe = (row.search(text) for row in (_USES_STACK, _STACK_OVERFLOW, _MAY_USE_STACK))
         failure = hint_of(claim)
-        if rule is None or rule in _NAMES_NO_FAILURE or (
+        if rule is None or rule in NAMES_NO_FAILURE or (
                 failure is not None and PropertyTemplate.BOUNDED_OUTPUT in failure.templates):
             said = said or overflows or maybe
         elif overflows or _UNLIMITED.search(text):

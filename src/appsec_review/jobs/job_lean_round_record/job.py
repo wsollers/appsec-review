@@ -75,13 +75,13 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
     context = unit.job
     summary = model_summary(context)
     if not summary["components"]:
-        if continues_earlier(context):
-            raise ValueError("an earlier run is configured, but no contract is for this target, so its claims would "
-                             "have no round to follow it")
         if unusable := summary["gaps"]:
             # A contract that cannot be read names no target, so it may be the one that is missing here.
             return _nothing_saved(_gap(GapCode.INPUT_UNAVAILABLE, f"This run found no contract for the target, and "
                                        f"{row['reason']}", row["scope_id"] or "contracts") for row in unusable)
+        if continues_earlier(context):
+            return _nothing_saved([_gap(GapCode.INPUT_UNAVAILABLE, "No contract is for this target, so the claims of "
+                                        "the earlier run were not judged again", "contracts")])
         return {"terminal_status": ProducerStatus.NOT_APPLICABLE.value, "gaps": []}
     if lost := nothing_modeled(context, summary):
         # Nothing was judged, so there is nothing to save. The model job asks for the retry if one can help.

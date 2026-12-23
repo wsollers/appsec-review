@@ -32,6 +32,7 @@ from appsec_review.reporting.lean_marks import (
     SEE_PAGE,
     main_list,
     mark_fields,
+    notice_lines,
     set_apart,
 )
 from appsec_review.reporting.text import metric_text
@@ -621,7 +622,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
         lines += ["> Legacy radar /1 estimates are retained as recorded, not certified exposure or inspection measurements.", ""]
     lines += _effectiveness_funnel_lines(funnel)
     if NOTICE in report:
-        lines += [f"## {NOTICE_TITLE}", "", *(f"- {plain(text)}" for text in report[NOTICE]),
+        lines += [f"## {NOTICE_TITLE}", "", *(f"- {plain(text)}" for text in notice_lines(report)),
                   f"- Details of the Lean run: [{PAGE_MARKDOWN}]({PAGE_MARKDOWN}), [{PAGE_HTML}]({PAGE_HTML})", ""]
     lines += ["## Summary", "",
               f"- executive risk posture: confirmed critical {sev['critical']}, high {sev['high']}, "

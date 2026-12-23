@@ -58,3 +58,10 @@ def test_statement_about_the_stand_in_fits_a_record(name: str) -> None:
 def test_every_contract_names_the_current_library_files(name: str) -> None:
     contract = CONTRACTS[name]
     assert len(expand(contract, LIBRARIES).assumptions) >= len(contract.assumptions)
+
+
+def test_no_contract_describes_a_function_of_the_standard_library_itself() -> None:
+    files = [LIBRARIES[name] for name in ("glibc-2.39", "libstdcxx-14.2.0")]
+    shared = {f"{PREFIX}{row.symbol}" for library in files for entry in library.functions for row in entry.symbols}
+    own = {name: sorted(shared & {row.assumption_id for row in contract.assumptions}) for name, contract in CONTRACTS.items()}
+    assert {name: rows for name, rows in own.items() if rows} == {}
