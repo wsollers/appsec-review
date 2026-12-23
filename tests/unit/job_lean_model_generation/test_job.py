@@ -217,20 +217,50 @@ def pins_of(got: Outcome) -> dict[str, str | None]:
     return {item["subject"]: item["sha256"] for item in rows[-1]["describes"]}
 
 
-def test_a_library_function_behind_a_described_one_is_pinned_to_the_image(bench: Bench) -> None:
+def test_a_library_function_behind_a_described_one_is_pinned_to_its_library_file(bench: Bench) -> None:
     libc = LinkedLibrary("lib/libc.so.6", "c" * 64, None, ("recv", "sendto"))
     got = bench.run({NAME: sending(bench, "sendto")}, SENDS, native=FakeNative(files=(libc,)))
     published = ComponentContract.from_mapping(got.read("lean_component_contract", f"{NAME}/component-contract.json"))
 
-    assert got.messages == "" and published.assumptions[-1].pinned and pins_of(got)["sendto"] == fakes.IMAGE.sha256
+    assert got.messages == "" and published.assumptions[-1].pinned and pins_of(got)["sendto"] == libc.sha256
     assert "library:sendto" not in {row.assumption_id for row in manifest_of(got).generated_assumptions}
     assert [row.symbols for row in manifest_of(got).linked_libraries] == [("sendto",)]
 
     settings = save_round(got, NAME, bench.folder)
-    for image, disposition in ((fakes.IMAGE, "reused"), (CHANGED_IMAGE, "invalidated")):
-        later = bench.run({NAME: published.to_dict()}, SENDS, settings, native=FakeNative(image))
+    for image, file, disposition in ((CHANGED_IMAGE, libc, "reused"),
+                                     (fakes.IMAGE, replace(libc, sha256="d" * 64), "invalidated")):
+        later = bench.run({NAME: published.to_dict()}, SENDS, settings, native=FakeNative(image, files=(file,)))
         assert later.dispositions(NAME, "assumption")["external:send"] == disposition
-        assert pins_of(later)["sendto"] == image.sha256
+        assert pins_of(later)["sendto"] == file.sha256
+
+
+@pytest.mark.parametrize(("file", "image", "puts"), [
+    pytest.param("c", "b", "reused", id="nothing-changed"),
+    pytest.param("c", "e", "reused", id="only-the-image"),
+    pytest.param("d", "e", "invalidated", id="the-library-file"),
+    pytest.param(None, "b", "regenerated", id="no-longer-found"),
+])
+def test_what_is_assumed_of_a_library_counts_until_the_projects_own_library_file_changes(
+    bench: Bench, file: str | None, image: str, puts: str,
+) -> None:
+    """The tool image is the same in every run."""
+    contract = bench.contract()
+
+    def run(file: str | None, image: str, settings: str = "") -> Outcome:
+        def scopes(run_root: Path) -> Any:
+            reason, found, unavailable = fakes.scopes(FILES)(run_root)
+            receipt = {"image": {"image_tag": "project-build:local", "image_id": f"sha256:{image * 64}"}}
+            return reason, [replace(scope, build_receipt=receipt) for scope in found], unavailable
+
+        rows = (LinkedLibrary("lib/libc.so.6", file * 64, None, ("puts",)),) if file else ()
+        return bench.run({NAME: contract}, settings=settings, native=FakeNative(files=rows), scopes=scopes)
+
+    settings = save_round(run("c", "b"), NAME, bench.folder)
+    got = run(file, image, settings)
+
+    assert got.dispositions(NAME, "assumption")["external:puts"] == puts
+    [row] = [row for row in manifest_of(got).generated_assumptions if row.assumption_id == "external:puts"]
+    assert [pin.sha256 for pin in row.describes] == [(file or image) * 64]
 
 
 def test_a_library_function_that_the_described_code_never_calls_is_named_in_a_gap(bench: Bench) -> None:

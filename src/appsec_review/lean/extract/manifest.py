@@ -74,6 +74,7 @@ from . import callbacks, contracts
 from .capture import CAPTURE_FLAGS
 from .debuginfo import declared_const, parameter_types, source_type, variable_text
 from .indirect import Table
+from .installed import Installed
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
@@ -98,7 +99,7 @@ class ManifestError(ValueError):
 
 @dataclass(frozen=True)
 class Toolchain:
-    """What compiled the code and what will check the models. ``image`` holds the compiler and libraries."""
+    """What compiled the code and what will check the models. ``image`` holds the compiler and its headers."""
 
     compiler: Tool
     lean: Tool
@@ -459,7 +460,7 @@ class _Outside:
 
     program: Program
     graph: CallGraph
-    chain: Toolchain
+    installed: Installed
     origins: Origins
 
     def pins(self, unit: str, symbol: str) -> tuple[list[Dependency], str]:
@@ -473,7 +474,7 @@ class _Outside:
             return [Dependency(DependencyKind.LIBRARY, symbol, None)], (
                 "No compiled definition was found, and part of the build did not compile, so the definition may be there."
             )
-        return [Dependency(DependencyKind.LIBRARY, symbol, self.chain.image.sha256)], f"As installed in {self.chain.image.name}."
+        return [Dependency(DependencyKind.LIBRARY, symbol, self.installed.digest(symbol))], self.installed.detail(symbol)
 
     def library(self, unit: str, symbol: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
@@ -682,10 +683,11 @@ class _Builder:
     blocking: Mapping[str, Sequence[BlockingFunction]]
     different: Mapping[Key, str]
     facts: ModelFacts
+    installed: Installed
 
     def __post_init__(self) -> None:
         self.translator, self.support = translator_tool(), self.facts.support
-        self.outside = _Outside(self.program, self.graph, self.chain, self.origins)
+        self.outside = _Outside(self.program, self.graph, self.installed, self.origins)
         self.assumptions = {a.assumption_id: a for a in base_assumptions(self.chain)}
         self.base = tuple(self.assumptions)
 
@@ -736,14 +738,13 @@ class _Builder:
                                             changed.names, changed.reason))
         return tuple(rows)
 
-    def linked(self, libraries: Iterable[LinkedLibrary], used: Iterable[str]) -> tuple[LinkedLibrary, ...]:
-        """``libraries`` with only the functions that a model, or code that the contract describes, takes from the
-        image. ``used`` as in ``boundary``."""
-        image = self.chain.image.sha256
+    def linked(self, used: Iterable[str]) -> tuple[LinkedLibrary, ...]:
+        """The libraries with only the functions that a model, or code that the contract describes, takes from them.
+        ``used`` as in ``boundary``."""
         taken = {pin.subject for row in (*(self.assumptions[name] for name in used), *self.contract.assumptions)
                  for pin in row.describes
-                 if pin.kind is DependencyKind.LIBRARY and pin.sha256 == image}
-        rows = (replace(row, symbols=tuple(symbol for symbol in row.symbols if symbol in taken)) for row in libraries)
+                 if pin.kind is DependencyKind.LIBRARY and pin.sha256 == self.installed.digest(pin.subject)}
+        rows = (replace(row, symbols=tuple(symbol for symbol in row.symbols if symbol in taken)) for row in self.installed.libraries)
         return tuple(row for row in rows if row.symbols)
 
     def about(self, used: Iterable[str]) -> dict[str, tuple[str, ...]]:
@@ -958,7 +959,7 @@ def build_manifest(
     rejected: Mapping[str, str] | None = None,
     blocking: Mapping[str, Sequence[BlockingFunction]] | None = None,
     exceptions: Exceptions | None = None,
-    libraries: Sequence[LinkedLibrary] = (),
+    installed: Installed | None = None,
     different: Mapping[Key, str] | None = None,
     uses: NamesUsed | None = None,
     facts: ModelFacts | None = None,
@@ -971,8 +972,8 @@ def build_manifest(
     for the modules of this library: a function that needs one of them is reported as not modeled. Without it,
     nothing here shows that Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary``
     returned, and adds to the reasons of the functions it names. ``exceptions`` is for the same build, and
-    saves reading its code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked``
-    returned. ``different`` has the functions for which the build has other code than a model would describe,
+    saves reading its code again for each manifest. ``installed`` has the library files of the build. Without
+    it, every outside function counts as one of the image in ``chain``. ``different`` has the functions for which the build has other code than a model would describe,
     with the reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no
     model. Without it, nothing here shows that the models describe the code of the build. ``uses`` searches the
     same build for the names that a condition says no program uses. Without it, the libraries are not searched. ``facts`` is
@@ -993,7 +994,7 @@ def build_manifest(
     if facts.library is not library or facts.graph is not graph:
         raise ValueError("the facts are about another library or call graph")
     make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {},
-                    different or {}, facts)
+                    different or {}, facts, installed or Installed(chain.image))
     wanted = set(scoped.values()) | set(also)
     keys = set(wanted)
     for key in wanted:
@@ -1040,7 +1041,7 @@ def build_manifest(
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
         boundary_functions=make.boundary(boundary, used, (variable for row in rows for variable in row.variables)),
-        linked_libraries=make.linked(libraries, used),
+        linked_libraries=make.linked(used),
         uncaught_exceptions=make.uncaught(exceptions, rows, used),
         variable_starts=starts,
         named_functions=named,

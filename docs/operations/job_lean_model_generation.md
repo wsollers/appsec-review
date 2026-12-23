@@ -629,8 +629,16 @@ and that has no system root of its own is answered from the tool image. If the l
 gap says so and the models are published without this list.
 
 `<build profile>/libraries.json` in the job's tool output records which image was asked, and the path and
-SHA-256 of every library file that was read. The `library` pins of the assumptions still name the tool image,
-so they don't show when only the project's build image gets a new library.
+SHA-256 of every library file that was read.
+
+The `library` pins of the assumptions, and of the contract's descriptions, have the SHA-256 of that library file. So
+an assumption about `puts` has to be checked again when the project gets another C library, and stays valid when
+only the image around it was built again. If a function is in no row of `linked_libraries`, the pin is the ID of
+the image that was asked. If nobody recorded that image, there is no pin, and no refutation can rest on the
+assumption. Two changes don't show in these pins:
+
+- Another version of a library that the named file itself uses.
+- A prebuilt library that belongs to the project and not to its image. Its functions are in no row.
 
 ## Which functions can change what a fact says about an object
 
@@ -886,10 +894,11 @@ code could be such a caller.
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
 
-A library function that is not compiled into the program has the digest of the build image, so another image
-invalidates every assumption that names it. If a description of a compiled function also names a library function,
-such as `sendto` behind `net_udp_send`, the compiled code must really call it. A name without such a call gets no
-digest, and a [gap](#gaps) says so.
+A library function that is not compiled into the program has the digest of its
+[library file](#library-files-of-outside-functions), so another version of the library invalidates every
+assumption that names it. If a description of a compiled function also names a library function, such as `sendto`
+behind `net_udp_send`, the compiled code must really call it. A name without such a call gets no digest, and a
+[gap](#gaps) says so.
 
 ### What happened to each function
 
@@ -1079,7 +1088,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L688) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L691) |
 
 ### Accepted input declarations
 
