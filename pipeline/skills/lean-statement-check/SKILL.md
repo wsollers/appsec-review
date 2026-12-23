@@ -52,14 +52,18 @@ A condition that no shown code depends on can still be a fair description of som
 
 ## When the Subject Is `input_limits` or `harness_limits`
 
-A failure only counts when the program can really make the failing call. You are asked whether the list of limits on that call is complete. Follow each path from `main`, or from what `reading` says calls it from outside, down to the call. On each path look for:
+A search will pick any call that the listed limits allow, run it, and report a failure as real. A failure only counts when the program can really make that call. So the list must rule out every call the program can never make.
 
-- checks on the arguments, and values the arguments can never have because of how they are made;
-- limits on the object and on global data at that point, such as a size set by a constructor;
-- limits from the configuration;
-- calls that always happen first, or that must have succeeded.
+You are not asked whether the listed limits are enough for the call to be safe, or whether the function needs them. A list that is looser than what the program does is a `no`, even when the function checks its own arguments, and even when the missing limit has nothing to do with a failure.
 
-Answer `no` when the source puts a limit on every path and the list does not have it, and point at the line. A limit that only some paths have is not missing. A listed limit that says the same in other words counts, and so does a listed limit that is stricter. If a path is not shown, or `omitted` names part of one, answer `cannot_tell`.
+Follow each path from `main`, or from what `reading` says calls it from outside, down to the call. Before you look at the list, work out from those paths:
+
+- for each argument, the values it can have, including fixed sizes, null, the longest length, and which bytes a buffer can hold because of how it was filled;
+- for the object and global data, the values they can have at that point, such as a size set by a constructor;
+- the configuration values that are possible;
+- the calls that always happen first, or that must have succeeded.
+
+Then ask whether the list allows anything else. If every path rules out a value or a state and the list allows it, answer `no` and point at the line that rules it out. A limit that only some paths have is not missing. A listed limit that says the same in other words counts, and so does a listed limit that is stricter. If a path is not shown, or `omitted` names a function that calls towards this call or that sets one of these values, answer `cannot_tell`. Other omitted source does not matter.
 
 ## When the Subject Is `harness`, `harness_condition` or `harness_setup`
 

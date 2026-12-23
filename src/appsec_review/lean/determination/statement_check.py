@@ -53,9 +53,9 @@ _OUTSIDE = ("Is this condition really about something outside the source shown, 
             "the source shown contradict it?")
 _THROUGH_WRAPPER = ("Does the source shown, together with the documented behaviour of what it calls outside "
                     "that source, make this condition true in every case it covers?")
-_NOTHING_LEFT_OUT = ("Do the listed conditions name every limit that the source shown puts on this call? That covers "
-                     "its arguments, the state of its object and of global data, the configuration, and the calls "
-                     "that have to come before it.")
+_NOTHING_LEFT_OUT = ("Do the listed conditions rule out every call that the program, as the source shown builds and "
+                     "runs it, can never make? That covers the values of the arguments, the state of the object and "
+                     "of global data, the configuration, and the calls that always come before it.")
 _POSSIBLE = ("Can the program, as the source shown builds and runs it, really be in this state when the "
              "call starts?")
 _IN_SOURCE = frozenset({AssumptionKind.CALLER_OBLIGATION, AssumptionKind.DATA_INVARIANT,

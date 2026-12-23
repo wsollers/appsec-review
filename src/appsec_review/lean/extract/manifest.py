@@ -428,8 +428,8 @@ class _Builder:
             )
         return item.assumption_id
 
-    def assumption_ids(self, key: str, t: Translated) -> tuple[str, ...]:
-        used = set(self.base)
+    def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
+        used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
         used |= {self.note(self.outside.external(t.unit, s, sig)) for s, sig in t.externals.items()}
         for s, sig in t.endings.items():
@@ -468,7 +468,7 @@ class _Builder:
             )  # fmt: skip
         module = self.library.module(definition)
         closure = [self.library.module(k) for k in self.library.closure(definition)]
-        names = self.assumption_ids(key, t)
+        names = self.assumption_ids(key, ids[key], t)
         errors: set[str] = set()
         for m in closure:
             errors |= self.errors(m.name, m.text)
