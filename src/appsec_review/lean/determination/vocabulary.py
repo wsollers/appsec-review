@@ -12,6 +12,7 @@ class AssumptionKind(StrEnum):
     CONCURRENCY = "concurrency"
     DATA_INVARIANT = "data_invariant"
     MODEL_ABSTRACTION = "model_abstraction"
+    PROGRAM_CODE = "program_code"
 
 
 # What callers pass, what the component stores and what a library does can be read. The order of threads,
@@ -62,13 +63,15 @@ class FactPart(StrEnum):
 class AssumptionSupport(StrEnum):
     """What a decision has for an assumption besides its text.
 
-    ``proved`` is a kernel-checked proof about the generated models. ``judged`` means that code in
-    the target could break it and only the independent check read that code. ``assumed`` is about
-    something outside the target.
+    ``proved`` is a kernel-checked proof about the generated models. ``searched`` means that a search
+    of every program found no use of what nothing may use. ``judged`` means that code in the target
+    could break it and only the independent check read that code. ``assumed`` is about something
+    outside the target.
     """
 
     ASSUMED = "assumed"
     JUDGED = "judged"
+    SEARCHED = "searched"
     PROVED = "proved"
 
 

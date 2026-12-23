@@ -178,7 +178,10 @@ def write_run_metadata(
     image_digests: Mapping[str, str] | None = None,
     created_at: str | None = None,
 ) -> Path:
-    """Write ``runs/<run_id>/run.json`` once at run initialization."""
+    """Write ``runs/<run_id>/run.json`` once at run initialization.
+
+    ``target_sha`` is the digest of the target's files and never stands in for an unknown commit.
+    """
     path = run_metadata_path(run_root)
     if path.is_file():
         return path
@@ -188,7 +191,7 @@ def write_run_metadata(
         "run_id": run_id,
         "created_at": created_at or datetime.now(UTC).isoformat(),
         "source_fingerprint": effective_fp,
-        "target_git_sha": target_git_sha or target_sha or effective_fp,
+        "target_git_sha": target_git_sha or "none",
         "resolved_config_sha256": resolved_config_sha256,
         "image_digests": dict(sorted((image_digests or {}).items())),
     }
