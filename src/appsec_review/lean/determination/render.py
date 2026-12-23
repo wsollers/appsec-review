@@ -73,7 +73,7 @@ from .expressions import (
 )
 from .identity import SourceLocation
 from .model import ModelFunction, ModelManifest, ModelParameter, assumption_index
-from .outside import EXAMPLE, EXT, PREFIX, Outside, Signature
+from .outside import EXAMPLE, EXT, PREFIX, Outside, Signature, ends_program
 from .proposition import FrozenProposition, LeanStatement, Property
 from .vocabulary import (
     AssumptionKind,
@@ -305,7 +305,7 @@ def _signature(function: ModelFunction,
 def _outside(function: ModelFunction, contract: ComponentContract, manifest: ModelManifest) -> tuple[Outside, ...]:
     """What the contract assumes about every function outside the model that this one can reach."""
     generated = {row.assumption_id: row for row in manifest.generated_assumptions
-                 if row.assumption_id.startswith(PREFIX)}
+                 if row.assumption_id.startswith(PREFIX) and not ends_program(row.statement)}
     covered, known = manifest.closure(function.function_id), assumption_index(contract, manifest)
     reached = sorted({item for row in covered for item in row.assumption_ids if item in generated})
     if not reached:

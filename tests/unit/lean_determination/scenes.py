@@ -30,11 +30,12 @@ def ensures(text: str) -> Property:
     return Property(T.POSTCONDITION, ensures=text)
 
 
-def left_open(symbol: str, compiled: str) -> ExternalAssumption:
-    """What the model generator writes about a function that it has neither code nor a rule for."""
+def left_open(symbol: str, compiled: str, ends: bool = False) -> ExternalAssumption:
+    """What the model generator writes about a function outside the model, or one that ``ends`` the program."""
     pins = [Dependency(V.DependencyKind.LIBRARY, symbol, sha("libc"))], "As installed in the image."
     stand_in = SimpleNamespace(pins=lambda unit, name: pins)
-    return generator._Outside.external(cast(Any, stand_in), "unit", symbol, compiled)
+    write = generator._Outside.ending if ends else generator._Outside.external
+    return write(cast(Any, stand_in), "unit", symbol, compiled)
 
 
 @dataclass(frozen=True)

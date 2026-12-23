@@ -11,7 +11,7 @@ from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered
 from appsec_review.lean.determination.result import DeterminationResult
 from tests.unit.lean_determination.examples import FUNCTIONS, Target, claim
-from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
+from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures, left_open
 
 R = V.UndecidedReason
 RECV_TYPE = "i64 (i32, ptr, i64, i32)"
@@ -118,6 +118,20 @@ def test_value_without_a_meaning_in_the_language_is_refused(compiled: str) -> No
 
 def test_model_whose_outside_functions_are_unknown_is_refused() -> None:
     assert why(Scene.of(outside={})).reason is R.TOOL_FAILURE
+
+
+def test_function_that_ends_the_program_needs_no_assumption() -> None:
+    def ending(scene: Scene) -> Scene:
+        row = left_open("assert_failed", "void (ptr, i32, ptr)", ends=True)
+        functions = tuple(replace(f, assumption_ids=(*f.assumption_ids, row.assumption_id)) if f.function_id == "parse"
+                          else f for f in scene.manifest.functions)
+        return replace(scene, manifest=replace(
+            scene.manifest, functions=functions,
+            generated_assumptions=(*scene.manifest.generated_assumptions, row)))
+
+    assert ending(calling(RECV)).statement(NO_UB) == calling(RECV).statement(NO_UB)
+    assert "can call recv outside the model" in why(ending(calling(None))).explanation
+    assert why(ending(Scene.of(outside={}))).reason is R.TOOL_FAILURE
 
 
 def test_reading_says_what_is_assumed_about_each_function() -> None:

@@ -66,6 +66,7 @@ EXT, _VALUE, _OUTCOME = "CxxModel.Ext", "CxxModel.Val", "CxxModel.Outcome"
 _ENCODED = {"Ptr": ".ptr {0}", "Bool": ".int 1 (CxxModel.b2i 1 {0})"}
 _TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
 _COMPILED = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
+_ENDS = re.compile(r"[A-Za-z0-9_$.@?]+, compiled as .*, ends the program\.")
 
 _T = TypeVar("_T")
 _K = ModelErrorKind
@@ -73,6 +74,11 @@ _BAD_POINTER = frozenset({_K.NULL_DEREFERENCE, _K.DANGLING_POINTER})
 _BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
            **dict.fromkeys(("initialized", "plain", "terminated"),
                            _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ})}
+
+
+def ends_program(statement: str) -> bool:
+    """Whether the model aborts at this function, by its generated assumption, and so never asks ``ext``."""
+    return _ENDS.match(statement) is not None
 
 
 @dataclass(frozen=True, slots=True)
