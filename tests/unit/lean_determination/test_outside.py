@@ -7,7 +7,7 @@ import re
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.expressions import ExpressionError, say
+from appsec_review.lean.determination.expressions import ExpressionError, glossary, say
 from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.libraries import UnusedName
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
@@ -303,7 +303,15 @@ def test_doubles_are_compared_by_their_bits_and_read_as_whole_numbers() -> None:
     assert "the same bits as" in say(row.ensures) and "arg1 (a double)" in " ".join(row.reading())
 
 
-@pytest.mark.parametrize("text", ["arg1 < result", "arg1 + 1 = result", "arg1 = 0", "finite(arg2)", "arg1.toInt = 0"])
+def test_a_double_that_is_no_nan_can_still_be_infinite() -> None:
+    row = described("strtod", "returns; requires ¬ nan(arg1); ensures ¬ nan(result)", "double (double)")
+    text = "\n".join(row.definitions(0))
+    assert "¬((arg1).isNaN = true)" in text and "¬((result').isNaN = true)" in text and "trunc" not in text
+    assert say(row.ensures) == "it is not true that [the returned value is a NaN]"
+    assert any("Infinity is not one of them." in line for line in glossary((row.ensures,)))
+
+
+@pytest.mark.parametrize("text", ["arg1 < result", "arg1 + 1 = result", "arg1 = 0", "finite(arg2)", "nan(arg2)", "arg1.toInt = 0"])
 def test_no_other_arithmetic_with_doubles_can_be_written(text: str) -> None:
     with pytest.raises(ExpressionError):
         described("scale", f"returns; ensures {text}", "double (double, i32)")

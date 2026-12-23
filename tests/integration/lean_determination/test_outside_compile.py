@@ -71,6 +71,12 @@ def Model.t.note.run (ext : Ext) (mode : BitVec 32) (text name : Ptr) : M Unit :
     "passes": ("""
 def Model.t.passes.run (ext : Ext) (p : Ptr) : M Unit := ext.unit "drop" [.ptr p] (site 0)
 """, "[]"),
+    # Reads a number and needs that it is one.
+    "whole": ("""
+def Model.t.whole.run (ext : Ext) : M (BitVec 32) := do
+  let x ← ext.fp 64 "strtod" [] (site 0)
+  if x.isNaN then M.ub .unreachable (site 1) else pure 1#32
+""", "[]"),
     # Rejects a number with a function that never returns. The compiler puts `unreachable` after that call.
     "limit": ("""
 def Model.t.limit.run (ext : Ext) (n : BitVec 32) : M (BitVec 32) := do
@@ -124,6 +130,10 @@ def undoing(text: str) -> Scene:
                     model="Model.t.undo", outside={"_Z4failPh": ("void (ptr)", text)})
 
 
+def reading(text: str) -> Scene:
+    return Scene.of(parameters=(), result="BitVec 32", model="Model.t.whole", outside={"strtod": ("double ()", text)})
+
+
 LAUNCHING = Scene.of(parameters=(("p", "char *", "Ptr"),), result="BitVec 32", model="Model.t.launch", outside={
     "execv": ("i32 (ptr)", "returns or ends; ensures result.toInt = -1")})
 STATEMENTS = {
@@ -160,6 +170,8 @@ STATEMENTS = {
         "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
         "ask": ("i1 ()", "returns"),
     }).statement(THROWS),
+    "WHOLE": reading("returns; ensures ¬ nan(result)").statement(NO_UB),
+    "UNSURE": reading("returns").statement(NO_UB),
     "LIMITED": limiting("throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
     "DOUBTED": limiting("returns or throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
     "UNDONE": undoing("throws").statement(THROWS),
@@ -292,6 +304,24 @@ example : TWICE.Outside fun _ _ m => .ok .unit m := ⟨fun _ _ _ => ⟨rfl, triv
 def picky : Ext := fun f args m => if args.length = 1 then .ok .unit m else .ub .libPrecondition ⟨f, 0⟩
 example : ¬ TWICE.Holds picky 0 {} .null 1#32 := by decide
 example : ¬ TWICE.Outside picky := fun h => h.2 {} .null 1#32 trivial
+
+-- A result that is no NaN can still be infinite. Both kinds of NaN are ruled out.
+def reads (x : Fp 64) : Ext := fun _ _ m => .ok (.fp 64 x) m
+example : WHOLE.statement := by
+  intro e he m _
+  refine ⟨0, ?_⟩
+  have h := he m trivial ⟨.fp 64 (.bits 0), m, rfl, _, rfl, by decide⟩
+  simp only [WHOLE.Holds, WHOLE.outcome, Model.t.whole.run, Ext.fp, M.bind_apply, Ext.call]
+  revert h
+  cases e "strtod" [] m <;> intro h <;> try exact h.elim
+  obtain ⟨_, r, rfl, hr⟩ := h
+  have hr : r.isNaN = false := Bool.eq_false_iff.mpr hr
+  simp [hr]
+example : WHOLE.Outside (reads (.bits 0x7ff0000000000000#64)) := fun _ _ _ => ⟨rfl, _, rfl, by decide⟩
+example : ¬ WHOLE.Answer0 {} (.ok (.fp 64 .nan) {}) ∧ ¬ WHOLE.Answer0 {} (.ok (.fp 64 (.bits 0x7ff8000000000000#64)) {}) :=
+  ⟨fun ⟨_, _, h, n⟩ => by cases h; exact n rfl, fun ⟨_, _, h, n⟩ => by cases h; exact n (by decide)⟩
+example : UNSURE.Outside (reads .nan) := fun _ _ => ⟨rfl, _, rfl, trivial⟩
+example : ¬ UNSURE.Holds (reads .nan) 0 {} := by decide
 
 -- Two looks at the clock may differ, unless the assumption fixes the answer.
 example : ¬ STILL.statement := by

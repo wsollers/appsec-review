@@ -7,8 +7,9 @@ only say what this file gives a meaning to, and every one of them can be decided
 Values
   ``n.toNat`` / ``n.toInt``   an integer parameter read as unsigned / signed. A bare ``n`` is refused.
   ``flag``                    a ``Bool`` parameter is a condition.
-  ``trunc(x)`` / ``finite(x)``  a ``double`` without its fraction / whether it is a finite number. No other
-                              arithmetic or order of doubles can be written. ``x = y`` compares their bits.
+  ``trunc(x)`` / ``finite(x)`` / ``nan(x)``  a ``double`` without its fraction / whether it is a finite number / whether
+                              it is a NaN. An infinite x is neither. No other arithmetic or order of doubles can be
+                              written. ``x = y`` compares their bits.
   ``result``                  the returned value, read the same way. A pair is ``result.1``, ``result.2``.
   ``x.pos.y.toNat``           a member of a structure that is passed in a register, or of ``result`` if one is returned
                               there. An element of an array is ``x.arr[3].toNat``. The names are the ones the model's
@@ -553,6 +554,9 @@ FACTS = MappingProxyType({
                         "memory that it needs.", memory=False),
     "finite": Fact((Sort.REAL,), C, "(({0}).trunc.isSome = true)", "{0} is a finite number",
                    "x is a number: neither infinite nor NaN.", memory=False),
+    "nan": Fact((Sort.REAL,), C, "(({0}).isNaN = true)", "{0} is a NaN",
+                "x is one of the values that stand for no number, whatever its bits are. Infinity is not one of them.",
+                memory=False),
     "trunc": Fact((Sort.REAL,), N, "(({0}).trunc.getD 0)", "{0} without its fraction",
                   "the whole number that is left when the fraction of x is dropped, as when C converts it to an integer. It "
                   "is exact, however large x is. It has no value unless finite(x).",
