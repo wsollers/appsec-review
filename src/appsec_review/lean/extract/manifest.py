@@ -100,7 +100,7 @@ def function_id(row: FunctionFingerprint) -> str:
 def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
-    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "ssa", "translate")
+    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "ssa", "statics", "translate")
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
 
 
@@ -143,7 +143,7 @@ def draft_contract(
     """A contract without assumptions or preconditions, for a person to complete."""
     chosen = {key: FunctionRole.INTERNAL for key in internal} | {key: FunctionRole.ENTRY for key in entries}
     rows = [contract_function(graph.rows[key], role) for key, role in sorted(chosen.items())]
-    return ComponentContract(contract_id, title, snapshot, build_profile, tuple(rows), (), (), ())
+    return ComponentContract(contract_id, title, snapshot, build_profile, tuple(rows), (), (), (), ())
 
 
 def scoped_functions(contract: ComponentContract, graph: CallGraph) -> tuple[dict[str, str], dict[str, str]]:
@@ -249,8 +249,9 @@ def one_thread(name: str, qualified_name: str, graph: CallGraph) -> ExternalAssu
         AssumptionKind.CONCURRENCY,
         f"While {qualified_name[:1000]} runs, including everything it calls, no other thread or signal handler "
         "changes memory that it uses.",
-        Guarantor.COMPONENT_OWNER,
-        "The model runs one thread. A data race would be invisible in it.",
+        Guarantor.CALLER,
+        "Whatever starts threads or installs signal handlers. The model runs one thread, so a data race would be "
+        "invisible in it.",
         [Dependency(DependencyKind.PROGRAM, "program", graph.digest(DependencyKind.PROGRAM, "program"))],
     )
 

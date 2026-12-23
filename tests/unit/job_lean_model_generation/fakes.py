@@ -65,6 +65,7 @@ def compiled_form(path: str, text: str) -> str:
         steps = {
             "and": lambda: f"  %r = and i32 %x, {rest[0]}, !dbg !{place}\n",
             "call": lambda: calls(rest[0].split(), place),
+            "read": lambda: f"  %r = load i32, ptr @{rest[0]}, align 4, !dbg !{place}\n",
             "asm": lambda: f'  %r = call i32 asm "nop", "=r,r"(i32 %x), !dbg !{place}\n',
         }
         body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x) !dbg !{scope} {{\nentry:\n{steps[kind]()}"
@@ -74,6 +75,7 @@ def compiled_form(path: str, text: str) -> str:
                      f"!{place} = !DILocation(line: {line}, column: 1, scope: !{scope})\n")
     outside = sorted({called for _, _, kind, *rest in rows if kind == "call" for called in rest[0].split()} - here)
     body.extend(f"declare i32 @{name}(i32 noundef)\n" for name in outside)
+    body.extend(f"@{rest[0]} = dso_local constant i32 7, align 4\n" for _, _, kind, *rest in rows if kind == "read")
     return "\n".join([*body, *debug])
 
 

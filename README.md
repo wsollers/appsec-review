@@ -1,14 +1,14 @@
 # appsec-review
 
 Evidence-backed, multi-language application-security review platform. `appsec-review` executes a
-deterministic graph of **59 registered semantic jobs** (`57` `review_graph` declarations—`48`
+deterministic graph of **60 registered semantic jobs** (`58` `review_graph` declarations—`49`
 enabled in the dev recipe and `9` opt-in—plus internal build iteration and standalone threat-feed
 synchronization) against a pinned local checkout or composed multi-repository system.
 
 Rather than returning unfiltered scanner output or ungrounded LLM chat, `appsec-review` grounds discovery in
 isolated container builds, compiler AST/IR/symbol capture, CodeQL relational exports, universal
 Tree-sitter AST/CFG + Alternate CPG slices, Lean 4 formalization & forked finding verification,
-CBMC bounded model checking, Ghidra binary
+ESBMC and opt-in CBMC bounded model checking, Ghidra binary
 decompilation, SPDX 2.3 + vendored native SBOM reachability, OWASP ASVS 5.0.0 control assessment
 (`FM-*` → MITRE CWE/CAPEC/ATT&CK), and automated DFD & STRIDE threat modeling. Three discovery
 cohorts—the **SAST-blind Independent Hunt Club** ([`job_independent_review_club`](docs/architecture/independent-review-club.md)),
@@ -116,10 +116,14 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
   [`job_dossier_publication`](docs/operations/dossier-publication.md) builds protected developer
   dossiers (up to `128 MiB`); and [`job_openvex_export`](docs/operations/openvex-export.md) emits
   standalone affected-only OpenVEX statements.
-- **Seeded formal & multi-platform build lanes:** Opt-in [CBMC bounded model checking](docs/architecture/cbmc-bounded-analysis.md)
+- **Seeded formal & multi-platform build lanes:** [ESBMC bounded model checking](docs/architecture/esbmc-bounded-analysis.md)
+  ([operations](docs/operations/job_esbmc_analysis.md), on by default; a host without its image records a
+  gap and continues) checks the C and modern C++ functions that contain scanner findings. Opt-in
+  [CBMC bounded model checking](docs/architecture/cbmc-bounded-analysis.md)
   ([operations](docs/operations/job_cbmc_analysis.md), disabled by default; enable via `--cbmc`,
   `APPSEC_REVIEW_CBMC=true`, or TOML `jobs.job_cbmc_analysis.settings.enabled = true`) explores
-  accepted C/C++ scanner seeds as conditional review context. Build discovery separates recipe-independent whole-bundle **graph/2**
+  accepted C/C++98 scanner seeds. Both give conditional review context: "no bug found within the
+  bounds" is never reported as proven safe. Build discovery separates recipe-independent whole-bundle **graph/2**
   from immutable selection/refinement receipts ([build topology](docs/architecture/build-topology-and-iterations.md),
   [static build-environment analysis](docs/operations/build-environment-analysis.md)). Windows C++
   targets can opt into a separately commissioned [native MSVC worker](docs/operations/windows-msvc-build.md).
@@ -565,8 +569,8 @@ a named gap, and live enrichment still requires the configured credentials and e
 
 ## Build the tool container images
 
-[`containers/catalog.toml`](containers/catalog.toml) is the inventory of every image (`68` catalog
-entries; `51` enabled runtime images: `36` tool images including manual `tool-lean`, `4` shared
+[`containers/catalog.toml`](containers/catalog.toml) is the inventory of every image (`69` catalog
+entries; `52` enabled runtime images: `37` tool images including manual `tool-lean` and `tool-esbmc`, `4` shared
 runtime bases, and `11` language build environments under `containers/buildenv/` built on a shared
 native toolchain image). The Bash and PowerShell launchers call the same engine,
 [`containers/build.py`](containers/build.py). Downloads are checked against `assets.lock.json`
@@ -786,9 +790,10 @@ subcommand) select configuration and model profile; `logs` also filters by `--st
 `--attempt`; `plan-resume` and `plan-repair` accept `--restart-from-job <job-id>`;
 `start`, `quick-review`, and `run` also accept `--no-build` (source-only review) and
 `--cbmc` / `--no-cbmc` (or `APPSEC_REVIEW_CBMC=true|false`) to override `job_cbmc_analysis`
-(disabled by default); `appsec-review quick-review <target> [--profile <name>] [--max-workers 4] [--run-id <id>] [--skip-preflight-gates] [--skip-image-pin-check] [--decompile-binaries] [--no-build] [--cbmc|--no-cbmc]`
+(disabled by default) and `--esbmc` / `--no-esbmc` (or `APPSEC_REVIEW_ESBMC=true|false`) to override
+`job_esbmc_analysis` (enabled by default); `appsec-review quick-review <target> [--profile <name>] [--max-workers 4] [--run-id <id>] [--skip-preflight-gates] [--skip-image-pin-check] [--decompile-binaries] [--no-build] [--cbmc|--no-cbmc] [--esbmc|--no-esbmc]`
 runs or resumes a local review without Dagster/Postgres; and
-`appsec-review run <job-id> [--run-id <run-id>] [--trigger manual|schedule] [--no-build] [--cbmc|--no-cbmc]` dispatches one job,
+`appsec-review run <job-id> [--run-id <run-id>] [--trigger manual|schedule] [--no-build] [--cbmc|--no-cbmc] [--esbmc|--no-esbmc]` dispatches one job,
 optionally into an existing run. Five further subcommands run outside a review graph:
 `appsec-review export-github --run-id <id> [--output-dir <dir>] [--repo owner/repo] [--pr <N>] [--commit-sha <sha>] [--ref <ref>] [--diff-file <patch>]`
 (exports `appsec-review/github-export-bundle/1` PR review comments, GitHub Issues, and Code
@@ -1227,7 +1232,7 @@ After a batch of merged pull requests, reconcile the docs with the code delta re
 | --- | --- |
 | `appsec-review.toml` | Central typed configuration: jobs, steps, tasks, models, schedules, limits. |
 | `profiles/` | Closed-allowlist runtime model profile overlays (`prod`, `copilot-prod-neon`, `copilot-prod-hybrid`, `copilot-carbon-prod`, `copilot-prod-*`, `copilot-dev-*`, `wsollers1-dev`). |
-| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 59 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
+| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 60 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
 | `scripts/` | Paired Bash/PowerShell operator wrappers (`stack-*`, `review-*`, `run-readiness`, `render-report`, `run-tests`) plus `live-run-report.py`, `smoke-score.py`, and `cell-outcomes.py`. |
 | `containers/` | Base, build-environment, and tool image definitions (`catalog.toml`), pinned asset locks, build launchers, and `containers/tools/codeql/`. |
 | `deploy/dagster/` | Compose stack (`compose.yaml`, `compose.claude.yaml`, `compose.copilot.yaml`, `compose.msvc.yaml`), bootstrap, lifecycle, and verification scripts. |

@@ -514,6 +514,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5280 | [Extract and run CodeQL cert-c-coding-standards for C translation units](#t-5280-extract-and-run-codeql-cert-c-coding-standards-for-c-translation-units) | codeql | open |
 | T-5281 | [Accept the snapshot argument in the integration retrieval manifest patch](#t-5281-accept-the-snapshot-argument-in-the-integration-retrieval-manifest-patch) | testing | done (2026-12-22, ae39acbf5) |
 | T-5282 | [Repair the job tests that the snapshot error was hiding](#t-5282-repair-the-job-tests-that-the-snapshot-error-was-hiding) | testing | open |
+| T-5283 | [Generate the six missing job dossiers and refresh the rest](#t-5283-generate-the-six-missing-job-dossiers-and-refresh-the-rest) | pipeline | open |
 
 ## Active entries
 
@@ -6834,6 +6835,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   - Single failures in the evidence collection, inference review, completion and topology tests.
 - **Done when:** both sets pass, or each test that no longer applies is removed with its reason.
 - **Refs:** T-5281, `tests/integration/conftest.py`, `tests/orchestration/conftest.py`
+
+### T-5283 — Generate the six missing job dossiers and refresh the rest
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** Six registered jobs have no page in `docs/jobs/`: `job_esbmc_analysis`, `job_lean_claim_intake`, `job_lean_model_generation`, `job_lean_correspondence`, `job_lean_proposition_freeze` and `job_lean_statement_check`. The PDF pages need a browser, which the Linux checkout does not have. The developer guide therefore has no dossier for these jobs.
+- **Scope:** Run `scripts/generate-job-dossiers.py` for all jobs where a browser is available, then rebuild the developer guide. CBMC's dossier changes too, because it now shares its engine with ESBMC.
+- **Done when:** every registered job has a Markdown page and a PDF, and the developer guide includes them.
+- **Refs:** `scripts/generate-job-dossiers.py`, `scripts/build-developer-guide.sh`, `docs/generated/developer-guide-jobs.tex`
 
 ## Legacy backlog
 

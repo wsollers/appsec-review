@@ -21,12 +21,12 @@ from .translate import SEVERAL_DEFINITIONS, Project, Refused, Translated
 
 def with_boundary(program: Program, symbols: Iterable[str]) -> Program:
     """The same code, translated with these functions outside the model."""
-    project = Project(symbols)
+    project = Project(symbols, program.project.units)
     if project.boundary == program.project.boundary:
         return program
     result = copy.copy(program)
     result.project = project
-    project.units, project.ambiguous = program.project.units, result.is_ambiguous
+    project.ambiguous = result.is_ambiguous
     return result
 
 

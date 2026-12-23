@@ -380,7 +380,7 @@ flowchart TD
   upstream --> private["job_document_issue_analysis: private candidates + provisional navigation"]
   upstream --> packages["job_inference_security_review: Lane A & Lane B packages"]
   private -->|"late source-scoped navigation, not findings"| packages
-  cbmc["job_cbmc_analysis: conditional exact-seed results"] --> packages
+  cbmc["job_esbmc_analysis / job_cbmc_analysis (opt-in): conditional exact-seed results"] --> packages
   registry["Registry + typed config + evidence-and-graph-querying skill"] --> bundle["Verified immutable guidance bundle"]
   bundle --> cells["Parallel lead/hunt cells; one round by default"]
   packages --> cells

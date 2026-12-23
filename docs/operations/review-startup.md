@@ -3,7 +3,7 @@ title: "Starting an appsec review: features and flags"
 kind: "operations"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_cbmc_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_final_report_publication", "job_inference_security_review", "job_poc_generation", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis"]
+jobs: ["job_cbmc_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_esbmc_analysis", "job_final_report_publication", "job_inference_security_review", "job_poc_generation", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Starting an appsec review: features and flags
@@ -39,6 +39,8 @@ Complete the [repository setup](../../README.md#what-you-need) and
   on each review host. Applying host pins resolves configured settings tags even when a job is
   disabled; disabling CBMC alone cannot bypass a missing image binding. Provisioned/signed WSL
   tooling does not establish HAL's bindings or native acceptance ([T-5263](../TODO.md)).
+- Build the [ESBMC image](job_esbmc_analysis.md) on each review host that should run it. It isn't a
+  prerequisite: without the image `job_esbmc_analysis` records a gap for every seed and the review continues.
 - Prepare the required [third-party metadata](third-party-data-sync.md). Review scanners do not
   refresh their databases during scanning.
 - Confirm resource headroom and required build readiness. A Docker daemon alone does not commission
@@ -120,6 +122,7 @@ These are **`review-start` script options**, not `appsec-review start` options.
 | `-Overlay none` | `--overlay none` | New runs inherit the container's capacity overlay. `none` explicitly disables it for this run. A file must be under `test/acceptance`; it may change review-team count, Dagster pools, and `review_policy.resources.*`, not models, assurance, or feature gates. |
 | `-NoBuild` | `--no-build` | **Off by default.** Runs a source-only review (`appsec/no_build=true`, `build_capture.mode=disabled`) without executing target builds. Cannot combine with `-Cbmc` / `--cbmc`. |
 | `-Cbmc` / `-NoCbmc` | `--cbmc` / `--no-cbmc` | **Disabled by default** (`jobs.job_cbmc_analysis.settings.enabled = false`). `-Cbmc` / `--cbmc` sets `appsec/cbmc=true` and requires a stack started with CBMC in `wave1_review` (`stack-restart --cbmc` / `-Cbmc`); `-NoCbmc` / `--no-cbmc` sets `appsec/cbmc=false`, policy-skipping `job_cbmc_analysis` (`SKIPPED_POLICY`) on a CBMC-enabled stack. |
+| `-Esbmc` / `-NoEsbmc` | `--esbmc` / `--no-esbmc` | **Enabled by default** (`jobs.job_esbmc_analysis.settings.enabled = true`). `-NoEsbmc` / `--no-esbmc` sets `appsec/esbmc=false` and policy-skips `job_esbmc_analysis` (`SKIPPED_POLICY`) for this run. `-Esbmc` / `--esbmc` is only needed when the profile turned it off, and requires a stack that includes the job. Cannot combine `--esbmc` with `--collection-only`. |
 | `-Recording off` | `--recording off` | Inherits the container's model recording mode; unset means off. Choices: `off`, `record`, `replay`. Must match the container, so change it with `stack-restart --recording` first. Replay also needs a replay directory that the standard Compose deployment does not pass; use the [local parity procedure](../processes/local-dagster-parity.md), not this launch sequence, for replay. |
 | `-StopOnFirstError` | `--stop-on-first-error` | **Off by default.** Fresh runs only. Freezes a no-retry safety policy that closes admission on the first unexpected failure. Requires matching deployed code and Linux peer-authenticated Unix sockets; native-broker cancellation is not commissioned for this mode. See [first-error policy](operator-scripts.md#opt-in-first-error-policy). |
 | `-NoProbe` | `--no-probe` | **Off by default.** Skips the model login probe that otherwise runs last, before the submission intent is written. Without it an unanswered probe refuses the launch (exit 3) and records nothing. Use it only when the probe itself is the problem; a run whose model login is broken fails at its first job. |
@@ -177,6 +180,7 @@ their frozen configuration.
 | Full assessment branches | Both drivers include enabled CI configuration analysis, post-build security assessment, OWASP control assessment and security tagging. | Choose the direct or Dagster route for its execution/operations boundary, not different semantic job membership. |
 | ASan/UBSan rebuild evidence | `jobs.job_sanitizer_build.settings.enabled = true` | No opt-in needed. Rebuilds accepted native units; does **not** execute produced binaries. See [sanitizer builds](sanitizer-build.md). |
 | CBMC bounded model checking | `jobs.job_cbmc_analysis.settings.enabled = false` | Disabled by default (CBMC `goto-cc` supports C/C++98 only and unconstrained function-entry harnesses). Opt in via base or profile TOML (`enabled = true`), `APPSEC_REVIEW_CBMC=true` (`stack-restart --cbmc` / `-Cbmc`), or `--cbmc` (`-Cbmc`) on CLI / `review-start`. See [CBMC operations](job_cbmc_analysis.md#enabling-and-disabling-cbmc). |
+| ESBMC bounded model checking | `jobs.job_esbmc_analysis.settings.enabled = true` | On by default for C and modern C++. Build `tool-esbmc` on the host; without it the job records a gap. Turn it off via base or profile TOML, `APPSEC_REVIEW_ESBMC=false`, or `--no-esbmc` (`-NoEsbmc`). See [ESBMC operations](job_esbmc_analysis.md). |
 | SVF points-to cross-checks | `jobs.job_svf_alias_analysis.settings.enabled = false` | Set `true` and provision the pinned SVF image and accepted C/C++ inputs. See [SVF analysis](svf-alias-analysis.md). |
 | PoC unit-test generation | `jobs.job_poc_generation.settings.enabled = true`; `settings.build.compile_check = true` | Automatic pre-gate inclusion; historical disabled runs remain disabled. Multi-language static/Python-AST checks plus Clang AST policy checks and offline C/C++ object/sanitizer compile replay run without linking or execution. See [PoC generation](poc-generation.md). |
 | Remediation and dossiers | Planning, nonexecuting validation and dossier publication are enabled for new runs. | They precede the final gate; validation requires planning. Frozen historical configurations are unchanged. See [remediation](remediation.md) and [dossiers](dossier-publication.md). |
@@ -217,8 +221,9 @@ appsec-review --profile prod start --target .\targets\your-app
 application run id. Global `--profile` and
 `--config PATH-OR-FILE-URI` go **before** `start`; `--config` defaults to `appsec-review.toml`.
 `APPSEC_REVIEW_PROFILE` supplies the profile when `--profile` is omitted, otherwise `dev` is used.
-The direct CLI accepts `--no-build` and `--cbmc` / `--no-cbmc` on `start`, `quick-review`, and
-`run` (and honors `APPSEC_REVIEW_CBMC=true|false`), can load a capacity overlay through
+The direct CLI accepts `--no-build`, `--cbmc` / `--no-cbmc` and `--esbmc` / `--no-esbmc` on `start`,
+`quick-review`, and `run` (and honors `APPSEC_REVIEW_CBMC=true|false` and
+`APPSEC_REVIEW_ESBMC=true|false`), can load a capacity overlay through
 `APPSEC_REVIEW_CONFIG_OVERLAY`, and has no `start --overlay`, `--recording`,
 `--stop-on-first-error`, `--dry-run`, or `--run-id` flags.
 

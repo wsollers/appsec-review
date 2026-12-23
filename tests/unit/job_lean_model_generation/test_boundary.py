@@ -65,6 +65,11 @@ def test_the_contract_decides_and_the_setting_only_adds(tmp_path: Path) -> None:
     assert closed(manifest) == manifest, "read back through the published schema"
 
 
+def test_a_boundary_leaves_constants_readable(tmp_path: Path) -> None:
+    code = Code(tmp_path, {"a.c": "low and 1\nlimit read table\nnext call limit low\n"}, ("next",))
+    assert modeled(code.manifest(code.contract("low"))) == {"next": True, "limit": True}
+
+
 def test_a_manifest_without_boundary_functions_does_not_mention_them(tmp_path: Path) -> None:
     code = Code(tmp_path, {"a.c": "print call puts\n"}, ("print",))
     assert "boundary_functions" not in code.manifest(code.contract("puts")).to_dict()

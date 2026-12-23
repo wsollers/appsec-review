@@ -111,6 +111,10 @@ class Function:
     ret_attrs: dict[str, Any] = field(default_factory=dict)
 
 
+LINKAGE = {"private", "internal", "external", "extern_weak", "common", "available_externally"}
+LINKAGE |= {"weak", "weak_odr", "linkonce", "linkonce_odr"}
+
+
 @dataclass
 class GlobalVar:
     name: str
@@ -118,7 +122,7 @@ class GlobalVar:
     constant: bool
     init: Value | None
     align: int
-    private: bool
+    linkage: str
     thread_local: bool
 
 
@@ -673,17 +677,17 @@ class Module:
             return None
         text = re.split(r", !dbg !\d+", text)[0]
         t = Tokens(text)
-        private = thread = external = False
+        thread = False
+        linkage = "external"
         while t.peek() not in ("global", "constant"):
             w = t.next()
-            private |= w in ("private", "internal")
-            external |= w in ("external", "extern_weak")
+            linkage = w if w in LINKAGE else linkage
             thread |= w == "thread_local"
             if t.peek() == "(":
                 t.skip_group()
         constant = t.next() == "constant"
         ty = t.type()
-        init = None if external else t.value(ty)
+        init = t.value(ty) if self.defines_global(name) else None
         align = 1
         while t.accept(","):
             if t.accept("align"):
@@ -692,7 +696,7 @@ class Module:
                 t.next()
                 if t.peek() == "(":
                     t.skip_group()
-        g = GlobalVar(name, ty, constant, init, align, private, thread)
+        g = GlobalVar(name, ty, constant, init, align, linkage, thread)
         self._globals[name] = g
         return g
 

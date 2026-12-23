@@ -6,7 +6,6 @@ Nothing is approximated. A function that calls a refused function is refused too
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -16,8 +15,8 @@ from . import contracts
 from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
 from .ssa import Graph, Refuse, callee_name, promote
+from .statics import GlobalData, Statics, Storage, Unit, is_internal
 
-GLOBAL_LIMIT = 4096
 SEVERAL_DEFINITIONS = "call to a function with several different definitions"
 IDENT = re.compile(r"[^A-Za-z0-9_]+")
 RESERVED = {
@@ -54,15 +53,6 @@ class Refused:
     reasons: list[Reason]
 
 
-@dataclass(frozen=True)
-class GlobalData:
-    """Constant storage. A byte value of 256 means indeterminate."""
-
-    name: str
-    align: int
-    data: tuple[int, ...]
-
-
 @dataclass
 class Translated:
     unit: str
@@ -77,6 +67,7 @@ class Translated:
     #: which is not the address of constant data.
     endings: dict[str, tuple[str, ...]] = field(default_factory=dict)
     unread: set[str] = field(default_factory=set)
+    #: Constants that the function can reach, also through addresses in other constants.
     globals: dict[str, GlobalData] = field(default_factory=dict)
 
 
@@ -88,14 +79,7 @@ def exported(module: Module, name: str) -> bool:
     """Whether other units can call ``name``, a function or an alias that ``module`` defines."""
     if name in module.aliases:
         return name not in module.internal_aliases
-    return re.match(r"define (?:dso_local )?(?:internal|private) ", module.defines[name][0]) is None
-
-
-@dataclass
-class Unit:
-    name: str
-    module: Module
-    layout: Layout
+    return not is_internal(module.defines[name][0])
 
 
 class Project:
@@ -106,9 +90,10 @@ class Project:
     function that only its own unit can call is never one of them, whatever it is named.
     """
 
-    def __init__(self, boundary: Iterable[str] = ()) -> None:
+    def __init__(self, boundary: Iterable[str] = (), units: dict[str, Unit] | None = None) -> None:
         self.boundary = frozenset(boundary)
-        self.units: dict[str, Unit] = {}
+        self.units: dict[str, Unit] = {} if units is None else units
+        self.statics = Statics(self.units)
         self.done: dict[tuple[str, str], Translated | Refused] = {}
         self._active: list[tuple[str, str]] = []
         #: Whether a call from a unit could reach bodies that differ. Set when the whole build is known.
@@ -117,6 +102,7 @@ class Project:
     def add_unit(self, name: str, text: str) -> Unit:
         module = Module(text)
         self.units[name] = Unit(name, module, Layout(module))
+        self.statics = Statics(self.units)
         return self.units[name]
 
     def find(self, unit: str, symbol: str) -> tuple[str, str] | None:
@@ -136,7 +122,7 @@ class Project:
         for other in sorted(self.units):
             m = self.units[other].module
             name = m.resolve(symbol)
-            if other != unit and name in m.defines and " internal " not in m.defines[name][0][:40]:
+            if other != unit and name in m.defines and not is_internal(m.defines[name][0]):
                 return other, name
         return None
 
@@ -495,55 +481,28 @@ class _Translator:
             off, dyn, bad = self.offsets(src, args[1:], True)
             if base.op != "glob" or dyn or bad:
                 raise Refuse("constant address expression")
-            size = len(self.out.globals[base.data[0]].data)
-            if not 0 <= base.data[1] + off <= size:
+            size = self.extent(base.data[0])
+            if size is not None and not 0 <= base.data[1] + off <= size:
                 raise Refuse("constant address outside its object")
             return E("glob", "p", (), (base.data[0], base.data[1] + off))
         raise Refuse(f"{v.kind} operand of type {type_text(v.ty)}")
 
     def global_ref(self, symbol: str) -> E:
-        name = self.m.resolve(symbol)
-        if name in self.m.defines or name in self.m.declares:
-            raise Refuse("function pointer value", detail=name)
-        gv = self.m.global_var(name)
-        if gv is None or gv.init is None:
-            raise Refuse("external global variable", detail=name)
-        if gv.thread_local:
-            raise Refuse("thread-local variable", detail=name)
-        if not gv.constant:
-            raise Refuse("mutable global variable", detail=name)
-        if self.lay.size(gv.ty) > GLOBAL_LIMIT:
-            raise Refuse("large constant table", detail=f"{name} has {self.lay.size(gv.ty)} bytes")
-        data = tuple(self.constant_bytes(gv.init, gv.ty))
-        key = name
-        if gv.private or name.startswith(".str"):
-            key = "const_" + hashlib.sha256(repr((gv.align, data)).encode()).hexdigest()[:12]
-        self.out.globals.setdefault(key, GlobalData(key, max(gv.align, 1), data))
-        return E("glob", "p", (), (key, 0))
+        at = self.p.statics.place(self.u.name, symbol)
+        for x in self.p.statics.reach(at.name):
+            if isinstance(x, Storage):
+                raise x.refusal()
+            self.out.globals[x.name] = x
+        return E("code", "p", (), at.name) if at.code else E("glob", "p", (), (at.name, at.offset))
 
-    def constant_bytes(self, v: Value, ty: Type) -> list[int]:
-        ty = self.m.expand(ty)
-        n = self.lay.size(ty)
-        if v.kind in ("zero", "null"):
-            return [0] * n
-        if v.kind in ("undef", "poison"):
-            return [256] * n
-        if v.kind == "int":
-            return list((v.data % (1 << (8 * n))).to_bytes(n, "little"))
-        if v.kind == "bytes":
-            return list(v.data)
-        if v.kind == "agg":
-            out = [256] * n
-            if ty[0] == "array":
-                offs = [i * self.lay.size(ty[2]) for i in range(ty[1])]
-                tys = [ty[2]] * ty[1]
-            else:
-                offs, tys = self.lay.fields(ty), list(ty[2])
-            for off, t, x in zip(offs, tys, v.data, strict=True):
-                b = self.constant_bytes(x, t)
-                out[off : off + len(b)] = b
-            return out
-        raise Refuse("constant that contains an address", detail=type_text(ty))
+    def extent(self, name: str) -> int | None:
+        """The size of whole-run storage, if the model describes it."""
+        return len(self.out.globals[name].data) if name in self.out.globals else None
+
+    def constant_data(self, e: E) -> tuple[Any, ...]:
+        """The bytes from ``e`` to the end of its object if they are known, else none."""
+        known = self.out.globals.get(e.data[0]) if e.op == "glob" else None
+        return known.data[e.data[1] :] if known else ()
 
     # -- addresses
 
@@ -634,7 +593,7 @@ class _Translator:
             r = self.bind(name, "ptrField", "p", base, nat(0), dbg=ins.dbg)
             self.nonnull.add(r.data)
             return r
-        if base.op == "glob" and not dyn and 0 <= base.data[1] + off <= len(self.out.globals[base.data[0]].data):
+        if base.op == "glob" and not dyn and 0 <= base.data[1] + off <= (self.extent(base.data[0]) or 0):
             return E("glob", "p", (), (base.data[0], base.data[1] + off))
         z = const(off, "Z") if off or not dyn else None
         for e, scale in reversed(dyn):
@@ -976,8 +935,7 @@ class _Translator:
                 args.append(e)
             if target not in self.out.callees:
                 self.out.callees.append(target)
-            for k, gd in sub.globals.items():
-                self.out.globals.setdefault(k, gd)
+            self.out.globals.update(sub.globals)
             return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
         if isinstance(ret, tuple):
             raise Refuse("external function returning an aggregate", detail=name)
@@ -1015,7 +973,7 @@ class _Translator:
         assert ins.args is not None and ins.ty is not None
         for v, at in zip(ins.args, ins.info["attrs"], strict=True):
             e = self.argument(v, at, ins.dbg)
-            if e.ty == "p" and not (e.op == "glob" and 0 in self.out.globals[e.data[0]].data[e.data[1] :]):
+            if e.ty == "p" and 0 not in self.constant_data(e):
                 self.out.unread.add(name)
         called(self.out.endings, name, ins)
         return S("Libc.noreturn", None, "never", (E("str", "str", (), name),), ins.dbg)
@@ -1039,7 +997,7 @@ class _Translator:
 
     def reference(self, e: E, dbg: int | None) -> None:
         """A reference may not be null."""
-        if e.ty == "p" and not (e.op == "glob" or (e.op == "var" and e.data in self.nonnull)):
+        if e.ty == "p" and not (e.op in ("glob", "code") or (e.op == "var" and e.data in self.nonnull)):
             self.emit("checkRef", "u", e, dbg=dbg)
 
     def contract(self, name: str, c: contracts.Contract, ins: Instr) -> S:
@@ -1064,9 +1022,11 @@ class _Translator:
 
     def format(self, v: Value, rest: list[Value]) -> E:
         e = self.val(v)
-        if e.op != "glob":
+        data = self.constant_data(e)
+        head = [b for b in data[: data.index(0)] if isinstance(b, int) and b < 256] if 0 in data else []
+        if 0 not in data or len(head) != data.index(0):
             raise Refuse("format string that is not a constant")
-        text = bytes(b % 256 for b in self.out.globals[e.data[0]].data[e.data[1] :]).split(b"\0")[0]
+        text = bytes(head)
         shown = text.decode("latin-1")
         parts: list[E] = []
         args = iter(rest)
@@ -1143,5 +1103,9 @@ class _Translator:
             return None
         if name.startswith("llvm.expect."):
             self.define(ins, self.val(a[0]))
+            return None
+        if name.startswith("llvm.is.constant."):
+            # The program must be correct for either answer. This one is the answer of an unoptimized build.
+            self.define(ins, const(int(a[0].kind == "int"), "b"))
             return None
         raise Refuse("compiler intrinsic", detail=name)

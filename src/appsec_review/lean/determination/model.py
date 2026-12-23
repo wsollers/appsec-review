@@ -370,8 +370,9 @@ class TestedEvidence:
     whose comparison broke. Any of those stops a function from being ``tested``.
 
     ``inconclusive`` inputs were run and not judged. They are never agreement, and ``coverage`` is
-    measured on agreed inputs only. They do not stop a function from being ``tested``, because a
-    refutation still has to prove that the model never reports a fault or stops at a limit.
+    measured on agreed inputs only. They do not stop a function from being ``tested`` as long as more
+    inputs were judged than not, because a refutation still has to prove that the model never reports
+    a fault or stops at a limit.
 
     Negative controls are deliberately wrong models that behaved differently on some input. The
     comparison must catch every one. ``unexercised_controls`` behaved the same on every input, so
@@ -421,7 +422,7 @@ class TestedEvidence:
 
     @property
     def passed(self) -> bool:
-        return (self.compared > 0 and self.disagreed == 0 and self.failed == 0 and self.coverage.covered > 0
+        return (self.compared > sum(row.cases for row in self.inconclusive) and self.disagreed == 0 and self.failed == 0 and self.coverage.covered > 0
                 and 0 < self.negative_controls == self.negative_controls_detected)
 
 

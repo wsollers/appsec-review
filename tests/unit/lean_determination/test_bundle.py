@@ -20,11 +20,12 @@ from appsec_review.lean.determination.bundle import (
 )
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.result import EarlierDecision
-from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.rounds import RefutationCount, RoundItem, check_round
 from appsec_review.lean.determination.tracing import follow_claim
 from tests.unit.lean_determination.examples import (
     Target,
     agent,
+    buffered,
     claim,
     closed,
     finished,
@@ -254,3 +255,23 @@ def test_a_round_follows_one_component_only() -> None:
     other = replace(first, contract=replace(first.contract, contract_id="other"))
     with pytest.raises(ValueError, match="about a different component"):
         complete_bundle(second, other)
+
+
+def test_a_round_keeps_the_proofs_of_facts_that_its_decisions_name(tmp_path: Path) -> None:
+    bundle = first_round(buffered())
+    ref = save_bundle(tmp_path, bundle)
+    closed(bundle.index)
+    assert len(bundle.fact_proofs) == 3 and load_bundle(tmp_path, ref.sha256) == bundle
+    assert check_bundle(bundle) == ()
+    lost = replace(bundle, fact_proofs=bundle.fact_proofs[1:], fact_statements=bundle.fact_statements[1:])
+    assert f"the proof of a fact for claim {bundle.results[0].claim.id} is missing" in check_bundle(lost)
+    unstated = replace(bundle, fact_statements=bundle.fact_statements[1:])
+    assert check_bundle(unstated) != ()
+
+
+def test_a_round_counts_its_refutations_and_their_limits() -> None:
+    record, results = (bundle := first_round(buffered())).record, bundle.results
+    assert record.refutations == RefutationCount(refuted=1, judged=1, not_carried_over=0, remaining_effects=0)
+    assert check_round(record, (), results) == ()
+    hidden = replace(record, refutations=replace(record.refutations, judged=0))
+    assert check_round(hidden, (), results) == ("the round miscounts its refutations or their limits",)
