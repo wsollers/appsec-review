@@ -87,6 +87,17 @@ def test_a_long_sum_is_not_read_in_part() -> None:
     assert (len(said.allowed), len(said.unread)) == (1, 1)
 
 
+@pytest.mark.parametrize("need, conditions", (
+    ("chained(i, n.toNat, 4, 4 + u8(out + i), u8(out + i + 1) = 35)", 2), ("chained(i, n.toNat, 4, 4 + u8(out + i))", 2),
+    ("every(k, 3, chained(i, u8(out + k), 1, u8(out + 8 * k + i)))", 1),
+    ("different_objects(out, ptr(out)) /\\ !(dangling(ptr(out)))", 1)),
+    ids=["entries", "entries-without-a-condition", "chains-in-a-loop", "objects"])
+def test_the_newer_forms_are_read(need: str, conditions: int) -> None:
+    statement = Scene.of(need, parameters=OUT, result="Unit").statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert said.unread == () and len(said.allowed) == 1 and said.allowed[0].size > conditions
+
+
 @contracts
 def test_every_form_in_the_published_contracts_is_known(contract: ComponentContract) -> None:
     """One index of each loop shows the form of the rest."""
