@@ -10,6 +10,10 @@ Values
   ``result``                  the returned value, read the same way. A pair is ``result.1``, ``result.2``.
   ``0x1F``, ``31``, ``-1``    numbers. All arithmetic is exact, so nothing wraps or saturates.
   ``null``, ``p + n``         pointers. ``p + n`` is n bytes further. ``null + n`` is null.
+  ``variable(name)``          the address of a variable that exists for the whole run, as in
+                              ``i32(variable(_ZL7retries@src/net.c)) ≥ 0``. The name is the one the model's
+                              manifest lists under ``variables``. It says nothing about what is stored there.
+  ``errno``                   the address of the C library's error number, 4 bytes that always hold a number.
 
 Operators, loosest first
   ``→``  ``∨``  ``∧``  ``¬``  then ``= ≠ < ≤ > ≥`` (not chained), then ``+ -``, then ``*``.
@@ -48,6 +52,8 @@ BEFORE, AFTER, RESULT = "mem'", "after'", "result'"
 _MAX_TERMS, _MAX_DEPTH, _MAX_CASES = 200, 40, 20_000
 MAX_REPEATS = 4096  # for ``every`` and ``total``, over all that are nested in each other
 _MAX_WAYS = 16
+ERRNO = "(errno)"  # No variable of a model has this name, because no symbol has brackets.
+ERRNO_STORAGE = f'[{{ name := "{ERRNO}", align := 4, size := 4 }}]'
 
 
 class ExpressionError(ValueError):
@@ -69,6 +75,7 @@ C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
 class Term:
     """One node. ``before`` is set on a memory fact that describes memory before the call.
 
+    ``variable`` is the address of the variable in ``name``, and of ``errno`` if that is ``ERRNO``.
     ``every`` has its index in ``name`` and the count in ``value``. Inside it, the index is a term of its own.
     So has ``total``, whose ``args`` are the number to add up and, if there is one, the condition for it.
     """
@@ -288,6 +295,27 @@ def taken' (m a : {MEM}) (p : {POINTER}) (n : Int) : {MEM} :=
 /-- `m` with the `n` bytes at `p` as they are in `a`, if `may` is true. -/
 def takenIf' (m a : {MEM}) (may : Bool) (p : {POINTER}) (n : Int) : {MEM} := if may then taken' m a p n else m""",
                  ("taken'",)),
+    "varied'": (f"""\
+/-- `m` with these variables, each with its size, as they are in `a`. -/
+def varied' (m a : {MEM}) : List (String × Int) → {MEM}
+  | [] => m
+  | (name, n) :: rest => varied' (taken' m a (.loc (.glob name) 0) n) a rest""", ("taken'",)),
+    "function'": (f"""\
+/-- Whether one of the pointers is the address of a function. -/
+def function' (ps : List {POINTER}) : Bool :=
+  ps.any fun p => match p with
+    | .loc (.code _) _ => true
+    | _ => false""", ()),
+    "errno'": (f"""\
+/-- The storage of `errno`. -/
+def errno' : List CxxModel.Storage := {ERRNO_STORAGE}""", ()),
+    "hasErrno'": (f"""\
+/-- Whether `errno` is in memory and holds a number. -/
+def hasErrno' (m : {MEM}) : Bool := m.hasState errno' && plain' m (.loc (.glob "{ERRNO}") 0) 4""", ("errno'", "plain'")),
+    "errnoFrom'": (f"""\
+/-- `m` with `errno` as it is in `a`, if that is a number. -/
+def errnoFrom' (m a : {MEM}) : {MEM} :=
+  if plain' a (.loc (.glob "{ERRNO}") 0) 4 then taken' m a (.loc (.glob "{ERRNO}") 0) 4 else m""", ("plain'", "taken'")),
     "released'": (f"""\
 /-- `m` without the object `p` points into: it can no longer be used or released. -/
 def released' (m : {MEM}) (p : {POINTER}) : {MEM} :=
@@ -403,19 +431,33 @@ TOTAL = ("The sum of the number E over each whole number i from 0 to n - 1, or w
          "is exact and never wraps. C can compare numbers and test truth values. If C reads something that is not there "
          "for one of them, or E for one that counts, the whole condition is false.")
 
+_VARIABLE_MEANS = ("The address of the first byte of a variable that exists for the whole run. Naming it says nothing "
+                   "about what is stored there.")
+_ERRNO_MEANS = ("The address of the error number of the C library: 4 bytes that can be read and written, are separate from "
+                "every variable and constant, and always hold a number.")
+
 
 # Reading the text
 
 @dataclass(frozen=True, slots=True)
 class Scope:
-    """What an expression may name. ``result`` is a Lean type, or None before the call."""
+    """What an expression may name. ``result`` is a Lean type, or None before the call.
+
+    ``variables`` are the names for ``variable(...)``. None takes any name, and the caller has to check them.
+    """
 
     parameters: tuple[tuple[str, str], ...]
     result: str | None = None
+    variables: tuple[str, ...] | None = ()
 
     @property
     def after(self) -> bool:
         return self.result is not None
+
+
+def variables_of(term: Term) -> frozenset[str]:
+    """The variables it names. ``errno`` is ``ERRNO``."""
+    return frozenset(row.name for row in term.walk() if row.op == "variable")
 
 
 def value_types(lean_type: str) -> tuple[str, ...]:
@@ -433,16 +475,22 @@ _TYPES = MappingProxyType({"Bool": Sort.CONDITION, "Ptr": Sort.POINTER,
                            **{f"BitVec {bits}": Sort.BITS for bits in (8, 16, 32, 64)}})
 _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_][A-Za-z0-9_]*)"
                     r"|(->|→|\\/|∨|/\\|∧|!=|≠|<=|≤|>=|≥|[!¬=<>+\-*().,]))")
+# A name with ``@``, ``/`` or ``-`` in it would otherwise fall apart into several tokens.
+_VARIABLE = re.compile(r"\s*variable\s*\(([^()]*)\)")
 _SPELLING = MappingProxyType({"->": "→", "\\/": "∨", "/\\": "∧", "!": "¬", "!=": "≠", "<=": "≤", ">=": "≥"})
 _COMPARE = ("=", "≠", "<", "≤", ">", "≥")
 _OPPOSITE = MappingProxyType({"=": "≠", "≠": "=", "<": "≥", "≥": "<", ">": "≤", "≤": ">"})
-KEYWORDS = ("result", "null", "old")
+KEYWORDS = ("result", "null", "old", "errno")
 _REPEATED = MappingProxyType({"every": "C", "total": "E"})  # with what is said for each index
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:
     rows, at, end = [], 0, len(text.rstrip())
     while at < end:
+        if (found := _VARIABLE.match(text, at)) is not None:
+            rows.append(("variable", found[1].strip()))
+            at = found.end()
+            continue
         found = _TOKEN.match(text, at)
         if found is None:
             raise ExpressionError(f"cannot read {text[at:at + 20].strip()!r}")
@@ -559,6 +607,8 @@ class _Parser:
             return self.make("number", N, value=number, low=number, high=number)
         if negative:
             raise ExpressionError("a minus sign can only negate a number; write 0 - x")
+        if kind == "variable":
+            return self.variable(text)
         if kind != "name":
             raise ExpressionError(f"expected a value but found {text!r}")
         if self.rows[self.at] == ("sign", "("):
@@ -568,6 +618,14 @@ class _Parser:
         if text == "allocations_succeed":
             raise ExpressionError("allocations_succeed has to be a whole precondition of its own")
         return self.named(text)
+
+    def variable(self, name: str) -> Term:
+        if re.fullmatch(r'[^\s"\\]+', name) is None:
+            raise ExpressionError("variable(...) takes the name of one variable, as the model's manifest lists it")
+        known = self.scope.variables
+        if known is not None and name not in known:
+            raise ExpressionError(f"{name} is not a variable of this model; its variables are {', '.join(known) or 'none'}")
+        return self.make("variable", P, name=name)
 
     def old(self) -> Term:
         if self.before:
@@ -588,7 +646,8 @@ class _Parser:
         self.at += 1
         if kind != "name":
             raise ExpressionError(f"{what}(i, n, {_REPEATED[what]}) starts with a name for the index, not {name!r}")
-        if name in self.types or name in self.indices or name in FACTS or name in (*KEYWORDS, *_REPEATED, "if"):
+        if name in self.types or name in self.indices or name in FACTS or name in (
+                *KEYWORDS, *_REPEATED, "variable", "if"):
             raise ExpressionError(f"{name} already has a meaning here, so {what}(...) needs another name for its index")
         if not name[0].isalpha():
             raise ExpressionError(f"the index of {what}(...) has to start with a letter, not {name}")
@@ -674,6 +733,8 @@ class _Parser:
     def informative(self, p: Term, q: Term) -> None:
         """Refuse a distance whose value is known without looking at what the function does."""
         shown = f"distance({show(p, self.before)}, {show(q, self.before)})"
+        if _start(p).op == _start(q).op == "variable" and _start(p) != _start(q):
+            raise ExpressionError(f"both ends of {shown} are in different objects, so it has no value")
         if _start(p) == _start(q):
             raise ExpressionError(f"both ends of {shown} are counted from {show(_start(p), self.before)}, so its value "
                                   "is fixed; use readable(p, n) to say that memory is there")
@@ -687,6 +748,8 @@ class _Parser:
             return self.read(self.make("index", N, name=name, low=0, high=self.indices[name].high), "")
         if name == "null":
             return self.make("null", P)
+        if name == "errno":
+            return self.make("variable", P, name=ERRNO)
         if name == "result":
             if self.scope.result is None:
                 raise ExpressionError("the result does not exist before the call")
@@ -700,6 +763,8 @@ class _Parser:
                 part = self.rows[self.at - 1][1]
                 return self.read(self.make("result", _TYPES[types[int(part) - 1]], name=part), types[int(part) - 1])
             raise ExpressionError("the function returns two values; write result.1 or result.2")
+        if name == "variable" and name not in self.types:
+            raise ExpressionError("variable needs the name of the variable in brackets, as in variable(retries)")
         if name not in self.types:
             raise ExpressionError(f"{name} is not a parameter; the parameters are {', '.join(self.types) or 'none'}")
         lean_type = value_types(self.types[name])
@@ -1141,7 +1206,7 @@ def _outcomes(left: Term, right: Term) -> tuple[int, ...]:
     if left == right:
         return (0,)
     if left.sort is P:
-        return (0, 1)
+        return (1,) if {left.op, right.op} <= {"null", "variable"} else (0, 1)
     below = left.low is None or right.high is None or left.low < right.high
     above = left.high is None or right.low is None or left.high > right.low
     meet = (left.low is None or right.high is None or left.low <= right.high) and (
@@ -1165,6 +1230,8 @@ def show(term: Term, before: bool = True) -> str:
         return str(term.value)
     if term.op == "null":
         return "null"
+    if term.op == "variable":
+        return "errno" if term.name == ERRNO else f"variable({term.name})"
     if term.op in ("parameter", "index"):
         return term.name
     if term.op == "every":
@@ -1195,6 +1262,8 @@ def lean(term: Term) -> str:
         return f"({term.value} : Int)"
     if term.op == "null":
         return NULL
+    if term.op == "variable":
+        return f'({POINTER}.loc (.glob "{term.name}") 0)'
     if term.op in ("parameter", "result"):
         text = term.name if term.op == "parameter" else f"{RESULT}.{term.name}" if term.name else RESULT
         return f"({text} = true)" if term.sort is C else text
@@ -1310,6 +1379,8 @@ def say(term: Term, before: bool = True) -> str:
         return f"{term.value} ({term.value:#x})" if term.value >= 4096 else str(term.value)
     if term.op == "null":
         return "null"
+    if term.op == "variable":
+        return "errno" if term.name == ERRNO else f"the variable {term.name}"
     if term.op == "parameter":
         return f"{term.name} is true" if term.sort is C else term.name
     if term.op == "index":
@@ -1361,6 +1432,9 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
         2: {"aligned": "p, k", "distance": "p, q"}.get(name, "p, n"), 1: "p", 0: ""}[
         len(fact.takes)] for name, fact in _ALL_FACTS.items()}
     repeats = {row.op for term in terms for row in term.walk()} & _REPEATED.keys()
+    named = {name for term in terms for name in variables_of(term)}
     return (*(f"{name}({letters[name]}): {fact.means}" for name, fact in _ALL_FACTS.items() if name in used),
             *((f"every(i, n, C): {EVERY}",) if "every" in repeats else ()),
-            *((f"total(i, n, E if C): {TOTAL}",) if "total" in repeats else ()))
+            *((f"total(i, n, E if C): {TOTAL}",) if "total" in repeats else ()),
+            *((f"variable(name): {_VARIABLE_MEANS}",) if named - {ERRNO} else ()),
+            *((f"errno: {_ERRNO_MEANS}",) if ERRNO in named else ()))

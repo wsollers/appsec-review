@@ -46,6 +46,7 @@ from appsec_review.lean.left_files import is_regular, left_file_sha256
 from .acceptance import counterexample_matches
 from .claims import Claim
 from .component import ComponentContract
+from .expressions import ERRNO, ERRNO_STORAGE
 from .facts import FactStatement
 from .identity import NamedValue, SourceLocation, lines_sha256
 from .model import ModelFunction
@@ -309,7 +310,7 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
            limited: bool = False) -> str:
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
-    ``imports`` are the model's modules by name. Every variable they use starts as zeros.
+    ``imports`` are the model's modules by name. Every variable they use starts as zeros, and so does ``errno``.
     ``limited`` says that the statement's file also defines ``Limits``.
     """
     names, args = [], []
@@ -325,6 +326,8 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
     modules = sorted(set(imports))
     zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
+    if f'"{ERRNO}"' in statement.source:
+        zeroed.append(f"({ERRNO_STORAGE} : List Storage).map Storage.zeroed")
     on = " ".join(["mem", *args])
     return "\n".join([
         "import Counterexample", *(f"import {m}" for m in sorted({*modules, statement.module})), "",

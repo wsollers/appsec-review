@@ -35,7 +35,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, plain, read_lines
 from .component import ComponentContract, ExternalAssumption, Precondition, split_name
-from .expressions import ExpressionError, Scope, Term, condition, say, show
+from .expressions import ERRNO, ExpressionError, Scope, Term, condition, parameters_of, say, show, variables_of
 from .identity import Cost, Dependency, DocumentRef, Tool, read_cost, read_dependencies, read_ref
 from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
@@ -421,7 +421,7 @@ def entry_problems(stated: Iterable[str], template: PropertyTemplate, assumption
 
 def misfiled_state(function_ids: Iterable[str], contract: ComponentContract,
                    manifest: ModelManifest) -> tuple[tuple[str, str], ...]:
-    """Conditions on nothing but what the object holds that are filed as the caller's duty.
+    """Conditions on nothing but what the object or the variables hold that are filed as the caller's duty.
 
     No caller can see to those by choosing arguments. Other cases need judgement, and the
     independent check asks about each assumption.
@@ -432,7 +432,8 @@ def misfiled_state(function_ids: Iterable[str], contract: ComponentContract,
         if scoped is None or function is None:
             continue
         scope = Scope(tuple((row.name, row.lean_type.removeprefix("CxxModel.").strip()) for row in function.parameters
-                            if (row.name, row.lean_type) not in (("ext", "Ext"), ("fuel", "Nat"))))
+                            if (row.name, row.lean_type) not in (("ext", "Ext"), ("fuel", "Nat"))),
+                      variables=tuple(row.name for row in function.variables))
         for row in scoped.required:
             if row.lean_expr is None or row.lean_expr.strip() == ALLOCATIONS_SUCCEED:
                 continue
@@ -444,8 +445,9 @@ def misfiled_state(function_ids: Iterable[str], contract: ComponentContract,
             for name in row.assumption_ids if state is not None else ():
                 assumption = contract.assumption(name)
                 if assumption is not None and assumption.kind is AssumptionKind.CALLER_OBLIGATION:
+                    holder = "the object holds" if parameters_of(state) else "the program's variables hold"
                     found.setdefault(name, f"{row.precondition_id} of {function.qualified_name} requires {show(state)}, "
-                                     "which is what the object holds between calls, not something its caller passes")
+                                     f"which is what {holder} between calls, not something its caller passes")
     return tuple(sorted(found.items()))
 
 
@@ -455,5 +457,6 @@ def _conjuncts(term: Term) -> list[Term]:
 
 def _is_state(term: Term) -> bool:
     rows = list(term.walk())
-    return ({row.name for row in rows if row.op == "parameter"} == {"this_"}
+    named = parameters_of(term)
+    return ((named == {"this_"} or not named and bool(variables_of(term) - {ERRNO}))
             and any(row.op == "fact" and row.name in _CONTENT for row in rows))
