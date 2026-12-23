@@ -43,6 +43,7 @@ def test_inventory_matches_active_catalogs() -> None:
     assert configured_jobs - catalog_jobs <= {
         "job_cbmc_analysis",
         "job_detailed_finding_report",
+        "job_esbmc_analysis",
         "job_independent_review_club",
         "job_threat_model_report",
     }

@@ -366,24 +366,15 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--no-build", action="store_true",
                      help="run a source-only review without executing target builds (sets build_capture.mode=disabled)")
 
-    def add_cbmc_choice(command: argparse.ArgumentParser) -> None:
-        cbmc_group = command.add_mutually_exclusive_group()
-        cbmc_group.add_argument(
-            "--cbmc",
-            dest="cbmc",
-            action="store_true",
-            default=None,
-            help="enable job_cbmc_analysis bounded model checking for this run",
-        )
-        cbmc_group.add_argument(
-            "--no-cbmc",
-            dest="cbmc",
-            action="store_false",
-            default=None,
-            help="disable job_cbmc_analysis bounded model checking for this run",
-        )
+    def add_checker_choices(command: argparse.ArgumentParser) -> None:
+        for name in ("cbmc", "esbmc"):
+            group = command.add_mutually_exclusive_group()
+            group.add_argument(f"--{name}", dest=name, action="store_true", default=None,
+                               help=f"enable job_{name}_analysis bounded model checking for this run")
+            group.add_argument(f"--no-{name}", dest=name, action="store_false", default=None,
+                               help=f"disable job_{name}_analysis bounded model checking for this run")
 
-    add_cbmc_choice(run)
+    add_checker_choices(run)
 
     def target_choice(command: argparse.ArgumentParser) -> None:
         choice = command.add_mutually_exclusive_group(required=True)
@@ -401,7 +392,7 @@ def parser() -> argparse.ArgumentParser:
                        help="native debug-symbol compiler family for this run (default: clang)")
     start.add_argument("--no-build", action="store_true",
                        help="run a source-only review without executing target builds (sets build_capture.mode=disabled)")
-    add_cbmc_choice(start)
+    add_checker_choices(start)
 
     quick = commands.add_parser(
         "quick-review",
@@ -462,7 +453,7 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="run a source-only review without executing target builds (sets build_capture.mode=disabled)",
     )
-    add_cbmc_choice(quick)
+    add_checker_choices(quick)
 
     export_gh = commands.add_parser(
         "export-github",
@@ -663,7 +654,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     compiler = getattr(args, "compiler_target", None)
     collection_only = getattr(args, "collection_only", False)
     no_build = bool(getattr(args, "no_build", False))
-    cbmc = getattr(args, "cbmc", None)
+    choices = {name: getattr(args, name, None) for name in ("cbmc", "esbmc")}
     use_cbmc_env = True
     if collection_only and args.system is not None:
         parser().error("--collection-only requires an existing --target checkout")
@@ -682,19 +673,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             if no_build and not recorded_no_build:
                 raise ValueError("cannot enable --no-build when resuming a build-enabled run; start a fresh run")
             no_build = recorded_no_build
-            recorded_cbmc = recorded.get("cbmc")
-            if type(recorded_cbmc) is bool:
-                if cbmc is not None and cbmc != recorded_cbmc:
-                    raise ValueError("cannot change --cbmc/--no-cbmc selection when resuming an existing run; start a fresh run")
-                cbmc = recorded_cbmc
-            else:
-                if cbmc is not None:
-                    raise ValueError("cannot change --cbmc/--no-cbmc selection when resuming an existing run; start a fresh run")
-                cbmc = None
+            for name, choice in choices.items():
+                recorded_choice = recorded.get(name) if type(recorded.get(name)) is bool else None
+                if choice is not None and choice != recorded_choice:
+                    raise ValueError(f"cannot change --{name}/--no-{name} selection when resuming an existing run; "
+                                     "start a fresh run")
+                choices[name] = recorded_choice
             use_cbmc_env = False
     config = load_config(args.config, profile=args.profile, compiler_target=compiler,
                          collection_only=collection_only, no_build=no_build,
-                         cbmc=cbmc, _use_cbmc_env=use_cbmc_env)
+                         **choices, _use_cbmc_env=use_cbmc_env)
     if args.command == "export-github":
         if not args.run_id or args.run_id in {".", ".."} or "/" in args.run_id or "\\" in args.run_id:
             parser().error(f"invalid --run-id: {args.run_id!r}")

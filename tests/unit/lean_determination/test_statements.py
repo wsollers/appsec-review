@@ -123,6 +123,17 @@ def test_reading_memory_that_is_not_there_does_not_meet_a_claim() -> None:
     assert "isSome = true" in allowed
 
 
+def test_each_condition_of_a_long_statement_has_its_own_definition() -> None:
+    needs = [" ∧ ".join(f"i32(p + {4 * number}) ≤ {start}" for number in range(start, start + 20)) for start in (0, 20)]
+    short, long = (Scene.of(*rows).statement(NO_UB).source for rows in (needs[:1], needs))
+    assert "Allowed0" not in short and "instDecidableAnd" not in short
+    both = "Allowed0 mem' p n out cap ∧\n  Allowed1 mem' p n out cap\n"
+    assert both in long.split("def Allowed (")[1].split("instance")[0]
+    condition = short.split("def Allowed (")[1].split("constants' mem' = true ∧\n  ")[1].split("\n\n")[0]
+    assert condition == long.split("def Allowed0 (")[1].split(" : Prop :=\n  ")[1].split("\n\n")[0]
+    assert "≤ (20 : Int)" in long.split("def Allowed1 (")[1].split("instance")[0]
+
+
 def test_a_string_that_does_not_end_neither_has_nor_lacks_a_byte() -> None:
     allowed = definition(Scene.of("¬lacks(p, 0x25)").statement(NO_UB).source, "Allowed")
     assert "¬(lacks' mem' p (37 : Int) = true)" in allowed and "((length' mem' p).isSome = true)" in allowed

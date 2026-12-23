@@ -39,9 +39,9 @@ entrypoints do not change the existing review status/watch or recovery commands.
 - Scripts print the selected operations before executing them. Displayed tool output
   (for example a failed model probe) has recognized token-like strings replaced by `[redacted]`;
   this is a bounded redaction filter, not a proof about every possible external diagnostic.
-  Five deployment settings are selected for carry-forward/reporting from the container environment
+  Six deployment settings are selected for carry-forward/reporting from the container environment
   (`APPSEC_REVIEW_TARGET`, `APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING`,
-  `APPSEC_REVIEW_PROFILE`, `APPSEC_REVIEW_CBMC`).
+  `APPSEC_REVIEW_PROFILE`, `APPSEC_REVIEW_CBMC`, `APPSEC_REVIEW_ESBMC`).
 - Exit codes: `0` success, `1` the operation failed (or the final run status is not successful, or
   the stack is not healthy), `2` usage error, `3` refused by a safety rule, `4` nothing matched the
   id, target or file you named.
@@ -160,9 +160,10 @@ takes a capacity overlay file under `test/acceptance` (or `none`); `--recording`
 or `off`; `--profile` is `dev` (default), `prod`, `copilot-dev`, `copilot-prod`, `copilot-carbon-prod`,
 `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` or `wsollers1-dev`. `--cbmc` and `--no-cbmc` (`-Cbmc` / `-NoCbmc`) set `APPSEC_REVIEW_CBMC=true|false` so the
 code-location includes or omits `job_cbmc_analysis` when compiling `wave1_review` (disabled by
-default). Together they set `APPSEC_REVIEW_TARGET`,
-`APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING`, `APPSEC_REVIEW_PROFILE` and
-`APPSEC_REVIEW_CBMC` for the recreate (see
+default). `--esbmc` and `--no-esbmc` (`-Esbmc` / `-NoEsbmc`) do the same for `job_esbmc_analysis` through
+`APPSEC_REVIEW_ESBMC` (enabled by default). Together they set `APPSEC_REVIEW_TARGET`,
+`APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING`, `APPSEC_REVIEW_PROFILE`,
+`APPSEC_REVIEW_CBMC` and `APPSEC_REVIEW_ESBMC` for the recreate (see
 [`../processes/local-dagster-parity.md`](../processes/local-dagster-parity.md)). `replay` additionally
 needs `APPSEC_REVIEW_MODEL_REPLAY_DIR`, which the compose file does not pass; the parity walk replays
 locally instead.
@@ -223,6 +224,11 @@ running `code-location` compiled `wave1_review` without `job_cbmc_analysis` and 
 `scripts/stack-restart.sh --cbmc` (`.\scripts\stack-restart.ps1 -Wsl -Cbmc`). Conversely, on a
 CBMC-enabled stack, `review-start --no-cbmc` runs per review without restarting the stack
 (`job_cbmc_analysis` short-circuits with `SKIPPED_POLICY`).
+
+`review-start --esbmc|--no-esbmc` (`-Esbmc` / `-NoEsbmc`) controls `job_esbmc_analysis` the same way
+through `appsec/esbmc=true|false`. ESBMC is on by default, so a normal stack already includes the job
+and `--no-esbmc` skips it for one run. `--esbmc` can be combined with `--no-build`: a target with C or
+C++ sources then gets a recorded gap, because ESBMC needs the build's compile commands.
 
 Some values stay fixed per container and are refused instead of silently ignored:
 
@@ -301,10 +307,14 @@ The deployment and selected profile must agree on the publication prefix.
 
 With the shipped base recipe (`[jobs.job_cbmc_analysis.settings] enabled = false`), preview
 the collection directly with `scripts/review-start.sh --profile dev --collection-only --dry-run`:
-that configuration has 34 jobs through publication, versus 46 in the default review. When CBMC
-is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 47-job
+that configuration has 33 jobs through publication, versus 49 in the default review. When CBMC
+is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 50-job
 review includes `job_cbmc_analysis` and `--collection-only` refuses `job_cbmc_analysis`.
 `--collection-only` never silently disables CBMC; choose the intended CBMC setting explicitly.
+
+ESBMC is on by default, so refusing it would block every collection. A collection run leaves
+`job_esbmc_analysis` out instead, and the dry run's job list shows that. Asking for both
+(`--collection-only --esbmc`) is refused.
 
 The last job is `job_review_data_indexing`. Its accepted, read-only inventory records
 producer identities, input shard hashes, counts and references to named gap streams. The terminal
