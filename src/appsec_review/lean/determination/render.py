@@ -419,11 +419,11 @@ def _check_unreturned(question: Question) -> None:
                           f"alternatives, ask only about memory, or leave {option} out") from error
     if question.stops and question.template is PropertyTemplate.POSTCONDITION and (
             reads_memory_after(question.term("ensures"))):
-        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+        raise NotRendered(UndecidedReason.STOP_NOT_ACCEPTED,
                           f"may_abort: {show(question.term('ensures'), False)} is about memory after the call, and it "
                           "does not say whether that has to be true already when the program stops. Ask for a limit "
                           "that holds there too as bounded_output or guarded_effect, ask only about the result, or "
-                          "leave may_abort out")
+                          "leave may_abort out", question.function.function_id)
 
 
 def _precondition(row: Precondition, scope: Scope) -> Term | None:
@@ -886,8 +886,10 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
             extra = "" if has_output(row.args[0]) else (
                 " This is a condition on the input that no assumption stands behind.")
             yield f"Nothing is claimed when this is false: {show(row.args[0], False)}.{extra}"
-    if question.template is not PropertyTemplate.GUARDED_EFFECT and not has_input(claimed):
-        yield "The property does not depend on any input, so it says nothing about the relation between the two."
+    if question.template is not PropertyTemplate.GUARDED_EFFECT and not has_input(claimed) and not any(
+            row.name == "unchanged" for row in claimed.walk()):
+        yield ("The property does not depend on any input. It answers the finding only if what the finding reports is "
+               "wrong for every input.")
     if question.template is PropertyTemplate.BOUNDED_OUTPUT and has_input(question.term("bound")):
         yield "The limit depends on the input, so whoever controls the input also controls the limit."
     if question.template is PropertyTemplate.GUARDED_EFFECT:
