@@ -174,6 +174,11 @@ rounds, the Lean image and its limits come from the settings of
 
 Every model call is also in the run's telemetry as `MODEL_CALL_COMPLETED`, with its tokens.
 
+When the writer reaches the output limit, it continues in a second part. If the first part ended inside
+a string, the transport refuses the answer, because a character may be missing there. Lemmas that still
+form one complete answer are checked by Lean anyway. The telemetry then shows a failed call, and the entry
+in `tries` shows what Lean said.
+
 ## How long it takes
 
 Measured before proofs were made in small pieces, with `copilot-prod-opus-5.6`, 2 workers and two Lean
