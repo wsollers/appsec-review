@@ -225,7 +225,7 @@ def fits (c : Call) (a : Answer) (d : Description) : Bool :=
 /-- How the call ends and what it returns is drawn first and then kept for a while, because an answer that is
 easy to find would otherwise crowd out all others. -/
 def search (r : Rule) (all : List Description) (c : Call) : Rand (Option Answer) := do
-  for _ in [0:40] do
+  for _ in [0:200] do
     let ends := r.description.ends && (← chance 4)
     let results ← if ends then pure [] else r.results.toList.mapM (result r c)
     for _ in [0:12] do

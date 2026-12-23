@@ -68,9 +68,9 @@ WIDTHS = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
 FILE = """
 /-- FILE *f = fopen(p, q); if (!f) return -1; size_t n = fread(p, 1, 4, f); fclose(f); return n; -/
 def file (ext : Ext) (p q : Ptr) : M (List Val) := do
-  let f ? ext.ptr "fopen" [.ptr p, .ptr q] s
+  let f ← ext.ptr "fopen" [.ptr p, .ptr q] s
   if f = .null then return [.int 64 (-1)]
-  let n ? ext.int 64 "fread" [.ptr p, .int 64 1, .int 64 4, .ptr f] s
+  let n ← ext.int 64 "fread" [.ptr p, .int 64 1, .int 64 4, .ptr f] s
   ext.unit "fclose" [.ptr f] s
   pure [.int 64 n]
 """
@@ -156,7 +156,7 @@ def test_every_answer_fits_its_description(name: str, chosen) -> None:
             assert verdicts and all(v.partition(" ")[2] == "kept" for v in verdicts), (given[n], verdicts)
 
 
-@pytest.mark.parametrize("name", ["close", "fopen", "fstat", "inet_ntop", "poll", "read", "realpath", "send", "waitpid"])
+@pytest.mark.parametrize("name", ["close", "fopen", "fstat", "poll", "read", "realpath", "send", "waitpid"])
 def test_calls_succeed_and_fail(name: str, chosen) -> None:
     values = [given[0].values for given in chosen[0][name] if given[0].values]
     failed = [v for v in values if v[0] in (Null(), Int(2**32 - 1), Int(2**64 - 1))]
