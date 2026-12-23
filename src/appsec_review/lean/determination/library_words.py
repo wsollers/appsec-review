@@ -148,8 +148,8 @@ class LibraryWords:
         return rows
 
     def scope(self, parameters: tuple[tuple[str, str], ...], result: str | None = None,
-              variables: tuple[str, ...] = ()) -> Scope:
-        return Scope(parameters, result, self.readers, variables)
+              variables: tuple[str, ...] = (), functions: tuple[str, ...] = ()) -> Scope:
+        return Scope(parameters, result, self.readers, variables, functions)
 
     # Reading
 

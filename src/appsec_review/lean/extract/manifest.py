@@ -57,7 +57,7 @@ from appsec_review.lean.determination.vocabulary import (
     RepresentationKind,
 )
 
-from . import contracts
+from . import callbacks, contracts
 from .capture import CAPTURE_FLAGS
 from .debuginfo import declared_const, parameter_types, source_type, variable_text
 from .indirect import Table
@@ -854,6 +854,12 @@ class _Builder:
         return (path, found[1], found[2]) if found and path else None
 
 
+def component_library(contract: ComponentContract, program: Program, graph: CallGraph) -> Library:
+    """The library that the models of a contract come from. Whoever makes them again needs the same one."""
+    scoped, _ = scoped_functions(contract, graph)
+    return Library(program.project, program.canonical, given=callbacks.given(contract, program, scoped))
+
+
 def build_manifest(
     program: Program,
     graph: CallGraph,
@@ -874,7 +880,7 @@ def build_manifest(
     """Model the functions of a contract and everything the modeled ones call.
 
     ``graph`` must come from the inventory of ``program``. ``also`` names further inventory keys to
-    report on. ``rejected`` is what ``LeanBuild.compile`` returned for the modules of this library: a
+    report on. ``library`` is what ``component_library`` returned. ``rejected`` is what ``LeanBuild.compile`` returned for the modules of this library: a
     function that needs one of them is reported as not modeled. Without it, nothing here shows that
     Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
     adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
@@ -889,7 +895,11 @@ def build_manifest(
         raise ManifestError("the inventory and the contract describe different source")
     scoped, missing = scoped_functions(contract, graph)
     boundary = boundary_sources(contract, program, scoped)
-    library = library or Library(program.project, program.canonical)
+    library = library or component_library(contract, program, graph)
+    try:
+        named = callbacks.named_functions(contract, program, library)
+    except ValueError as error:
+        raise ManifestError(str(error)) from None
     make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {},
                     different or {})
     wanted = set(scoped.values()) | set(also)
@@ -904,7 +914,7 @@ def build_manifest(
     modeled = [row.key for row in rows if row.modeled]
     modules = {name: text for key in modeled for name, text in library.texts(program.by_key[key]).items()}
     used = {name for row in rows for name in row.assumption_ids}
-    for what, count in (("modules", len(modules)), ("assumptions", len(used))):
+    for what, count in (("modules", len(modules)), ("assumptions", len(used)), ("named functions", len(named))):
         if count > LIMIT:
             raise ManifestError(f"the component needs {count} {what} and a manifest holds {LIMIT}; use smaller contracts")
     units = sorted({program.by_key[key][0] for key in keys}) or sorted(program.digests)[:1]
@@ -936,5 +946,6 @@ def build_manifest(
         boundary_functions=make.boundary(boundary, used, (variable for row in rows for variable in row.variables)),
         linked_libraries=make.linked(libraries, used),
         uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
+        named_functions=named,
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})

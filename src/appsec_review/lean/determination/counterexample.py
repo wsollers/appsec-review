@@ -1571,7 +1571,7 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
     except (CaptureError, IRSyntaxError) as e:
         raise NotRun("did not compile", str(e)[:1500]) from e
     build = LeanBuild(comparer.build.runner, comparer.build.folder.with_name(comparer.build.folder.name + "-variants"))
-    return Comparer(Library(project, library.canonical),
+    return Comparer(Library(project, library.canonical, given=library.given),
                     Capture(old.source_root, new.compilers, {**old.units, **new.units}, new.mounts),
                     comparer.executor, build, folder)
 

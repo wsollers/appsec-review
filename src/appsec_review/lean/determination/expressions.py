@@ -23,6 +23,13 @@ Facts about memory are in ``FACTS`` below. In a precondition, ``guard`` or ``bou
 memory before the call. In ``ensures``, ``effect`` or ``measure`` they describe memory after it, and
 ``old(...)`` describes memory before it.
 
+``is_function(p, "f", "g")`` says that p is the address of one of these functions. Without it, nothing is known
+about a call through a pointer that the caller hands over. The names are the ones the model's manifest lists under
+``named_functions``. Null is none of them, so a pointer that may be null needs ``p = null ∨ is_function(p, "f")``.
+It says nothing about what the functions do, or about other pointers that they need. For a ``std::function``, name
+both of its functions and what its data has to be, with one alternative for each callable:
+``(is_function(ptr(f + 16), "manager1") ∧ is_function(ptr(f + 24), "invoker1") ∧ readable(ptr(f), 8)) ∨ ...``.
+
 ``every(i, 16, C)`` says that C holds for each whole number i from 0 to 15, as in
 ``every(i, 16, readable(table + 24 * i, 24))``. The count is written as a number. It is for arrays, where
 the place of an element follows from its number. It cannot describe a linked list or the entries of a
@@ -82,6 +89,7 @@ class Term:
     """One node. ``before`` is set on a memory fact that describes memory before the call.
 
     ``variable`` is the address of the variable in ``name``, and of ``errno`` if that is ``ERRNO``.
+    ``function`` is the address of the function in ``name``. Only the fact ``is_function`` has such arguments.
     ``every`` has its index in ``name`` and the count in ``value``. Inside it, the index is a term of its own.
     So has ``total``, whose ``args`` are the number to add up and, if there is one, the condition for it.
     ``each`` is the same with a count that is not written as a number. It has the count as its first argument,
@@ -441,6 +449,10 @@ FACTS = MappingProxyType({
                       "p points to the first byte of an object from malloc, new or new[] that has not been released. "
                       "Which of the three it came from is open, so it cannot be released with free or delete.",
                       needs=("heap'",)),
+    "is_function": Fact((P,), C, "({is_one})", "{0} is the address of {named}",
+                        "p is the address of one of the functions named after it, each as the program that this statement "
+                        "is about has it. Null is not. It says nothing about what the function does, or about "
+                        "memory that it needs.", memory=False),
 })
 
 
@@ -475,6 +487,7 @@ class Scope:
     """What an expression may name. ``result`` is a Lean type, or None before the call.
 
     ``variables`` are the names for ``variable(...)``. None takes any name, and the caller has to check them.
+    ``functions`` are the names for ``is_function(...)``.
     Each of ``words`` reads what follows ``word(``, up to and with the closing bracket.
     """
 
@@ -482,6 +495,7 @@ class Scope:
     result: str | None = None
     words: Mapping[str, Callable[[Parser], Term]] = field(default_factory=dict, compare=False, repr=False)
     variables: tuple[str, ...] | None = ()
+    functions: tuple[str, ...] = ()
 
     @property
     def after(self) -> bool:
@@ -491,6 +505,11 @@ class Scope:
 def variables_of(term: Term) -> frozenset[str]:
     """The variables it names. ``errno`` is ``ERRNO``."""
     return frozenset(row.name for row in term.walk() if row.op == "variable")
+
+
+def function_names(text: str) -> tuple[str, ...]:
+    """The functions that a condition or a description names, without reading it any further."""
+    return tuple(dict.fromkeys(_NAMED.findall(text)))
 
 
 def value_types(lean_type: str) -> tuple[str, ...]:
@@ -507,10 +526,14 @@ def value_types(lean_type: str) -> tuple[str, ...]:
 _TYPES = MappingProxyType({"Bool": Sort.CONDITION, "Ptr": Sort.POINTER,
                            **{f"BitVec {bits}": Sort.BITS for bits in (8, 16, 32, 64)}})
 _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_][A-Za-z0-9_]*)"
-                    r"|(->|→|\\/|∨|/\\|∧|!=|≠|<=|≤|>=|≥|[!¬=<>+\-*().,]))")
+                    r"|(->|→|\\/|∨|/\\|∧|!=|≠|<=|≤|>=|≥|[!¬=<>+\-*().,])"
+                    r'|"([^"\\\s]+)")')
+_NAMED = re.compile(r'"([^"\\\s]+)"')
 # A name with ``@``, ``/`` or ``-`` in it would otherwise fall apart into several tokens.
 _VARIABLE = re.compile(r"\s*variable\s*\(([^()]*)\)")
+_MAX_FUNCTIONS = 16
 _ONE_VARIABLE = "variable(...) takes the name of one variable, as the model's manifest lists it"
+_FUNCTIONS = 'is_function(p, "f", "g") takes a pointer and then the names of functions in quotation marks'
 _SPELLING = MappingProxyType({"->": "→", "\\/": "∨", "/\\": "∧", "!": "¬", "!=": "≠", "<=": "≤", ">=": "≥"})
 _COMPARE = ("=", "≠", "<", "≤", ">", "≥")
 _OPAQUE = (Sort.TEXT, Sort.CHOICE, Sort.LIBRARY)
@@ -530,7 +553,7 @@ def _tokens(text: str) -> list[tuple[str, str]]:
         if found is None:
             raise ExpressionError(f"cannot read {text[at:at + 20].strip()!r}")
         which = found.lastindex or 0
-        rows.append((("number", "name", "sign")[which - 1], _SPELLING.get(found[which], found[which])))
+        rows.append((("number", "name", "sign", "function")[which - 1], _SPELLING.get(found[which], found[which])))
         at = found.end()
     return [*rows, ("end", "the end")]
 
@@ -782,6 +805,8 @@ class Parser:
             if number:
                 self.need(",")
             args.append(self.want(self.implication(), sort))
+        if name == "is_function":
+            args.extend(self.functions(args[0]))
         self.need(")")
         if name == "aligned" and not (args[1].op == "number" and args[1].value in (1, 2, 4, 8, 16, 32, 64)):
             raise ExpressionError("the alignment has to be 1, 2, 4, 8, 16, 32 or 64")
@@ -791,6 +816,26 @@ class Parser:
             self.informative(*args)
         return self.make("fact", fact.gives, tuple(args), name=name, before=self.before or not fact.memory,
                          low=fact.low, high=fact.high)
+
+    def functions(self, pointer: Term) -> list[Term]:
+        """The names after the pointer in ``is_function``."""
+        if _start(pointer).op in ("null", "variable"):
+            raise ExpressionError(f"{show(pointer, self.before)} is never the address of a function")
+        found: list[Term] = []
+        while self.take(","):
+            kind, name = self.rows[self.at]
+            self.at += 1
+            if kind != "function":
+                raise ExpressionError(f'{_FUNCTIONS}, not {name!r}')
+            if name not in self.scope.functions:
+                raise ExpressionError(f"{name} is not listed under named_functions in the model's manifest, so nothing "
+                                      "shows that the program has a function of this name")
+            if any(row.name == name for row in found):
+                raise ExpressionError(f"is_function(...) names {name} twice")
+            found.append(self.make("function", Sort.TEXT, name=name))
+        if not 0 < len(found) <= _MAX_FUNCTIONS:
+            raise ExpressionError(f"{_FUNCTIONS}, and at most {_MAX_FUNCTIONS} of them; {len(found)} are given")
+        return found
 
     def informative(self, p: Term, q: Term) -> None:
         """Refuse a distance whose value is known without looking at what the function does."""
@@ -1133,7 +1178,7 @@ def pins_output(term: Term) -> Term | None:
     if _is_some(term):
         return term if has_input(term) and pins_output(negated(term.args[0].args[0])) else None
     pinned = (pins_output(term.args[-1]) is not None if term.op in ("→", "every") else
-              has_output(term) and (term.op == "=" or term.op == "fact" and term.name == "same"))
+              has_output(term) and (term.op == "=" or term.op == "fact" and term.name in ("same", "is_function")))
     return term if pinned else None
 
 
@@ -1305,6 +1350,8 @@ def show(term: Term, before: bool = True) -> str:
         return "null"
     if term.op == "variable":
         return "errno" if term.name == ERRNO else f"variable({term.name})"
+    if term.op == "function":
+        return f'"{term.name}"'
     if term.op in ("parameter", "index"):
         return term.name
     if term.op == "every":
@@ -1338,6 +1385,8 @@ def lean(term: Term) -> str:
         return NULL
     if term.op == "variable":
         return f'({POINTER}.loc (.glob "{term.name}") 0)'
+    if term.op == "function":
+        return f'({POINTER}.loc (.code "{term.name}") 0)'
     if term.op in ("parameter", "result"):
         text = term.name if term.op == "parameter" else f"{RESULT}.{term.name}" if term.name else RESULT
         return f"({text} = true)" if term.sort is C else text
@@ -1359,7 +1408,8 @@ def lean(term: Term) -> str:
     if term.op == "fact":
         rows = {op: ", ".join(text for text, row in zip(args, term.args) if row.op == op) for op in ("passed", "range")}
         return _fact(term).lean.format(*args, m=BEFORE if term.before else AFTER, before=BEFORE,
-                                       passed=rows["passed"], changed=rows["range"])
+                                       passed=rows["passed"], changed=rows["range"],
+                                       is_one=" ∨ ".join(f"{args[0]} = {row}" for row in args[1:]))
     if term.op == "¬":
         return f"(¬{args[0]})"
     if term.op.startswith("move"):
@@ -1486,6 +1536,8 @@ def say(term: Term, before: bool = True) -> str:
         return "null"
     if term.op == "variable":
         return "errno" if term.name == ERRNO else f"the variable {term.name}"
+    if term.op == "function":
+        return term.name
     if term.op == "parameter":
         return f"{term.name} is true" if term.sort is C else term.name
     if term.op == "index":
@@ -1509,7 +1561,9 @@ def say(term: Term, before: bool = True) -> str:
         passed, spans = ([text for text, row in zip(args, term.args) if row.op == op] for op in ("passed", "range"))
         text = _fact(term).words.format(
             *args, passed=" and ".join(passed) or "a call without further arguments",
-            changed=f", and nothing it reads is in {' or '.join(spans)}" if spans else "").replace("the the ", "the ")
+            changed=f", and nothing it reads is in {' or '.join(spans)}" if spans else "",
+            named=f"the function {args[-1]}" if len(args) == 2 else f"one of the functions {', '.join(args[1:])}",
+        ).replace("the the ", "the ")
         if before or not _is_memory(term) or _fact(term).after_only:
             return text
         return f"{text} ({'before' if term.before else 'after'} the call)"
@@ -1537,7 +1591,7 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
             used.update(re.findall(r"(\w+)\(p", _ALL_FACTS[name].means))
     letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
         2: {"aligned": "p, k", "distance": "p, q"}.get(name, "p, n"), 1: "p", 0: ""}[
-        len(fact.takes)] for name, fact in _ALL_FACTS.items()}
+        len(fact.takes)] for name, fact in _ALL_FACTS.items()} | {"is_function": 'p, "f", "g"'}
     repeats = {row.op for term in terms for row in term.walk()} & _REPEATED.keys()
     named = {name for term in terms for name in variables_of(term)}
     return (*(f"{name}({letters[name]}): {fact.means}" for name, fact in _ALL_FACTS.items() if name in used),

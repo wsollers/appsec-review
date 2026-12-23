@@ -25,6 +25,7 @@ from .identity import (
     read_tool,
     symbol_key,
 )
+from .expressions import function_names
 from .outside import ends_program
 from .vocabulary import (
     BoundarySource,
@@ -515,6 +516,27 @@ class LinkedLibrary:
 
 
 @dataclass(frozen=True, slots=True)
+class NamedFunction:
+    """A function that a condition of the contract names with ``is_function(p, "name")``.
+
+    ``name`` is how the models call its address: its linkage name, followed by ``@`` and its unit if only that
+    unit can call it. ``keys`` are its rows in the inventory. There are none if the build only declares it.
+    """
+
+    name: str
+    keys: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> NamedFunction:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 5000), read.keys("keys"))
+        read.done()
+        if function_names(f'"{result.name}"') != (result.name,):
+            raise ValueError(f"{where}.name must have no spaces, quotation marks or backslashes")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class UncaughtReason:
     """One thing above a function that could keep an exception from ending the program at once."""
 
@@ -588,6 +610,7 @@ class ModelManifest(Document):
 
     ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
     ``uncaught_exceptions`` has a row for each program of the contract.
+    ``named_functions`` are the only functions whose address a condition or statement may name.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -609,6 +632,7 @@ class ModelManifest(Document):
     boundary_functions: tuple[BoundaryFunction, ...] = optional_field(())
     linked_libraries: tuple[LinkedLibrary, ...] = optional_field(())
     uncaught_exceptions: tuple[ProgramExceptions, ...] = optional_field(())
+    named_functions: tuple[NamedFunction, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -626,6 +650,7 @@ class ModelManifest(Document):
             read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
             read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
             read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),
+            read.optional("named_functions", lambda name: read.items(name, NamedFunction.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
@@ -635,6 +660,7 @@ class ModelManifest(Document):
         unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
         unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
+        unique_by(result.named_functions, lambda row: row.name, "manifest.named_functions")
         linked: set[str] = set()
         for library in result.linked_libraries:
             if twice := sorted(linked.intersection(library.symbols)):
@@ -652,6 +678,11 @@ class ModelManifest(Document):
     @property
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.manifest_id, self)
+
+    @property
+    def function_names(self) -> tuple[str, ...]:
+        """The names that ``is_function(...)`` can have."""
+        return tuple(row.name for row in self.named_functions)
 
     def function(self, function_id: str) -> ModelFunction | None:
         return next((row for row in self.functions if row.function_id == function_id), None)

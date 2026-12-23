@@ -114,6 +114,14 @@
       "items": {
         "$ref": "#/$defs/program_exceptions"
       }
+    },
+    "named_functions": {
+      "type": "array",
+      "description": "The functions that conditions of the contract name with is_function(p, \"name\"), and the only ones that a statement can name like this. Absent when there are none.",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/named_function"
+      }
     }
   },
   "$defs": {
@@ -1352,6 +1360,34 @@
           "minLength": 1,
           "maxLength": 1000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "named_function": {
+      "type": "object",
+      "description": "name is how the models call the address of the function: its linkage name, followed by @ and its unit if only that unit can call it. keys are its rows in the inventory, or empty if the build only declares it.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "keys"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "^[^\"\\\\\\s]+$"
+        },
+        "keys": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
         }
       }
     },
