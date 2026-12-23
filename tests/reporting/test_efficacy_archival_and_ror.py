@@ -48,7 +48,7 @@ from appsec_review.reporting.run_over_run_report import (
     write_run_over_run_outputs,
 )
 from appsec_review.reporting.smoke_score import DOSSIER_JOB, GATE_JOB, GRAPH_JOB, REPORT_JOB, REVIEW_JOB
-from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, Artifact
+from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, Artifact, write_run_metadata
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "containers" / "report" / "latex" / "template"
@@ -460,6 +460,14 @@ def test_target_identity_from_published_bindings(
     found = resolve_target_identity(run, repository_root=tmp_path)
     assert (found.target_id, found.repository, found.snapshot_commit) == (target, repository, commit)
     assert found.source_revision == (commit or "unknown-revision")
+
+
+def test_a_run_that_starts_with_a_known_source_digest_still_reads_its_commit_from_the_binding(tmp_path: Path) -> None:
+    commit, digest = "a" * 40, "b" * 64
+    write_run_metadata(tmp_path, run_id="run-1", target_sha=digest)
+    _publish(tmp_path, [_binding(commit, "example/widget")])
+    identity = resolve_target_identity(tmp_path)
+    assert (identity.snapshot_commit, identity.source_revision, identity.source_fingerprint) == (commit, commit, digest)
 
 
 def _acquired(commits: dict[str, str], acquired: dict[str, str] | None) -> list[tuple[Artifact, str, dict[str, Any]]]:
