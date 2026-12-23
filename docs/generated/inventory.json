@@ -52282,7 +52282,7 @@
     "src/appsec_review/lean/determination/claims.py": "d1f3e55aa24d50b082da52ea8ae97406896d75e85a72e8a7a0b189d83d089fc0",
     "src/appsec_review/lean/determination/component.py": "7dc09a99463185d623f290000d87b9e4cfb678171c034115bf2e8f5f567d69ba",
     "src/appsec_review/lean/determination/continuity.py": "8fa05b0ee99dc6041fab329df8856a8344f909d7eb1bbd6c2a654ee8e2637fc7",
-    "src/appsec_review/lean/determination/counterexample.py": "3d3712142367c4f8338e94662c6f58c6fe279f0e8eed7e438b007e0a14b89508",
+    "src/appsec_review/lean/determination/counterexample.py": "20506294f31c8c558f8af935a1d12ff1e82e8a73d20776b675ac3bf69a997a75",
     "src/appsec_review/lean/determination/dependencies.py": "ebb1dc71f9d2c1998e9bc64c19cb0b75e1375e0192a96f43fdbe1a45802b458a",
     "src/appsec_review/lean/determination/describing.py": "29507d1410817c99676fe2cfbeb5c70eaac5a489d669906582c6484c2428e2a8",
     "src/appsec_review/lean/determination/environment_export.py": "27e6f7c7ba75900dcb875ad4ad467152c349089750b69e9b350c01e21da9d207",
