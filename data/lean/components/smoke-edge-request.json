@@ -686,27 +686,6 @@
           "sha256": "ed76c63b53342f8b85fd6403dfefb9a143d1fe2db2b0d72fbf40a5cdd676787b"
         }
       ]
-    },
-    {
-      "assumption_id": "external:printf",
-      "kind": "library_behavior",
-      "statement": "printf writes its first argument, a zero-terminated format text, to the standard output and returns how many characters it wrote, or a negative number. It changes no memory the program can already reach, except the standard output stream and errno. The first call can also allocate a buffer that belongs to the stream. This covers only a format text without a percent sign, which asks for no further argument. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or terminal behind the standard output",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ lacks(arg1, 0x25); creates",
-      "origin": "model",
-      "source_refs": [
-        "src/request.cpp log_message: printf",
-        "C11 7.21.6.1 and 7.21.6.3: characters other than % are copied unchanged to the output stream"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "printf",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -751,7 +730,7 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "1b63a2302a61bc53e26732cbe2d8c6efbc22a9cba78d6793e847271402d877a6",
+      "sha256": "57697d57f84afa8a47c15eef8d7fcb4801bbe227b993026c9168f1cfaeb65ed7",
       "sizes": []
     }
   ]

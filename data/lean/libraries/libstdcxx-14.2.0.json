@@ -94,30 +94,6 @@
       "documentation": "https://timsong-cpp.github.io/cppwp/n4868/runtime.error, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/cow-stdexcept.cc"
     },
     {
-      "entry_id": "string-compare-string",
-      "symbols": [
-        {
-          "symbol": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmRKS4_",
-          "compiled": "i32 (ptr, i64, i64, ptr)"
-        }
-      ],
-      "statement": "std::string::compare(pos, n, text) compares at most n bytes of the first string, from pos on, with the second one. It reads the length at offset 8 and the characters behind the pointer at offset 0 of both and changes nothing. The result is 0 only if the compared part is as long as the second string. This covers a pos inside the first string or at its end, for which it cannot throw. Calls with the same arguments and the same memory behind them always have the same result.",
-      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u64(arg1 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg1), u64(arg1 + 8)) ∧ arg2.toNat ≤ u64(arg1 + 8) ∧ aligned(arg4, 8) ∧ u64(arg4 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg4), u64(arg4 + 8)); ensures result.toInt = 0 → (arg2.toNat + u64(arg4 + 8) ≤ u64(arg1 + 8) ∧ u64(arg4 + 8) ≤ arg3.toNat)",
-      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/string.compare, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.h"
-    },
-    {
-      "entry_id": "string-compare-text",
-      "symbols": [
-        {
-          "symbol": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc",
-          "compiled": "i32 (ptr, i64, i64, ptr)"
-        }
-      ],
-      "statement": "std::string::compare(pos, n, text) compares at most n bytes of the string at arg1, from pos on, with the zero-terminated text at arg4 and returns a number. It changes no memory. This covers a pos inside the string or at its end, for which it cannot throw. Nothing is said about which number comes back. Calls with the same arguments and the same memory behind them always have the same result.",
-      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u64(arg1 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg1), u64(arg1 + 8) + 1) ∧ arg2.toNat ≤ u64(arg1 + 8) ∧ terminated(arg4)",
-      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/string.compare, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.h"
-    },
-    {
       "entry_id": "system-clock-now",
       "symbols": [
         {
@@ -128,6 +104,18 @@
       "statement": "std::chrono::system_clock::now returns the time as a number of nanoseconds since 1970 that is not negative. It changes no memory. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds and refuses to set an earlier date than 1970. Two calls can return different times, and a later call can return an earlier time. Nothing here says that the clock is right.",
       "lean_expr": "returns; ensures 0 ≤ result.toInt",
       "documentation": "https://timsong-cpp.github.io/cppwp/n4868/time.clock.system, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/chrono.cc, https://manpages.ubuntu.com/manpages/noble/en/man2/clock_gettime.2.html"
+    },
+    {
+      "entry_id": "throw-out-of-range-fmt",
+      "symbols": [
+        {
+          "symbol": "_ZSt24__throw_out_of_range_fmtPKcz",
+          "compiled": "void (ptr, ...)"
+        }
+      ],
+      "statement": "std::__throw_out_of_range_fmt always throws a std::out_of_range, or a std::bad_alloc if memory has run out, and never returns. No clause can say that a call never returns, so the formal text allows both. The format at arg1, a zero-terminated text, says how the following arguments are put into the message. The function knows only %s, %zu and %%. The headers of the library, which are the only code that may call it, use no others. It changes no memory that the program can already reach.",
+      "lean_expr": "returns or throws; requires terminated(arg1); format arg1; creates",
+      "documentation": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/functexcept.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/functexcept.cc, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/snprintf_lite.cc"
     },
     {
       "entry_id": "throw-system-error",

@@ -1364,7 +1364,7 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "1b63a2302a61bc53e26732cbe2d8c6efbc22a9cba78d6793e847271402d877a6",
+      "sha256": "57697d57f84afa8a47c15eef8d7fcb4801bbe227b993026c9168f1cfaeb65ed7",
       "sizes": []
     }
   ]

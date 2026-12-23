@@ -833,26 +833,6 @@
           "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
         }
       ]
-    },
-    {
-      "assumption_id": "external:_ZSt24__throw_out_of_range_fmtPKcz",
-      "kind": "library_behavior",
-      "statement": "std::__throw_out_of_range_fmt always throws a std::out_of_range, or a std::bad_alloc if memory has run out, and never returns. No clause can say that a call never returns, so the formal text allows both. The call takes a format text, the name of the function that failed and two numbers. std::string_view::substr makes it only if the position is behind the end.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C++ library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns or throws; requires terminated(arg1) ∧ terminated(arg2); format arg1; creates",
-      "origin": "model",
-      "source_refs": [
-        "src/script.cpp next_script_op: std::string_view::substr"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZSt24__throw_out_of_range_fmtPKcz",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -894,7 +874,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "1b63a2302a61bc53e26732cbe2d8c6efbc22a9cba78d6793e847271402d877a6",
+      "sha256": "57697d57f84afa8a47c15eef8d7fcb4801bbe227b993026c9168f1cfaeb65ed7",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "797dd2d8033b582935c0c345d3bf384f680bc74c4fe24190c48ecfdcb7b13d3b",
       "sizes": []
     }
   ]

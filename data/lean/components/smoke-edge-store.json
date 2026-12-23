@@ -1978,12 +1978,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "1b63a2302a61bc53e26732cbe2d8c6efbc22a9cba78d6793e847271402d877a6",
+      "sha256": "57697d57f84afa8a47c15eef8d7fcb4801bbe227b993026c9168f1cfaeb65ed7",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "58feb05ed8e6aed6ef25abece66e3341ec940250f4efc6e18e4d6c07cc950a57",
+      "sha256": "797dd2d8033b582935c0c345d3bf384f680bc74c4fe24190c48ecfdcb7b13d3b",
       "sizes": []
     }
   ]
