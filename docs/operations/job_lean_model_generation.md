@@ -15,13 +15,14 @@ that later jobs can prove or disprove statements about them. It also lists every
 models rest on, and says what changed since the previous round. It decides nothing about a finding.
 
 It is off by default and needs an accepted C or C++ build from `job_cpp_compiled_analysis`. It
-publishes `NOT_APPLICABLE` when no contract in `contracts_dir` is about the target.
+publishes `NOT_APPLICABLE` when no contract in `contracts_dir` is about the target. If the contracts are for a
+similar target name, it reports a gap instead, because the setting [`target`](#settings) is probably missing.
 
 ## Process
 
 ### `generate`
 
-One unit, `generate.models`, does all of the work:
+One unit, `generate.component_models`, does all of the work:
 
 1. Read the contracts about the target and the shared library descriptions.
 2. Find the C++ project of each contract. Components of the same build profile share one build, so they have
@@ -332,13 +333,26 @@ file could call or replace any of it.
 | --- | --- |
 | `enabled` | Off by default. |
 | `contracts_dir` | Folder of component contracts, inside the repository. |
-| `target` | Target name the contracts use, when it differs from the run's own target name. |
+| `target` | Target name the contracts use, when it differs from the run's own target name. See the example below. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. `path` is the round's folder or that file. |
 | `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. `path` is the record's folder or that file. Not set by default. It has the claims that no contract covers. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 
-Set both settings from the same earlier run. A saved run comes with a file `next-run.toml` that has them
+A run without a repository name calls its target like the folder of the checkout. For DDNet this is for example
+`ddnet-20.2.1`, but the contracts say `ddnet`. Such a run needs this setting:
+
+```toml
+target = "ddnet"
+```
+
+Without it, no contract is used, and the later Lean jobs have nothing to work with. The job never chooses
+contracts by a similar name. It reports a gap if the run's name begins with the name in a contract, whatever
+the case of the letters. Whenever there are contracts but none is for the target, `no_contract` in `summary.json`
+says so in a sentence. `run_target_names` has the names that the job looked for, and `contract_target_names`
+those in the contracts.
+
+Set `previous_run` and `previous_rounds` from the same earlier run. A saved run comes with a file `next-run.toml` that has them
 ready to copy. The other Lean jobs read them here too, and refuse rounds that leave out some claims of
 their run.
 
@@ -374,6 +388,7 @@ full error.
 
 | Gap code | Cause | What to do |
 | --- | --- | --- |
+| `input_unavailable` with `no usable contract is for target` | The run's target name begins with the target name of some contracts, but is not the same. No model is published. | Set [`target`](#settings) to the name in the contracts if it is the same target. |
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
@@ -447,7 +462,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L485) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L550) |
 
 ### Accepted input declarations
 

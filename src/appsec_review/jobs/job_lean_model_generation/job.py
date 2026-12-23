@@ -70,6 +70,7 @@ from appsec_review.runtime.configuration import configuration_snapshot
 from .project import (
     ContainerTools,
     NativeTools,
+    beginnings,
     choose_scope,
     compile_project,
     folder_identity,
@@ -500,8 +501,8 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
     settings = ModelGenerationSettings.from_mapping(unit.job.config.settings)
     repository = Path(unit.job.repository_root)
     identity = resolve_target_identity(Path(unit.job.run_root), repository_root=repository)
-    selection = select_contracts(
-        repository / settings.contracts_dir, target_names(identity, settings.target), repository / LIBRARIES_DIR)
+    names = target_names(identity, settings.target)
+    selection = select_contracts(repository / settings.contracts_dir, names, repository / LIBRARIES_DIR)
     run = _Generation(unit, settings, identity, native_factory, lean_factory, scope_loader)
     for problem in selection.problems:
         run.gap(problem, code=GapCode.INPUT_UNAVAILABLE)
@@ -509,11 +510,23 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
         run.generate(selection.contracts)
         run.ask_for_a_retry()
     shared = run.report_shared()
+    contract_targets = sorted({row.snapshot.target for row in selection.contracts} | {row for _, row in selection.others})
+    no_contract = None
+    if not selection.contracts and contract_targets:
+        no_contract = (f"no usable contract is for target {' or '.join(names)}. The contracts in {settings.contracts_dir} are "
+                       f"for {', '.join(contract_targets)}. If one of these is the same target, set `target` to it")
+        if close := beginnings(names, contract_targets):
+            run.gap(f"no usable contract is for target {' or '.join(names)}, but there are contracts for {' and '.join(close)}. "
+                    f"If this is the same target, set `target = \"{close[-1]}\"` for this job",
+                    code=GapCode.INPUT_UNAVAILABLE)
     status = (ProducerStatus.COMPLETED_WITH_GAPS if run.gaps else ProducerStatus.COMPLETED if selection.contracts
               else ProducerStatus.NOT_APPLICABLE)
     known = {contract.contract_id for contract in selection.contracts}
     result = {
         "terminal_status": status.value,
+        "run_target_names": list(names),
+        "contract_target_names": contract_targets,
+        "no_contract": no_contract,
         "components": [run.components[key] for key in sorted(run.components)],
         "contracts_for_other_targets": [{"contract_id": key, "target": target} for key, target in selection.others],
         "unused_previous_rounds": [row.contract_id for row in settings.previous_rounds if row.contract_id not in known],
@@ -527,7 +540,8 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
 
 
 def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
-    return {"components": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
+    return {"run_target_names": [], "contract_target_names": [], "no_contract": None,
+            "components": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
             "unused_boundary_functions": [], "shared_functions": []}
 
 

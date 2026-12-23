@@ -424,6 +424,31 @@ def test_a_contract_for_another_target_is_reported_but_is_no_gap(bench: Bench) -
     got = bench.run({NAME: contract})
     assert got.result["terminal_status"] == "NOT_APPLICABLE"
     assert got.result["contracts_for_other_targets"] == [{"contract_id": NAME, "target": "example/other"}]
+    assert got.result["gaps"] == [] and got.result["no_contract"] == (
+        "no usable contract is for target example/packets or packets. The contracts in data/lean/components are for "
+        "example/other. If one of these is the same target, set `target` to it")
+
+
+def test_a_target_named_like_that_of_a_contract_needs_the_setting_and_gets_no_models_without_it(bench: Bench) -> None:
+    contract = bench.contract()
+    contract["snapshot"]["target"] = "ddnet"
+
+    def run(target: str, settings: str = "") -> Outcome:
+        return run_job(bench.folder, bench.monkeypatch, identity_of(target, fakes.COMMIT, None), {NAME: contract},
+                       fakes.scopes(FILES), lambda *_: FakeNative(), fakes.lean(), settings)
+
+    got = run("ddnet-20.2.1")
+    [gap] = got.result["gaps"]
+    assert got.result["terminal_status"] == "COMPLETED_WITH_GAPS" and gap["retryable"] is False
+    assert gap["reason"] == ("no usable contract is for target ddnet-20.2.1, but there are contracts for ddnet. If this is "
+                             'the same target, set `target = "ddnet"` for this job')
+    assert got.result["run_target_names"] == ["ddnet-20.2.1"] and got.result["contract_target_names"] == ["ddnet"]
+    assert got.result["components"] == [] and not got.has("lean_model_manifest")
+
+    assert run("other-ddnet").result["terminal_status"] == "NOT_APPLICABLE"
+    corrected = run("ddnet-20.2.1", 'target = "ddnet"')
+    assert corrected.result["terminal_status"] == "COMPLETED" and corrected.component(NAME)["status"] == "generated"
+    assert corrected.result["no_contract"] is None
 
 
 def test_a_previous_round_with_the_wrong_digest_is_refused_and_no_comparison_is_claimed(bench: Bench) -> None:
