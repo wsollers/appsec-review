@@ -103,7 +103,7 @@ DESCRIBED = {
     "fill": (
         "void (ptr, i8)",
         "returns; requires writable(arg1, 3); changes arg1, 3",
-        ("returns; changes arg1, 1", "changes"),
+        ("returns; requires writable(arg1, 3); changes arg1, 1", "changes"),
     ),
     "make": (
         "ptr (i32)",
@@ -204,6 +204,13 @@ def test_a_variable_that_outside_code_sets_is_part_of_its_answer(native: dict[st
     writes = [w for run in native["use_note"] for w in read_answers(recorded(run))[0].writes]
     assert len(writes) > 20
     assert {w.place for w in writes} == {At("p", 0)}
+
+
+def test_code_outside_the_model_may_load_the_unused_bytes_of_a_struct(native: dict[str, list[Run]]) -> None:
+    """``find`` returns a struct with seven bytes that nobody sets."""
+    found = [run.memory for run in native["use_find"] if run.memory]
+    assert not [m for m in found if m.report.get("tool") == "memory"]
+    assert len([m for m in found if m.status == "ok"]) > 20
 
 
 @pytest.fixture(scope="module")

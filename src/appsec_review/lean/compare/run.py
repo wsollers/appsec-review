@@ -376,7 +376,7 @@ class Comparer:
                 "runtime": [RUNTIME[0], CALLS],
                 "wrapped": WRAPPED,
                 "outside": {"address": wrapped},
-                "scope": sorted({s for scope in scopes for s in scope}),
+                "code": {"address": sorted({s for scope in scopes for s in scope}), "memory": sorted(wrapped)},
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,

@@ -200,7 +200,7 @@ def execute(request: dict, name: str) -> dict | None:
     env["MSAN_OPTIONS"] = common
     env["UBSAN_OPTIONS"] = "print_stacktrace=0:symbolize=0:halt_on_error=1:exitcode=78"
     argv = [f"./{name}", request["cases"], f"{name}.raw", f"{name}.coverage", f"{name}.stderr", f"{name}.code"]
-    Path(f"{name}.code").write_text(code_of(name, request.get("scope", [])))
+    Path(f"{name}.code").write_text(code_of(name, request.get("code", {}).get(name, [])))
     for _ in range(STARTS):
         p = subprocess.run(argv, env=env, capture_output=True, timeout=request["timeout"], check=False)
         if not (p.returncode and NO_ROOM.search(p.stderr)):

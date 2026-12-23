@@ -17,27 +17,6 @@ static Shared *g_calls;
 static const char *g_id;
 static int g_function;
 
-struct Code {
-  uintptr_t at, end;
-  const char *symbol;
-};
-static const int MAX_CODE = 4096;
-static Code g_code[MAX_CODE];
-static int g_ncode;
-
-/// Read where the code of the functions under test is: one "<address> <size> <symbol>" a line, in hex.
-static bool read_code(const char *path) {
-  FILE *in = fopen(path, "r");
-  if (!in) return false;
-  unsigned long long at, size;
-  char *symbol;
-  while (fscanf(in, "%llx %llx %ms", &at, &size, &symbol) == 3) {
-    if (g_ncode == MAX_CODE) return false;
-    g_code[g_ncode++] = {uintptr_t(at), uintptr_t(at + size), symbol};
-  }
-  return !fclose(in);
-}
-
 #if LX_MEMORY
 int lx_counts(int, const void *) { return -1; }
 void lx_before(int, const uint64_t *) {}

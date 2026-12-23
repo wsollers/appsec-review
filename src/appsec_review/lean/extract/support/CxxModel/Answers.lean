@@ -85,9 +85,9 @@ def written : List Char → List Byte
   | a :: b :: rest => decodeBytes [a, b] ++ written rest
   | _ => []
 
-/-- `new` over `old`. A byte nobody had set may be set now, so then it proves nothing. -/
-def over (old new : Byte) : Byte :=
-  if new != keptByte then new else if old == .undef then libraryByte else old
+/-- `new` over `old`. A byte nobody had set may be set now, and then counts as `perhaps`. -/
+def over (perhaps old new : Byte) : Byte :=
+  if new != keptByte then new else if old == .undef then perhaps else old
 
 def data : P (List Byte) := do
   let t ← tok
@@ -205,9 +205,10 @@ def Answer.shown (a : Answer) (objects : Objects) (find : Place → Except Mem.F
     n := n + 1
   pure m
 
-/-- What the call returned, and memory after it. Places are looked up in memory before the call. -/
-def Answer.apply (a : Answer) (objects : Objects) (buffer : Nat → BlockId) (args : List Val) (m : Mem) :
-    Except Mem.Fault (Val × Mem) := do
+/-- What the call returned, and memory after it. Places are looked up in memory before the call.
+`perhaps` is what a byte becomes that nobody had set and the call may have. -/
+def Answer.apply (a : Answer) (objects : Objects) (buffer : Nat → BlockId) (args : List Val) (m : Mem)
+    (perhaps : Byte := libraryByte) : Except Mem.Fault (Val × Mem) := do
   let objects := a.number objects m.dyn.size
   let find := Place.find objects buffer args m
   for r in a.reads do
@@ -222,7 +223,7 @@ def Answer.apply (a : Answer) (objects : Objects) (buffer : Nat → BlockId) (ar
       after := (after.push { x.block with data := bs.toArray }).2
   for (p, bs) in targets do
     match after.access p bs.length 1 true with
-    | .ok (b, off) => after := after.write b off (List.zipWith over (after.bytes b off bs.length) bs)
+    | .ok (b, off) => after := after.write b off (List.zipWith (over perhaps) (after.bytes b off bs.length) bs)
     | .error _ => .error (.stuck "an answer writes where the model has no memory")
   for p in gone do
     match p, p.isNull with
@@ -308,13 +309,10 @@ def checkBlock (name : String) (want real : Block) : Check := Id.run do
     return .contradicted "releases" s!"{name} is {if real.live then "still there" else "gone"}"
   if want.kind != real.kind || want.align != real.align || want.data.size != real.data.size then
     return .contradicted "changes" s!"{name} is another object"
-  let mut out := Check.kept
   for i in [0:want.data.size] do
     let (a, b) := (want.data[i]!, real.data[i]!)
-    if a != b then
-      if a == .undef && b == libraryByte then out := .undecided s!"byte {i} of {name} may have been set"
-      else return .contradicted "changes" s!"byte {i} of {name} was {showByte a} and is {showByte b}"
-  return out
+    if a != b then return .contradicted "changes" s!"byte {i} of {name} was {showByte a} and is {showByte b}"
+  return .kept
 
 def checkMem (want real : Mem) : Check := Id.run do
   if want.dyn.size != real.dyn.size then return .contradicted "creates" s!"{real.dyn.size - want.dyn.size} new objects"
@@ -323,17 +321,22 @@ def checkMem (want real : Mem) : Check := Id.run do
   for ((name, a), (_, b)) in want.glob.zip real.glob do out := out.and (checkBlock name a b)
   return out
 
-/-- A call and how it ended, against the description. Memory before it holds what is known since. -/
+/-- A call and how it ended, against the description. Memory before it holds what is known since.
+A byte that nobody had set and that looks the same afterwards counts as unchanged in `after`, as every
+byte does that got the value it had. `others` is memory after the call if such bytes were set after all. -/
 def Description.check (d : Description) (args : List Val) (before : Mem) (ending : Ending) (result : Val)
-    (after : Mem) : Check :=
+    (after : Mem) (others : List Mem) : Check :=
   match ending with
   | .throws ty =>
     if d.throws then checkMem (d.kept args true before after) after else .contradicted "returns" s!"throws {ty}"
   | .ends => if d.ends then checkMem (d.kept args false before after) after else .contradicted "returns" "ends the program"
   | .returns => (checkMem (d.kept args true before after) after).and (
-    if d.returned args before result after then .kept
+    if (after :: others).any (d.returned args before result) then .kept
     else if unknown before args || unknown after (result :: args) then .undecided "ensures needs bytes that are not known"
     else .contradicted "ensures" s!"returns {showVal result}")
+
+/-- What the native build fills memory with that nobody has set. -/
+def fillers : List Byte := [.val 0xaa, .val 0xbe, .val 0xff]
 
 def Ending.thrown : Ending → Bool
   | .throws _ => true
@@ -343,13 +346,14 @@ def Ending.thrown : Ending → Bool
 that the call did not come back, and then the native report has to tell why. -/
 def Description.line (d : Description) (answer : Option Answer) (objects : Objects) (buffer : Nat → BlockId)
     (args : List Val) (m : Mem) : String :=
-  let found : Except Mem.Fault (Mem × Option (Ending × Val × Mem)) := match answer with
+  let found : Except Mem.Fault (Mem × Option (Ending × Val × Mem × List Mem)) := match answer with
     | none => .ok (m, none)
     | some a => do
       let known := a.number objects m.dyn.size
       let before ← a.shown known (Place.find known buffer args m) m
-      let (v, after) ← a.apply objects buffer args m
-      pure (before, some (a.ending, v, after))
+      let (v, after) ← a.apply objects buffer args m .undef
+      let others ← fillers.mapM fun b => do pure (← a.apply objects buffer args m b).2
+      pure (before, some (a.ending, v, after, others))
   s!"{d.number} " ++ match found with
   | .error _ => "undecided the model can't take this answer"
   | .ok (before, ended) =>
@@ -357,9 +361,9 @@ def Description.line (d : Description) (answer : Option Answer) (objects : Objec
       if unknown before args then "undecided requires needs bytes that are not known" else "uncovered"
     else match ended with
       | none => if d.ends then "open ends" else "open"
-      | some (ending, v, after) =>
+      | some (ending, v, after, others) =>
         if d.leavesOutThrows && ending.thrown then "uncovered"
-        else match d.check args before ending v after with
+        else match d.check args before ending v after others with
         | .kept => "kept"
         | .undecided w => s!"undecided {w}"
         | .contradicted c w => s!"contradicted {c} {w}"

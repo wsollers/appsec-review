@@ -222,12 +222,53 @@ extern "C" RAW void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
   if (g_active && *guard && *guard < MAX_GUARDS) g_hits[*guard - 1] = 1;
 }
 
+// ---- where functions are
+
+// The functions whose calls of outside code are recorded. In the memory build, the outside functions.
+struct Code {
+  uintptr_t at, end;
+  const char *symbol;
+};
+static const int MAX_CODE = 4096;
+static Code g_code[MAX_CODE];
+static int g_ncode;
+
+/// Read where the code of some functions is: one "<address> <size> <symbol>" a line, in hex.
+static bool read_code(const char *path) {
+  FILE *in = fopen(path, "r");
+  if (!in) return false;
+  unsigned long long at, size;
+  char *symbol;
+  while (fscanf(in, "%llx %llx %ms", &at, &size, &symbol) == 3) {
+    if (g_ncode == MAX_CODE) return false;
+    g_code[g_ncode++] = {uintptr_t(at), uintptr_t(at + size), symbol};
+  }
+  return !fclose(in);
+}
+
 // ---- indeterminate values
 
 #if LX_MEMORY
+static const uintptr_t *g_bottom;
+
+/// Whether a function that the models leave outside is running. Every frame of the target has a frame
+/// pointer. Library code may use that register for something else, which ends the walk.
+RAW static bool outside() {
+  auto frame = static_cast<const uintptr_t *>(__builtin_frame_address(0));
+  while (frame < g_bottom) {
+    for (int i = 0; i < g_ncode; i++)
+      if (frame[1] > g_code[i].at && frame[1] <= g_code[i].end) return true;
+    auto next = reinterpret_cast<const uintptr_t *>(frame[0]);
+    if (next <= frame || frame[0] % 8) return false;
+    frame = next;
+  }
+  return false;
+}
+
 // MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there.
+// Code outside the model may load what nobody set, such as the unused bytes of a struct.
 RAW static void loaded(const void *p, size_t n) {
-  if (!g_active || __msan_test_shadow(p, n) < 0) return;
+  if (!g_active || __msan_test_shadow(p, n) < 0 || outside()) return;
   g_active = false;
   static const char text[] = "==1==ERROR: MemorySanitizer: load of an indeterminate value\n";
   if (write(2, text, sizeof text - 1) < 0) _exit(76);
@@ -565,6 +606,9 @@ static void run_case() {
     if (!LX_MEMORY) stopped();
     _exit(79);
   });
+#if LX_MEMORY
+  g_bottom = static_cast<const uintptr_t *>(__builtin_frame_address(0));
+#endif
   g_active = true;
   try {
     f.call(args, result);
