@@ -71,6 +71,23 @@ def Model.t.note.run (ext : Ext) (mode : BitVec 32) (text name : Ptr) : M Unit :
     "passes": ("""
 def Model.t.passes.run (ext : Ext) (p : Ptr) : M Unit := ext.unit "drop" [.ptr p] (site 0)
 """, "[]"),
+    # Rejects a number with a function that never returns. The compiler puts `unreachable` after that call.
+    "limit": ("""
+def Model.t.limit.run (ext : Ext) (n : BitVec 32) : M (BitVec 32) := do
+  if BitVec.ult n 4#32 then pure n else do
+    ext.unit "_ZSt20__throw_system_errori" [.int 32 22#32] (site 0)
+    M.ub .unreachable (site 1)
+""", "[]"),
+    # The same with a destructor in the way, which frees an object if a flag in it says that this is its task.
+    "undo": ("""
+def Model.t.undo.run (ext : Ext) (p : Ptr) : M Unit :=
+  M.invoke (ext.unit "_Z4failPh" [.ptr p] (site 0) : M Unit)
+    (fun _ => M.ub .unreachable (site 1))
+    (fun exn => do
+      let own ← loadInt 1 p 1 (site 2)
+      if own == 1#8 then Libc.free p (site 3)
+      M.throwPtr exn)
+""", "[]"),
 }
 BUFFER = (("out", "uint8_t *", "Ptr"), ("cap", "size_t", "BitVec 64"))
 CLOCK = "i64 ()"
@@ -95,6 +112,16 @@ def noting(*needs: str, **outside: tuple[str, str]) -> Scene:
     return Scene.of(*needs, parameters=(("mode", "int", "BitVec 32"), ("text", "char *", "Ptr"), ("name", "char *", "Ptr")),
                     result="Unit", model="Model.t.note",
                     outside=outside or {"_Z3logPKcz": ("void (ptr, i32, ptr)", "returns; format arg1")})
+
+
+def limiting(text: str) -> Scene:
+    return Scene.of(parameters=(("n", "int", "BitVec 32"),), result="BitVec 32", model="Model.t.limit",
+                    outside={"_ZSt20__throw_system_errori": ("void (i32)", text)})
+
+
+def undoing(text: str) -> Scene:
+    return Scene.of("from_malloc(p)", "initialized(p, 1)", parameters=(("p", "uint8_t *", "Ptr"),), result="Unit",
+                    model="Model.t.undo", outside={"_Z4failPh": ("void (ptr)", text)})
 
 
 LAUNCHING = Scene.of(parameters=(("p", "char *", "Ptr"),), result="BitVec 32", model="Model.t.launch", outside={
@@ -133,6 +160,11 @@ STATEMENTS = {
         "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
         "ask": ("i1 ()", "returns"),
     }).statement(THROWS),
+    "LIMITED": limiting("throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
+    "DOUBTED": limiting("returns or throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
+    "UNDONE": undoing("throws").statement(THROWS),
+    "MARRED": undoing("throws; changes arg1, 1").statement(THROWS),
+    "DROPPED": undoing("throws; releases arg1").statement(THROWS),
 }
 # A format, the number and the bytes it is given, and whether it fits. The last four write into the object `P`.
 FORMATS = (
@@ -619,6 +651,54 @@ example : ¬ CLOSED.Answer0 room P (ending "drop" (CLOSED.released' · P) "drop"
   absurd (congrArg (fun m => m.dyn[0]!.live) h.2) (by decide)
 example : ¬ CLOSED.Outside fun _ _ m => .ok .unit m := fun h =>
   absurd (congrArg (fun m => m.dyn[0]!.live) (h room P closing).1) (by decide)
+
+-- What follows a call that always throws is never reached. If the call may also return, it is.
+def leaves (a : Mem → Ptr → Mem) : Ext := fun _ args m => match args with
+  | [.ptr p] => .threw .null (a m p)
+  | _ => .threw .null m
+def comes_back : Ext := fun _ _ m => .ok .unit m
+example : LIMITED.statement := by
+  intro e he m n _
+  refine ⟨0, ?_⟩
+  have h := he m 22#32 trivial
+  simp only [LIMITED.Holds, LIMITED.outcome, Model.t.limit.run]
+  split
+  · rename_i hn
+    show (n.toNat : Int) < 4
+    have : n.toNat < 4 := by simpa [BitVec.ult] using hn
+    omega
+  · simp only [Ext.unit, M.bind_apply, Ext.call]
+    revert h
+    cases e "_ZSt20__throw_system_errori" [.int 32 22#32] m <;> intro h <;> first | exact h.elim | trivial
+example : LIMITED.exercised := by
+  intro which hw
+  exact ⟨leaves fun m _ => m, 0, {}, 1#32, fun _ _ _ => rfl, by decide, Nat.lt_one_iff.mp hw, by decide⟩
+example : ¬ LIMITED.Outside comes_back := fun h => h {} 22#32 trivial
+example : ¬ LIMITED.Outside halt := fun h => h {} 22#32 trivial
+example : ¬ DOUBTED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h comes_back (fun _ _ _ => ⟨rfl, trivial⟩) {} 9#32 (by decide)
+  exact h
+
+-- The exception leaves the object as the assumption says, and the destructor on the way out can break on that.
+def owned : Mem := { dyn := #[block .malloc [.val 1#8]] }
+example : UNDONE.Outside (leaves fun m _ => m) := fun _ _ _ => rfl
+example : UNDONE.Holds (leaves fun m _ => m) 0 owned P := by decide
+example : ¬ MARRED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (leaves fun m p => filled m p 1 .undef)
+    (fun m p hc => by
+      show filled m p 1 .undef = { MARRED.taken' m (filled m p 1 .undef) p 1 with calls := _ }
+      rw [show MARRED.taken' = TAKEN.taken' from rfl, taken_filled _ hc]) owned P (by decide)
+  revert h
+  simp only [MARRED.Holds, MARRED.outcome]
+  decide
+example : ¬ DROPPED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (leaves DROPPED.released') (fun _ _ _ => rfl) owned P (by decide)
+  revert h
+  simp only [DROPPED.Holds, DROPPED.outcome]
+  decide
 """.replace("FORMATS", "\n".join(
     f"example : printed {list(text.encode())} {given} = {str(fits).lower()} := by decide" for text, given, fits in FORMATS))
 
