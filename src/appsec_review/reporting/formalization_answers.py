@@ -82,7 +82,8 @@ class Answer:
     failure began. ``input_limits`` is about the limits listed for that place, and ``setup`` is the worst
     answer about what the run put in place itself, or yes if that was nothing. ``problems`` lists
     required evidence that is missing, checks left aside. ``judged_callers`` says that a refutation rests
-    on facts about the target's own callers that an agent judged and nothing proved.
+    on facts about the target's own callers that an agent judged and nothing proved. ``modelled`` says that
+    the finding got a Lean statement, or that a tool could compile the code its harness needs.
     """
 
     finding_id: str

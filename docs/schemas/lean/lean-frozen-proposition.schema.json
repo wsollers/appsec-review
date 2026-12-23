@@ -249,7 +249,7 @@
       }
     },
     "property": {
-      "description": "may_throw accepts an exception that leaves the function. When it is absent, an exception makes the statement false.",
+      "description": "may_throw accepts an exception that leaves the function. When it is absent, an exception makes the statement false. may_abort accepts that the whole program stops, which can be a denial of service. When it is absent, a stop makes the statement false.",
       "oneOf": [
         {
           "type": "object",
@@ -277,6 +277,9 @@
               "type": "null"
             },
             "may_throw": {
+              "type": "boolean"
+            },
+            "may_abort": {
               "type": "boolean"
             }
           }
@@ -311,6 +314,9 @@
               "type": "null"
             },
             "may_throw": {
+              "type": "boolean"
+            },
+            "may_abort": {
               "type": "boolean"
             }
           }
@@ -350,6 +356,9 @@
             },
             "may_throw": {
               "type": "boolean"
+            },
+            "may_abort": {
+              "type": "boolean"
             }
           }
         },
@@ -387,6 +396,9 @@
               "type": "null"
             },
             "may_throw": {
+              "type": "boolean"
+            },
+            "may_abort": {
               "type": "boolean"
             }
           }
