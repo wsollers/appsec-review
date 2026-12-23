@@ -48,6 +48,10 @@ def _memory(raw: Mapping[str, Any], field: str, default: str) -> str:
     return value
 
 
+def _is_path(value: str) -> bool:
+    return bool(value) and "\\" not in value and ".." not in PurePosixPath(value).parts
+
+
 @dataclass(frozen=True, slots=True)
 class PreviousRound:
     """The saved round of an earlier run for one component contract."""
@@ -62,11 +66,30 @@ class PreviousRound:
             raise _refuse(field, "needs exactly contract_id, path and sha256")
         contract_id, path = _text(raw, "contract_id", ""), _text(raw, "path", "")
         sha256 = _text(raw, "sha256", "")
-        if not contract_id or not path or "\\" in path or ".." in PurePosixPath(path).parts:
+        if not contract_id or not _is_path(path):
             raise _refuse(field, "needs a contract ID and a path without '..'")
         if not _SHA256.fullmatch(sha256):
             raise _refuse(field, "needs the SHA-256 of the round's bundle.json")
         return cls(contract_id, path, sha256)
+
+
+@dataclass(frozen=True, slots=True)
+class PreviousRun:
+    """The record of the run that saved the previous rounds. It also has the claims that no round has."""
+
+    path: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, field: str) -> PreviousRun:
+        if not isinstance(raw, Mapping) or set(raw) != {"path", "sha256"}:
+            raise _refuse(field, "needs exactly path and sha256")
+        path, sha256 = _text(raw, "path", ""), _text(raw, "sha256", "")
+        if not _is_path(path):
+            raise _refuse(field, "needs a path without '..'")
+        if not _SHA256.fullmatch(sha256):
+            raise _refuse(field, "needs the SHA-256 of the run's run.json")
+        return cls(path, sha256)
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +139,7 @@ class ModelGenerationSettings:
     lean_memory_mb: int = DEFAULT_LEAN_MEMORY_MB
     lean_max_heartbeats: int = DEFAULT_LEAN_HEARTBEATS
     tool_id: str = LEAN_TOOL_ID
+    previous_run: PreviousRun | None = None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelGenerationSettings:
@@ -142,4 +166,5 @@ class ModelGenerationSettings:
             _integer(raw, "lean_memory_mb", DEFAULT_LEAN_MEMORY_MB, 256, 16384),
             _integer(raw, "lean_max_heartbeats", DEFAULT_LEAN_HEARTBEATS, 1000, 10_000_000),
             tool_id,
+            PreviousRun.from_mapping(run, "previous_run") if (run := raw.get("previous_run")) else None,
         )

@@ -41,11 +41,12 @@ from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import ModelManifest, check_manifest
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import plan_upkeep
-from appsec_review.lean.extract.boundary import bounded_program, missing_assumptions
+from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
 from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.inventory import Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
-from appsec_review.lean.extract.manifest import MissingAssumption, ModelPackage, Toolchain, build_manifest
+from appsec_review.lean.extract.manifest import BlockingFunction, ModelPackage, Toolchain, build_manifest
+from appsec_review.lean.extract.returning import doubt
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
 from appsec_review.lean.images import lean_toolchain
 from appsec_review.lean.runner import LeanContainerRunner
@@ -261,8 +262,8 @@ class _Generation:
         name, folder = contract.contract_id, self.folder("component", contract.contract_id)
         extra = next((row.functions for row in self.settings.boundary_functions if row.contract_id == name), ())
         program = bounded_program(contract, profile.program, extra)
-        missing = missing_assumptions(contract, program, profile.graph)
-        package, rebound = self.model(name, folder, contract, program, profile, missing)
+        blocking = blocking_functions(contract, program, profile.graph)
+        package, rebound = self.model(name, folder, contract, program, profile, blocking)
         manifest = package.manifest
         if problems := check_manifest(manifest, rebound.contract):
             raise ValueError("; ".join(problems))
@@ -282,18 +283,20 @@ class _Generation:
         if unmodeled:
             self.gap(f"{len(unmodeled)} of {len(manifest.functions)} functions of component {name} have no model; "
                      f"the manifest gives each reason: {', '.join(row.function_id for row in unmodeled)}", name)
-        if missing:
-            wanted = sorted({row.assumption_id for rows in missing.values() for row in rows})
-            self.gap(f"{len(missing)} functions of component {name} would have a model if its contract described "
-                     f"compiled functions it does not cover: {', '.join(wanted)}", name)
+        if blocking:
+            named = sorted({str(row) for rows in blocking.values() for row in rows})
+            self.gap(f"{len(blocking)} functions of component {name} have no model only because they need compiled "
+                     f"functions outside its contract: {', '.join(named)}", name)
+        for row in manifest.boundary_functions:
+            if text := doubt(row):
+                self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
             boundary_functions=plain(manifest.boundary_functions),
             functions=len(manifest.functions), seconds=round(time.monotonic() - started, 1),
             not_modeled=[{"function_id": row.function_id, "reason": plain(row.not_modeled_reason),
                           "detail": row.not_modeled_detail,
-                          "missing_assumptions": [{"assumption_id": m.assumption_id, "symbol": m.symbol}
-                                                  for m in missing.get(row.function_id, ())]} for row in unmodeled],
+                          "blocked_by": plain(tuple(blocking.get(row.function_id, ())))} for row in unmodeled],
             lines_not_updated=list(rebound.missing_functions),
             several_versions=list(rebound.several_versions),
             changed_assumptions=[row.assumption_id for row in rebound.changed_assumptions],
@@ -301,14 +304,14 @@ class _Generation:
                                       for row in (items or {}).get("items", ())).items())))
 
     def model(self, name: str, folder: str, contract: ComponentContract, program: Program, profile: _Profile,
-              missing: Mapping[str, Sequence[MissingAssumption]]) -> tuple[ModelPackage, ReboundContract]:
+              blocking: Mapping[str, Sequence[BlockingFunction]]) -> tuple[ModelPackage, ReboundContract]:
         """Generate the models and compile them. A function Lean rejects is listed as not modeled."""
         assert self.lean is not None
         library = Library(program.project, program.canonical)
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
-                                  library=library, missing_assumptions=missing, **rejected)
+                                  library=library, blocking=blocking, **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)

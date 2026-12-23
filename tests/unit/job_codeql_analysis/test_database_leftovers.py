@@ -1,4 +1,4 @@
-"""Steps after a scope's database step accept only what our own steps wrote."""
+"""What the steps after a scope's database step accept from it."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -6,6 +6,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -16,12 +17,16 @@ from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
 from appsec_review.container_runtime.output_files import write_output_json
 from appsec_review.jobs.job_codeql_analysis import job as mod
 from appsec_review.jobs.job_codeql_analysis.planning import SCOPE_SCHEMA, CodeQLScope
+from tests.codeql_database_support import write_source_archive
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="creates POSIX links")
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 IMAGE_ID = "sha256:" + "a" * 64
-SCOPE = CodeQLScope(SCOPE_SCHEMA, "scope-py", "python", ("Python",), "none", ".", (), None, None, "e" * 64, False)
+SOURCES = ("lib.py", "main.py")
+SCOPE = CodeQLScope(SCOPE_SCHEMA, "scope-py", "python", ("Python",), "none", ".",
+                    tuple({"path": path, "sha256": "b" * 64, "size_bytes": 1} for path in SOURCES),
+                    None, None, "e" * 64, False)
 SETTINGS = load_config(REPO_ROOT / "appsec-review.toml").job("job_codeql_analysis").typed_settings
 SETTINGS = replace(SETTINGS, export_queries=replace(SETTINGS.export_queries, mode="whole_program"))
 PROFILE = mod._query_profiles(SETTINGS.languages["python"])[0]
@@ -38,6 +43,15 @@ def refusal(name: str) -> str:
     return f"CodeQL database creation left an entry at {name.split('/')[0]}, which only later steps may write"
 
 
+def results(listed: tuple[str, ...] | None) -> dict:
+    query = "py/diagnostics/successfully-extracted-files"
+    return {"results": [], "tool": {"driver": {
+        "name": "CodeQL", "notifications": [] if listed is None else [{"id": query}]}},
+        "invocations": [{"toolExecutionNotifications": [
+            {"descriptor": {"id": query}, "locations": [{"physicalLocation": {"artifactLocation": {"uri": path}}}]}
+            for path in listed or ()]}]}
+
+
 def contents(root: Path) -> dict[str, bytes | str | None]:
     return {path.relative_to(root).as_posix(): os.readlink(path) if path.is_symlink() else
             path.read_bytes() if path.is_file() else None for path in sorted(root.rglob("*"))}
@@ -47,8 +61,10 @@ def contents(root: Path) -> dict[str, bytes | str | None]:
 def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Run the database step, then the query and export steps, with stand-in containers.
 
-    ``run(leave)`` calls ``leave`` with the scope folder while the database container would run. Each
-    call is one try of the same job attempt, so a second call works in the first one's folders.
+    ``run(leave)`` calls ``leave`` with the scope folder while the database container would run.
+    ``archived`` names the files in the new database, and ``listed`` those the query results list as
+    extracted. Each call is one try of the same job attempt, so a second call works in the first
+    one's folders.
     """
     run_root = tmp_path / "run"
     attempt = run_root / "jobs" / "job_codeql_analysis" / "default" / "attempt_0001"
@@ -71,7 +87,8 @@ def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     scope_root = mod._scope_scratch_root(unit, SCOPE.scope_id)
 
     def run(leave: Callable[[Path], None] = lambda _scratch: None, *, exit_code: int = 0,
-            dies_in: str | None = None):
+            dies_in: str | None = None, archived: tuple[str, ...] = SOURCES,
+            listed: tuple[str, ...] | None = None):
         started: list[str] = []
         events.clear()
 
@@ -79,11 +96,12 @@ def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             started.append(action)
             if action == "database":
                 (scratch_root / "database").mkdir()
+                write_source_archive(scratch_root / "database", archived)
                 leave(scratch_root)
             if action == "query":
                 (scratch_root / "sarif").mkdir()
                 (scratch_root / "sarif" / "results.sarif").write_text(json.dumps({
-                    "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}]}))
+                    "version": "2.1.0", "runs": [results(listed)]}))
             if action == dies_in:
                 raise WorkerDied
             write_output_json(scratch_root, f"executions/{action}/receipt.json", {"action": action})
@@ -209,7 +227,7 @@ def test_retry_after_an_unfinished_database_step_starts_clean(steps, first: dict
 
 
 def test_checkpoints_without_a_published_database_are_not_reused(steps) -> None:
-    (steps.run_root / steps().database["database_dir"]).rmdir()
+    shutil.rmtree(steps.run_root / steps().database["database_dir"])
 
     result = steps()
 
@@ -223,3 +241,58 @@ def test_failed_build_keeps_its_own_reason(steps, tmp_path: Path) -> None:
 
     assert result.database["gaps"] == ["CodeQL database creation exited 2"]
     assert result.started == ["database"]
+
+
+LACKS_ONE = ("./python: the CodeQL database lacks 1 of the 2 source files expected from the accepted source files: "
+             "lib.py")
+HOLDS_NONE = ("./python: the CodeQL database holds none of the 2 source files expected from the accepted source "
+              "files")
+
+
+def test_missing_source_file_is_a_gap_on_every_later_result(steps) -> None:
+    first = steps(archived=("main.py",), listed=("main.py",))
+    resumed = steps()
+
+    assert (first.database["database_reused"], resumed.database["database_reused"]) == (False, True)
+    assert (first.query["query_reused"], resumed.query["query_reused"]) == (False, True)
+    for result in (first, resumed):
+        assert (result.database["terminal_status"], result.database["gaps"]) == ("SUCCEEDED", [LACKS_ONE])
+        assert (result.query["terminal_status"], result.query["gaps"]) == ("SUCCEEDED", [LACKS_ONE])
+        assert result.query["source_coverage"]["missing_paths"] == ["lib.py"]
+
+
+def test_database_without_any_expected_source_file_fails_the_scope(steps) -> None:
+    result = steps(archived=("generated.py",))
+
+    assert (result.database["terminal_status"], result.database["gaps"]) == ("FAILED", [HOLDS_NONE])
+    assert result.query["gaps"] == [HOLDS_NONE, "CodeQL query skipped because database creation failed"]
+    assert result.export["export_status"] == "SKIPPED"
+    assert result.started == ["database"]
+    assert not (result.scope_root / "database-checkpoint.json").exists()
+    assert not (result.scope_root / "database").exists()
+
+
+def test_published_database_that_lost_its_source_files_is_rebuilt(steps) -> None:
+    write_source_archive(steps.run_root / steps().database["database_dir"], ())
+
+    result = steps()
+
+    assert (result.database["terminal_status"], result.database["database_reused"]) == ("SUCCEEDED", False)
+    assert result.started == ["database", "query", "compile"]
+
+
+@pytest.mark.parametrize(("listed", "status", "gaps"), [
+    (SOURCES, "SUCCEEDED", []),
+    (("main.py",), "SUCCEEDED", [
+        "./python: the CodeQL results cover 1 of the 2 source files in the database's archive, without lib.py"]),
+    ((), "FAILED", [
+        "./python: the CodeQL results cover 0 of the 2 source files in the database's archive, without "
+        "lib.py, main.py"]),
+], ids=["all", "some", "none"])
+def test_results_are_compared_with_the_database_archive(steps, listed, status, gaps) -> None:
+    first = steps(listed=listed)
+    resumed = steps(listed=listed)
+
+    assert (first.query["terminal_status"], first.query["gaps"]) == (status, gaps)
+    assert (resumed.query["terminal_status"], resumed.query["gaps"]) == (status, gaps)
+    assert resumed.query["query_reused"] is (status == "SUCCEEDED")

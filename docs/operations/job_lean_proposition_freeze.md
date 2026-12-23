@@ -83,7 +83,7 @@ before step 4.
 | `retry` | Attempts when the model call fails or its answer is unusable. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 
-Earlier rounds come from `previous_rounds` of
+Earlier rounds come from `previous_rounds` and `previous_run` of
 [`job_lean_model_generation`](job_lean_model_generation.md).
 
 ## Published files
@@ -94,7 +94,7 @@ Match records by the claim inside them. File names are hashes.
 | --- | --- |
 | `lean_frozen_proposition` | `<record hash>.json`, one for each claim with a statement |
 | `lean_unfrozen_result` | `<record hash>.json`, one undecided result for each other claim |
-| `lean_freeze_round_items` | `lean-freeze-round-items.json`: every claim with its tries, time and model use |
+| `lean_freeze_round_items` | `lean-freeze-round-items.json`: every claim with its tries, time and model use. A refused try has its reason in `refusal`. |
 | `lean_proposition_freeze_tool_io` | Model requests and answers, compiled sources and container receipts |
 
 The later job that checks statements must not read the last two. They show how the statement was
@@ -111,7 +111,7 @@ gaps, because the run could not examine something:
 | `PRODUCER_REPORTED_GAP` | A claim ended with `tool_failure` or `resource_limit`: a module of the model does not compile, the model call failed, or Lean ran out of time or memory. |
 
 A statement that Lean rejected on every try ends as `property_not_expressible`, because no reason
-exists for that case alone. Its tries in the round items show `did_not_compile`.
+exists for that case alone. Its tries in the round items show `compile_failed`.
 
 Code that was removed ends as `code_not_traceable` here. A later job may replace that record after a
 source search confirms the removal.
@@ -123,7 +123,9 @@ source search confirms the removal.
 2. **B. Independent comparison:** Read several findings and write down what each one claims before
    opening its frozen statement. Then compare the two. Include statements with `may_throw` or
    `may_abort`, which accept an exception or a stop of the program as a proper end.
-3. **C. Gaps:** Match each gap to a claim or contract. Count the undecided reasons.
+3. **C. Gaps:** Match each gap to a claim or contract. Count the undecided reasons, and `refusal` of
+   every try. A refusal such as `stop_not_accepted` does not show in the claim's own reason when a
+   later try succeeds.
 4. **D. Baseline:** Compare the share of frozen claims, the tries for each claim and the model cost
    with the previous round. Kept statements must have the same hash as before.
 
@@ -147,7 +149,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L183) |
+| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L181) |
 
 ### Accepted input declarations
 
