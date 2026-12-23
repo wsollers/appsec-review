@@ -17,7 +17,16 @@ from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.lean.compare.run import Comparer
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
-from appsec_review.lean.determination.counterexample import Assumptions, Budget, Question, search, sensitivity
+from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.counterexample import (
+    Assumptions,
+    Budget,
+    Question,
+    search,
+    sensitivity,
+    version_evidence,
+)
+from appsec_review.lean.determination.proposition import LeanStatement
 from appsec_review.lean.determination.vocabulary import ModelErrorKind, ReproductionLevel
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.library import LeanBuild, Library
@@ -25,16 +34,15 @@ from appsec_review.lean.extract.translate import Project
 from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import ROOT
 from tests.unit.lean_determination.scenes import NO_UB, Scene
-from tests.unit.lean_determination.test_counterexample import SOURCE, UNIT, question
+from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, question
 
 ROW = (("row", "const char *", "Ptr"), ("n", "unsigned int", "BitVec 32"))
 NATIVE_IMAGE = "appsec-review/tool-native-cpp"
 FEW = Budget(rounds=1, cases=120, edits=4)
 
 
-@pytest.fixture
-def item(tmp_path: Path) -> Question:
-    """``item(row, n)``, which reads ``row[n]``, with an out-of-bounds read claimed on that line."""
+def compile_and_model(tmp_path: Path, files: dict[str, str], *units: tuple[str, tuple[str, ...]]) -> Comparer:
+    """The comparer for some source files, compiled with the given arguments."""
     docker = shutil.which("docker")
     if docker is None:
         pytest.skip("docker is not on this machine")
@@ -45,30 +53,76 @@ def item(tmp_path: Path) -> Question:
         pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
     source = tmp_path / "target"
     (source / "src").mkdir(parents=True)
-    (source / UNIT).write_text(SOURCE)
+    for name, text in files.items():
+        (source / name).write_text(text)
     executor = ContainerExecutor(load_catalog(ROOT), tmp_path)
-    unit = CompileUnit(UNIT, str(source), ("clang-18", "-c", UNIT))
-    captured = capture(executor, source, [unit], tmp_path / "capture")
+    captured = capture(executor, source, [CompileUnit(name, str(source), ("clang-18", *flags, "-c", name))
+                                          for name, flags in units], tmp_path / "capture")
     project = Project()
-    project.add_unit(UNIT, captured.units[UNIT].text())
+    for name, _ in units:
+        project.add_unit(name, captured.units[name].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
-    comparer = Comparer(Library(project), captured, executor, build, tmp_path / "native")
+    return Comparer(Library(project), captured, executor, build, tmp_path / "native")
+
+
+@pytest.fixture
+def item(tmp_path: Path) -> Question:
+    """``item(row, n)``, which reads ``row[n]``, with an out-of-bounds read claimed on that line."""
+    comparer = compile_and_model(tmp_path, {UNIT: SOURCE}, (UNIT, ()))
     return replace(question(tmp_path / "records"), comparer=comparer)
 
 
-def about(asked: Question, need: str) -> Question:
-    """The question with a rendered statement: no undefined behaviour when ``need`` holds."""
-    statement = Scene.of(need, parameters=ROW, result="BitVec 8",
-                         model=asked.comparer.library.module(asked.key).name).statement(NO_UB)
+@pytest.fixture
+def items(tmp_path: Path) -> Question:
+    """The same function compiled into two files, in the second of which it reads one byte further on."""
+    text = SOURCE.replace("row[n]", "row[n + STEP]")
+    assert text != SOURCE
+    comparer = compile_and_model(tmp_path, {UNIT: text, SECOND: '#include "row.c"\n'},
+                                 (UNIT, ("-DSTEP=0",)), (SECOND, ("-DSTEP=1",)))
+    return replace(question(tmp_path / "records", other=IR), comparer=comparer)
+
+
+def about(asked: Question, need: str, limit: str = "") -> Question:
+    """The question with a rendered statement: no undefined behaviour when ``need`` holds.
+
+    ``limit`` is what else the contract says about an input that confirms a finding.
+    """
+    scene = Scene.of(need, *([limit] if limit else []), parameters=ROW, result="BitVec 8",
+                     model=asked.comparer.library.module(asked.key).name)
+    parse = scene.contract.function("parse")
+    assert parse is not None
+    needs = tuple(replace(row, confirms_only=row.lean_expr == limit) for row in parse.preconditions)
+
+    def given(contract: ComponentContract, name: str) -> ComponentContract:
+        return replace(contract, functions=tuple(replace(row, preconditions=needs) if row.function_id == name else row
+                                                 for row in contract.functions))
+
+    contract = given(scene.contract, "parse")
+    statement = replace(scene, contract=contract, manifest=replace(scene.manifest, contract=contract.ref)).statement(NO_UB)
+    return replace(asked, proposition=replace(asked.proposition, statement=statement), contract=given(asked.contract, "item"))
+
+
+def about_both(asked: Question, need: str) -> Question:
+    """The same for a statement that covers every compiled version."""
+    parts = [about(replace(one, version=None), need).proposition.statement for one in asked.versions]
+    base = "Determination.both"
+    imports, bodies = list(dict.fromkeys(name for part in parts for name in part.imports)), []
+    for n, part in enumerate(parts):
+        text = part.source.replace(part.constant.rpartition(".")[0], f"{base}.Version{n}")
+        bodies += [line for line in text.splitlines() if not line.startswith("import ")]
+    joined = " \u2227 ".join(f"{base}.Version{n}.statement" for n in range(len(parts)))
+    source = "\n".join([*(f"import {name}" for name in imports), *bodies, f"def {base}.statement : Prop := {joined}", ""])
+    statement = LeanStatement(base, f"{base}.statement", tuple(imports), source)
     return replace(asked, proposition=replace(asked.proposition, statement=statement))
 
 
 def test_a_missing_bound_is_confirmed(item: Question) -> None:
-    result = search(about(item, "readable(row, n.toNat)"), FEW)
+    result = search(about(item, "readable(row, n.toNat)", limit="2 < n.toNat"), FEW)
     example = result.counterexample
     assert not result.reason and result.as_claimed and example is not None and example.native is not None
-    assert (example.model_error, example.native.level, example.satisfies_preconditions) == (
-        ModelErrorKind.OUT_OF_BOUNDS_READ, ReproductionLevel.FUNCTION_HARNESS, True)
+    assert (example.model_error, example.native.level, example.satisfies_preconditions, example.satisfies_limits) == (
+        ModelErrorKind.OUT_OF_BOUNDS_READ, ReproductionLevel.FUNCTION_HARNESS, True, True)
+    assert int(next(value.value for value in example.inputs if value.name == "n"), 16) > 2
 
 
 def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None:
@@ -82,3 +136,19 @@ def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None
 
     seeded = sensitivity(asked, FEW)
     assert seeded.check is not None, [(a.edit.what, a.result) for a in seeded.attempts]
+
+
+def test_a_statement_about_two_compiled_versions(items: Question) -> None:
+    result = search(about_both(items, "plain(row, n.toNat + 1)"), FEW)
+    example = result.counterexample
+    assert result.as_claimed and not result.disagreements and example is not None and example.native is not None
+    assert (example.version, example.native.started_at, example.satisfies_preconditions) == ("other_item", "other_item", True)
+    assert result.satisfiability is not None and result.satisfiability.exercised
+
+    asked = about_both(items, "plain(row, n.toNat + 2)")
+    found, seeded = search(asked, FEW), sensitivity(asked, FEW)
+    assert not found.reason and not found.failing and not found.disagreements
+    assert seeded.check is not None, [(a.version, a.edit.what, a.result) for a in seeded.attempts]
+    (row,) = version_evidence(found, seeded)
+    assert row.satisfiability is not None and row.satisfiability.exercised and row.sensitivity is not None
+    assert row.sensitivity.variant_model_sha256 != seeded.check.variant_model_sha256
