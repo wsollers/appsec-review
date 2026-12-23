@@ -115,7 +115,8 @@ class Answer:
     out the very input the finding describes. ``described`` names the functions the project wrote whose behavior a
     refutation takes from a description instead of their code. ``stops_only`` names those of them where it
     only uses that the function never returns, and a check of the compiled code says the same.
-    ``third_party`` names the libraries it takes the behavior of a function from. ``modelled`` says that the
+    ``third_party`` names the libraries it takes the behavior of a function from. ``object_facts`` says that it
+    rests on a fact about an object, which leaves aside writes from memory errors elsewhere. ``modelled`` says that the
     finding got a Lean statement, or that a tool could compile the code its harness needs.
     """
 
@@ -138,6 +139,7 @@ class Answer:
     described: tuple[str, ...] = ()
     stops_only: tuple[str, ...] = ()
     third_party: tuple[str, ...] = ()
+    object_facts: bool = False
     cost: Cost = Cost()
 
     @classmethod
@@ -161,6 +163,7 @@ class Answer:
             judged_threads=raw.get("judged_threads", False),
             callers_rule_out_input=raw.get("callers_rule_out_input", False), described=tuple(raw.get("described", ())),
             stops_only=tuple(raw.get("stops_only", ())), third_party=tuple(raw.get("third_party", ())),
+            object_facts=raw.get("object_facts", False),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if extra := sorted(set(result.stops_only) - set(result.described)):
             raise ValueError(f"stops_only names {extra[0]}, which is not in described")
@@ -346,13 +349,14 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     models leave out a body that is not known, the function counts as described, so doubt cannot help the pipeline.
     A described function only stops the program if its compiled code confirms that it never returns and the
     assumption states nothing else for the proof. The result lists the conditions that leave out the reported
-    input; of these, only a judged one about callers makes them rule out the input.
+    input; of these, only a judged one about callers makes them rule out the input. A fact about an object is
+    recognised by its kind, so a record that leaves out what such a fact assumes cannot hide it.
     """
     if result.outcome is not Outcome.REFUTED or not isinstance(part, RoundBundle):
         return {}
     callers, threads, described, effects, libraries = False, False, set[str](), set[str](), set[str]()
     left_out_input = {row.assumption_id for row in result.ruled_out_inputs or ()}
-    never_arrives = False
+    never_arrives = object_facts = False
 
     def sort(row: FunctionFingerprint, item: ExternalAssumption, only_stops: bool) -> None:
         library = next((copy.library for copy in bundled if copy.has(row)), None)
@@ -375,6 +379,7 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
         for use in uses:
             item = known.get(use.assumption_id)
             if item is None or item.internal:
+                object_facts |= item is not None
                 continue
             subjects = {row.subject for row in item.describes}
             called = {row.subject for row in item.describes if row.kind is DependencyKind.LIBRARY}
@@ -401,7 +406,8 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
                         sort(functions[key], item, (item.assumption_id, key) in stops)
     return {"judged_callers": callers, "judged_threads": threads, "callers_rule_out_input": never_arrives,
             "described": tuple(sorted(described)),
-            "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries))}
+            "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries)),
+            "object_facts": object_facts}
 
 
 def _library_name(item: ExternalAssumption) -> str:
