@@ -8,7 +8,7 @@ from typing import Any
 
 from appsec_review.inference import Infer, infer as default_infer
 from appsec_review.lean.determination.identity import DocumentRef
-from appsec_review.lean.determination.source_lists import rules_out_yes
+from appsec_review.lean.determination.source_lists import shortfall
 from appsec_review.lean.determination.statement_check import (
     CheckAnswer,
     CheckSubject,
@@ -91,8 +91,8 @@ def attempt_of(task: Task, earlier: Iterable[StatementCheck], same_claim: SameCl
 
 def _shows_more(task: Task, known: StatementCheck) -> bool:
     """Whether an earlier answer was left open while source was missing that this question does show."""
-    return (isinstance(task, CheckTask) and known.answer is CheckAnswer.CANNOT_TELL and not known.complete
-            and not rules_out_yes(task.request.lists))
+    return (isinstance(task, CheckTask) and known.answer is CheckAnswer.CANNOT_TELL
+            and shortfall(task.subject, task.request.lists) < known.shortfall)
 
 
 def answer_all(checker: Checker, reader: Checker, tasks: Iterable[Task], earlier: Iterable[StatementCheck] = (), *,
