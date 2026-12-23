@@ -227,22 +227,14 @@ class _Generation:
     def publish_choice(self, choice: ContractChoice) -> None:
         """Publish who answers for functions that several contracts list, with a gap where none of them does."""
         self.job.write_json(LEAN_CONTRACT_CHOICE, "contract-choice.json", choice.to_dict())
-        commits = {row.contract_id: row.git_sha for row in choice.contracts}
         unanswered: dict[tuple[str, ...], list[str]] = defaultdict(list)
         for row in choice.shared_functions:
             if row.answered_by is None:
                 unanswered[tuple(item.contract_id for item in row.listed_by)].append(row.qualified_name)
         for contracts, functions in sorted(unanswered.items()):
-            if choice.commit is None:
-                reason = "the commit of this run is unknown"
-            else:
-                several = any(commits[name] == choice.commit for name in contracts)
-                reason = (f"{'more than one' if several else 'none'} of them is for the commit of this run, "
-                          f"{choice.commit[:12]}")
-            named = ", ".join(f"{name} ({(commits[name] or 'no commit')[:12]})" for name in contracts)
             more = f" and {len(functions) - 3} more" * (len(functions) > 3)
             self.gap(f"no contract answers for {len(functions)} function{'s' * (len(functions) > 1)} that several "
-                     f"contracts list, because {reason}. Contracts: {named}. Functions: {', '.join(functions[:3])}{more}")
+                     f"contracts list, because {choice.no_answer(contracts)}. Functions: {', '.join(functions[:3])}{more}")
 
     # Build profiles
 
