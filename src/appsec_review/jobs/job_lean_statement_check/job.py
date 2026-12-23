@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.guidance.compose import pin_bundle
-from appsec_review.inference import Infer, ModelRequest, ModelResult, infer as default_infer
+from appsec_review.inference import Infer, infer as default_infer
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
@@ -32,6 +32,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_contracts,
     load_rounds,
 )
+from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph, SnapshotInventory
@@ -47,7 +48,6 @@ from appsec_review.lean.determination.vocabulary import (
     Disposition,
     ItemKind,
 )
-from appsec_review.observability.model_calls import call_model
 from appsec_review.runtime import (
     DispatchClass,
     Job,
@@ -231,16 +231,6 @@ def _items_digest(documents: Iterable[Mapping[str, Any]]) -> str:
     return canonical_json_sha256(sorted(canonical_json_sha256(row) for row in documents))
 
 
-def _recorded(infer: Infer, unit: UnitContext) -> Infer:
-    """Every call with its cost in the telemetry of the run, which is there even if this attempt never ends."""
-    def call(request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
-        job = unit.job
-        return call_model(infer, request, timeout_seconds=timeout_seconds, run_root=Path(job.run_root),
-                          run_id=job.run_id, job_id=JOB_ID, attempt_id=job.attempt_id, step_id=unit.step_id,
-                          task_id=unit.task_id, retry_count=request.remediation_attempt)
-    return call
-
-
 def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mapping[str, Any]]:
     def check(unit: UnitContext) -> Mapping[str, Any]:
         job = unit.job
@@ -266,7 +256,7 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
             checker, [task for row in checked for task in row.questions.tasks],
             [check for row in rounds for check in row.bundle.statement_checks], nonce=job.run_id,
             parallel=settings.parallel_questions, same_claim=_SameFinding(rounds, claims),
-            on_reply=lambda reply: write(reply_files(reply)), infer=_recorded(infer, unit), run_root=job.run_root)
+            on_reply=lambda reply: write(reply_files(reply)), infer=recorded(infer, unit), run_root=job.run_root)
         write(check_file(row.check) for row in answers.kept)
         documents = [row.to_dict() for row in _round_items(job, claims, checker, checked, answers, rounds).values()]
         for document in documents:

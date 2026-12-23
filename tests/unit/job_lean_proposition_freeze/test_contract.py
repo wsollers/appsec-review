@@ -6,8 +6,10 @@ import tomllib
 
 import pytest
 
+from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_proposition_freeze import JOB_ID
 from appsec_review.jobs.job_lean_proposition_freeze.settings import PropositionFreezeSettings
+from appsec_review.jobs.job_lean_statement_check import JOB_ID as CHECK_ID
 from appsec_review.orchestration.topology import wave1_dependencies
 from appsec_review.runtime.registry import builtin_registry
 
@@ -21,6 +23,14 @@ def test_the_job_is_registered_after_the_claims_and_models_and_off_by_default() 
     # The model generation job is reached through the intake, which also waits for it.
     assert edges is not None and edges[JOB_ID] == ("job_lean_claim_intake",)
     assert "job_lean_model_generation" in edges["job_lean_claim_intake"]
+
+
+@pytest.mark.parametrize("profile", [None, *sorted(path.stem for path in (ROOT / "profiles").glob("*.toml"))])
+def test_no_model_checks_its_own_statements(profile: str | None) -> None:
+    config = load_config(ROOT / "appsec-review.toml", profile=profile)
+    author, checker = (config.jobs[job].settings["models"]["default"]["model"] for job in (JOB_ID, CHECK_ID))
+    # The providers spell the same model with a dot or a dash.
+    assert author.replace(".", "-") != checker.replace(".", "-")
 
 
 @pytest.mark.parametrize("raw, message", [

@@ -125,6 +125,7 @@ class GlobalVar:
     align: int
     linkage: str
     thread_local: bool
+    dbg: int | None = None
 
 
 class Tokens:
@@ -731,7 +732,8 @@ class Module:
         text = self.globals_text.get(name)
         if text is None:
             return None
-        text = re.split(r", !dbg !\d+", text)[0]
+        dbg = re.search(r", !dbg !(\d+)", text)
+        text = text[: dbg.start()] if dbg else text
         t = Tokens(text)
         thread = False
         linkage = "external"
@@ -752,7 +754,7 @@ class Module:
                 t.next()
                 if t.peek() == "(":
                     t.skip_group()
-        g = GlobalVar(name, ty, constant, init, align, linkage, thread)
+        g = GlobalVar(name, ty, constant, init, align, linkage, thread, int(dbg[1]) if dbg else None)
         self._globals[name] = g
         return g
 
