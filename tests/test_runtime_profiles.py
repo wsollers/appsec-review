@@ -614,11 +614,11 @@ def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
     deps = enabled_wave1_dependencies(set(active_job_ids(config, config.jobs)), set(registry.job_ids()))
     assert deps is not None
     enabled = sorted(deps)
-    assert len(enabled) == 48
-    assert "job_cbmc_analysis" not in enabled
+    assert len(enabled) == 49
+    assert "job_cbmc_analysis" not in enabled and "job_esbmc_analysis" in enabled
     cbmc_loaded = load_config(ROOT / "appsec-review.toml", profile=profile, cbmc=True)
     cbmc_deps = enabled_wave1_dependencies(set(active_job_ids(cbmc_loaded, cbmc_loaded.jobs)), set(registry.job_ids()))
-    assert cbmc_deps is not None and len(cbmc_deps) == 49 and 'job_cbmc_analysis' in cbmc_deps
+    assert cbmc_deps is not None and len(cbmc_deps) == 50 and 'job_cbmc_analysis' in cbmc_deps
 
     class _ValidatorContextProxy:
         def __init__(self, inner, upstream_handoffs):

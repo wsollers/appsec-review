@@ -1,7 +1,7 @@
 """Finding-seeded CBMC evidence; no native target execution or claim-state changes."""
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 import hashlib
@@ -14,7 +14,7 @@ from appsec_review import seeding
 from appsec_review.config.cbmc import CbmcSettings
 from appsec_review.config.seeding import SeededSettings
 from appsec_review.indexing.store import AcceptedHandoff, ShardSet, accepted_handoff
-from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, producer_gap
+from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, ResultSelector, producer_gap
 from appsec_review.jobs.artifacts import (
     CBMC_COVERAGE,
     CBMC_PLAN,
@@ -56,7 +56,7 @@ from appsec_review.retrieval.index import (
 )
 from appsec_review.retrieval.observations import classify
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
 from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.seeding import units as unit_selection
 from appsec_review.storage import atomic_bytes, canonical_json, file_sha256
@@ -64,6 +64,7 @@ from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import current_validation
 from appsec_review.swift_policy import swift_enabled_from_run
 from .analysis import (
+    TOOL_ID,
     Analysis,
     _artifact_identity,
     _observed_file_digest,
@@ -74,8 +75,10 @@ from .analysis import (
     stage_source,
 )
 from .protocol import (
+    CBMC_FRONTEND,
     CompilePreflight,
     CompileRejected,
+    Frontend,
     IMPLEMENTATION,
     compile_argv,
     preflight_compile_row,
@@ -114,6 +117,45 @@ _ADMITTED_COMPLETION_STATUSES = frozenset({
     "NOT_APPLICABLE",
 })
 _OWN_INDEX_SELECTION = IndexSelection(producer_indexes=((JOB_ID, "observations"),))
+
+
+@dataclass(frozen=True, slots=True)
+class Checker:
+    """What differs between the bounded model checkers that share this job's selection and publication."""
+
+    job_id: str
+    label: str
+    #: Names the schemas (``appsec-review/<key>-plan/1``...), shards, coverage rows and scanner.
+    key: str
+    tool_id: str
+    implementation: str
+    settings: Any
+    engine: Any
+    frontend: Frontend
+    selector: Callable[[], ResultSelector]
+    plan: Artifact
+    results: Artifact
+    coverage: Artifact
+    summary: Artifact
+    raw: Artifact
+
+    def schema(self, name: str) -> str:
+        return f"appsec-review/{self.key}-{name}/1"
+
+    @property
+    def own_index(self) -> IndexSelection:
+        return IndexSelection(producer_indexes=((self.job_id, "observations"),))
+
+    @property
+    def produces(self) -> tuple[Artifact, ...]:
+        return (self.plan, self.results, self.coverage, self.summary, self.raw)
+
+
+CBMC = Checker(
+    job_id=JOB_ID, label="CBMC", key="cbmc", tool_id=TOOL_ID, implementation=IMPLEMENTATION,
+    settings=CbmcSettings, engine=Analysis, frontend=CBMC_FRONTEND, selector=json_selector,
+    plan=CBMC_PLAN, results=CBMC_RESULTS, coverage=CBMC_COVERAGE, summary=CBMC_SUMMARY, raw=CBMC_RAW,
+)
 _REF_FIELD_RE = re.compile(
     r"(?:.*_)?(?:artifact|artifacts|reference|references|receipt|receipts|execution|executions)$"
 )
@@ -235,10 +277,10 @@ def _is_admitted_seed_shard(
     )
 
 
-def _snapshot(context: Any) -> str:
+def _snapshot(context: Any, checker: Checker = CBMC) -> str:
     value = context.evidence_target_snapshot or context.source_fingerprint
     if not value or value == "none":
-        raise ValueError("CBMC requires an admitted target evidence identity")
+        raise ValueError(f"{checker.label} requires an admitted target evidence identity")
     return value
 
 
@@ -382,11 +424,11 @@ def accepted_cpp_scopes(run_root: Path) -> tuple[Mapping[str, Any], list[IndexSc
     return accepted_doc, scopes, unavailable
 
 
-def _accepted_cpp_scopes_for_snapshot(context: Any, snapshot: str, *, cpp: Any = None):
+def _accepted_cpp_scopes_for_snapshot(context: Any, snapshot: str, *, cpp: Any = None, checker: Checker = CBMC):
     if cpp is None:
         cpp = _accepted_upstream_handoff(context.run_root, "job_cpp_compiled_analysis", required=False)
     if cpp is None:
-        raise ValueError("CBMC accepted C/C++ handoff is unavailable")
+        raise ValueError(f"{checker.label} accepted C/C++ handoff is unavailable")
     summary_ref = cpp.handoff.get("outputs", {}).get("acceptance.publish_handoff", {}).get("artifact")
     if not isinstance(summary_ref, Mapping) or not any(
         ref["path"] == summary_ref["path"] and ref["sha256"] == summary_ref["sha256"]
@@ -398,19 +440,19 @@ def _accepted_cpp_scopes_for_snapshot(context: Any, snapshot: str, *, cpp: Any =
         raise ValueError("unsupported accepted C/C++ summary")
     accepted, scopes, unavailable = accepted_cpp_scopes(context.run_root)
     if accepted["handoff"].get("source_fingerprint") != snapshot:
-        raise ValueError("CBMC accepted C/C++ input belongs to a different target")
+        raise ValueError(f"{checker.label} accepted C/C++ input belongs to a different target")
     return scopes, unavailable
 
 
-def _inputs(context: Any):
+def _inputs(context: Any, checker: Checker = CBMC):
     with _run_validation_scope(context.run_root):
         manifest_path, manifest_sha = resolve_context_manifest(context)
         manifest, _ = load_verified_manifest(
-            context.run_root, manifest_path, manifest_sha, selection=_OWN_INDEX_SELECTION,
+            context.run_root, manifest_path, manifest_sha, selection=checker.own_index,
         )
-        snapshot = _snapshot(context)
+        snapshot = _snapshot(context, checker)
         if manifest["target_snapshot"] != snapshot:
-            raise ValueError("CBMC input manifest belongs to a different target snapshot")
+            raise ValueError(f"{checker.label} input manifest belongs to a different target snapshot")
         bound = {"path": manifest_path.relative_to(context.run_root).as_posix(), "sha256": manifest_sha}
         cpp = _accepted_upstream_handoff(context.run_root, "job_cpp_compiled_analysis", required=False)
         if cpp is None:
@@ -427,7 +469,7 @@ def _inputs(context: Any):
                 (".c", ".cc", ".cpp", ".cxx", ".c++"))
                          for row in source_store.entities(source_store.shards, kinds=("source_file",)))
             return bound, [], ({"compiled": "accepted native compilation is unavailable"} if native else {}), []
-        scopes, unavailable = _accepted_cpp_scopes_for_snapshot(context, snapshot, cpp=cpp)
+        scopes, unavailable = _accepted_cpp_scopes_for_snapshot(context, snapshot, cpp=cpp, checker=checker)
         admitted = {
             name: handoff
             for name in sorted(SEED_PRODUCERS)
@@ -460,7 +502,7 @@ def _inputs(context: Any):
             location = row.get("location") or {}
             expected = source_hashes.get(location.get("path"))
             if expected is not None and location.get("file_sha256") not in expected:
-                raise ValueError("CBMC scanner seed and accepted build source identities differ")
+                raise ValueError(f"{checker.label} scanner seed and accepted build source identities differ")
             if (expected is None and classify(row["payload"]) == "source_sast"
                     and str(location.get("path", "")).lower().endswith((".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh"))):
                 unmapped_native.add((location["path"], location["start_line"], location["end_line"]))
@@ -484,7 +526,7 @@ class _ScopeCompilePartition:
     rejected_project: seeding.ProjectScope | None
 
 
-def _partition_scope(scope: IndexScope) -> _ScopeCompilePartition:
+def _partition_scope(scope: IndexScope, checker: Checker = CBMC) -> _ScopeCompilePartition:
     prefix = project_prefix(scope.root)
     clang_supported, clang_unsupported = partition_compile_commands(scope.compile_commands)
     container_rows = container_compile_database(scope.root, clang_supported, case_root=scope.case_root)
@@ -499,7 +541,7 @@ def _partition_scope(scope: IndexScope) -> _ScopeCompilePartition:
         rel = str(cmd["target_path"])[len(prefix):]
         scratch_row = dict(cmd, file=f"/scratch/source/{rel}")
         try:
-            preflight = preflight_compile_row(container_row, project_root=scope.root)
+            preflight = preflight_compile_row(container_row, project_root=scope.root, frontend=checker.frontend)
         except CompileRejected as exc:
             rejected_rows.append(scratch_row)
             rejected_reasons.setdefault(rel, str(exc))
@@ -560,19 +602,19 @@ def _merge_seed_lists(existing: Sequence[Mapping[str, Any]], incoming: Sequence[
     return sorted(by_loc.values(), key=lambda s: (s["rank"], s["path"], s["start_line"], s["end_line"]))
 
 
-def plan(context: Any, settings: CbmcSettings) -> dict[str, Any]:
+def plan(context: Any, settings: Any, *, checker: Checker = CBMC) -> dict[str, Any]:
     with _run_validation_scope(context.run_root):
         if not settings.enabled:
             manifest_path, manifest_sha = resolve_context_manifest(context)
             manifest_doc, _ = load_verified_manifest(
-                context.run_root, manifest_path, manifest_sha, selection=_OWN_INDEX_SELECTION,
+                context.run_root, manifest_path, manifest_sha, selection=checker.own_index,
             )
-            snapshot = _snapshot(context)
+            snapshot = _snapshot(context, checker)
             if manifest_doc["target_snapshot"] != snapshot:
-                raise ValueError("CBMC input manifest belongs to a different target snapshot")
+                raise ValueError(f"{checker.label} input manifest belongs to a different target snapshot")
             bound = {"path": manifest_path.relative_to(context.run_root).as_posix(), "sha256": manifest_sha}
             return {
-                "schema": "appsec-review/cbmc-plan/1",
+                "schema": checker.schema("plan"),
                 "target_snapshot": snapshot,
                 "input_manifest": bound,
                 "work": [],
@@ -580,8 +622,8 @@ def plan(context: Any, settings: CbmcSettings) -> dict[str, Any]:
                 "gaps": [],
                 "eligible_scopes": 0,
             }
-        manifest, scopes, unavailable, shards = _inputs(context)
-        partitions = {scope.case_id: _partition_scope(scope) for scope in scopes}
+        manifest, scopes, unavailable, shards = _inputs(context, checker)
+        partitions = {scope.case_id: _partition_scope(scope, checker) for scope in scopes}
         seeds = seeding.extract_seeds(
             context.run_root, [], [partitions[scope.case_id].admissible_project for scope in scopes],
             seed_limit=settings.max_seeds_per_scope, extra_observation_shards=shards,
@@ -723,27 +765,27 @@ def plan(context: Any, settings: CbmcSettings) -> dict[str, Any]:
         omitted["translation_units"] = max(0, len(work) - settings.max_translation_units)
         if any(omitted.values()):
             gaps.append(_gap(f"selection budget omitted {omitted}", code=GapCode.TRUNCATED))
-        return {"schema": "appsec-review/cbmc-plan/1", "target_snapshot": _snapshot(context),
+        return {"schema": checker.schema("plan"), "target_snapshot": _snapshot(context, checker),
                 "input_manifest": manifest, "work": work[:settings.max_translation_units],
                 "omitted": omitted, "gaps": _dedup_gaps(gaps), "eligible_scopes": len(selected_scopes)}
 
 
-def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettings,
-            executor_factory=None) -> dict[str, Any]:
+def analyze(unit: UnitContext, document: Mapping[str, Any], settings: Any,
+            executor_factory=None, *, checker: Checker = CBMC) -> dict[str, Any]:
     with _run_validation_scope(unit.job.run_root):
         manifest_path, manifest_sha = resolve_context_manifest(unit.job)
         bound = {"path": manifest_path.relative_to(unit.job.run_root).as_posix(), "sha256": manifest_sha}
-        snapshot = _snapshot(unit.job)
+        snapshot = _snapshot(unit.job, checker)
         if bound != document["input_manifest"] or snapshot != document["target_snapshot"]:
-            raise ValueError("CBMC admitted inputs changed between selection and execution")
+            raise ValueError(f"{checker.label} admitted inputs changed between selection and execution")
         manifest_doc, _ = load_verified_manifest(
-            unit.job.run_root, manifest_path, manifest_sha, selection=_OWN_INDEX_SELECTION,
+            unit.job.run_root, manifest_path, manifest_sha, selection=checker.own_index,
         )
         if manifest_doc["target_snapshot"] != snapshot:
-            raise ValueError("CBMC input manifest belongs to a different target snapshot")
+            raise ValueError(f"{checker.label} input manifest belongs to a different target snapshot")
         if not settings.enabled:
             return {
-                "schema": "appsec-review/cbmc-analysis/1",
+                "schema": checker.schema("analysis"),
                 "target_snapshot": document["target_snapshot"],
                 "settings": asdict(settings),
                 "results": [],
@@ -753,9 +795,10 @@ def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettin
                 "source_artifacts": [],
                 "counts": {},
             }
-        scopes, _ = _accepted_cpp_scopes_for_snapshot(unit.job, snapshot) if document["work"] else ((), {})
+        scopes, _ = (_accepted_cpp_scopes_for_snapshot(unit.job, snapshot, checker=checker)
+                     if document["work"] else ((), {}))
         by_id = {scope.scope_id: scope for scope in scopes}
-        engine = Analysis(unit, settings, executor_factory=executor_factory)
+        engine = checker.engine(unit, settings, executor_factory=executor_factory)
         staged: dict[str, Path] = {}
         source_artifacts = []
         refused: dict[str, str] = {}
@@ -764,10 +807,14 @@ def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettin
         for item in document["work"]:
             scope = by_id[item["scope_id"]]
             if dict(scope.compile_database) != item["compile_database"]:
-                raise ValueError("CBMC compile database changed after selection")
+                raise ValueError(f"{checker.label} compile database changed after selection")
             if engine.clock() >= engine.deadline:
                 results.append(engine.record(scope, item["seeds"], "not_attempted", "analysis budget exhausted",
                                              gaps=["analysis_budget"]))
+                continue
+            if engine.refusal is not None:
+                gap, reason = engine.refusal
+                results.append(engine.record(scope, item["seeds"], "not_attempted", reason, gaps=[gap]))
                 continue
             remaining_proofs = settings.max_proof_runs - proof_runs
             if remaining_proofs <= 0:
@@ -780,7 +827,7 @@ def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettin
                 ))
                 continue
             try:
-                preflight = preflight_compile_row(item["row"], project_root=scope.root)
+                preflight = preflight_compile_row(item["row"], project_root=scope.root, frontend=checker.frontend)
             except CompileRejected as exc:
                 results.append(engine.record(
                     scope,
@@ -854,8 +901,8 @@ def analyze(unit: UnitContext, document: Mapping[str, Any], settings: CbmcSettin
             if result["gaps"]:
                 gaps.append(_gap("; ".join(result["gaps"]) + ": " + result["reason"], scope=result["scope_id"]))
         gaps = _dedup_gaps(gaps)
-        return {"schema": "appsec-review/cbmc-analysis/1", "target_snapshot": document["target_snapshot"],
-                "settings": asdict(settings), "results": results, "gaps": gaps,
+        return {"schema": checker.schema("analysis"), "target_snapshot": document["target_snapshot"],
+                "settings": {**asdict(settings), "image_id": engine.image_id}, "results": results, "gaps": gaps,
                 "omitted": document["omitted"], "executions": engine.calls, "source_artifacts": source_artifacts,
                 "counts": dict(sorted(Counter(result["judgment"] for result in results).items()))}
 
@@ -878,6 +925,7 @@ def _location(
     *,
     run_root: Path | None = None,
     line_offsets_cache: dict[tuple[str, str, str], tuple[int, ...]] | None = None,
+    checker: Checker = CBMC,
 ) -> SourceLocation:
     scope = scopes[scope_id]
     accepted = next(item for item in scope.files if item["target_path"] == seed["path"])
@@ -887,7 +935,7 @@ def _location(
         run_root,
         src_path,
         expected_sha,
-        error_message="CBMC seed source changed before publication",
+        error_message=f"{checker.label} seed source changed before publication",
     )
     cache_key = (scope_id, str(seed["path"]), expected_sha)
     if line_offsets_cache is not None and cache_key in line_offsets_cache:
@@ -898,11 +946,11 @@ def _location(
             line_offsets_cache[cache_key] = offsets
     line_count = len(offsets) - 1
     if not 1 <= seed["start_line"] <= seed["end_line"] <= line_count:
-        raise ValueError("CBMC seed line is outside the accepted source file")
+        raise ValueError(f"{checker.label} seed line is outside the accepted source file")
     return SourceLocation(snapshot, seed["path"], seed["file_sha256"],
                           offsets[seed["start_line"] - 1], offsets[seed["end_line"]],
                           seed["start_line"], seed["end_line"], 1, 1,
-                          producer_location={"producer": JOB_ID}, mapping_method="accepted-cpp-source-map",
+                          producer_location={"producer": checker.job_id}, mapping_method="accepted-cpp-source-map",
                           confidence=1.0)
 
 
@@ -945,13 +993,14 @@ def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any] | str, *, unit_id: str 
 
 
 def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[str, Any],
-            analysis_ref: Mapping[str, Any]) -> dict[str, Any]:
-    snapshot = _snapshot(unit.job)
+            analysis_ref: Mapping[str, Any], *, checker: Checker = CBMC) -> dict[str, Any]:
+    snapshot = _snapshot(unit.job, checker)
     run_root = unit.job.run_root
     with _run_validation_scope(run_root):
         artifacts = _collect_artifacts(run_root, document, plan_ref, analysis_ref)
-        settings = CbmcSettings.from_mapping(unit.job.config.settings)
-        scopes, _ = _accepted_cpp_scopes_for_snapshot(unit.job, snapshot) if document["results"] else ((), {})
+        settings = checker.settings.from_mapping(unit.job.config.settings)
+        scopes, _ = (_accepted_cpp_scopes_for_snapshot(unit.job, snapshot, checker=checker)
+                     if document["results"] else ((), {}))
         by_id = {scope.scope_id: scope for scope in scopes}
         line_offsets_cache: dict[tuple[str, str, str], tuple[int, ...]] = {}
         retained_cache: dict[tuple[str, str, int, str, str], tuple[dict[str, Any], ...]] = {}
@@ -959,10 +1008,10 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
         counts = dict(document["counts"])
         deduped_gaps = _dedup_gaps(document["gaps"])
         for label in ("results", "coverage"):
-            shard_id = f"cbmc-{label}-{unit.job.attempt_id}"
-            fingerprint = hashlib.sha256(canonical_json({"implementation": IMPLEMENTATION, "label": label,
+            shard_id = f"{checker.key}-{label}-{unit.job.attempt_id}"
+            fingerprint = hashlib.sha256(canonical_json({"implementation": checker.implementation, "label": label,
                                                          "analysis": analysis_ref["sha256"]})).hexdigest()
-            shard_artifact = CBMC_RESULTS if label == "results" else CBMC_COVERAGE
+            shard_artifact = checker.results if label == "results" else checker.coverage
             path = _job_open_sqlite(unit.job, shard_artifact, f"{shard_id}.sqlite")
             builder = IndexBuilder(path, name="observations", fingerprint=fingerprint,
                                    target_snapshot=snapshot, shard_id=shard_id)
@@ -976,11 +1025,12 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
                         result["scope_id"],
                         run_root=run_root,
                         line_offsets_cache=line_offsets_cache,
+                        checker=checker,
                     )
                     properties = result["properties"]
                     payload = {key: value for key, value in result.items() if key not in {
                         "properties", "executions", "normalized_compile_arguments", "admitted_compile_arguments"}}
-                    payload.update(schema="appsec-review/cbmc-result/1", tool_id="tool-cbmc", scanner="cbmc",
+                    payload.update(schema=checker.schema("result"), tool_id=checker.tool_id, scanner=checker.key,
                                    category="bounded_model_check", native_severity="info",
                                    properties=properties[:settings.max_property_summaries],
                                    omitted_properties=result["omitted_properties"],
@@ -1002,59 +1052,62 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
                             retained = retain_native_output(
                                 run_root,
                                 _verify_artifact_identity(run_root, native),
-                                parser_identity=IMPLEMENTATION,
-                                complete=True,
+                                parser_identity=checker.implementation,
+                                complete=result.get("native_complete", True),
                                 native_result_count=result["property_count"],
                                 expected=native,
                                 execution_reference=native_exec,
                                 events=unit.job.events,
                                 unit_id=unit.unit_id,
                             )
-                            refs = (select_native(retained.as_dict(), json_selector()).as_dict(),)
+                            refs = (select_native(retained.as_dict(), checker.selector()).as_dict(),)
                             retained_cache[ret_key] = refs
-                    payload["common"] = common_metadata(payload, evidence_refs=refs, payload_schema=IMPLEMENTATION,
+                    payload["common"] = common_metadata(payload, evidence_refs=refs,
+                                                        payload_schema=checker.implementation,
                                                         record_kind="observation")
                     identity = LogicalIdentity.derive(EntityKind.REVIEW_SIGNAL, snapshot, {
-                        "producer": JOB_ID, "analysis": analysis_ref["sha256"], "ordinal": ordinal})
+                        "producer": checker.job_id, "analysis": analysis_ref["sha256"], "ordinal": ordinal})
                     builder.add_entity(EntityRecord(
                         identity, identity.value, result["function"] or result["scope_id"],
-                        f"CBMC {result['judgment']}: {result['reason']}", payload, location))
+                        f"{checker.label} {result['judgment']}: {result['reason']}", payload, location))
             # A selected function analysis is never whole-project coverage, even when every property passed.
             status = "partial" if any(item["property_count"] for item in document["results"]) else "unavailable"
             reason = "Finding-seeded function-entry models only; no whole-program or caller-reachability conclusion."
             if not settings.enabled:
-                reason = "CBMC bounded analysis disabled by policy (settings.enabled = false); this is not clean coverage."
+                reason = (f"{checker.label} bounded analysis disabled by policy (settings.enabled = false); "
+                          "this is not clean coverage.")
             elif not document["results"]:
                 reason = "No eligible seeded C/C++ work was attempted; this is not clean coverage."
             elif status == "unavailable":
-                reason = "No CBMC property results were accepted; failed or omitted work is not clean coverage."
+                reason = (f"No {checker.label} property results were accepted; "
+                          "failed or omitted work is not clean coverage.")
             if label == "coverage":
-                builder.add_coverage("cbmc", status, reason)
+                builder.add_coverage(checker.key, status, reason)
                 for gap in deduped_gaps:
-                    builder.add_coverage("cbmc:" + gap["gap_id"], "unavailable", gap["reason"])
+                    builder.add_coverage(f"{checker.key}:" + gap["gap_id"], "unavailable", gap["reason"])
             digest = builder.build()
             _remember_file_digest(run_root, path, digest)
             indexes.append(IndexIdentity("observations", "appsec-review/retrieval-index/2", digest, fingerprint,
                                          path.relative_to(run_root).as_posix(),
-                                         {"job": JOB_ID, "unit": unit.unit_id},
+                                         {"job": checker.job_id, "unit": unit.unit_id},
                                          tuple(gap["reason"] for gap in deduped_gaps), shard_id))
 
         upstream_path, upstream_sha = resolve_context_manifest(unit.job)
         upstream, _ = load_verified_manifest(
-            run_root, upstream_path, upstream_sha, selection=_OWN_INDEX_SELECTION,
+            run_root, upstream_path, upstream_sha, selection=checker.own_index,
         )
         if upstream["target_snapshot"] != snapshot:
-            raise ValueError("CBMC input manifest belongs to a different target snapshot")
+            raise ValueError(f"{checker.label} input manifest belongs to a different target snapshot")
         inherited = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
-                     for item in upstream["indexes"] if item.get("producer", {}).get("job") != JOB_ID]
-        manifest = _job_output_file(unit.job, CBMC_SUMMARY, "index-manifest.json")
+                     for item in upstream["indexes"] if item.get("producer", {}).get("job") != checker.job_id]
+        manifest = _job_output_file(unit.job, checker.summary, "index-manifest.json")
         write_manifest(manifest, run_id=_job_run_id(unit.job), target_snapshot=snapshot,
                        target_root=Path(upstream["target_root"]), indexes=[*inherited, *indexes],
                        upstream_manifests=({"path": upstream_path.relative_to(run_root).as_posix(),
                                             "sha256": upstream_sha},))
         manifest_sha = _observed_file_digest(run_root, manifest)
         load_verified_manifest(
-            run_root, manifest, manifest_sha, selection=_OWN_INDEX_SELECTION,
+            run_root, manifest, manifest_sha, selection=checker.own_index,
         )
         manifest_ref = _artifact_identity(run_root, manifest)
 
@@ -1067,48 +1120,50 @@ def publish(unit: UnitContext, document: Mapping[str, Any], plan_ref: Mapping[st
         status = (ProducerStatus.SKIPPED_POLICY if not settings.enabled else
                   ProducerStatus.COMPLETED_WITH_GAPS if deduped_gaps else
                   ProducerStatus.SUCCEEDED if document["results"] else ProducerStatus.NOT_APPLICABLE)
-        summary = {"schema": SUMMARY_SCHEMA, "target_snapshot": snapshot, "plan": plan_ref,
+        summary = {"schema": checker.schema("summary"), "target_snapshot": snapshot, "plan": plan_ref,
                    "analysis": analysis_ref, "counts": counts, "omitted": document["omitted"],
-                   "image_id": document["settings"]["image_id"], "gaps": deduped_gaps,
+                   "image_id": document["settings"].get("image_id"), "gaps": deduped_gaps,
                    "terminal_status": status}
-        reference = _write(unit, _job_output_file(unit.job, CBMC_SUMMARY, "summary.json"), summary)
-        return {"schema": SUMMARY_SCHEMA, "artifact": reference, "artifacts": artifacts,
+        reference = _write(unit, _job_output_file(unit.job, checker.summary, "summary.json"), summary)
+        return {"schema": checker.schema("summary"), "artifact": reference, "artifacts": artifacts,
                 "index_manifest": manifest_ref,
                 "item_count": len(document["results"]), "gaps": deduped_gaps, "terminal_status": status,
                 **({"coverage_disposition": CoverageDisposition.SKIPPED_POLICY} if not settings.enabled
                    else {"coverage_disposition": CoverageDisposition.UNAVAILABLE} if coverage_unavailable else {})}
 
 
-def _validate(context: Any, result: Mapping[str, Any] | None) -> None:
-    settings = CbmcSettings.from_mapping(context.config.settings)
+def _validate(context: Any, result: Mapping[str, Any] | None, *, checker: Checker = CBMC) -> None:
+    settings = checker.settings.from_mapping(context.config.settings)
     if tuple(context.config.steps) != tuple(TOPOLOGY) or any(
         tuple(context.config.step(step).tasks) != tasks for step, tasks in TOPOLOGY.items()
     ):
-        raise ValueError("CBMC task topology differs from central configuration")
+        raise ValueError(f"{checker.label} task topology differs from central configuration")
     if result is not None:
         with _run_validation_scope(context.run_root):
             output = result["outputs"]["acceptance.publish_handoff"]
             summary = json.loads(_verify_artifact_identity(context.run_root, output["artifact"]).read_text(encoding="utf-8"))
             if (set(summary) != {"schema", "target_snapshot", "plan", "analysis", "counts", "omitted",
                                 "image_id", "gaps", "terminal_status"}
-                    or summary["schema"] != SUMMARY_SCHEMA or summary["target_snapshot"] != _snapshot(context)):
-                raise ValueError("invalid CBMC summary contract")
+                    or summary["schema"] != checker.schema("summary")
+                    or summary["target_snapshot"] != _snapshot(context, checker)):
+                raise ValueError(f"invalid {checker.label} summary contract")
             plan_doc = json.loads(_verify_artifact_identity(context.run_root, summary["plan"]).read_text(encoding="utf-8"))
             analysis = json.loads(_verify_artifact_identity(context.run_root, summary["analysis"]).read_text(encoding="utf-8"))
             _collect_artifacts(context.run_root, plan_doc, analysis)
             expected = dict(sorted(Counter(item["judgment"] for item in analysis["results"]).items()))
-            if (summary["image_id"] != settings.image_id or summary["counts"] != expected
+            image_id = getattr(settings, "image_id", analysis["settings"].get("image_id"))
+            if (summary["image_id"] != image_id or summary["counts"] != expected
                     or output["item_count"] != len(analysis["results"])
                     or summary["gaps"] != analysis["gaps"]):
-                raise ValueError("CBMC summary counts, gaps or image identity contradict its analysis")
+                raise ValueError(f"{checker.label} summary counts, gaps or image identity contradict its analysis")
 
 
-def build_job(*, executor_factory=None) -> Job:
+def build_job(*, executor_factory=None, checker: Checker = CBMC) -> Job:
     def load(unit: UnitContext):
         with _run_validation_scope(unit.job.run_root):
-            settings = CbmcSettings.from_mapping(unit.job.config.settings)
-            document = plan(unit.job, settings)
-            reference = _write(unit, _job_output_file(unit.job, CBMC_PLAN, "plan.json"), document)
+            settings = checker.settings.from_mapping(unit.job.config.settings)
+            document = plan(unit.job, settings, checker=checker)
+            reference = _write(unit, _job_output_file(unit.job, checker.plan, "plan.json"), document)
             if not settings.enabled:
                 return {"artifact": reference, "artifacts": _collect_artifacts(unit.job.run_root, document),
                         "gaps": [], "terminal_status": ProducerStatus.SKIPPED_POLICY,
@@ -1121,11 +1176,11 @@ def build_job(*, executor_factory=None) -> Job:
 
     def run(unit: UnitContext):
         with _run_validation_scope(unit.job.run_root):
-            settings = CbmcSettings.from_mapping(unit.job.config.settings)
+            settings = checker.settings.from_mapping(unit.job.config.settings)
             source = _read(unit, unit.output("load.accepted_inputs")["artifact"])
-            document = analyze(unit, source, settings, executor_factory)
-            reference = _write(unit, _job_output_file(unit.job, CBMC_RAW, "analysis.json"), document)
-            unit.job.events.write("CBMC_ANALYSIS_COMPLETED", unit_id=unit.unit_id,
+            document = analyze(unit, source, settings, executor_factory, checker=checker)
+            reference = _write(unit, _job_output_file(unit.job, checker.raw, "analysis.json"), document)
+            unit.job.events.write(f"{checker.key.upper()}_ANALYSIS_COMPLETED", unit_id=unit.unit_id,
                                   counts=document["counts"], execution_count=len(document["executions"]),
                                   gap_count=len(document["gaps"]))
             if not settings.enabled:
@@ -1143,20 +1198,24 @@ def build_job(*, executor_factory=None) -> Job:
     def accept(unit: UnitContext):
         with _run_validation_scope(unit.job.run_root):
             reference = unit.output("analyze.bounded_checks")["artifact"]
-            return publish(unit, _read(unit, reference), unit.output("load.accepted_inputs")["artifact"], reference)
+            return publish(unit, _read(unit, reference), unit.output("load.accepted_inputs")["artifact"], reference,
+                           checker=checker)
+
+    def validate(context: Any, result: Mapping[str, Any] | None) -> None:
+        _validate(context, result, checker=checker)
 
     units = (Unit("load.accepted_inputs", load),
              Unit("analyze.bounded_checks", run, ("load.accepted_inputs",)),
              Unit("acceptance.publish_handoff", accept, ("load.accepted_inputs", "analyze.bounded_checks")))
     return Job(
-        JOB_ID,
-        "cbmc_analysis",
+        checker.job_id,
+        f"{checker.key}_analysis",
         UnitExecutor(units).execute,
         units=units,
-        input_validators=(_validate,),
-        output_validators=(_validate,),
-        schema_identity=SUMMARY_SCHEMA,
-        produces=PRODUCES,
+        input_validators=(validate,),
+        output_validators=(validate,),
+        schema_identity=checker.schema("summary"),
+        produces=checker.produces,
         consumes=CONSUMES,
         target_access=TargetAccess.ACCEPTED_EVIDENCE,
         schedule_after=(

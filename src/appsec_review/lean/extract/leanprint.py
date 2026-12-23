@@ -318,6 +318,8 @@ class FunctionPrinter:
     def action(self, s: S) -> str:
         """The monadic term of a statement."""
         if s.op == "call":
+            if s.ty == "u" and self.pr.ops.get("call", "call") != "call":
+                return "pure ()"  # Only in a deliberately wrong model.
             args = [self.expr(a) for a in s.args[1:]]
             if peer := self.peer(s.args[0].data):
                 return " ".join([peer[0], *args])

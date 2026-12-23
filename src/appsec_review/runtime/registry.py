@@ -80,6 +80,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     from appsec_review.jobs.job_build_environment_analysis.job import build_job as build_environment
     from appsec_review.jobs.job_build_iteration import build_job as build_iteration
     from appsec_review.jobs.job_cbmc_analysis import build_job as build_cbmc_analysis
+    from appsec_review.jobs.job_esbmc_analysis import build_job as build_esbmc_analysis
     from appsec_review.jobs.job_lean_formalization import build_job as build_lean_formalization
     from appsec_review.jobs.job_lean_history import build_job as build_lean_history
     from appsec_review.jobs.job_lean_claim_intake import build_job as build_lean_claim_intake
@@ -179,6 +180,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     registry.register("job_cpp_compiled_analysis", build_cpp_compiled)
     registry.register("job_clang_static_analysis", build_clang_static_analysis)
     registry.register("job_cbmc_analysis", build_cbmc_analysis)
+    registry.register("job_esbmc_analysis", build_esbmc_analysis)
     registry.register("job_lean_formalization", build_lean_formalization)
     registry.register("job_lean_history", build_lean_history)
     registry.register("job_lean_model_generation", build_lean_model_generation)

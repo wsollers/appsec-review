@@ -301,7 +301,8 @@ def persist_configuration_revision(config: AppConfig, run_root: Path) -> Configu
                       "compiler_target": config.compiler_target.value,
                       "source": config.selection_source,
                       **({"no_build": True} if config.no_build else {}),
-                      **({"cbmc": config.cbmc_override} if config.cbmc_override is not None else {})},
+                      **({"cbmc": config.cbmc_override} if config.cbmc_override is not None else {}),
+                      **({"esbmc": config.esbmc_override} if config.esbmc_override is not None else {})},
         "operational_changes": changes,
     }
     immutable_bytes(run_root, relative + "/manifest.json", canonical_json(manifest))

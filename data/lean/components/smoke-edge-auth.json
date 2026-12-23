@@ -424,7 +424,23 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "anonymous-namespace-.read_key_material:ec7c58d407"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.compute_keyed_hex:39c92f1480"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.read_key_material:ec7c58d407",
+            "lean_expr": "result = 0 ∨ (16 ≤ u64(len_out) ∧ u64(len_out) ≤ 64 ∧ plain(buf, u64(len_out)))"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "keyed-message",
@@ -493,7 +509,23 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "anonymous-namespace-.compute_keyed_hex:39c92f1480"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.decode_hex_32:57a7ed4313"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.compute_keyed_hex:39c92f1480",
+            "lean_expr": "terminated(out_hex) ∧ strlen(out_hex) = 64"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "mac-output",
@@ -600,6 +632,15 @@
     {
       "subject": "the build that was analysed",
       "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
     }
   ]
 }

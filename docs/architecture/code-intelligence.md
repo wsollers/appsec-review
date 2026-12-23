@@ -3,7 +3,7 @@ title: "Code intelligence"
 kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
-jobs: ["job_binary_evidence_indexing", "job_cbmc_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_svf_alias_analysis", "job_tree_sitter_ast"]
+jobs: ["job_binary_evidence_indexing", "job_cbmc_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_esbmc_analysis", "job_svf_alias_analysis", "job_tree_sitter_ast"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Code intelligence
@@ -108,6 +108,12 @@ engine's function identifiers, and applies explicit safety/unwinding checks with
 Its `review_signal` records are indirect context, not another scanner lead or a commissioned
 semantic proof. Review packages join by exact seed identities and source hashes; raw solver output
 stays protected. See [operations](../operations/job_cbmc_analysis.md) for provisioning and limits.
+
+[`job_esbmc_analysis`](esbmc-bounded-analysis.md) takes the same inputs and has the same place in the
+graph, and is on by default. It reads C and modern C++ through a Clang front end, checks one function
+at a time from a generated harness, and records the bounds, the branches reached and the reasons a
+pass can be wrong. Its results join review packages in the same way. See
+[operations](../operations/job_esbmc_analysis.md).
 
 **Publication, retrieval and non-facts**
 

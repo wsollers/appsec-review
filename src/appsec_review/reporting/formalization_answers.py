@@ -14,6 +14,7 @@ from typing import Any
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
 from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.facts import index_facts
 from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import assumption_index
@@ -78,12 +79,14 @@ def add_costs(rows: Iterable[Cost]) -> Cost:
 class Answer:
     """What one method said about one finding. A check that is ``None`` was never made.
 
-    ``assumptions`` is the worst answer about any assumption. ``started_at`` says where the native
-    failure began. ``input_limits`` is about the limits listed for that place, and ``setup`` is the worst
-    answer about what the run put in place itself, or yes if that was nothing. ``problems`` lists
+    ``assumptions`` is the worst answer about any assumption: whether it holds, and whether it is filed as
+    what it is. ``started_at`` says where the native failure began. ``input_limits`` is about the limits
+    listed for that place, and ``setup`` is the worst answer about what the run put in place itself, the
+    answers it scripted for outside functions included, or yes if that was nothing. ``problems`` lists
     required evidence that is missing, checks left aside. ``judged_callers`` says that a refutation rests
-    on facts about the target's own callers that an agent judged and nothing proved. ``modelled`` says that
-    the finding got a Lean statement, or that a tool could compile the code its harness needs.
+    on facts about the target's own callers that an agent judged and nothing proved, and ``judged_threads``
+    the same about other threads. ``modelled`` says that the finding got a Lean statement, or that a tool
+    could compile the code its harness needs.
     """
 
     finding_id: str
@@ -100,6 +103,7 @@ class Answer:
     basis: DecisionBasis | None = None
     stale_check: bool = False
     judged_callers: bool = False
+    judged_threads: bool = False
     cost: Cost = Cost()
 
     @classmethod
@@ -120,6 +124,7 @@ class Answer:
             attempt=raw.get("attempt", 1), modelled=raw.get("modelled", True),
             basis=DecisionBasis(raw["basis"]) if raw.get("basis") else None,
             stale_check=raw.get("stale_check", False), judged_callers=raw.get("judged_callers", False),
+            judged_threads=raw.get("judged_threads", False),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if method == "sanitizers" and result.outcome == REFUTED:
             return replace(result, problems=(*result.problems, "sanitizers cannot show that a failure is impossible"))
@@ -158,7 +163,6 @@ _STARTED_AT = {ReproductionLevel.FUNCTION_HARNESS: "internal", ReproductionLevel
                ReproductionLevel.PROGRAM: "program"}
 _WORST_FIRST = (CheckAnswer.NO, CheckAnswer.CANNOT_TELL, None, CheckAnswer.YES)
 _BUILD = (ItemKind.MODEL, ItemKind.CORRESPONDENCE)
-_ABOUT_CALLERS = (AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY)
 _NOT_YES = "the independent check of "
 _NOT_SUPPORTED = "which the independent check did not support"
 
@@ -181,21 +185,24 @@ def _state(bundle: RoundBundle, result: DeterminationResult) -> DecisionState:
     agents = {row.checker for row in bundle.statement_checks if row.ref in named}
     if len(agents) > 1:
         raise ValueError(f"{bundle.record.round_id} mixes the answers of {len(agents)} checking agents")
+    proved = {use.proof for use in result.facts if use.proof and use.problem is None}
+    checker = result.proof.checker if result.proof else next(
+        (row.proof.checker for row in bundle.fact_proofs if row.ref in proved and row.proof), Tool(
+            next((row.subject for row in result.depends_on if row.kind is DependencyKind.CHECKER), "none"), "",
+            digests.get(DependencyKind.CHECKER, "")))
     return DecisionState(
         bundle.contract, bundle.manifest, CallGraph(bundle.inventory),
-        {row.function_id: row for row in bundle.correspondences},
-        result.proof.checker if result.proof else Tool(
-            next((row.subject for row in result.depends_on if row.kind is DependencyKind.CHECKER), "none"), "",
-            digests.get(DependencyKind.CHECKER, "")),
+        {row.function_id: row for row in bundle.correspondences}, checker,
         digests.get(DependencyKind.SETTINGS, ""), digests.get(DependencyKind.ENVIRONMENT, ""),
-        index_checks(bundle.statement_checks, next(iter(agents), None)))
+        index_checks(bundle.statement_checks, next(iter(agents), None)), index_facts(bundle.fact_proofs, checker))
 
 
 def _shares(bundle: RoundBundle) -> tuple[dict[str, Cost], Cost, Cost]:
     """Cost per finding with shared work divided, the cost no finding can be charged with, and the build cost."""
     names: dict[str, set[object]] = {
         row.claim.id: {row.claim.id, row.ref, row.proposition, row.proposition.id if row.proposition else None,
-                       *(use.record for use in row.checks), *(use.assumption_id for use in row.assumptions)} - {None}
+                       *(use.record for use in row.checks), *(use.assumption_id for use in row.assumptions),
+                       *(use.proof for use in row.facts)} - {None}
         for row in bundle.results}
     shares: dict[str, list[Cost]] = {key: [] for key in names}
     shared, build = [], []
@@ -227,23 +234,26 @@ def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: Froze
         stale = proposition is not None and state is not None and (
             result.checks != check_uses(proposition, state, result.run_use))
     said = {subject: {row.subject_id: row.answer for row in result.checks if row.subject is subject}
-            for subject in (CheckSubject.LEAN_STATEMENT, CheckSubject.ASSUMPTION, CheckSubject.INPUT_LIMITS)}
+            for subject in CheckSubject}
     tries = [row.attempt for row in bundle.statement_checks for use in result.checks
              if use.subject is CheckSubject.LEAN_STATEMENT and use.record == row.ref]
     native = result.counterexample.native if result.counterexample else None
     known = assumption_index(bundle.contract, bundle.manifest)
+    judged = {known[use.assumption_id].kind for use in result.judged
+              if use.assumption_id in known} if result.outcome is Outcome.REFUTED else set()
     return Answer(
         result.claim.id, result.outcome.value,
         result.undecided_reason.value if result.undecided_reason else None, problems,
         statement=_worst(said[CheckSubject.LEAN_STATEMENT].values(), None),
-        assumptions=_worst(said[CheckSubject.ASSUMPTION].values(), CheckAnswer.YES),
+        assumptions=_worst((*said[CheckSubject.ASSUMPTION].values(), *(
+            said[CheckSubject.ASSUMPTION_KIND].values() if result.outcome is Outcome.REFUTED else ())), CheckAnswer.YES),
         started_at=_STARTED_AT[native.level] if native else None,
         input_limits=_worst(said[CheckSubject.INPUT_LIMITS].values(), None),
-        setup=_worst((said[CheckSubject.ASSUMPTION].get(name) for name in native.setup), CheckAnswer.YES)
+        setup=_worst((*(said[CheckSubject.ASSUMPTION].get(name) for name in native.setup),
+                      *said[CheckSubject.OUTSIDE_ANSWER].values()), CheckAnswer.YES)
         if native else None, attempt=max(tries, default=1),
         modelled=proposition is not None, basis=result.basis, stale_check=stale,
-        judged_callers=result.outcome is Outcome.REFUTED and any(
-            known[use.assumption_id].kind in _ABOUT_CALLERS for use in result.assumptions if use.assumption_id in known),
+        judged_callers=AssumptionKind.CALLER_OBLIGATION in judged, judged_threads=AssumptionKind.CONCURRENCY in judged,
         cost=cost)
 
 
