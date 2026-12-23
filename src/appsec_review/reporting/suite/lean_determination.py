@@ -13,7 +13,6 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TypeVar
 
 from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, by_ref
 from appsec_review.lean.determination.claims import Claim, ClaimSet
@@ -35,9 +34,7 @@ from appsec_review.lean.determination.vocabulary import (
     UndecidedReason,
 )
 
-
-class LeanReportError(ValueError):
-    """The findings that would leave the report are not the ones that entered the run."""
+from ..lean_marks import NO_DECISION, FindingMark, LeanMarks, LeanReportError
 
 
 class Ground(StrEnum):
@@ -287,6 +284,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "No statement form for this rule", "Nothing says which kind of statement would answer what the rule reports."),
     _R.NO_COMPONENT_CONTRACT: ReasonText(
         "No contract covers the code", "Nobody has written a component contract for this code yet."),
+    _R.UNSET_DATA_NOT_COVERED: ReasonText(
+        "The statement does not cover unset data",
+        "The finding is about data that was never set, and the statement would not notice such data being passed on."),
     _R.SNAPSHOT_MISMATCH: ReasonText(
         "The source is not the same", "The finding is about other source than the contract, the model or the build."),
     _R.CODE_NOT_TRACEABLE: ReasonText(
@@ -396,76 +396,21 @@ def summary_line(result: DeterminationResult) -> str:
     return f"{outcome_word(result.outcome)}."
 
 
-@dataclass(frozen=True, slots=True)
-class FindingMark:
-    """What an older report shows next to one of its own findings."""
-
-    text: str
-    refuted: bool = False
-
-
-T = TypeVar("T")
-
-
-@dataclass(frozen=True, slots=True)
-class LeanMarks:
-    """The decisions as marks for a report that lists the run's own findings.
-
-    With ``move_refuted`` the refuted findings leave the report's main list for a section of their
-    own, and nothing else moves. ``details`` names the report that shows each decision in full.
-    """
-
-    marks: Mapping[str, FindingMark]
-    move_refuted: bool
-    complete: bool
-    details: str
-
-    def mark(self, finding_id: str) -> FindingMark:
-        return self.marks.get(finding_id) or FindingMark("No decision. The finding was not given to the Lean jobs.")
-
-    def notice(self, finding_ids: Iterable[str]) -> tuple[str, ...]:
-        """What the marks mean, for the top of a report that lists these findings."""
-        refuted = sum(self.mark(name).refuted for name in set(finding_ids))
-        what = f"{refuted} refuted finding{'s' if refuted != 1 else ''}"
-        lines = [
-            "Each finding shows its Lean decision. It is an automatic decision, and no person checked it.",
-            "Confirmed means that the failure was reproduced in the compiled code. Refuted means that a proof about a "
-            "generated model was checked, under the assumptions that the decision lists.",
-            f"This report lists {what}. "
-            + ("Refuted findings have their own section, apart from the main list." if self.move_refuted
-               else "Refuted findings stay in their usual place."),
-            f"Every decision in full: {self.details}.",
-        ]
-        if not self.complete:
-            lines.append("The Lean jobs did not finish all their work, so some findings have no decision for that "
-                         "reason alone.")
-        return tuple(lines)
-
-    def split(self, rows: Sequence[T], finding_ids: Sequence[str]) -> tuple[list[T], list[T]]:
-        """The rows that stay in the main list and those that move out of it. None is dropped."""
-        if len(rows) != len(finding_ids):
-            raise LeanReportError("each listed finding needs exactly one ID")
-        kept: list[T] = []
-        moved: list[T] = []
-        for row, name in zip(rows, finding_ids, strict=True):
-            (moved if self.move_refuted and self.mark(name).refuted else kept).append(row)
-        return kept, moved
-
-
 def make_marks(decisions: LeanDecisions, claims_of: Mapping[str, Sequence[str]], left_out: Mapping[str, str],
-               move_refuted: bool, details: str) -> LeanMarks:
+               move_refuted: bool) -> LeanMarks:
     """Marks for the findings of a review.
 
     ``claims_of`` has the claims that each finding of the review became, and ``left_out`` says why a
     finding became none. A finding counts as refuted only when every claim made from it is.
     """
     results = {row.claim.claim_id: row.result for row in decisions.findings}
-    marks = {name: FindingMark(f"No decision. Left out when the findings were read: {why}.")
+    marks = {name: FindingMark(NO_DECISION, f"{NO_DECISION}. Left out when the findings were read: {why}.")
              for name, why in left_out.items()}
     for name, claim_ids in claims_of.items():
         rows = [results[item] for item in claim_ids]
         texts = list(dict.fromkeys(map(summary_line, rows)))
         marks[name] = FindingMark(
+            " / ".join(dict.fromkeys(outcome_word(row.outcome) for row in rows)),
             texts[0] if len(texts) == 1 else " ".join(f"({at}) {text}" for at, text in enumerate(texts, 1)),
             all(row.outcome is Outcome.REFUTED for row in rows))
-    return LeanMarks(marks, move_refuted, decisions.record.complete, details)
+    return LeanMarks(marks, move_refuted, decisions.record.complete)
