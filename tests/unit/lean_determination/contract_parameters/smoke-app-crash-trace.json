@@ -25,8 +25,5 @@
     "(anonymous namespace)::ScopeTracker::open_count": "this_:Ptr name:Ptr",
     "(anonymous namespace)::ScopeTracker::frames": "agg_result:Ptr this_:Ptr"
   },
-  "outside": {
-    "_ZNSt12out_of_rangeC1EPKc": "void (ptr, ptr)",
-    "_ZNSt12out_of_rangeC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE": "void (ptr, ptr)"
-  }
+  "outside": {}
 }
