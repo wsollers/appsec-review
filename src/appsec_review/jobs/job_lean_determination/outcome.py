@@ -46,7 +46,7 @@ from appsec_review.lean.determination.vocabulary import (
     UndecidedReason,
 )
 
-from .inputs import Ground, contract_of
+from .inputs import Ground
 from .records import Route, Step
 
 _LONGEST = 20_000
@@ -82,7 +82,7 @@ class Case:
     @property
     def upkeep(self) -> ClaimUpkeep | None:
         """The plan for the claim, when its earlier decision was made under the same contract."""
-        if self.earlier is None or contract_of(self.earlier) != self.contract_id:
+        if self.earlier is None or self.earlier.contract_id != self.contract_id:
             return None
         return self.upkeep_anywhere
 

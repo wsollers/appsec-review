@@ -28,7 +28,7 @@ from appsec_review.lean.determination.vocabulary import Disposition, ItemKind, U
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .decide import Store, common_folder, not_modeled
-from .inputs import EarlierRound, Ground, Inputs, contract_of
+from .inputs import EarlierRound, Ground, Inputs
 from .measure import Meter, Preparation
 from .proving import Attempt, KnownProof
 from .records import FactRow, LeanUse, Step, StepKind, StepResult
@@ -143,7 +143,7 @@ class FactProver:
             else:
                 why.update(dict.fromkeys(needs, obstacle))
         earlier = next((row for row in self.inputs.rounds
-                        if row.plan is not None and contract_of(row) == ground.contract_id), None)
+                        if row.plan is not None and row.contract_id == ground.contract_id), None)
         facts = []
         for key in sorted(rows, key=lambda name: rows[name].statement_id):
             fact = Fact(ground, rows[key], pointless=None if key in useful else why[key])
@@ -229,7 +229,8 @@ def _look_back(fact: Fact, earlier: EarlierRound) -> None:
     before = next((row for row in earlier.bundle.fact_proofs if row.ref == fact.planned.previous), None)
     source = earlier.bundle.sources.get(before.proof.proof_source_sha256) if before and before.proof else None
     if source is not None:
-        fact.known = (KnownProof(before.proof.theorem, source),)
+        proved = next((row for row in earlier.bundle.fact_statements if row.ref == before.statement), None)
+        fact.known = (KnownProof(before.proof.theorem, source, proved and proved.statement_sha256),)
 
 
 def _not_run(text: str) -> Step:

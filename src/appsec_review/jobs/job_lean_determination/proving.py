@@ -43,10 +43,11 @@ Provable = FrozenProposition | FactStatement
 
 @dataclass(frozen=True, slots=True)
 class KnownProof:
-    """A proof that an earlier round had accepted."""
+    """A proof that was accepted before. ``statement_sha256`` is what it proved, if that is still known."""
 
     theorem: str
     source: bytes
+    statement_sha256: str | None
 
     @property
     def sha256(self) -> str:
@@ -211,7 +212,11 @@ class ProofSearch:
         if not known:
             return self._search(work, None)
         step = self._rerun(work, known)
-        return [step] if step.result is not StepResult.NOT_FOUND else [step, *self._search(work, known[0])]
+        if step.result is not StepResult.NOT_FOUND:
+            return [step]
+        # A proof of another statement may still fit, but only one of this statement is shown to the agent.
+        shown = next((row for row in known if row.statement_sha256 == work.statement.statement_sha256), None)
+        return [step, *self._search(work, shown)]
 
     def _check(self, work: _Work, theorem: str, source: bytes, folder: str) -> _Checked:
         self.store.text(f"{folder}/proof.lean", source.decode())
@@ -226,7 +231,8 @@ class ProofSearch:
             self.store.text(f"{folder}/check.json", done.log_path.read_text("utf-8"))
             if done.evidence is not None:
                 self.sources[done.evidence.proof_source_sha256] = source
-                self._proved[work.statement.statement_sha256] = KnownProof(theorem, source)
+                self._proved[work.statement.statement_sha256] = KnownProof(
+                    theorem, source, work.statement.statement_sha256)
         return _Checked(done, problem, use.cost, use.lean_use)
 
     def _rerun(self, work: _Work, known: Sequence[KnownProof]) -> Step:

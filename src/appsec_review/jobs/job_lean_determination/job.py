@@ -43,7 +43,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from .decide import Decider
 from .facts import Fact, FactProver
-from .inputs import CONSUMES, Ground, Inputs, contract_of, load_inputs, round_id_of
+from .inputs import CONSUMES, Ground, Inputs, load_inputs
 from .measure import Meter, Preparation, added_up
 from .outcome import Case
 from .proving import ProofSearch, ProofWriter
@@ -134,7 +134,7 @@ def _publish(job: JobContext, inputs: Inputs, facts: Sequence[Fact], cases: Sequ
     document = DeterminationRoundItems(
         job.run_id, inputs.claims.ref, tuple(row.ref for row in sorted(contracts, key=lambda row: row.contract_id)),
         tuple(row.component.manifest.ref for row in inputs.grounds.values()),
-        tuple(round_id_of(row) for row in inputs.rounds), settings_sha256, spent, lean,
+        tuple(row.round_id for row in inputs.rounds), settings_sha256, spent, lean,
         tuple(row.row for row in facts), tuple(_claim_row(row) for row in cases)).to_dict()
     job.write_json(LEAN_DETERMINATION_ROUND_ITEMS, LEAN_DETERMINATION_ROUND_ITEMS.pattern, document)
     return document
@@ -144,9 +144,9 @@ def _gaps(unit: UnitContext, inputs: Inputs, cases: Sequence[Case]) -> list[Any]
     """What this run could not examine because something was missing or broke."""
     rows = [(GapCode.INPUT_UNAVAILABLE, row.contract_id, f"no model of {row.contract_id} was published")
             for row in inputs.unmodeled]
-    rows += [(GapCode.INPUT_UNAVAILABLE, round_id_of(row),
-              f"this run has no model of {contract_of(row)}, so its earlier decisions were not reused")
-             for row in inputs.rounds if row.plan is None and contract_of(row) is not None]
+    rows += [(GapCode.INPUT_UNAVAILABLE, row.round_id,
+              f"this run has no model of {row.contract_id}, so its earlier decisions were not reused")
+             for row in inputs.rounds if row.plan is None and row.contract_id is not None]
     rows += [(GapCode.PRODUCER_REPORTED_GAP, row.claim.ref.sha256, row.result.explanation[:480])
              for row in cases if row.result.undecided_reason in _FAILED]
     return [producer_gap(code, text, unit_id=unit.unit_id, scope_id=scope) for code, scope, text in rows]
@@ -161,7 +161,7 @@ def _decide_all(unit: UnitContext, settings: DeterminationSettings, infer: Infer
     preparation = Preparation(meter)
     statement_checker = Checker.configured(StatementCheckSettings.from_mapping(
         resolved["jobs"][CHECK_JOB_ID]["settings"]), repository_root).agent
-    inputs = load_inputs(job, resolved, claims, proof_checker=lambda: preparation(toolbox.proof_checker),
+    inputs = load_inputs(job, claims, proof_checker=lambda: preparation(toolbox.proof_checker),
                          statement_checker=statement_checker, settings_sha256=settings_sha256)
     tools = {name: toolbox.tools(ground) for name, ground in inputs.grounds.items()}
     store, deadline = _Store(job), started + settings.total_seconds

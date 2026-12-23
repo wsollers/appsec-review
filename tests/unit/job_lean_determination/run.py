@@ -1,12 +1,12 @@
 """Runs of the job on a small made-up target, with scripted tools and a scripted proof writer."""
 from __future__ import annotations
 
+import json
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
-import json
 from pathlib import Path, PurePosixPath
-import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +17,7 @@ from appsec_review.jobs.job_lean_determination import CONSUMES, JOB_ID, PRODUCES
 from appsec_review.jobs.job_lean_determination.job import UNIT_ID
 from appsec_review.jobs.job_lean_determination.records import ClaimRow, DeterminationRoundItems, FactRow
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.bundle import RoundBundle, save_bundle
+from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle, save_bundle
 from appsec_review.lean.determination.checker import ProofCheck, ProofChecker, Refusal
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import (
@@ -28,6 +28,7 @@ from appsec_review.lean.determination.counterexample import (
 )
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import SourceLocation, Tool
+from appsec_review.lean.determination.inventory import SnapshotInventory
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import (
     Counterexample,
@@ -37,11 +38,22 @@ from appsec_review.lean.determination.result import (
     SatisfiabilityCheck,
     SensitivityCheck,
 )
+from appsec_review.lean.determination.rounds import (
+    MaintenanceRound,
+    RefutationCount,
+    count_items,
+    total_cost,
+)
 from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.extract.library import support_digest
 from appsec_review.observability import EventLog
 from appsec_review.runtime import JobContext
-from appsec_review.runtime.artifacts import Artifact, artifact_output_dir, flip_current_symlink, write_instance_status
+from appsec_review.runtime.artifacts import (
+    Artifact,
+    artifact_output_dir,
+    flip_current_symlink,
+    write_instance_status,
+)
 from tests.unit.job_lean_statement_check import scene
 from tests.unit.job_lean_statement_check.scene import checker, reply, write_source
 from tests.unit.lean_determination.examples import (
@@ -51,7 +63,6 @@ from tests.unit.lean_determination.examples import (
     Target,
     claim,
     claim_set,
-    finished,
     freeze,
     native,
     sha,
@@ -70,6 +81,12 @@ def target(**changes: Any) -> Target:
 def usable(place: Target, **changes: Any) -> Target:
     """The target with models that the installed support library can compile."""
     return replace(place, support=Tool("support", "1", support_digest()), **changes)
+
+
+def edited(place: Target, name: str, **settings: Any) -> Target:
+    """The next snapshot, in which one function was compiled to something else."""
+    row = next(row for row in place.functions if row.linkage_name == name)
+    return place.changed("next", replace(row, representation_sha256=sha("another body")), **settings)
 
 
 def finding(place: Target, number: int = 1, **changes: Any) -> Claim:
@@ -225,6 +242,7 @@ class Given:
     statements: tuple[FrozenProposition, ...]
     checks: tuple[StatementCheck, ...] = ()
     settled: tuple[DeterminationResult, ...] = ()
+    other_builds: tuple[SnapshotInventory, ...] = ()
 
     @classmethod
     def of(cls, place: Target, *claims: Claim, settled: tuple[DeterminationResult, ...] = (), freezes: Any = freeze,
@@ -244,7 +262,8 @@ class Given:
         return {
             A.LEAN_CLAIM_SET: {"lean-claim-set.json": claim_set(place, *self.claims).to_dict()},
             A.LEAN_COMPONENT_CONTRACT: {f"{folder}/component-contract.json": contract.to_dict()},
-            A.LEAN_SNAPSHOT_INVENTORY: {"release/snapshot-inventory.json": place.graph.inventory.to_dict()},
+            A.LEAN_SNAPSHOT_INVENTORY: {f"{row.build_profile}/snapshot-inventory.json": row.to_dict()
+                                        for row in (place.graph.inventory, *self.other_builds)},
             A.LEAN_MODEL_MANIFEST: {f"{folder}/model-manifest.json": manifest.to_dict()},
             A.LEAN_MODEL_PACKAGE: {f"{folder}/{row.path}": _module(place, row.module) for row in manifest.modules},
             A.LEAN_FUNCTION_CORRESPONDENCE: {f"{folder}/{row.function_id}.json": row.to_dict()
@@ -329,13 +348,21 @@ class Ran:
             validate(self.context, self.result)
 
     def as_round(self, previous: RoundBundle | None = None) -> RoundBundle:
-        """What the round job would keep of this run."""
-        given, results = self.given, self.results
-        made = finished(given.target, given.claims, given.statements,
-                        tuple(results[row.claim_id] for row in given.claims), previous)
-        return replace(made, statement_checks=given.checks, fact_proofs=tuple(self.fact_proofs),
-                       fact_statements=tuple(self._records(A.LEAN_FACT_STATEMENT, FactStatement)),
-                       sources={**made.sources, **self.sources})
+        """What the round job keeps of this run: its records exactly as they were published."""
+        place, state = self.given.target, self.given.target.state
+        claims, inventory = claim_set(place, *self.given.claims), place.graph.inventory
+        results = tuple(self.results[row.claim_id] for row in self.given.claims)
+        items = (*(row.item for row in self.items.claims), *(row.item for row in self.items.facts if row.item))
+        before = previous.inventory if previous else None
+        record = MaintenanceRound(
+            f"round-{place.name}", "demo", before and before.snapshot, place.snapshot, state.contract.ref,
+            before and before.ref, inventory.ref, previous.claims.ref if previous else None, claims.ref, 0, (), items,
+            count_items(items), total_cost(items), RefutationCount.of(results))
+        return complete_bundle(RoundBundle(
+            record, state.contract, inventory, state.manifest, claims, tuple(state.correspondences.values()),
+            self.given.statements, results, statement_checks=self.given.checks,
+            fact_statements=tuple(self._records(A.LEAN_FACT_STATEMENT, FactStatement)),
+            fact_proofs=tuple(self.fact_proofs), sources=self.sources), previous)
 
 
 def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "run-1",
@@ -366,7 +393,10 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
         produces=PRODUCES, consumes=CONSUMES)
     for validate in job.input_validators:
         validate(context, None)
-    done = Ran(given, context, job.handler(context), bench, writer)
+    result = job.handler(context)
+    for trace in attempt.rglob("traceback.txt"):
+        raise AssertionError(trace.read_text())
+    done = Ran(given, context, result, bench, writer)
     assert bench.closed or not bench.used
     done.check_output()
     return done

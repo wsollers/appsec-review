@@ -46,7 +46,7 @@ from appsec_review.lean.determination.vocabulary import (
 )
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
-from .inputs import Ground, Inputs, contract_of, round_id_of
+from .inputs import Ground, Inputs
 from .measure import Meter, Preparation
 from .outcome import Case, confirm, leave_undecided, refute, stop_at_obstacles
 from .proving import Attempt, KnownProof
@@ -152,7 +152,7 @@ class Decider:
         if planned is not None and planned.claim == case.claim.ref and not check_determination(
                 planned, case.claim, case.statement, state):
             return planned
-        return carry_forward(before, case.claim, case.statement, state, repeated, round_id_of(case.earlier)).result
+        return carry_forward(before, case.claim, case.statement, state, repeated, case.earlier.round_id).result
 
     # -- code that is gone
 
@@ -167,7 +167,7 @@ class Decider:
         groups: dict[str, list[tuple[Case, SnapshotInventory]]] = defaultdict(list)
         for case in cases:
             case.route = Route.REMOVED
-            self._guard(case, lambda row: _add(groups, row))
+            self._guard(case, lambda row: self._group(groups, row))
         for number, rows in enumerate((groups[key] for key in sorted(groups)), 1):
             try:
                 self.prepare(lambda rows=rows, number=number: self._search_source(rows, f"source-search/{number:02d}"))
@@ -176,10 +176,30 @@ class Decider:
                     leave_undecided(case, UndecidedReason.TOOL_FAILURE,
                                     f"The source could not be searched: {type(error).__name__}: {error}")
 
+    def _group(self, groups: dict[str, list[tuple[Case, SnapshotInventory]]], case: Case) -> None:
+        """Every build of the target counts, so the code may be missing from one and not be gone."""
+        inventory = _last_inventory(case)
+        if why := self._left_in_a_build(set(case.upkeep_anywhere.followed.functions), inventory):
+            leave_undecided(case, UndecidedReason.CODE_NOT_TRACEABLE, why)
+        else:
+            groups[inventory.ref.sha256].append((case, inventory))
+
+    def _left_in_a_build(self, functions: set[str], last: SnapshotInventory) -> str | None:
+        """Which build has the functions now or had them and was not measured again."""
+        had = {row.build_profile for earlier in self.inputs.rounds for row in earlier.bundle.inventories
+               if any(function.key in functions for function in row.functions)} | {last.build_profile}
+        for profile in sorted(had - self.inputs.builds.keys()):
+            return f"This run has no function inventory of build profile {profile}, which had the claimed code."
+        for profile, graph in sorted(self.inputs.builds.items()):
+            if not functions.isdisjoint(graph.rows):
+                return f"The claimed code is gone from {last.build_profile}, but build profile {profile} has it."
+        return None
+
     def _search_source(self, rows: Sequence[tuple[Case, SnapshotInventory]], folder: str) -> None:
         if self.target is None:
             raise LookupError("this run has no source tree")
-        old, new = CallGraph(rows[0][1]), self.inputs.grounds[_earlier_contract(rows[0][0])].component.graph
+        old = CallGraph(rows[0][1])
+        new = self.inputs.builds[old.inventory.build_profile]
         names = [{source_name(old.rows[key]) for key in case.upkeep_anywhere.followed.functions} for case, _ in rows]
         files = TargetFiles(self.target)
         found = find_definitions((name for row in names for name in row if name is not None), files,
@@ -337,18 +357,9 @@ def common_folder(files: Sequence[Path]) -> Path:
     return next(folder for folder in (first, *first.parents) if all(row.is_relative_to(folder) for row in files))
 
 
-def _add(groups: dict[str, list[tuple[Case, SnapshotInventory]]], case: Case) -> None:
-    inventory = _last_inventory(case)
-    groups[inventory.ref.sha256].append((case, inventory))
-
-
-def _earlier_contract(case: Case) -> str:
-    return contract_of(case.earlier) or ""
-
-
 def _last_inventory(case: Case) -> SnapshotInventory:
     bundle, wanted = case.earlier.bundle, case.upkeep_anywhere.inventory
-    for row in (bundle.inventory, *bundle.kept_inventories):
+    for row in (*bundle.inventories, *bundle.kept_inventories):
         if row.ref == wanted:
             return row
     raise LookupError("the last inventory that had this code was not kept")
@@ -411,15 +422,16 @@ def _read_sensitivity(tried: SensitivityResult) -> tuple[StepResult, str]:
 
 
 def _earlier_proofs(case: Case) -> tuple[KnownProof, ...]:
-    """Proofs that earlier rounds had accepted for the same statement, newest decision first."""
+    """Proofs that earlier rounds had accepted for this claim, also those of an older statement."""
     upkeep = case.upkeep
     if upkeep is None or case.earlier is None:
         return ()
-    found = {}
+    found, statements = {}, {row.ref: row.statement_sha256 for row in case.earlier.bundle.propositions}
     for link in (upkeep.evidence, upkeep.previous):
         result = case.earlier_result(link)
         if result is not None and result.proof is not None:
             source = case.earlier.bundle.sources.get(result.proof.proof_source_sha256)
             if source is not None:
-                found[result.proof.proof_source_sha256] = KnownProof(result.proof.theorem, source)
+                found[result.proof.proof_source_sha256] = KnownProof(
+                    result.proof.theorem, source, statements.get(result.proposition))
     return tuple(found.values())

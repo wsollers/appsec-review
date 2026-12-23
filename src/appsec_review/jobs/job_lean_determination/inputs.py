@@ -26,15 +26,16 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     EarlierRound,
     load_components,
     load_contracts,
+    load_inventories,
     load_rounds,
-    previous_rounds,
 )
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import Agent, Tool
+from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import FunctionCorrespondence
-from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.proposition import FrozenProposition, check_coverage, check_proposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import StatementCheck, index_checks
 from appsec_review.lean.determination.upkeep import plan_upkeep
@@ -69,30 +70,25 @@ class Ground:
         return self.state.native_environment_sha256 != _NOT_COMPARED
 
 
-def contract_of(row: EarlierRound) -> str | None:
-    """The contract an earlier round was about. Null for claims that no contract covered."""
-    return row.contract_id if hasattr(row, "contract_id") else row.bundle.contract.contract_id
-
-
-def round_id_of(row: EarlierRound) -> str:
-    return row.round_id if hasattr(row, "round_id") else row.bundle.record.round_id
-
-
 @dataclass(frozen=True, slots=True)
 class Inputs:
-    """``statements`` and ``settled`` divide the claims: each has a frozen statement or a finished result."""
+    """``statements`` and ``settled`` divide the claims: each has a frozen statement or a finished result.
+
+    ``builds`` has the current functions of every build profile, also of those no component uses.
+    """
 
     claims: ClaimSet
     grounds: Mapping[str, Ground]
     unmodeled: tuple[ComponentContract, ...]
     rounds: tuple[EarlierRound, ...]
+    builds: Mapping[str, CallGraph] = field(default_factory=dict)
     statements: Mapping[str, FrozenProposition] = field(default_factory=dict)
     settled: Mapping[str, DeterminationResult] = field(default_factory=dict)
 
     def earlier(self, claim: Claim, contract_id: str | None) -> EarlierRound | None:
         """The round whose decision about the claim this run continues, when several had the claim."""
         known = [row for row in self.rounds if row.decision(claim) is not None]
-        return min(known, key=lambda row: (contract_of(row) != contract_id, row.statement(claim) is None),
+        return min(known, key=lambda row: (row.contract_id != contract_id, row.statement(claim) is None),
                    default=None)
 
 
@@ -128,20 +124,20 @@ def _by_claim(rows: Iterable[Any], what: str) -> dict[str, Any]:
 
 def _planned(row: EarlierRound, grounds: Mapping[str, Ground], checker: Agent) -> EarlierRound:
     """The upkeep of a round, planned again with what this job really checks and searches with."""
-    ground = grounds.get(contract_of(row) or "")
+    ground = grounds.get(row.contract_id or "")
     if row.plan is None or ground is None:
         return row
     current = replace(ground.state, correspondences={}, facts={})
     return replace(row, plan=plan_upkeep(row.bundle, current, outside_digests(ground.component.manifest), checker))
 
 
-def load_inputs(context: JobContext, configuration: Mapping[str, Any], claims: ClaimSet, *,
-                proof_checker: Callable[[], Tool], statement_checker: Agent, settings_sha256: str) -> Inputs:
+def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callable[[], Tool],
+                statement_checker: Agent, settings_sha256: str) -> Inputs:
     """Everything this job reads. ``proof_checker`` starts a container, so it is asked only when needed."""
     folders = {ComponentContract.from_mapping(row.read_json()).contract_id:
                PurePosixPath(row.relative_path).parent.as_posix() for row in context.inputs(LEAN_COMPONENT_CONTRACT)}
     components, unmodeled = load_components(context, load_contracts(context))
-    rounds = load_rounds(Path(context.repository_root), previous_rounds(configuration), claims, components)
+    rounds = load_rounds(context, Path(context.repository_root), claims, components)
     compared = _compared(context)
     checks = standing_checks(context, rounds, statement_checker)
     grounds = {}
@@ -156,6 +152,7 @@ def load_inputs(context: JobContext, configuration: Mapping[str, Any], claims: C
     inputs = Inputs(
         claims, MappingProxyType(grounds), unmodeled,
         tuple(_planned(row, grounds, statement_checker) for row in rounds),
+        MappingProxyType({row.build_profile: CallGraph(row) for row in load_inventories(context)}),
         _by_claim((FrozenProposition.from_mapping(row.read_json())
                    for row in context.inputs(LEAN_FROZEN_PROPOSITION)), "statements"),
         _by_claim((DeterminationResult.from_mapping(row.read_json())
@@ -165,17 +162,25 @@ def load_inputs(context: JobContext, configuration: Mapping[str, Any], claims: C
 
 
 def _require_complete(inputs: Inputs) -> None:
-    """Every claim has exactly one of the two, and each is about this claim and this model."""
-    refs = {row.claim_id: row.ref for row in inputs.claims.claims}
+    """Every claim has exactly one of the two, and a statement answers its claim with the model of this run.
+
+    The freeze job keeps a statement of an earlier run when nothing it was written from changed. Such
+    a statement names the contract and model of that run.
+    """
+    claims = {row.claim_id: row for row in inputs.claims.claims}
     both = set(inputs.statements) & set(inputs.settled)
-    neither = set(refs) - set(inputs.statements) - set(inputs.settled)
+    neither = set(claims) - set(inputs.statements) - set(inputs.settled)
     if both or neither:
         raise ValueError(f"{len(both)} claims have a statement and a result, {len(neither)} have neither")
     for row in (*inputs.statements.values(), *inputs.settled.values()):
-        if refs.get(row.claim.id) != row.claim:
+        if row.claim.id not in claims or claims[row.claim.id].ref != row.claim:
             raise ValueError(f"a published record is about claim {row.claim.id}, which differs in the claim set")
     for claim_id, row in inputs.statements.items():
         ground = inputs.grounds.get(row.contract.id)
-        if ground is None or (row.contract, row.model) != (
-                ground.component.contract.ref, ground.component.manifest.ref):
-            raise ValueError(f"the statement of claim {claim_id} is about another contract or model")
+        if ground is None:
+            raise ValueError(f"the statement of claim {claim_id} is about a contract without a model")
+        contract, manifest = ground.component.contract, ground.component.manifest
+        problems = (check_proposition(row, claims[claim_id], contract, manifest)
+                    if row.snapshot.same_source(manifest.snapshot) else check_coverage(row, contract, manifest))
+        if problems:
+            raise ValueError(f"the statement of claim {claim_id} does not fit this run: {problems[0]}")

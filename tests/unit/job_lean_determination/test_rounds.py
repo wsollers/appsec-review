@@ -1,0 +1,143 @@
+"""What the job keeps, tries again or gives up of the decisions of an earlier run."""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.component import Precondition
+from appsec_review.lean.determination.vocabulary import DecisionBasis, UndecidedReason
+from tests.unit.job_lean_determination.run import (
+    Given,
+    Ran,
+    Writer,
+    edited,
+    fails,
+    finding,
+    gives_up,
+    proves,
+    run,
+    target,
+)
+from tests.unit.job_lean_statement_check import scene
+from tests.unit.lean_determination.examples import Target, sha
+
+OTHER_PROOF = "theorem statement_holds : stated := by\n  decide"
+REFUTED, CONFIRMED = {"V-1": ("refuted", None)}, {"V-1": ("confirmed", None)}
+
+
+def given(place: Target) -> Given:
+    return Given.of(place, finding(place))
+
+
+def kept(before: Ran, place: Target) -> Given:
+    """The same claim in the next snapshot, with the statement that the freeze job left as it was."""
+    return Given.of(place, finding(place), freezes=lambda *_: before.given.statements[0])
+
+
+def first(root: Path, place: Target | None = None, **answers: object) -> Ran:
+    return run(root, given(place or target()), **answers)
+
+
+def test_a_decision_is_kept_when_nothing_it_rests_on_changed(tmp_path: Path) -> None:
+    before = first(tmp_path)
+    done = run(tmp_path, kept(before, edited(before.given.target, "unrelated")), name="run-2",
+               previous=[before.as_round()])
+    assert done.decided == REFUTED and not done.bench.used and not done.writer.requests
+    result, old = done.results["V-1"], before.results["V-1"]
+    assert (result.basis, result.previous.result, result.proof) == (DecisionBasis.CARRIED_OVER, old.ref, old.proof)
+    assert (done.row().route.value, done.row().cost.wall_ms) == ("kept", 0)
+
+
+def test_another_checker_checks_the_old_proof_without_a_model_call(tmp_path: Path) -> None:
+    before = first(tmp_path)
+    checker = replace(before.given.target.checker, sha256="7" * 64)
+    done = run(tmp_path, kept(before, edited(before.given.target, "unrelated", checker=checker)), name="run-2",
+               previous=[before.as_round()])
+    assert done.decided == REFUTED and not done.writer.requests
+    result, old = done.results["V-1"], before.results["V-1"]
+    assert (result.basis, result.evidence_from.result) == (DecisionBasis.RECHECKED, old.ref)
+    assert result.proof.checker == checker and done.row().route.value == "rechecked"
+
+
+def test_a_claim_with_another_statement_is_decided_from_the_start(tmp_path: Path) -> None:
+    before = first(tmp_path)
+    more = Precondition("short", "a packet has at most 1500 bytes", "n.toNat <= 1500", ("caller-length",))
+    done = run(tmp_path, given(edited(before.given.target, "parse", on_entry=(more,))), name="run-2",
+               previous=[before.as_round()], writer=Writer.in_turn(proves(OTHER_PROOF)),
+               refuses=lambda text: None if "decide" in text else "unsolved goals")
+    result, old = done.results["V-1"], before.results["V-1"]
+    assert done.decided == REFUTED and result.basis is DecisionBasis.REDONE
+    assert result.previous.result == old.ref and result.evidence_from is None
+    assert done.steps()[-2:] == [("rerun", "not_found"), ("proof", "found")]
+    (request,) = done.writer.requests
+    assert "earlier_proof" not in json.dumps(request.summary)
+
+
+def test_a_function_that_only_compiles_differently_keeps_a_proof_that_still_holds(tmp_path: Path) -> None:
+    before = first(tmp_path)
+    done = run(tmp_path, given(edited(before.given.target, "parse")), name="run-2", previous=[before.as_round()])
+    result = done.results["V-1"]
+    assert done.decided == REFUTED and result.basis is DecisionBasis.RECHECKED and not done.writer.requests
+    assert [name for name, _ in done.steps()] == ["counterexample", "sensitivity", "rerun"]
+
+
+def test_an_old_proof_that_no_longer_holds_is_withdrawn(tmp_path: Path) -> None:
+    before = first(tmp_path)
+    done = run(tmp_path, given(edited(before.given.target, "parse")), Writer.in_turn(gives_up("a bound")),
+               name="run-2", previous=[before.as_round()], refuses=lambda _: "unsolved goals")
+    result = done.results["V-1"]
+    assert done.decided == {"V-1": ("undecided", "no_proof_or_counterexample")}
+    assert (result.basis, result.previous.result) == (DecisionBasis.WITHDRAWN, before.results["V-1"].ref)
+    assert [name for name, _ in done.steps()] == ["counterexample", "sensitivity", "rerun", "proof"]
+    assert "omega" in done.writer.requests[0].summary["earlier_proof"]["lean"]
+
+
+def test_a_confirmed_claim_is_not_refuted_while_its_code_is_the_same(tmp_path: Path) -> None:
+    before = first(tmp_path, searched=lambda _, statement: fails(statement))
+    assert before.decided == CONFIRMED
+    checker = replace(before.given.target.checker, sha256="7" * 64)
+    place = edited(before.given.target, "unrelated", checker=checker)
+    done = run(tmp_path, kept(before, place), name="run-2", previous=[before.as_round()])
+    assert done.decided == {"V-1": ("undecided", "conflicting_evidence")}
+    assert done.results["V-1"].previous.result == before.results["V-1"].ref
+
+
+def without_parse(place: Target) -> Target:
+    serve = next(row for row in place.functions if row.linkage_name == "serve")
+    return place.changed("next", replace(serve, callees=("read_u16",), representation_sha256=sha("serve alone")),
+                         removed=("parse",), scope=("read_u16", "serve"))
+
+
+def gone(place: Target) -> Given:
+    """What the freeze job leaves of a claim whose function no build has any more."""
+    row = finding(place)
+    return Given.of(place, row, settled=(undecided(
+        row, UndecidedReason.CODE_NOT_TRACEABLE, "The source must be searched to confirm it."),))
+
+
+WITHOUT_PARSE = "\n".join(line for number, line in enumerate(scene.SOURCE.splitlines(), 1) if not 6 <= number <= 8)
+
+
+def test_code_is_removed_only_when_the_source_has_no_definition_of_it(tmp_path: Path) -> None:
+    before = first(tmp_path)
+    place = without_parse(before.given.target)
+    done = run(tmp_path, gone(place), name="run-2", previous=[before.as_round()], source=WITHOUT_PARSE)
+    assert done.decided == {"V-1": ("code_removed", None)} and done.row().route.value == "removed"
+    assert done.steps() == [("source_search", "not_found")] and done.saved("source-search/*/search.json")
+
+    still = run(tmp_path, gone(place), name="run-3", previous=[before.as_round()])
+    assert still.decided == {"V-1": ("undecided", "code_not_traceable")}
+    assert still.steps() == [("source_search", "found")]
+
+
+def test_code_that_another_build_still_has_is_not_removed(tmp_path: Path) -> None:
+    before = first(tmp_path)
+    place = without_parse(before.given.target)
+    other = replace(before.given.target.changed("next").graph.inventory, build_profile="debug")
+    done = run(tmp_path, replace(gone(place), other_builds=(other,)), name="run-2", previous=[before.as_round()],
+               source=WITHOUT_PARSE)
+    assert done.decided == {"V-1": ("undecided", "code_not_traceable")}
+    assert "debug" in done.results["V-1"].explanation and not done.steps()
