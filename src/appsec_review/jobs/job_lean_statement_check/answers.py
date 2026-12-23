@@ -8,7 +8,13 @@ from typing import Any
 
 from appsec_review.inference import Infer, infer as default_infer
 from appsec_review.lean.determination.identity import DocumentRef
-from appsec_review.lean.determination.statement_check import CheckTask, StatementCheck, in_random_order, index_checks
+from appsec_review.lean.determination.statement_check import (
+    CheckSubject,
+    CheckTask,
+    StatementCheck,
+    in_random_order,
+    index_checks,
+)
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .asking import Checker, Reply, ask
@@ -55,12 +61,22 @@ def _same_document(earlier: DocumentRef, now: DocumentRef) -> bool:
 
 
 def attempt_of(task: CheckTask, earlier: Iterable[StatementCheck], same_claim: SameClaim = _same_document) -> int:
-    """Which try at this statement or harness this is. An assumption has no tries."""
+    """Which try at this finding or harness this is. An assumption has no tries.
+
+    ``earlier`` is oldest first. New content that was itself recorded as a first try means that the
+    code or the finding had changed by then, so what came before no longer counts.
+    """
     if task.claim is None:
         return 1
-    tries = {row.subject_sha256: row.attempt for row in earlier
-             if row.subject is task.subject and row.subject_id == task.subject_id
-             and row.claim is not None and same_claim(row.claim, task.claim)}
+    tries: dict[str, int] = {}
+    for row in earlier:
+        if row.subject is not task.subject or row.claim is None or not same_claim(row.claim, task.claim):
+            continue
+        if row.subject is CheckSubject.HARNESS and row.subject_id != task.subject_id:
+            continue
+        if row.attempt == 1 and row.subject_sha256 not in tries:
+            tries.clear()
+        tries[row.subject_sha256] = row.attempt
     return tries.get(task.subject_sha256, max(tries.values(), default=0) + 1)
 
 

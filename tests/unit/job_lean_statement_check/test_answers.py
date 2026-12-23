@@ -73,7 +73,22 @@ def test_a_rewritten_statement_is_a_new_try_until_the_finding_changes(tmp_path: 
     assert earlier is not None and statement.subject is CheckSubject.LEAN_STATEMENT
     rewritten = replace(statement, subject_sha256="f" * 64)
     (other_finding, _) = tasks(tmp_path, statement="parse reads two bytes past a short packet.")
-    assert attempt_of(statement, [earlier], ) == 2
+    assert attempt_of(statement, [earlier]) == 2
     assert attempt_of(rewritten, [earlier]) == 3
     assert attempt_of(other_finding, [earlier]) == 1
     assert attempt_of(assumption, [earlier]) == 1
+
+
+def test_tries_from_before_a_change_of_the_code_no_longer_count(tmp_path: Path) -> None:
+    statement, _ = tasks(tmp_path)
+    third = ask(checker(), statement, attempt=3, infer=Model(lambda _: says("no"))).check
+    assert third is not None
+    restarted = replace(third, subject_sha256="e" * 64, attempt=1)
+    assert attempt_of(replace(statement, subject_sha256="f" * 64), [third, restarted]) == 2
+
+
+def test_the_caller_decides_whether_an_earlier_claim_was_the_same_finding(tmp_path: Path) -> None:
+    (statement, _), (reworded, _) = tasks(tmp_path), tasks(tmp_path, statement="parse reads past a short packet.")
+    earlier = ask(checker(), statement, infer=Model(lambda _: says("no"))).check
+    assert earlier is not None
+    assert attempt_of(replace(reworded, subject_sha256="f" * 64), [earlier], lambda *_: True) == 2

@@ -13,6 +13,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.statement_check import (
+    CheckSubject,
     CheckTask,
     HarnessReading,
     StatementCheckRequest,
@@ -28,6 +29,7 @@ from .sources import Code, for_assumption, for_harness, for_statement
 class Unasked:
     """A question that could not be put. Whatever needed its answer stays undecided."""
 
+    kind: CheckSubject
     subject: str
     reason: str
 
@@ -72,26 +74,28 @@ def questions_about(code: Code, claims: Mapping[str, Claim], propositions: Itera
     unasked: list[Unasked] = []
     needed: dict[str, None] = {}
 
-    def add(subject: str, build: Callable[[], tuple[CheckTask, ...]]) -> bool:
+    def add(kind: CheckSubject, subject: str, build: Callable[[], tuple[CheckTask, ...]]) -> bool:
         try:
             tasks.extend(build())
         except ValueError as problem:
-            unasked.append(Unasked(subject, str(problem)[:2000]))
+            unasked.append(Unasked(kind, subject, str(problem)[:2000]))
             return False
         return True
 
     for proposition in propositions:
         claim = claims.get(proposition.claim.id)
         if claim is None:
-            unasked.append(Unasked(proposition.proposition_id, "its finding is not in the claim set"))
-        elif add(proposition.proposition_id, partial(about_statement, code, claim, proposition)):
+            unasked.append(Unasked(CheckSubject.LEAN_STATEMENT, proposition.proposition_id,
+                                   "its finding is not in the claim set"))
+        elif add(CheckSubject.LEAN_STATEMENT, proposition.proposition_id,
+                 partial(about_statement, code, claim, proposition)):
             needed.update(dict.fromkeys(proposition.assumption_ids))
     for assumption_id in sorted(needed):
-        add(assumption_id, partial(about_assumption, code, assumption_id))
+        add(CheckSubject.ASSUMPTION, assumption_id, partial(about_assumption, code, assumption_id))
     for reading in readings:
         claim = claims.get(reading.claim.id)
         if claim is None:
-            unasked.append(Unasked(reading.harness_id, "its finding is not in the claim set"))
+            unasked.append(Unasked(CheckSubject.HARNESS, reading.harness_id, "its finding is not in the claim set"))
         else:
-            add(reading.harness_id, partial(about_harness, code, claim, reading))
+            add(CheckSubject.HARNESS, reading.harness_id, partial(about_harness, code, claim, reading))
     return Questions(tuple(tasks), tuple(unasked))

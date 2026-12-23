@@ -6,6 +6,7 @@ from dataclasses import fields, replace
 import json
 from pathlib import Path
 import threading
+from types import SimpleNamespace
 from typing import Any
 
 from appsec_review.inference import ModelRequest, ModelResult
@@ -61,6 +62,11 @@ def finding(number: int = 1, **changes: Any) -> Claim:
 
 def checker(**settings: Any) -> Checker:
     return Checker.configured(StatementCheckSettings.from_mapping(settings), ROOT)
+
+
+def configuration() -> Any:
+    """What the command reads its settings from."""
+    return SimpleNamespace(job=lambda _: SimpleNamespace(typed_settings=StatementCheckSettings.from_mapping({})))
 
 
 def reply(document: Mapping[str, Any]) -> ModelResult:

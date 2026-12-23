@@ -4,18 +4,16 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from appsec_review.inference import ProviderError
 from appsec_review.jobs.job_lean_statement_check.questions import questions_about
-from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
 from appsec_review.lean.determination.statement_check import StatementCheck, StatementCheckRequest
 from appsec_review.lean.statement_check_cli import add_parser, check_statements, run
 from appsec_review.storage.atomic import canonical_json_sha256
-from tests.unit.job_lean_statement_check.scene import Model, code, finding, says, target, write_source
+from tests.unit.job_lean_statement_check.scene import Model, code, configuration, finding, says, target, write_source
 from tests.unit.lean_determination.examples import claim_set, freeze
 
 
@@ -30,10 +28,6 @@ def arguments(root: Path, *extra: str) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     add_parser(parser.add_subparsers())
     return parser.parse_args(["lean", "check-statement", *options, *extra])
-
-
-def configuration() -> Any:
-    return SimpleNamespace(job=lambda _: SimpleNamespace(typed_settings=StatementCheckSettings.from_mapping({})))
 
 
 def written(output: Path, artifact: str) -> dict[str, dict[str, Any]]:
