@@ -10,7 +10,7 @@ from appsec_review.lean.determination.expressions import ExpressionError
 from appsec_review.lean.determination.libraries import TypeSize
 from appsec_review.lean.determination.library_module import library_module, stand_in_statement
 
-from .boxes import COMPILED, SIZES, box, described
+from .boxes import SIZES, box, described, symbols
 
 
 def test_module_is_named_after_its_text() -> None:
@@ -28,32 +28,28 @@ def test_descriptions_of_functions_do_not_change_the_module() -> None:
 
 def test_every_function_is_in_the_statement_for_the_stand_in() -> None:
     library, use = box()
-    source = stand_in_statement(library, use, COMPILED).source
+    source = stand_in_statement(library, use).source
     for number, row in enumerate(library.functions):
-        assert f'(ext\' "{row.symbols[0]}"' in source and f"Outside{number} box_1' ext'" in source
+        assert f'(ext\' "{row.symbols[0].symbol}"' in source and f"Outside{number} library_box_1' ext'" in source
     assert "Lawful" in source and "Rich" in source
 
 
-def test_statement_for_the_stand_in_needs_the_type_of_every_function() -> None:
-    library, use = box()
-    with pytest.raises(ExpressionError, match="add"):
-        stand_in_statement(library, use, {name: row for name, row in COMPILED.items() if name != "add"})
+def _several(text: str = "returns; requires box(arg1)", ends: bool = False, **compiled: str) -> Callable[[dict[str, Any]], object]:
+    return described("several", text, symbols=symbols(**compiled), ends_by_exception=ends)
 
 
-def _symbols(*names: str, text: str = "returns; requires box(arg1)", **more: object) -> Callable[[dict[str, Any]], object]:
-    return described("several", text, **{"symbols": list(names), **more})
+def test_statement_for_the_stand_in_names_the_function_whose_type_does_not_fit() -> None:
+    with pytest.raises(ExpressionError, match="several: "):
+        stand_in_statement(*box(_several(a="void (i64)")))
 
 
 def test_functions_of_one_entry_with_equal_types_share_their_definitions() -> None:
-    compiled = {**COMPILED, "a": "void (ptr)", "b": "void (ptr)", "c": "i32 (ptr)"}
-    source = stand_in_statement(*box(_symbols("a", "b", "c")), compiled).source
+    source = stand_in_statement(*box(_several(a="void (ptr)", b="void (ptr)", c="i32 (ptr)"))).source
     assert "∀ symbol' ∈ [\"a\", \"b\"]" in source and "Covered9" in source and "Covered10" not in source
 
 
 def test_function_that_may_end_the_program_has_its_own_definitions() -> None:
-    compiled = {**COMPILED, "a": "void (ptr)", "b": "void (ptr)"}
-    source = stand_in_statement(*box(_symbols("a", "b", text="returns or ends; requires box(arg1)", ends_by_exception=True)),
-                                compiled).source
+    source = stand_in_statement(*box(_several("returns or ends; requires box(arg1)", True, a="void (ptr)", b="void (ptr)"))).source
     assert "place' = \"a\"" in source and "place' = \"b\"" in source
 
 

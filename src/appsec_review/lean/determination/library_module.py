@@ -11,7 +11,6 @@ make it false. A decision may rest on the descriptions only if it is proved, for
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
@@ -47,10 +46,9 @@ class LibraryModule:
 def library_module(use: LibraryUse) -> LibraryModule:
     """The module's name contains a digest of its text and of the definitions it uses, so equal names mean equal text."""
     identifier = re.sub(r"\W+", "_", use.library_id)
-    identifier = identifier if identifier[0].isalpha() else f"library_{identifier}"
-    draft = _source(LibraryWords.of(use, f"{identifier}'", "Library.@"))
+    draft = _source(LibraryWords.of(use, f"library_{identifier}'", "Library.@"))
     digest = hashlib.sha256("\0".join((support_sha256(), draft)).encode()).hexdigest()
-    words = LibraryWords.of(use, f"{identifier}'", f"Library.{identifier}_{digest[:12]}")
+    words = LibraryWords.of(use, f"library_{identifier}'", f"Library.of_{identifier}_{digest[:12]}")
     return LibraryModule(words, _source(words))
 
 
@@ -58,21 +56,16 @@ def support_sha256() -> str:
     return hashlib.sha256((SUPPORT / f"{OBJECTS}.lean").read_bytes()).hexdigest()
 
 
-def stand_in_statement(library: LibraryDescriptions, use: LibraryUse, compiled: Mapping[str, str]) -> LeanStatement:
-    """``compiled`` has the type each described function has in the analysed build, as in ``{ptr, i8} (ptr, ptr)``.
-
-    Raises ``ExpressionError`` if a description has no exact meaning for these types.
-    """
+def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanStatement:
+    """Raises ``ExpressionError`` if a description has no exact meaning for the types its functions are compiled with."""
     if use.sha256 != library.identity_sha256 or use.terms != library.terms:
         raise ExpressionError(f"the contract does not use this version of library {library.library_id}")
     module = library_module(use)
     calls: list[tuple[LibraryCall, tuple[str, ...]]] = []
     for row in library.functions:
         kinds: dict[str, list[str]] = {}
-        for symbol in row.symbols:
-            if symbol not in compiled:
-                raise ExpressionError(f"{row.entry_id}: the compiled type of {symbol} is not known")
-            kinds.setdefault(compiled[symbol], []).append(symbol)
+        for item in row.symbols:
+            kinds.setdefault(item.compiled, []).append(item.symbol)
         for kind, symbols in kinds.items():
             try:
                 call = LibraryCall.read(row.entry_id, Signature.of(symbols[0], kind), (), row.lean_expr, module.words)
@@ -92,7 +85,7 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse, compiled: 
                  f"    {module.name}.Lawful {words.variable} ∧ {module.name}.Rich {words.variable} ∧\n    {met}")
     body = "\n\n".join(parts)
     head = "".join(f"import {row}\n" for row in imports)
-    name = f"StandIn.of_{module.name.partition('.')[2]}_{hashlib.sha256(body.encode()).hexdigest()[:16]}"
+    name = f"StandIn.{module.name.partition('.')[2]}_{hashlib.sha256(body.encode()).hexdigest()[:16]}"
     return LeanStatement(name, f"{name}.statement", imports,
                          f"{head}\nset_option autoImplicit false\nset_option linter.unusedVariables false\n"
                          "set_option maxRecDepth 10000\nset_option synthInstance.maxSize 10000\n"

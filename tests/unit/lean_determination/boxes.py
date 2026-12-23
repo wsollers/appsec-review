@@ -13,9 +13,17 @@ def _question(name: str, parameters: str, meaning: str, **more: object) -> dict[
     return {"name": name, "parameters": [{"name": item, "type": kind} for kind, item in rows], "meaning": meaning, **more}
 
 
+COMPILED = {"make": "void (ptr)", "drop": "void (ptr)", "empty": "i1 (ptr)", "find": "ptr (ptr, i64)", "last": "ptr (ptr)",
+            "same": "i1 (ptr, ptr)", "get": "ptr (ptr)", "add": "void (ptr, ptr)"}
+
+
+def symbols(**compiled: str) -> list[dict[str, str]]:
+    return [{"symbol": name, "compiled": kind} for name, kind in compiled.items()]
+
+
 def _function(name: str, text: str, **more: object) -> dict[str, Any]:
-    return {"entry_id": name, "symbols": [name], "statement": f"What {name} does.", "lean_expr": text,
-            "documentation": "box.h", **more}
+    return {"entry_id": name, "symbols": symbols(**{name: COMPILED.get(name, "void (ptr)")}),
+            "statement": f"What {name} does.", "lean_expr": text, "documentation": "box.h", **more}
 
 
 RAW: dict[str, Any] = {
@@ -47,8 +55,6 @@ RAW: dict[str, Any] = {
         _function("add", "returns or throws; alters box(arg1); requires box(arg2); "
                          "ensures count(arg1) = old(count(arg1)) + 1; thrown box(arg1)")]}
 
-COMPILED = {"make": "void (ptr)", "drop": "void (ptr)", "empty": "i1 (ptr)", "find": "ptr (ptr, i64)", "last": "ptr (ptr)",
-            "same": "i1 (ptr, ptr)", "get": "ptr (ptr)", "add": "void (ptr, ptr)"}
 SIZES = (TypeSize("box", 16, 8), TypeSize("place", 8, 8))
 
 
