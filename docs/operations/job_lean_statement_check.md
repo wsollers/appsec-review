@@ -90,6 +90,7 @@ flowchart LR
   job <--> model["One model session per question"]
   job --> answers["Answers, requests and responses"]
   job --> items["Round items"]
+  answers --> facts["job_lean_fact_proof"]
   answers --> decide["job_lean_determination"]
 ```
 

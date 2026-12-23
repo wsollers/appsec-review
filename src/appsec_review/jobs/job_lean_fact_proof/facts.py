@@ -6,19 +6,24 @@ that only already hopeless claims need is recorded and not attempted.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 import hashlib
 import time
 from typing import Protocol
 
+from appsec_review.jobs.job_lean_determination.decide import Store, common_folder, not_modeled
+from appsec_review.jobs.job_lean_determination.inputs import EarlierRound, Ground, Inputs
+from appsec_review.jobs.job_lean_determination.measure import Meter, Preparation
+from appsec_review.jobs.job_lean_determination.proving import Attempt, KnownProof
+from appsec_review.jobs.job_lean_determination.records import FactRow, LeanUse, Step, StepKind, StepResult
 from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.acceptance import refutation_obstacles
 from appsec_review.lean.determination.checker import ProofCheck
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import FactInputs
 from appsec_review.lean.determination.dependencies import DecisionState, Grounds
-from appsec_review.lean.determination.facts import FactProof, FactStatement, index_facts
+from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import SatisfiabilityCheck
@@ -26,12 +31,6 @@ from appsec_review.lean.determination.rounds import RoundItem, total_cost
 from appsec_review.lean.determination.upkeep import UpkeepItem
 from appsec_review.lean.determination.vocabulary import Disposition, ItemKind, UndecidedReason
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
-
-from .decide import Store, common_folder, not_modeled
-from .inputs import EarlierRound, Ground, Inputs, connected
-from .measure import Meter, Preparation
-from .proving import Attempt, KnownProof
-from .records import FactRow, LeanUse, Step, StepKind, StepResult
 
 _NOTHING = Cost(cost_microusd=0)
 
@@ -107,8 +106,8 @@ class FactProver:
     workers: int
     deadline: float
 
-    def prove(self) -> tuple[Inputs, tuple[Fact, ...]]:
-        """The inputs with a record for every fact that a claim of this run needs."""
+    def prove(self) -> tuple[Fact, ...]:
+        """Every fact that a claim of this run needs, each with the record that stands for it."""
         facts = self._needed()
         same: dict[str, Fact] = {}
         for fact in sorted(facts, key=lambda row: (not row.kept, row.pointless is not None)):
@@ -123,9 +122,7 @@ class FactProver:
         for fact in facts:
             if fact.record is None:
                 fact.record = fact.first.record
-        return replace(self.inputs, grounds=connected({
-            name: _with_facts(ground, [row.record for row in facts if row.ground is ground])
-            for name, ground in self.inputs.grounds.items()})), tuple(facts)
+        return tuple(facts)
 
     def _needed(self) -> list[Fact]:
         """Every statement that a claim rests on, with what earlier rounds know of it.
@@ -224,12 +221,6 @@ def other_obstacle(claim: Claim, statement: FrozenProposition, state: DecisionSt
 
 def fact_folder(fact: Fact) -> str:
     return f"{fact.ground.folder}/facts/{hashlib.sha256(fact.statement.statement_id.encode()).hexdigest()[:16]}"
-
-
-def _with_facts(ground: Ground, records: Iterable[FactProof]) -> Ground:
-    state = ground.state
-    return replace(ground, state=replace(
-        state, facts=index_facts(records, state.checker, state.proof_library_sha256)))
 
 
 def _look_back(fact: Fact, earlier: EarlierRound) -> None:

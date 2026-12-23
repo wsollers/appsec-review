@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 from typing import Any, Generic, TypeVar
 
-from appsec_review.jobs.artifacts import LEAN_DETERMINATION_TOOL_IO, LEAN_MODEL_GENERATION_TOOL_IO
+from appsec_review.jobs.artifacts import LEAN_DETERMINATION_TOOL_IO, LEAN_FACT_TOOL_IO, LEAN_MODEL_GENERATION_TOOL_IO
 from appsec_review.jobs.job_lean_correspondence.comparing import LibraryComparisons, start_comparisons
 from appsec_review.jobs.job_lean_correspondence.correspond import Harness
 from appsec_review.jobs.job_lean_correspondence.saved import SavedModels
@@ -40,6 +40,9 @@ from .measure import Meter
 
 
 T = TypeVar("T")
+
+#: Where each job that proves something keeps what was run for it.
+TOOL_IO = {row.job: row for row in (LEAN_DETERMINATION_TOOL_IO, LEAN_FACT_TOOL_IO)}
 
 
 class ToolsUnavailable(RuntimeError):
@@ -179,7 +182,7 @@ class Workshop:
             data, number = receipt.read_bytes(), self._receipts.get(folder, 0) + 1
             self._receipts[folder] = number
             self.meter.receipt(data)
-            self.unit.job.write_bytes(LEAN_DETERMINATION_TOOL_IO, f"{folder}/receipts/{number:05d}.json", data)
+            self.unit.job.write_bytes(TOOL_IO[self.unit.job.config.job_id], f"{folder}/receipts/{number:05d}.json", data)
 
     def close(self) -> None:
         """Compiled modules are large. Their sources are inputs of this job or stored with each try."""
