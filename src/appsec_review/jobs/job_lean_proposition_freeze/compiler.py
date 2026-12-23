@@ -79,7 +79,7 @@ class Compiler:
         with self._lock:
             if known := self._failed.get(statement.module):
                 return Compiled(known, 0, ())
-            self._open().add({statement.module: statement.source})
+            self._open().add(statement.sources)
             return self._compile([statement.module])
 
     def _open(self) -> LeanBuild:

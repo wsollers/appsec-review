@@ -1,0 +1,400 @@
+"""How a contract describes a function of a library whose objects have unknown contents.
+
+It is written like the description of any other function outside the model (``outside.py``), with more clauses::
+
+    for some json o; returns; requires position(o, at(arg1)) < count(o); ensures inside(json(o), json(result))
+    returns or throws; makes json(arg1); requires text(arg2) = text(arg2); ensures kind(arg1) = string
+    returns or throws; alters json(arg1); requires json(arg2); ensures count(arg1) = old(count(arg1)) + 1; thrown json(arg1)
+    returns; ends json(arg1)
+
+``for some T o``   the call belongs to a valid object that is not among its arguments, such as the one an iterator
+                   points into. The call is covered if there is one that meets the conditions, and what the
+                   description ensures then holds for each such object.
+``makes T(p)``     there is a new valid object at p once the call has returned
+``alters T(p)``    the object at p must be valid. It still is once the call has returned, but nothing else is known
+                   to be as it was. ``alters T(p, n)`` is about n objects in a row.
+``ends T(p)``      the object at p must be valid. Afterwards nothing is known about its bytes.
+``thrown C``       what is true once the call has thrown an exception. Without it, nothing is known about the
+                   objects it makes, alters or ends.
+
+Such a call changes the bytes of these objects and their private memory, and may allocate. Everything else stays as
+it was. ``changes P, N`` and ``creates`` keep their meaning; ``releases`` cannot be combined with this.
+
+These conditions are added to what the description requires, because no library promises anything without them:
+memory to build an object in, no object given twice, and no memory in common between what the call changes and what
+else it uses. What is added to what it ensures: an object owns only memory that is new or that belonged to an object
+the call altered or ended, and no two objects own the same.
+
+Other functions outside the model may do anything when no return could answer as assumed. Here a call is always
+answered as described, because the stand-in of the library shows that this is possible (``library_module.py``).
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+import re
+
+from .expressions import (
+    AFTER,
+    BEFORE,
+    MEM,
+    RESULT,
+    ExpressionError,
+    Scope,
+    Sort,
+    Term,
+    both,
+    condition,
+    has_output,
+    lean,
+    lean_condition,
+    parameters_of,
+    pins_output,
+    region,
+    required,
+    say,
+    show,
+    truth,
+    writable,
+)
+from .library_words import LibraryWords, Thing, number, under
+from .outside import BROKEN, EXT, READS_SET, Outside, Signature, clause, decidable, encoded, lean_type, only_written
+from .vocabulary import ModelErrorKind
+
+_FIRST = ("returns", "returns or throws", "returns or ends")
+_MANY, _ONCE = ("changes", "makes", "alters", "ends"), ("requires", "ensures", "thrown", "creates")
+_SOME = re.compile(r"for some ([A-Za-z_][A-Za-z0-9_]*) ([a-z][0-9]*)")
+_K = ModelErrorKind
+_NO_OBJECT = frozenset({_K.NULL_DEREFERENCE, _K.DANGLING_POINTER, _K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ})
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryCall:
+    """One function of a described library. Has what ``Outside`` has, where the rest of the package uses it."""
+
+    assumption_id: str
+    signature: Signature
+    callers: tuple[str, ...]
+    throws: bool
+    ends: bool
+    words: LibraryWords
+    some: tuple[tuple[str, str], ...]
+    covered: Term | None
+    changes: tuple[tuple[Term, Term, Term | None], ...]
+    made: tuple[Thing, ...]
+    altered: tuple[Thing, ...]
+    ended: tuple[Thing, ...]
+    creates: bool
+    ensures: Term | None
+    thrown: Term | None
+
+    releases = None
+    unstated = Outside.unstated
+
+    @classmethod
+    def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
+             words: LibraryWords) -> LibraryCall:
+        """Raises ``ExpressionError`` if the text has no exact meaning."""
+        rows = [" ".join(row.split()) for row in text.split(";")]
+        some: list[tuple[str, str]] = []
+        while found := _SOME.fullmatch(rows[0]):
+            kind, name = found.groups()
+            if not words.is_object(kind):
+                raise ExpressionError(f"{rows[0]!r}: {kind} is not a type of objects in library {words.library_id}")
+            if name in dict(some) or name in dict(signature.parameters) or name in words.readers:
+                raise ExpressionError(f"{rows[0]!r}: {name} already has a meaning")
+            some.append((name, kind))
+            rows.pop(0)
+            if not rows:
+                break
+        first = rows.pop(0) if rows else ""
+        if first not in _FIRST:
+            raise ExpressionError(f"after 'for some T o' it has to continue with {' or '.join(map(repr, _FIRST))}, not {first!r}")
+        parameters = (*signature.parameters, *((name, "Ptr") for name, _ in some))
+        before, after = words.scope(parameters), words.scope(parameters, signature.result)
+        many: dict[str, list[str]] = {word: [] for word in _MANY}
+        once: dict[str, str] = {}
+        for row in rows:
+            word, _, rest = row.partition(" ")
+            if word == "releases":
+                raise ExpressionError("releases: a function of a library with objects says which object it ends or alters")
+            if word not in (*_MANY, *_ONCE) or bool(rest) == (word == "creates"):
+                raise ExpressionError(f"{row!r} is not a clause; the clauses are {', '.join((*_MANY, *_ONCE))}")
+            if word in once:
+                raise ExpressionError(f"{word} is given twice; join the conditions with ∧")
+            if word in many:
+                many[word].append(rest)
+            else:
+                once[word] = rest
+        made, altered, ended = (tuple(_thing(word, rest, before, words) for rest in many[word])
+                                for word in ("makes", "alters", "ends"))
+        for word, things in (("makes", made), ("ends", ended)):
+            if any(row.several for row in things):
+                raise ExpressionError(f"{word}: one object at a time")
+        if len({row.args[0] for row in (*made, *altered, *ended)}) < len((*made, *altered, *ended)):
+            raise ExpressionError("the same object is in two of the clauses makes, alters and ends")
+        changes = tuple(_change(rest, before, words) for rest in many["changes"])
+        asked = required(clause("requires", condition, once["requires"], before)) if "requires" in once else []
+        owner = [Thing(kind, (Term("parameter", Sort.POINTER, name=name),)) for name, kind in some]
+        needed = [*map(words.valid, (*owner, *altered, *ended)), *asked,
+                  *(item for row in made for item in (writable(row.args[0], number(words.size(row.kind))), _aligned(words, row))),
+                  *(under(_when(when), writable(start, size)) for start, size, when in changes),
+                  *(words.distinct(row) for row in altered if row.several),
+                  *_apart(words, made, (*altered, *ended), changes, [
+                      *((row, ()) for row in owner), *(use for row in asked for use in words.uses(row))])]
+        covered = both(*dict.fromkeys(needed)) if needed else None
+        if covered is not None and truth(covered) == {False}:
+            raise ExpressionError(f"no call can meet {show(covered)}")
+        ensures = clause("ensures", condition, once["ensures"], after) if "ensures" in once else None
+        thrown = (clause("thrown", condition, once["thrown"], words.scope(parameters, "Unit")) if "thrown" in once else None)
+        if thrown is not None and first != "returns or throws":
+            raise ExpressionError("thrown: only a function that 'returns or throws' throws an exception")
+        creates = "creates" in once or bool(made or altered)
+        for word, term in (("ensures", ensures), ("thrown", thrown)):
+            if term is None:
+                continue
+            if not has_output(term):
+                raise ExpressionError(f"{word}: {show(term, False)} mentions neither the result nor memory after the call")
+            if word == "ensures" and not creates and any(row.name == "created" for row in term.walk()):
+                raise ExpressionError("ensures: created(...) needs the clause 'creates'; without it the call creates nothing")
+            if True not in truth(term, () if covered is None else (covered,)):
+                raise ExpressionError(f"{word}: nothing can meet {show(term, False)}")
+        always = dict.fromkeys((*made, *altered), ())
+        kept = _kept(words, always, (*altered, *ended))
+        if thrown is not None:
+            if any(words.valid(row, False) in thrown.walk() for row in made):
+                raise ExpressionError("thrown: an object whose construction failed does not exist")
+            said = tuple(_told(thrown))
+            there = {row: next(given for given, term in said if term == words.valid(row, False))
+                     for row in altered if any(term == words.valid(row, False) for _, term in said)}
+            thrown = _joined(words, there, _kept(words, there, (*altered, *ended)), said)
+        if kept:
+            ensures = _joined(words, always, kept, () if ensures is None else tuple(_told(ensures)))
+        return cls(assumption_id, signature, callers, first == "returns or throws", first == "returns or ends", words,
+                   tuple(some), covered, changes, made, altered, ended, creates, ensures, thrown)
+
+    @property
+    def symbol(self) -> str:
+        return self.signature.symbol
+
+    @property
+    def terms(self) -> tuple[Term, ...]:
+        rows = (self.covered, *(term for row in self.changes for term in row),
+                *(term for row in (*self.made, *self.altered, *self.ended) for term in row.args), self.ensures, self.thrown)
+        return tuple(row for row in rows if row is not None)
+
+    @property
+    def helpers(self) -> tuple[str, ...]:
+        changed = (*("taken'" for _ in (*self.made, *self.altered, *self.ended)),
+                   *("taken'" if when is None else "takenIf'" for _, _, when in self.changes))
+        return (*dict.fromkeys(changed), *(("grown'",) if self.creates or self.throws else ()))
+
+    @property
+    def unclear(self) -> tuple[str, ...]:
+        """The pointers for which nothing tells whether the memory they lead to has to be set."""
+        needed = required(self.covered) if self.covered is not None else []
+        said = [*(row for need in needed for row in need.walk() if row.op == "fact" and (
+                    row.name in READS_SET or row.meaning is not None and row.meaning.memory and row.name not in ("apart", "distinct"))),
+                *(row for row in needed if row.op == "=" and any(side.op == "null" for side in row.args)),
+                *(start for start, _, _ in self.changes), *(row.args[0] for row in self.made)]
+        named = {name for row in said for name in parameters_of(row)}
+        return tuple(name for name, kind in self.signature.parameters if kind == "Ptr" and name not in named)
+
+    @property
+    def detects(self) -> frozenset[ModelErrorKind]:
+        """The failures that show as a call this description does not cover."""
+        if self.covered is None:
+            return frozenset()
+        return frozenset({_K.CALLEE_PRECONDITION}).union(*(
+            _NO_OBJECT if row.meaning is not None else BROKEN.get(row.name, ())
+            for row in self.covered.walk() if row.op == "fact"))
+
+    def definitions(self, number: int, long: bool = False, symbols: tuple[str, ...] = ()) -> tuple[str, ...]:
+        """The Lean definitions, of which ``Outside<number>`` is the assumption.
+
+        With ``symbols`` it is about all of these functions, which must be compiled alike and not end the program.
+        """
+        words, parameters = self.words, (*self.signature.parameters, *((name, "Ptr") for name, _ in self.some))
+        library = f" ({words.variable} : {words.module}.Meaning)"
+        inputs = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {lean_type(kind)})" for name, kind in parameters)
+        binders = library + inputs
+        on = f" {words.variable} {BEFORE}" + "".join(f" {name}" for name, _ in parameters)
+        values = ", ".join(encoded(kind, name) for name, kind in self.signature.parameters)
+        returns = self.signature.result != "Unit"
+        left = f"{f' ({RESULT} : {lean_type(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
+        kept = f"{AFTER} = {{ {self._memory(self.creates)} with calls := {AFTER}.calls }}"
+        failed = f"{AFTER} = {{ {self._memory(True)} with calls := {AFTER}.calls }}"
+        ends = f"{kept} ∧ " + (f"∃ {RESULT} : {lean_type(self.signature.result)}, value' = "
+                               f"{encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
+                               if returns else f"Returned{number}{on} {AFTER}")
+        value = "value'" if returns else ".unit"
+        about = f"`{self.symbol}`" + (f" and {len(symbols) - 1} more" if len(symbols) > 1 else "")
+        named = f"\"{self.symbol}\""
+        each = ""
+        if len(symbols) > 1:
+            each, named = f" ∀ symbol' ∈ [{', '.join(f'{chr(34)}{row}{chr(34)}' for row in symbols)}],\n ", "symbol'"
+        thrown = () if self.thrown is None else (
+            f"/-- What is true once such a call has thrown an exception. -/\n"
+            f"def Raised{number}{binders} ({AFTER} : {MEM}) : Prop :=\n  {lean_condition(self.thrown)}",
+            decidable(f"Raised{number}", f"{binders} ({AFTER} : {MEM})", f"{on} {AFTER}", long, self.terms))
+        return (
+            f"/-- The calls to {about} that the description covers. -/\n"
+            f"def Covered{number}{binders} : Prop :=\n  "
+            + (lean_condition(self.covered) if self.covered is not None else "True"),
+            decidable(f"Covered{number}", binders, on, long, self.terms),
+            f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
+            + (lean_condition(self.ensures) if self.ensures is not None else "True"),
+            decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
+            *thrown,
+            f"/-- How such a call may end, and what it leaves in memory. -/\n"
+            f"def Answer{number}{binders} (answer' : CxxModel.Outcome CxxModel.Val) : Prop :=\n  match answer' with\n"
+            f"  | .ok {value} {AFTER} => {ends}\n"
+            + (f"  | .threw _ {AFTER} => {failed}{f' ∧ Raised{number}{on} {AFTER}' if thrown else ''}\n" if self.throws else "")
+            + (f"  | .aborted place' {AFTER} => place' = \"{self.symbol}\" ∧ {failed}\n" if self.ends else "")
+            + "  | _ => False",
+            f"/-- The description of {about}. A call that is not covered may do anything. -/\n"
+            f"def Outside{number}{library} (ext' : {EXT}) : Prop :=\n {each} ∀{inputs}, Covered{number}{on} →\n"
+            f"    Answer{number}{on} (ext' {named} [{values}] {BEFORE})",
+        )
+
+    def _memory(self, creates: bool) -> str:
+        """The memory before the call, with everything the call may change taken from the memory after it."""
+        memory = BEFORE
+        for start, size, when in self.changes:
+            what = f"taken' {memory} {AFTER}" if when is None else f"takenIf' {memory} {AFTER} (decide ({lean_condition(when)}))"
+            memory = f"({what} {lean(start)} {lean(size)})"
+        for row in (*self.made, *self.altered, *self.ended):
+            memory = f"(taken' {memory} {AFTER} {lean(row.args[0])} {self.words.extent(row)})"
+        for row in (*self.altered, *self.ended):
+            memory = f"(CxxObjects.privately {memory} {AFTER} {self.words.owned(row)})"
+        return f"(grown' {memory} {AFTER})" if creates else memory
+
+    # What it says
+
+    def reading(self) -> Iterator[str]:
+        name, library = self.symbol, self.words.terms
+        kinds = {"Ptr": "a pointer", "Bool": "a truth value"}
+        taken = [f"{row} ({kinds.get(kind, kind.replace('BitVec ', '') + ' bits')})" for row, kind in self.signature.parameters]
+        yield (f"{name} belongs to {library.name} {library.version}, which is described and not modeled. It is called by "
+               f"{', '.join(self.callers)}, compiled as {self.signature.compiled}"
+               f"{', with arguments ' + ', '.join(taken) if taken else ''}. A compiled type does not tell which integers are signed.")
+        if self.some:
+            yield (f"A call to {name} is covered if there is {' and '.join(f'a {kind} {row}' for row, kind in self.some)} for which "
+                   "the following is true. What is said about it then holds for each one for which it is.")
+        yield (f"The description covers every call to {name}." if self.covered is None else
+               f"The description covers a call to {name} only if this is true when it is made: {say(self.covered)}. "
+               f"In the exact notation: {show(self.covered)}")
+        ranges = [f"the {say(size)} bytes at {say(start)}" + (f" (only if {say(when)} when it is called)" if when is not None else "")
+                  for start, size, when in self.changes]
+        ranges += [f"the memory for a new {row.kind} at {say(row.args[0])}" for row in self.made]
+        ranges += [f"{self.words.said(row)} with {'their' if row.several else 'its'} private memory"
+                   for row in (*self.altered, *self.ended)]
+        changed = f"may change {', '.join(ranges)}, to anything, and nothing else" if ranges else "changes no memory"
+        way = " or throws an exception" if self.throws else " or ends the program there" if self.ends else ""
+        yield (f"A covered call to {name} returns{way}, without undefined behaviour. It "
+               f"{changed}. "
+               f"It {'may create' if self.creates else 'creates no'} new objects"
+               + (" and releases nothing outside that private memory. How much it allocates is not known"
+                  if self.creates else "") + ".")
+        for row in self.ended:
+            yield f"Once {name} has returned there is no {row.kind} at {say(row.args[0])} any more. Any use of it is not covered."
+        if self.ends:
+            yield (f"If {name} ends the program, no code after the call runs. A statement accepts that only if it says that the "
+                   "program may stop. Otherwise such an end makes it false.")
+        yield (f"Nothing is assumed about what {name} returns{' or writes' if ranges else ''}." if self.ensures is None else
+               f"Once {name} has returned, this is true: {say(self.ensures, False)}. In the exact notation: "
+               f"{show(self.ensures, False)}")
+        if self.throws:
+            yield (f"Once {name} has thrown an exception, "
+                   + (f"this is true: {say(self.thrown, False)}. In the exact notation: {show(self.thrown, False)}"
+                      if self.thrown is not None else "nothing is known about what it may change."))
+        yield (f"{name} may do anything these limits allow, and equal calls may get different answers wherever they leave "
+               "room. A call that is not covered, or that is compiled with types not listed here, may do anything at all, so "
+               "the statement is false if one can be reached.")
+
+    def warnings(self, unset: bool = False) -> Iterator[str]:
+        """What a reader has to check. ``unset``: whether the claim is about data that was never set."""
+        name, named = self.symbol, parameters_of(self.covered) if self.covered is not None else frozenset()
+        loose = [row for row, kind in self.signature.parameters if kind == "Ptr" and row not in named]
+        if loose:
+            yield (f"Nothing is required of {' and '.join(loose)} of {name}. A call that passes a null, released or "
+                   "wrong pointer, or too little memory, there is assumed to be harmless.")
+        if unset and self.unstated:
+            yield only_written(name, self.unstated)
+        if self.ensures is not None and self.signature.result != "Unit" and (
+                row := pins_output(both(*required(self.ensures)))) is not None and row.op != "→":
+            yield (f"The description of {name} ties its answer to exact values: {show(row, False)}. Where that leaves one value, "
+                   "the same call with the same memory always gets the same answer. Check that it really does.")
+
+
+def _thing(word: str, text: str, scope: Scope, words: LibraryWords) -> Thing:
+    term = clause(word, condition, text, scope)
+    if term.op != "fact" or term.meaning is None or not words.is_object(term.name) or not term.before:
+        raise ExpressionError(f"{word}: {text} is no object; write it as {words.objects[0].name}(p)")
+    return Thing(term.name, term.args)
+
+
+def _change(text: str, scope: Scope, words: LibraryWords) -> tuple[Term, Term, Term | None]:
+    span, _, only = text.partition(" if ")
+    start, size = clause("changes", region, span, scope)
+    when = clause("changes", condition, only, scope) if only else None
+    if when is not None and len(truth(when)) == 1:
+        raise ExpressionError(f"changes: {show(when)} is {'always' if True in truth(when) else 'never'} true, so it is no condition")
+    if when is not None and any(row.op == "fact" and (row.name in (*BROKEN, "inside", "apart", "distinct")
+                                                      or words.is_object(row.name)) for row in when.walk()):
+        raise ExpressionError(f"changes: {show(when)} says which memory is there. As a condition it would make a call with a "
+                              "wrong pointer harmless, so it belongs in 'requires'")
+    return start, size, when
+
+
+def _when(when: Term | None) -> tuple[Term, ...]:
+    return () if when is None else (when,)
+
+
+def _aligned(words: LibraryWords, thing: Thing) -> Term:
+    return Term("fact", Sort.CONDITION, (thing.args[0], number(words.sizes[thing.kind].align)), name="aligned")
+
+
+def _apart(words: LibraryWords, made: tuple[Thing, ...], altered: tuple[Thing, ...],
+           changes: tuple[tuple[Term, Term, Term | None], ...], used: list[tuple[Thing, tuple[Term, ...]]]) -> Iterator[Term]:
+    """That what a call changes has no memory in common with anything else it uses.
+
+    Two plain ranges may overlap, as for every other function. A use that starts where a change does is about the
+    same object.
+    """
+    changed = [*((Thing("", (row.args[0], number(words.size(row.kind)))), (), True) for row in made),
+               *((row, (), True) for row in altered),
+               *((Thing("", (start, size)), _when(when), False) for start, size, when in changes)]
+    for at, (thing, given, whole) in enumerate(changed):
+        for other, when, also in changed[at + 1:]:
+            if whole or also:
+                yield under((*given, *when), words.clear(thing, other))
+        for other, when in used:
+            if (whole or words.is_object(other.kind)) and other.args[0] != thing.args[0]:
+                yield under((*given, *when), words.clear(thing, other))
+
+
+def _told(term: Term, given: tuple[Term, ...] = ()) -> Iterator[tuple[tuple[Term, ...], Term]]:
+    """What the condition says, one by one, and under which conditions."""
+    for row in required(term):
+        if row.op == "→":
+            yield from _told(row.args[1], (*given, *required(row.args[0])))
+        else:
+            yield given, row
+
+
+def _joined(words: LibraryWords, there: Mapping[Thing, tuple[Term, ...]], kept: tuple[Term, ...],
+            said: Iterable[tuple[tuple[Term, ...], Term]]) -> Term:
+    """What is added about the objects, and what the author says beyond their being valid."""
+    known = {(given, words.valid(row, False)) for row, given in there.items()}
+    return both(*dict.fromkeys((*kept, *(under(given, term) for given, term in said if (given, term) not in known
+                                         and ((), term) not in known))))
+
+
+def _kept(words: LibraryWords, there: Mapping[Thing, tuple[Term, ...]], old: tuple[Thing, ...]) -> tuple[Term, ...]:
+    """The objects are valid after the call, own nothing that was foreign to it, and share nothing."""
+    rows = tuple(there.items())
+    return (*(under(given, words.gained(row, old)) for row, given in rows),
+            *(under(given, words.distinct(row, False)) for row, given in rows if row.several),
+            *(under(tuple(dict.fromkeys((*given, *also))), words.clear(row, other, False))
+              for at, (row, given) in enumerate(rows) for other, also in rows[at + 1:]))
