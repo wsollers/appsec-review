@@ -14,6 +14,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.determination.expressions import (
     CHAINED,
+    DOUBLE,
     EVERY,
     FACTS,
     IS_SET,
@@ -22,6 +23,8 @@ from appsec_review.lean.determination.expressions import (
     TOTAL,
     Sort,
     called,
+    held_size,
+    value_types,
 )
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import Property, used_assumptions
@@ -110,11 +113,18 @@ def _function(function_id: str, others: Iterable[str], component: Component) -> 
     }
 
 
-def memory_facts(functions: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+def _doubles(result_type: str) -> list[str]:
+    """What an expression calls each ``double`` that a function returns."""
+    kinds = () if held_size(result_type) is not None else value_types(result_type)
+    return ["result" if len(kinds) == 1 else f"result.{part}" for part, kind in enumerate(kinds, 1) if kind == DOUBLE]
+
+
+def memory_facts(functions: tuple[str, ...] = (), doubles: Iterable[str] = ()) -> list[dict[str, Any]]:
     """What an expression may say about memory, taken from the statement library itself.
 
-    ``functions`` are the names that ``is_function`` can have. Without one, the fact cannot be used."""
-    rows = []
+    ``functions`` are the names that ``is_function`` can have, and ``doubles`` the values that a fact
+    about a floating-point number can be about. Without one, such a fact cannot be used."""
+    rows, doubles = [], sorted(set(doubles))
     for name, fact in FACTS.items():
         if name == "is_function":
             if functions:
@@ -122,7 +132,9 @@ def memory_facts(functions: tuple[str, ...] = ()) -> list[dict[str, Any]]:
                              "names": list(functions)})
             continue
         if Sort.REAL in fact.takes:
-            continue  # No function that a claim is about has a double.
+            if doubles:
+                rows.append({"write": f"{name}(x)", "gives": fact.gives.value, "means": fact.means, "x": doubles})
+            continue
         letters = {Sort.POINTER: iter("pq"), Sort.NUMBER: iter("k" if name == "aligned" else "nk")}
         names = [next(letters[sort]) for sort in fact.takes]
         rows.append({"write": f"{name}({', '.join(names)})", "gives": fact.gives.value, "means": fact.means,
@@ -155,7 +167,9 @@ def describe_question(claim: Claim, component: Component, functions: Mapping[str
                    for item in used_assumptions(first, contract, manifest, tuple(others))})
     symbols = {row.model_symbol.removesuffix(".run") for versions in functions.values() for item in versions
                for row in manifest.closure(item) if row.model_symbol}
-    members = any(row.registers for row in map(manifest.function, functions) if row is not None)
+    offered = [row for row in map(manifest.function, functions) if row is not None]
+    members = any(row.registers for row in offered)
+    doubles = [name for row in offered for name in _doubles(row.result_type or "Unit")]
     return {
         "finding": finding,
         "claimed_failure_needed": claim.statement is None,
@@ -170,7 +184,7 @@ def describe_question(claim: Claim, component: Component, functions: Mapping[str
         "assumptions": [{"assumption_id": item, "kind": named[item].kind.value, "statement": named[item].statement,
                          **({"formal_text": named[item].lean_expr} if named[item].lean_expr else {})}
                         for item in used if item in named],
-        "memory_facts": [*memory_facts(manifest.function_names), *(_member_facts() if members else ())],
+        "memory_facts": [*memory_facts(manifest.function_names, doubles), *(_member_facts() if members else ())],
         "source": [plain(row) for row in shown.excerpts],
         "source_not_shown": list(shown.omitted),
         **({} if shown.excerpts else {"generated_lean": {

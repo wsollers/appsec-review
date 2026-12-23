@@ -85,8 +85,9 @@ contradicted. The claim is then undecided with `description_contradicted`.
 - **What counts as resting on it:** The claimed function uses the description itself, through a function it calls,
   or through a fact about an object, also one from another contract.
 - **It counts against the description** and not only against the function that made the call. It therefore applies
-  in every contract that describes the same function with the same Lean text. The English words don't matter. A
-  description with another Lean text starts without contradictions.
+  in every contract that describes the same function with the same Lean text. The English words don't matter, and
+  neither does the type that the function is compiled with, because calls with different arguments give one
+  function several types. A description with another Lean text starts without contradictions.
 - **How long it counts:** In all later rounds that continue this one, until the Lean text changes.
   `kept_description_tests` of the round keeps it. A later comparison that passes doesn't end it, because the
   records don't show whether the same call was checked again ([T-5294](../TODO.md)). If the comparison itself was
@@ -112,17 +113,31 @@ is wrong, and a proof about it shows nothing about the program. The search publi
 | The language leaves the result open, and the compiled function matched none of the runs that were tried | `native_result_not_modeled` | `native_result_not_modeled` |
 
 - **What counts as resting on it:** The claimed function itself, a function it calls, or a function that a proved
-  fact is about. A wrong model of a caller says nothing about the functions it calls. The search can't tell whether
-  the function itself or one that it calls is wrong, so it names the function it ran.
+  fact is about.
+- **Which models count as wrong:** The model of the function that was run and of every modeled function that ran
+  for this input, because nobody knows which of them is wrong. The search doesn't record which ones ran, so all that
+  the function can reach count. If the record names them (`traced`), only those count.
 - **The order of the claims doesn't matter.** When all claims are decided, the job checks each refutation again,
   also those it kept from an earlier round. A withdrawn one keeps its proof in the result.
-- **In which contracts:** In every contract that models the same function with the same code.
-- **How long a difference counts:** Over all later rounds, until the function's code changes or the
-  [model comparison](job_lean_correspondence.md) runs the same input again and both agree. A new model alone doesn't
-  end it, because random inputs may not hit the same place twice. `kept_disagreements` of each round keeps the
-  record. It counts again if a later round has the old code again.
-- **How long an unmatched result counts:** The same, but a new model ends it too. The compiled code may have been
-  right all along, with a value that wasn't tried.
+- **In which contracts:** In every contract that models one of these functions.
+- **How long a difference counts:** Over all later rounds, until the [model comparison](job_lean_correspondence.md)
+  has run the same input again, with a new model or a new test program, and both agree. New code or a new model alone
+  doesn't end it, because random inputs may not hit the same place twice. `kept_disagreements` of each round keeps the
+  record. An agreement counts only for the model that was compared.
+- **How long an unmatched result counts:** The same, but a new model of a function also ends it for that function.
+  The compiled code may have been right all along, with a value that wasn't tried.
+- **New names:** A static function is named after a file that contains it, and a lambda after its position. If a
+  recorded function is no longer there unchanged, every function with the same symbol or the same compiled code counts
+  as the recorded one. A copy with the same code as the function that was run always counts. If no build has the
+  recorded function any more, a gap names it.
+- **What nothing ends:** The claims stay undecided if the input wasn't kept because it is over 4 MiB, if it no longer
+  fits the parameters, or if the function that was run is gone. The same holds for a called function if the code
+  changed and the comparison doesn't show that it still runs for the input. The result says which it is. The way out is
+  a run that continues no earlier round.
+
+> **Not there yet:** The model comparison doesn't run these inputs again so far. Until it does, only a run without
+> earlier rounds ends a difference.
+
 - **Inputs that couldn't be compared**, for example because the native build lacks a function, are counted in the
   search step with their causes. If that was every input, the claim is undecided with `inputs_not_compared`.
 - **A confirmation** never depends on these records, because the native code failed as well.
@@ -287,11 +302,26 @@ The job ends with gaps that name each claim that a failure or a limit left open.
   `job_lean_fact_proof` again tries them with the current ones.
 - **Records about descriptions are missing:** The gap gives their number for each contract. Claims that rest on
   such a description can't be refuted. They can still be confirmed.
+- **No build has a function any more that ran where a model was wrong:** The gap names it and says which functions
+  count as the same one now. If there is none, a changed copy under a new name isn't held back.
+- **A record of an earlier job is missing or can't be read:** The gap names the kind of record, the component,
+  the number of records and the first error. The record then counts in the way that can't refute anything wrongly:
+  - Without exactly one readable statement or result, the claim is undecided because of `tool_failure`. The next
+    round does it again.
+  - A comparison counts as not made, a fact as not proved.
+  - An answer of the independent check may have been a "no". So no answer to the same question counts, not even
+    one from an earlier round. If the record doesn't even show which question it answers, no answer counts at all.
+  - Without lemmas from the facts job, the proof search starts without them.
+  - If the configuration has no settings of `job_lean_model_generation`, nobody knows which earlier rounds exist.
+    The job goes on as if there were none.
 - **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
   claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
   cut off because of `resource_limit`. The next run continues with both. The order in which claims get
   their turn depends only on their IDs, not on the tool or list that reported them.
 - **The Lean image cannot be started at all:** The job fails.
+- **The claim set, a contract, a model or a named earlier round can't be read:** The job fails. Without them
+  it can't say which claims exist, what the statements are about, or which "no" and which contradictions
+  earlier rounds recorded.
 
 An `undecided` result alone is not a gap. The result names its reasons.
 
@@ -336,7 +366,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L146) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L158) |
 
 ### Accepted input declarations
 

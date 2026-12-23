@@ -167,7 +167,7 @@ statement = """The console keeps this fact: each of its four connections is offl
 whole console to zero and then resets every connection. The other methods keep it. Before the first call of Open it does not hold."""
 why = """The slots are private, and only the methods of the connections change them after Open (network_console.cpp:8-154). CEcon calls no
 other method of the console unless Open succeeded (econ.cpp:86-90, 94, 156, 176)."""
-refs = ["src/engine/shared/network.h:538-575", "src/engine/shared/network_console.cpp:8-154", "src/engine/shared/econ.cpp:50-181"]
+refs = ["src/engine/shared/network.h:538-575", "src/engine/shared/network_console.cpp:8-154", "src/engine/shared/econ.cpp:50-177"]
 state = ["CConsoleNetConnection.m_State"]
 classes = ["CNetConsole"]
 established = ["CNetConsole::Open"]

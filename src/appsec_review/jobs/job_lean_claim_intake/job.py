@@ -22,6 +22,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_INTAKE,
     LEAN_CLAIM_SET,
     LEAN_SNAPSHOT_INVENTORY,
+    REVIEW_INDEX_MANIFEST,
     REVIEW_INTAKE,
 )
 from appsec_review.jobs.cataloging import source_fingerprint
@@ -65,8 +66,12 @@ ROOT = Path(__file__).resolve().parents[4]
 
 
 def _validate_input(context: JobContext, _result: Mapping[str, Any] | None) -> None:
-    if not LeanClaimIntakeSettings.from_mapping(context.config.settings).enabled:
+    settings = LeanClaimIntakeSettings.from_mapping(context.config.settings)
+    if not settings.enabled:
         raise ValueError(f"{JOB_ID} is disabled")
+    if settings.run_findings and context.input_manifest_path is None:
+        missing = f"{REVIEW_INDEX_MANIFEST.job}:{REVIEW_INDEX_MANIFEST.name}"
+        raise ValueError(f"run_findings needs {missing}, and this run has no completed output of it")
     if {name: tuple(step.tasks) for name, step in context.config.steps.items()} != TOPOLOGY:
         raise ValueError(f"{JOB_ID} task configuration mismatch")
 
@@ -331,5 +336,5 @@ def build_job() -> Job:
         JOB_ID, "lean_claim_intake", UnitExecutor(units).execute, units=units,
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.CHECKOUT,
         input_validators=(_validate_input,), output_validators=(_validate_output,),
-        schema_identity=LEAN_CLAIM_INTAKE.schema,
+        schema_identity=LEAN_CLAIM_INTAKE.schema, index_optional=True,
     )

@@ -157,8 +157,8 @@ def _gaps(unit: UnitContext, inputs: Inputs, done: tuple[Done, ...]) -> list[Any
               f"this run has no model of {row.contract_id}, so its earlier statements were not reused")
              for row in inputs.rounds if row.plan is None]
     if inputs.choice is None and inputs.contracts:
-        rows.append((GapCode.INPUT_UNAVAILABLE, "contract-choice", "contract-choice.json was not published, so claims "
-                     "about code that several contracts list stay undecided"))
+        rows.append((GapCode.INPUT_UNAVAILABLE, "contract-choice", "contract-choice.json was not published or can't "
+                     "be read, so claims about code that several contracts list stay undecided"))
     rows += [(GapCode.PRODUCER_REPORTED_GAP, row.row.claim.sha256, row.row.explanation[:480])
              for row in done if row.row.undecided_reason in _FAILED]
     return [producer_gap(code, text, unit_id=unit.unit_id, scope_id=scope) for code, scope, text in rows]

@@ -24,33 +24,17 @@
         {
           "precondition_id": "object",
           "statement": "obj is a live JSON object.",
-          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ map(obj + 88, 168) ∧ u64(obj + 128) < 65535",
           "assumption_ids": [
             "request-object"
           ]
         },
         {
-          "precondition_id": "node",
-          "statement": "The root of the tree of members is a live node with a name.",
-          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
-          "assumption_ids": [
-            "request-node"
-          ]
-        },
-        {
           "precondition_id": "member",
-          "statement": "The member at the root has a valid value.",
-          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "statement": "Each member has a name and a valid value.",
+          "lean_expr": "each(i, u64(obj + 128), string(entry(obj + 88, 168, i)) ∧ u64(entry(obj + 88, 168, i) + 8) < 65535 ∧ initialized(entry(obj + 88, 168, i) + 32, 5) ∧ u32(entry(obj + 88, 168, i) + 32) ≤ 7 ∧ u8(entry(obj + 88, 168, i) + 36) ≤ 1 ∧ plain(entry(obj + 88, 168, i) + 40, 24) ∧ (u64(entry(obj + 88, 168, i) + 56) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(entry(obj + 88, 168, i) + 56) ∧ u64(entry(obj + 88, 168, i) + 56) < 0xfff0000000000000)) ∧ string(entry(obj + 88, 168, i) + 64) ∧ u64(entry(obj + 88, 168, i) + 72) < 65535)",
           "assumption_ids": [
             "request-member"
-          ]
-        },
-        {
-          "precondition_id": "single",
-          "statement": "An object with one member has a tree of one node.",
-          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
-          "assumption_ids": [
-            "request-single"
           ]
         },
         {
@@ -80,7 +64,7 @@
         {
           "precondition_id": "separate",
           "statement": "The result does not overlap the inputs.",
-          "lean_expr": "separate(agg_result, 32, obj, 136) ∧ (1 ≤ u64(obj + 128) → separate(agg_result, 32, ptr(obj + 104), 200) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 96), u64(ptr(obj + 104) + 104) + 1)) ∧ separate(agg_result, 32, fallback, 32) ∧ separate(agg_result, 32, ptr(fallback), u64(fallback + 8) + 1) ∧ separate(agg_result, 32, key, strlen(key) + 1)",
+          "lean_expr": "separate(agg_result, 32, obj, 136) ∧ apart(map(obj + 88, 168), agg_result, 32) ∧ each(i, u64(obj + 128), apart(string(entry(obj + 88, 168, i)), agg_result, 32) ∧ apart(string(entry(obj + 88, 168, i) + 64), agg_result, 32)) ∧ separate(agg_result, 32, fallback, 32) ∧ separate(agg_result, 32, ptr(fallback), u64(fallback + 8) + 1) ∧ separate(agg_result, 32, key, strlen(key) + 1)",
           "assumption_ids": [
             "text-result-apart"
           ]
@@ -95,20 +79,12 @@
         },
         {
           "precondition_id": "decoded-text",
-          "statement": "The texts at the root of the request contain no zero byte.",
-          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "statement": "The names and texts of the members contain no zero byte.",
+          "lean_expr": "each(i, u64(obj + 128), terminated(ptr(entry(obj + 88, 168, i))) ∧ strlen(ptr(entry(obj + 88, 168, i))) = u64(entry(obj + 88, 168, i) + 8) ∧ terminated(ptr(entry(obj + 88, 168, i) + 64)) ∧ strlen(ptr(entry(obj + 88, 168, i) + 64)) = u64(entry(obj + 88, 168, i) + 72))",
           "assumption_ids": [
             "request-decoded-text"
           ],
           "confirms_only": true
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
         }
       ]
     },
@@ -125,33 +101,17 @@
         {
           "precondition_id": "object",
           "statement": "obj is a live JSON object.",
-          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ map(obj + 88, 168) ∧ u64(obj + 128) < 65535",
           "assumption_ids": [
             "request-object"
           ]
         },
         {
-          "precondition_id": "node",
-          "statement": "The root of the tree of members is a live node with a name.",
-          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
-          "assumption_ids": [
-            "request-node"
-          ]
-        },
-        {
           "precondition_id": "member",
-          "statement": "The member at the root has a valid value.",
-          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "statement": "Each member has a name and a valid value.",
+          "lean_expr": "each(i, u64(obj + 128), string(entry(obj + 88, 168, i)) ∧ u64(entry(obj + 88, 168, i) + 8) < 65535 ∧ initialized(entry(obj + 88, 168, i) + 32, 5) ∧ u32(entry(obj + 88, 168, i) + 32) ≤ 7 ∧ u8(entry(obj + 88, 168, i) + 36) ≤ 1 ∧ plain(entry(obj + 88, 168, i) + 40, 24) ∧ (u64(entry(obj + 88, 168, i) + 56) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(entry(obj + 88, 168, i) + 56) ∧ u64(entry(obj + 88, 168, i) + 56) < 0xfff0000000000000)) ∧ string(entry(obj + 88, 168, i) + 64) ∧ u64(entry(obj + 88, 168, i) + 72) < 65535)",
           "assumption_ids": [
             "request-member"
-          ]
-        },
-        {
-          "precondition_id": "single",
-          "statement": "An object with one member has a tree of one node.",
-          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
-          "assumption_ids": [
-            "request-single"
           ]
         },
         {
@@ -181,7 +141,7 @@
         {
           "precondition_id": "separate",
           "statement": "The result does not overlap the inputs.",
-          "lean_expr": "separate(agg_result, 32, obj, 136) ∧ (1 ≤ u64(obj + 128) → separate(agg_result, 32, ptr(obj + 104), 200) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 96), u64(ptr(obj + 104) + 104) + 1)) ∧ separate(agg_result, 32, fallback, 32) ∧ separate(agg_result, 32, ptr(fallback), u64(fallback + 8) + 1) ∧ separate(agg_result, 32, key, strlen(key) + 1)",
+          "lean_expr": "separate(agg_result, 32, obj, 136) ∧ apart(map(obj + 88, 168), agg_result, 32) ∧ each(i, u64(obj + 128), apart(string(entry(obj + 88, 168, i)), agg_result, 32) ∧ apart(string(entry(obj + 88, 168, i) + 64), agg_result, 32)) ∧ separate(agg_result, 32, fallback, 32) ∧ separate(agg_result, 32, ptr(fallback), u64(fallback + 8) + 1) ∧ separate(agg_result, 32, key, strlen(key) + 1)",
           "assumption_ids": [
             "text-result-apart"
           ]
@@ -196,20 +156,12 @@
         },
         {
           "precondition_id": "decoded-text",
-          "statement": "The texts at the root of the request contain no zero byte.",
-          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "statement": "The names and texts of the members contain no zero byte.",
+          "lean_expr": "each(i, u64(obj + 128), terminated(ptr(entry(obj + 88, 168, i))) ∧ strlen(ptr(entry(obj + 88, 168, i))) = u64(entry(obj + 88, 168, i) + 8) ∧ terminated(ptr(entry(obj + 88, 168, i) + 64)) ∧ strlen(ptr(entry(obj + 88, 168, i) + 64)) = u64(entry(obj + 88, 168, i) + 72))",
           "assumption_ids": [
             "request-decoded-text"
           ],
           "confirms_only": true
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
         }
       ]
     },
@@ -226,33 +178,17 @@
         {
           "precondition_id": "object",
           "statement": "obj is a live JSON value of a known type.",
-          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ map(obj + 88, 168) ∧ u64(obj + 128) < 65535",
           "assumption_ids": [
             "request-value"
           ]
         },
         {
-          "precondition_id": "node",
-          "statement": "The root of the tree of members is a live node with a name.",
-          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
-          "assumption_ids": [
-            "request-node"
-          ]
-        },
-        {
           "precondition_id": "member",
-          "statement": "The member at the root has a valid value.",
-          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "statement": "Each member has a name and a valid value.",
+          "lean_expr": "each(i, u64(obj + 128), string(entry(obj + 88, 168, i)) ∧ u64(entry(obj + 88, 168, i) + 8) < 65535 ∧ initialized(entry(obj + 88, 168, i) + 32, 5) ∧ u32(entry(obj + 88, 168, i) + 32) ≤ 7 ∧ u8(entry(obj + 88, 168, i) + 36) ≤ 1 ∧ plain(entry(obj + 88, 168, i) + 40, 24) ∧ (u64(entry(obj + 88, 168, i) + 56) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(entry(obj + 88, 168, i) + 56) ∧ u64(entry(obj + 88, 168, i) + 56) < 0xfff0000000000000)) ∧ string(entry(obj + 88, 168, i) + 64) ∧ u64(entry(obj + 88, 168, i) + 72) < 65535)",
           "assumption_ids": [
             "request-member"
-          ]
-        },
-        {
-          "precondition_id": "single",
-          "statement": "An object with one member has a tree of one node.",
-          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
-          "assumption_ids": [
-            "request-single"
           ]
         },
         {
@@ -273,20 +209,12 @@
         },
         {
           "precondition_id": "decoded-text",
-          "statement": "The texts at the root of the request contain no zero byte.",
-          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "statement": "The names and texts of the members contain no zero byte.",
+          "lean_expr": "each(i, u64(obj + 128), terminated(ptr(entry(obj + 88, 168, i))) ∧ strlen(ptr(entry(obj + 88, 168, i))) = u64(entry(obj + 88, 168, i) + 8) ∧ terminated(ptr(entry(obj + 88, 168, i) + 64)) ∧ strlen(ptr(entry(obj + 88, 168, i) + 64)) = u64(entry(obj + 88, 168, i) + 72))",
           "assumption_ids": [
             "request-decoded-text"
           ],
           "confirms_only": true
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
         }
       ]
     },
@@ -303,33 +231,17 @@
         {
           "precondition_id": "object",
           "statement": "obj is a live JSON value of a known type.",
-          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ map(obj + 88, 168) ∧ u64(obj + 128) < 65535",
           "assumption_ids": [
             "request-value"
           ]
         },
         {
-          "precondition_id": "node",
-          "statement": "The root of the tree of members is a live node with a name.",
-          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
-          "assumption_ids": [
-            "request-node"
-          ]
-        },
-        {
           "precondition_id": "member",
-          "statement": "The member at the root has a valid value.",
-          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "statement": "Each member has a name and a valid value.",
+          "lean_expr": "each(i, u64(obj + 128), string(entry(obj + 88, 168, i)) ∧ u64(entry(obj + 88, 168, i) + 8) < 65535 ∧ initialized(entry(obj + 88, 168, i) + 32, 5) ∧ u32(entry(obj + 88, 168, i) + 32) ≤ 7 ∧ u8(entry(obj + 88, 168, i) + 36) ≤ 1 ∧ plain(entry(obj + 88, 168, i) + 40, 24) ∧ (u64(entry(obj + 88, 168, i) + 56) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(entry(obj + 88, 168, i) + 56) ∧ u64(entry(obj + 88, 168, i) + 56) < 0xfff0000000000000)) ∧ string(entry(obj + 88, 168, i) + 64) ∧ u64(entry(obj + 88, 168, i) + 72) < 65535)",
           "assumption_ids": [
             "request-member"
-          ]
-        },
-        {
-          "precondition_id": "single",
-          "statement": "An object with one member has a tree of one node.",
-          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
-          "assumption_ids": [
-            "request-single"
           ]
         },
         {
@@ -350,20 +262,12 @@
         },
         {
           "precondition_id": "decoded-text",
-          "statement": "The texts at the root of the request contain no zero byte.",
-          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "statement": "The names and texts of the members contain no zero byte.",
+          "lean_expr": "each(i, u64(obj + 128), terminated(ptr(entry(obj + 88, 168, i))) ∧ strlen(ptr(entry(obj + 88, 168, i))) = u64(entry(obj + 88, 168, i) + 8) ∧ terminated(ptr(entry(obj + 88, 168, i) + 64)) ∧ strlen(ptr(entry(obj + 88, 168, i) + 64)) = u64(entry(obj + 88, 168, i) + 72))",
           "assumption_ids": [
             "request-decoded-text"
           ],
           "confirms_only": true
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
         }
       ]
     },
@@ -395,52 +299,28 @@
         },
         {
           "precondition_id": "settings",
-          "statement": "cvars is a live map with at least one setting.",
-          "lean_expr": "readable(cvars, 48) ∧ aligned(cvars, 8) ∧ initialized(cvars + 8, 40) ∧ 1 ≤ u64(cvars + 40) ∧ u64(cvars + 40) < 0x20000000000 ∧ readable(ptr(cvars + 24), 96) ∧ readable(ptr(cvars + 32), 96)",
+          "statement": "cvars is a valid std::map with at least one setting.",
+          "lean_expr": "map(cvars, 64) ∧ 1 ≤ u64(cvars + 40) ∧ u64(cvars + 40) < 0x20000000000",
           "assumption_ids": [
             "settings-table"
           ]
         },
         {
-          "precondition_id": "settings-node",
-          "statement": "The root of the tree of settings is a live node.",
-          "lean_expr": "readable(ptr(cvars + 16), 96) ∧ aligned(ptr(cvars + 16), 8) ∧ initialized(ptr(cvars + 16), 4) ∧ u32(ptr(cvars + 16)) = 1 ∧ initialized(ptr(cvars + 16) + 8, 24) ∧ ptr(ptr(cvars + 16) + 8) = cvars + 8",
-          "assumption_ids": [
-            "settings-node"
-          ]
-        },
-        {
-          "precondition_id": "settings-shape",
-          "statement": "The shape of the tree fits the number of settings.",
-          "lean_expr": "(u64(cvars + 40) = 1 → ptr(ptr(cvars + 16) + 16) = null ∧ ptr(ptr(cvars + 16) + 24) = null ∧ ptr(cvars + 24) = ptr(cvars + 16) ∧ ptr(cvars + 32) = ptr(cvars + 16)) ∧ (u64(cvars + 40) = 2 → (ptr(ptr(cvars + 16) + 16) = null ∧ ptr(ptr(cvars + 16) + 24) ≠ null) ∨ (ptr(ptr(cvars + 16) + 16) ≠ null ∧ ptr(ptr(cvars + 16) + 24) = null)) ∧ (3 ≤ u64(cvars + 40) → ptr(ptr(cvars + 16) + 16) ≠ null ∧ ptr(ptr(cvars + 16) + 24) ≠ null)",
-          "assumption_ids": [
-            "settings-shape"
-          ]
-        },
-        {
           "precondition_id": "settings-text",
-          "statement": "The setting at the root has a name and a value.",
-          "lean_expr": "u64(ptr(cvars + 16) + 40) < 65535 ∧ plain(ptr(ptr(cvars + 16) + 32), u64(ptr(cvars + 16) + 40) + 1) ∧ 1 ≤ u64(ptr(cvars + 16) + 40) ∧ u64(ptr(cvars + 16) + 72) < 65535 ∧ plain(ptr(ptr(cvars + 16) + 64), u64(ptr(cvars + 16) + 72) + 1)",
+          "statement": "Each setting has a name and a value.",
+          "lean_expr": "each(i, u64(cvars + 40), string(entry(cvars, 64, i), 2) ∧ 1 ≤ u64(entry(cvars, 64, i) + 8) ∧ u64(entry(cvars, 64, i) + 8) < 65535 ∧ u64(entry(cvars, 64, i) + 40) < 65535)",
           "assumption_ids": [
             "settings-text"
           ]
         },
         {
           "precondition_id": "settings-decoded",
-          "statement": "The setting at the root contains no zero byte.",
-          "lean_expr": "terminated(ptr(ptr(cvars + 16) + 32)) ∧ strlen(ptr(ptr(cvars + 16) + 32)) = u64(ptr(cvars + 16) + 40) ∧ terminated(ptr(ptr(cvars + 16) + 64)) ∧ strlen(ptr(ptr(cvars + 16) + 64)) = u64(ptr(cvars + 16) + 72)",
+          "statement": "No setting contains a zero byte.",
+          "lean_expr": "each(i, u64(cvars + 40), terminated(ptr(entry(cvars, 64, i))) ∧ strlen(ptr(entry(cvars, 64, i))) = u64(entry(cvars, 64, i) + 8) ∧ terminated(ptr(entry(cvars, 64, i) + 32)) ∧ strlen(ptr(entry(cvars, 64, i) + 32)) = u64(entry(cvars, 64, i) + 40))",
           "assumption_ids": [
             "settings-decoded-text"
           ],
           "confirms_only": true
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
         }
       ]
     },
@@ -472,52 +352,28 @@
         },
         {
           "precondition_id": "settings",
-          "statement": "cvars is a live map with at least one setting.",
-          "lean_expr": "readable(cvars, 48) ∧ aligned(cvars, 8) ∧ initialized(cvars + 8, 40) ∧ 1 ≤ u64(cvars + 40) ∧ u64(cvars + 40) < 0x20000000000 ∧ readable(ptr(cvars + 24), 96) ∧ readable(ptr(cvars + 32), 96)",
+          "statement": "cvars is a valid std::map with at least one setting.",
+          "lean_expr": "map(cvars, 64) ∧ 1 ≤ u64(cvars + 40) ∧ u64(cvars + 40) < 0x20000000000",
           "assumption_ids": [
             "settings-table"
           ]
         },
         {
-          "precondition_id": "settings-node",
-          "statement": "The root of the tree of settings is a live node.",
-          "lean_expr": "readable(ptr(cvars + 16), 96) ∧ aligned(ptr(cvars + 16), 8) ∧ initialized(ptr(cvars + 16), 4) ∧ u32(ptr(cvars + 16)) = 1 ∧ initialized(ptr(cvars + 16) + 8, 24) ∧ ptr(ptr(cvars + 16) + 8) = cvars + 8",
-          "assumption_ids": [
-            "settings-node"
-          ]
-        },
-        {
-          "precondition_id": "settings-shape",
-          "statement": "The shape of the tree fits the number of settings.",
-          "lean_expr": "(u64(cvars + 40) = 1 → ptr(ptr(cvars + 16) + 16) = null ∧ ptr(ptr(cvars + 16) + 24) = null ∧ ptr(cvars + 24) = ptr(cvars + 16) ∧ ptr(cvars + 32) = ptr(cvars + 16)) ∧ (u64(cvars + 40) = 2 → (ptr(ptr(cvars + 16) + 16) = null ∧ ptr(ptr(cvars + 16) + 24) ≠ null) ∨ (ptr(ptr(cvars + 16) + 16) ≠ null ∧ ptr(ptr(cvars + 16) + 24) = null)) ∧ (3 ≤ u64(cvars + 40) → ptr(ptr(cvars + 16) + 16) ≠ null ∧ ptr(ptr(cvars + 16) + 24) ≠ null)",
-          "assumption_ids": [
-            "settings-shape"
-          ]
-        },
-        {
           "precondition_id": "settings-text",
-          "statement": "The setting at the root has a name and a value.",
-          "lean_expr": "u64(ptr(cvars + 16) + 40) < 65535 ∧ plain(ptr(ptr(cvars + 16) + 32), u64(ptr(cvars + 16) + 40) + 1) ∧ 1 ≤ u64(ptr(cvars + 16) + 40) ∧ u64(ptr(cvars + 16) + 72) < 65535 ∧ plain(ptr(ptr(cvars + 16) + 64), u64(ptr(cvars + 16) + 72) + 1)",
+          "statement": "Each setting has a name and a value.",
+          "lean_expr": "each(i, u64(cvars + 40), string(entry(cvars, 64, i), 2) ∧ 1 ≤ u64(entry(cvars, 64, i) + 8) ∧ u64(entry(cvars, 64, i) + 8) < 65535 ∧ u64(entry(cvars, 64, i) + 40) < 65535)",
           "assumption_ids": [
             "settings-text"
           ]
         },
         {
           "precondition_id": "settings-decoded",
-          "statement": "The setting at the root contains no zero byte.",
-          "lean_expr": "terminated(ptr(ptr(cvars + 16) + 32)) ∧ strlen(ptr(ptr(cvars + 16) + 32)) = u64(ptr(cvars + 16) + 40) ∧ terminated(ptr(ptr(cvars + 16) + 64)) ∧ strlen(ptr(ptr(cvars + 16) + 64)) = u64(ptr(cvars + 16) + 72)",
+          "statement": "No setting contains a zero byte.",
+          "lean_expr": "each(i, u64(cvars + 40), terminated(ptr(entry(cvars, 64, i))) ∧ strlen(ptr(entry(cvars, 64, i))) = u64(entry(cvars, 64, i) + 8) ∧ terminated(ptr(entry(cvars, 64, i) + 32)) ∧ strlen(ptr(entry(cvars, 64, i) + 32)) = u64(entry(cvars, 64, i) + 40))",
           "assumption_ids": [
             "settings-decoded-text"
           ],
           "confirms_only": true
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
         }
       ]
     },
@@ -534,33 +390,17 @@
         {
           "precondition_id": "object",
           "statement": "obj is a live JSON value of a known type.",
-          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ map(obj + 88, 168) ∧ u64(obj + 128) < 65535",
           "assumption_ids": [
             "request-value"
           ]
         },
         {
-          "precondition_id": "node",
-          "statement": "The root of the tree of members is a live node with a name.",
-          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
-          "assumption_ids": [
-            "request-node"
-          ]
-        },
-        {
           "precondition_id": "member",
-          "statement": "The member at the root has a valid value.",
-          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "statement": "Each member has a name and a valid value.",
+          "lean_expr": "each(i, u64(obj + 128), string(entry(obj + 88, 168, i)) ∧ u64(entry(obj + 88, 168, i) + 8) < 65535 ∧ initialized(entry(obj + 88, 168, i) + 32, 5) ∧ u32(entry(obj + 88, 168, i) + 32) ≤ 7 ∧ u8(entry(obj + 88, 168, i) + 36) ≤ 1 ∧ plain(entry(obj + 88, 168, i) + 40, 24) ∧ (u64(entry(obj + 88, 168, i) + 56) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(entry(obj + 88, 168, i) + 56) ∧ u64(entry(obj + 88, 168, i) + 56) < 0xfff0000000000000)) ∧ string(entry(obj + 88, 168, i) + 64) ∧ u64(entry(obj + 88, 168, i) + 72) < 65535)",
           "assumption_ids": [
             "request-member"
-          ]
-        },
-        {
-          "precondition_id": "single",
-          "statement": "An object with one member has a tree of one node.",
-          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
-          "assumption_ids": [
-            "request-single"
           ]
         },
         {
@@ -581,20 +421,12 @@
         },
         {
           "precondition_id": "decoded-text",
-          "statement": "The texts at the root of the request contain no zero byte.",
-          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "statement": "The names and texts of the members contain no zero byte.",
+          "lean_expr": "each(i, u64(obj + 128), terminated(ptr(entry(obj + 88, 168, i))) ∧ strlen(ptr(entry(obj + 88, 168, i))) = u64(entry(obj + 88, 168, i) + 8) ∧ terminated(ptr(entry(obj + 88, 168, i) + 64)) ∧ strlen(ptr(entry(obj + 88, 168, i) + 64)) = u64(entry(obj + 88, 168, i) + 72))",
           "assumption_ids": [
             "request-decoded-text"
           ],
           "confirms_only": true
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
         }
       ]
     },
@@ -611,33 +443,17 @@
         {
           "precondition_id": "object",
           "statement": "obj is a live JSON value of a known type.",
-          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+          "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ map(obj + 88, 168) ∧ u64(obj + 128) < 65535",
           "assumption_ids": [
             "request-value"
           ]
         },
         {
-          "precondition_id": "node",
-          "statement": "The root of the tree of members is a live node with a name.",
-          "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
-          "assumption_ids": [
-            "request-node"
-          ]
-        },
-        {
           "precondition_id": "member",
-          "statement": "The member at the root has a valid value.",
-          "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+          "statement": "Each member has a name and a valid value.",
+          "lean_expr": "each(i, u64(obj + 128), string(entry(obj + 88, 168, i)) ∧ u64(entry(obj + 88, 168, i) + 8) < 65535 ∧ initialized(entry(obj + 88, 168, i) + 32, 5) ∧ u32(entry(obj + 88, 168, i) + 32) ≤ 7 ∧ u8(entry(obj + 88, 168, i) + 36) ≤ 1 ∧ plain(entry(obj + 88, 168, i) + 40, 24) ∧ (u64(entry(obj + 88, 168, i) + 56) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(entry(obj + 88, 168, i) + 56) ∧ u64(entry(obj + 88, 168, i) + 56) < 0xfff0000000000000)) ∧ string(entry(obj + 88, 168, i) + 64) ∧ u64(entry(obj + 88, 168, i) + 72) < 65535)",
           "assumption_ids": [
             "request-member"
-          ]
-        },
-        {
-          "precondition_id": "single",
-          "statement": "An object with one member has a tree of one node.",
-          "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
-          "assumption_ids": [
-            "request-single"
           ]
         },
         {
@@ -658,20 +474,12 @@
         },
         {
           "precondition_id": "decoded-text",
-          "statement": "The texts at the root of the request contain no zero byte.",
-          "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+          "statement": "The names and texts of the members contain no zero byte.",
+          "lean_expr": "each(i, u64(obj + 128), terminated(ptr(entry(obj + 88, 168, i))) ∧ strlen(ptr(entry(obj + 88, 168, i))) = u64(entry(obj + 88, 168, i) + 8) ∧ terminated(ptr(entry(obj + 88, 168, i) + 64)) ∧ strlen(ptr(entry(obj + 88, 168, i) + 64)) = u64(entry(obj + 88, 168, i) + 72))",
           "assumption_ids": [
             "request-decoded-text"
           ],
           "confirms_only": true
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
         }
       ]
     }
@@ -692,11 +500,11 @@
     {
       "assumption_id": "request-object",
       "kind": "caller_obligation",
-      "statement": "obj is a live JSON object, 136 bytes in the analysed build, with fewer than 65535 members. The handlers pass the client's request on unchanged, and handle_datagram passes a request on only when it is an object. A datagram that has only a header counts as an object without members. An object without members has an empty tree of members. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
+      "statement": "obj is a live JSON object, 136 bytes in the analysed build. It keeps its members in a valid std::map with fewer than 65535 entries of 168 bytes. The handlers pass the client's request on unchanged, and handle_datagram passes a request on only when it is an object. A datagram that has only a header counts as an object without members. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
       "guarantor": "caller",
       "guarantor_detail": "The on_ functions of SessionTools",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+      "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) = 1 ∧ map(obj + 88, 168) ∧ u64(obj + 128) < 65535",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
@@ -719,11 +527,11 @@
     {
       "assumption_id": "request-value",
       "kind": "caller_obligation",
-      "statement": "obj is a live JSON value of a known type, 136 bytes in the analysed build, with fewer than 65535 members. Most callers pass the client's request, which is an object. read_rail_keys passes an entry of an array in the request, which can have any type. Only an object has members, and a value without members has an empty tree of members. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
+      "statement": "obj is a live JSON value of a known type, 136 bytes in the analysed build. It keeps its members in a valid std::map with fewer than 65535 entries of 168 bytes. Most callers pass the client's request, which is an object. read_rail_keys passes an entry of an array in the request, which can have any type. Only an object has members. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
       "guarantor": "caller",
       "guarantor_detail": "The on_ functions of SessionTools and read_rail_keys",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ initialized(obj + 104, 32) ∧ u64(obj + 128) < 65535 ∧ (u64(obj + 128) = 0 → ptr(obj + 104) = null ∧ ptr(obj + 112) = obj + 96 ∧ ptr(obj + 120) = obj + 96)",
+      "lean_expr": "readable(obj, 136) ∧ aligned(obj, 8) ∧ initialized(obj, 4) ∧ u32(obj) ≤ 7 ∧ (u32(obj) = 1 ∨ u64(obj + 128) = 0) ∧ map(obj + 88, 168) ∧ u64(obj + 128) < 65535",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
@@ -756,113 +564,19 @@
       ]
     },
     {
-      "assumption_id": "request-node",
-      "kind": "caller_obligation",
-      "statement": "When obj has members, the root of their tree is a live node of 200 bytes that points back to obj. The name of the member is a live text of fewer than 65535 bytes that the client chose. The same holds for every other node, which no expression can say. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
-      "guarantor": "caller",
-      "guarantor_detail": "The on_ functions of SessionTools and read_rail_keys",
-      "formal_role": "hypothesis",
-      "lean_expr": "1 ≤ u64(obj + 128) → readable(ptr(obj + 104), 200) ∧ aligned(ptr(obj + 104), 8) ∧ initialized(ptr(obj + 104), 4) ∧ initialized(ptr(obj + 104) + 8, 24) ∧ ptr(ptr(obj + 104) + 8) = obj + 96 ∧ u64(ptr(obj + 104) + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1)",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
-        "gameserver/src/session_tools.hpp: SessionTools::handle and the on_ functions it calls",
-        "third_party/studio_compat/nlohmann/json.hpp: value_t, class json, parse_value",
-        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp10field_textERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
-          "sha256": "30f3caf6259e77988f178d99284d6edfeaba6dfbe5089435b16e53163f9d2ec2"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp10field_textERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
-          "sha256": "ee110821d3276af9ced4a985ed396117da27dba000fa306e3b1252efed843843"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp13field_clampedERKN8nlohmann4jsonEPKclll@gameserver/src/session_tools_test.cpp",
-          "sha256": "6331a3fc3b0b9add079e6a0c43048337aff2dd16425c3e0524f5a364faf1e281"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp13field_clampedERKN8nlohmann4jsonEPKclll@gameserver/src/udp_server.cpp",
-          "sha256": "485b23ecc6e62d6167a3cba0c485ea197da4623f423353d0be79f7c8640a829d"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp9field_intERKN8nlohmann4jsonEPKcl@gameserver/src/session_tools_test.cpp",
-          "sha256": "7a914e0148ed2465a7e008bced5ba24e985392f681520af719b4f9b8cf076be1"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp9field_intERKN8nlohmann4jsonEPKcl@gameserver/src/udp_server.cpp",
-          "sha256": "005ada241041dc645ad214b6fea9f52d31aad0a526a199ce54e36a7a69119e0e"
-        }
-      ]
-    },
-    {
       "assumption_id": "request-member",
       "kind": "caller_obligation",
-      "statement": "When obj has members, the value at the root of their tree has a known type, a number that is finite and a text of fewer than 65535 bytes. The client chooses the type and the content. parse discards a request with a number that is not finite. The same holds for every other member, which no expression can say. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
+      "statement": "Each member of obj has a name, a known type, a number that is finite and a text. The name and the text are live and have fewer than 65535 bytes. The client chooses the names, the types and the content. parse discards a request with a number that is not finite. A value of another type has the number 0 and an empty text. The request is the JSON text of one datagram, which main receives into 65535 bytes. Decoding a JSON string never makes it longer.",
       "guarantor": "caller",
       "guarantor_detail": "The on_ functions of SessionTools and read_rail_keys",
       "formal_role": "hypothesis",
-      "lean_expr": "1 ≤ u64(obj + 128) → initialized(ptr(obj + 104) + 64, 5) ∧ u32(ptr(obj + 104) + 64) ≤ 7 ∧ u8(ptr(obj + 104) + 64 + 4) ≤ 1 ∧ initialized(ptr(obj + 104) + 64 + 8, 24) ∧ (u64(ptr(obj + 104) + 64 + 24) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(obj + 104) + 64 + 24) ∧ u64(ptr(obj + 104) + 64 + 24) < 0xfff0000000000000)) ∧ u64(ptr(obj + 104) + 64 + 40) < 65535 ∧ plain(ptr(ptr(obj + 104) + 64 + 32), u64(ptr(obj + 104) + 64 + 40) + 1)",
+      "lean_expr": "each(i, u64(obj + 128), string(entry(obj + 88, 168, i)) ∧ u64(entry(obj + 88, 168, i) + 8) < 65535 ∧ initialized(entry(obj + 88, 168, i) + 32, 5) ∧ u32(entry(obj + 88, 168, i) + 32) ≤ 7 ∧ u8(entry(obj + 88, 168, i) + 36) ≤ 1 ∧ plain(entry(obj + 88, 168, i) + 40, 24) ∧ (u64(entry(obj + 88, 168, i) + 56) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(entry(obj + 88, 168, i) + 56) ∧ u64(entry(obj + 88, 168, i) + 56) < 0xfff0000000000000)) ∧ string(entry(obj + 88, 168, i) + 64) ∧ u64(entry(obj + 88, 168, i) + 72) < 65535)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
         "gameserver/src/session_tools.hpp: SessionTools::handle and the on_ functions it calls",
         "third_party/studio_compat/nlohmann/json.hpp: value_t, class json, parse_value",
         "third_party/studio_compat/nlohmann/json.hpp: parse_string_token, parse_number_token"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp10field_textERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
-          "sha256": "30f3caf6259e77988f178d99284d6edfeaba6dfbe5089435b16e53163f9d2ec2"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp10field_textERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
-          "sha256": "ee110821d3276af9ced4a985ed396117da27dba000fa306e3b1252efed843843"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp13field_clampedERKN8nlohmann4jsonEPKclll@gameserver/src/session_tools_test.cpp",
-          "sha256": "6331a3fc3b0b9add079e6a0c43048337aff2dd16425c3e0524f5a364faf1e281"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp13field_clampedERKN8nlohmann4jsonEPKclll@gameserver/src/udp_server.cpp",
-          "sha256": "485b23ecc6e62d6167a3cba0c485ea197da4623f423353d0be79f7c8640a829d"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp9field_intERKN8nlohmann4jsonEPKcl@gameserver/src/session_tools_test.cpp",
-          "sha256": "7a914e0148ed2465a7e008bced5ba24e985392f681520af719b4f9b8cf076be1"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp9field_intERKN8nlohmann4jsonEPKcl@gameserver/src/udp_server.cpp",
-          "sha256": "005ada241041dc645ad214b6fea9f52d31aad0a526a199ce54e36a7a69119e0e"
-        }
-      ]
-    },
-    {
-      "assumption_id": "request-single",
-      "kind": "caller_obligation",
-      "statement": "When obj has exactly one member, the root of the tree has no further nodes below it and is both the first and the last. Larger trees are valid as well, which no expression can say.",
-      "guarantor": "caller",
-      "guarantor_detail": "The on_ functions of SessionTools and read_rail_keys",
-      "formal_role": "hypothesis",
-      "lean_expr": "u64(obj + 128) = 1 → ptr(ptr(obj + 104) + 16) = null ∧ ptr(ptr(obj + 104) + 24) = null ∧ ptr(obj + 112) = ptr(obj + 104) ∧ ptr(obj + 120) = ptr(obj + 104)",
-      "origin": "model",
-      "source_refs": [
-        "third_party/studio_compat/nlohmann/json.hpp: object_t",
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
       ],
       "describes": [
         {
@@ -1138,7 +852,7 @@
       "guarantor": "toolchain",
       "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(agg_result, 32, obj, 136) ∧ (1 ≤ u64(obj + 128) → separate(agg_result, 32, ptr(obj + 104), 200) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 32), u64(ptr(obj + 104) + 40) + 1) ∧ separate(agg_result, 32, ptr(ptr(obj + 104) + 96), u64(ptr(obj + 104) + 104) + 1)) ∧ separate(agg_result, 32, fallback, 32) ∧ separate(agg_result, 32, ptr(fallback), u64(fallback + 8) + 1) ∧ separate(agg_result, 32, key, strlen(key) + 1)",
+      "lean_expr": "separate(agg_result, 32, obj, 136) ∧ apart(map(obj + 88, 168), agg_result, 32) ∧ each(i, u64(obj + 128), apart(string(entry(obj + 88, 168, i)), agg_result, 32) ∧ apart(string(entry(obj + 88, 168, i) + 64), agg_result, 32)) ∧ separate(agg_result, 32, fallback, 32) ∧ separate(agg_result, 32, ptr(fallback), u64(fallback + 8) + 1) ∧ separate(agg_result, 32, key, strlen(key) + 1)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::the on_ functions, the field_text calls"
@@ -1197,11 +911,11 @@
     {
       "assumption_id": "settings-table",
       "kind": "caller_obligation",
-      "statement": "cvars is a live std::map of settings, 48 bytes in the analysed build, with at least one entry. SessionTools::handle passes the server's table on unchanged. The server's table starts with five settings, on_diag_console can add more, and no function removes one. There are fewer than 2^41, because each takes a node of 96 bytes and a 64-bit Linux process has 2^47 bytes of addresses.",
+      "statement": "cvars is a valid std::map of settings with at least one entry. SessionTools::handle passes the server's table on unchanged. The server's table starts with five settings, on_diag_console can add more, and no function removes one. There are fewer than 2^41, because each takes a block of 96 bytes and a 64-bit Linux process has 2^47 bytes of addresses. The map itself has 48 bytes in the analysed build.",
       "guarantor": "caller",
       "guarantor_detail": "StudioUdpServer::handle_datagram, through SessionTools::handle",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(cvars, 48) ∧ aligned(cvars, 8) ∧ initialized(cvars + 8, 40) ∧ 1 ≤ u64(cvars + 40) ∧ u64(cvars + 40) < 0x20000000000 ∧ readable(ptr(cvars + 24), 96) ∧ readable(ptr(cvars + 32), 96)",
+      "lean_expr": "map(cvars, 64) ∧ 1 ≤ u64(cvars + 40) ∧ u64(cvars + 40) < 0x20000000000",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_",
@@ -1222,65 +936,13 @@
       ]
     },
     {
-      "assumption_id": "settings-node",
-      "kind": "caller_obligation",
-      "statement": "The root of the tree of settings is a live black node of 96 bytes that points back to cvars. The same holds for every other node, with its own colour and parent, which no expression can say.",
-      "guarantor": "caller",
-      "guarantor_detail": "StudioUdpServer::handle_datagram, through SessionTools::handle",
-      "formal_role": "hypothesis",
-      "lean_expr": "readable(ptr(cvars + 16), 96) ∧ aligned(ptr(cvars + 16), 8) ∧ initialized(ptr(cvars + 16), 4) ∧ u32(ptr(cvars + 16)) = 1 ∧ initialized(ptr(cvars + 16) + 8, 24) ∧ ptr(ptr(cvars + 16) + 8) = cvars + 8",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_",
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp8cvar_intERKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_St4lessIS6_ESaISt4pairIKS6_S6_EEEPKciii@gameserver/src/session_tools_test.cpp",
-          "sha256": "3fb518b2e2878f54d16ef3a467132ffc08fc5cb79cde1f4a2bb0e6d7e061403d"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp8cvar_intERKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_St4lessIS6_ESaISt4pairIKS6_S6_EEEPKciii@gameserver/src/udp_server.cpp",
-          "sha256": "9983cac090649d28969e6580d1fd450d46f424045f1c72ecf3c167f59f6d8346"
-        }
-      ]
-    },
-    {
-      "assumption_id": "settings-shape",
-      "kind": "caller_obligation",
-      "statement": "With one setting, the root of the tree has no nodes below it and is both the first and the last. With two there is a node on one side of the root, and with more there are nodes on both sides, because the library keeps the tree balanced.",
-      "guarantor": "caller",
-      "guarantor_detail": "StudioUdpServer::handle_datagram, through SessionTools::handle",
-      "formal_role": "hypothesis",
-      "lean_expr": "(u64(cvars + 40) = 1 → ptr(ptr(cvars + 16) + 16) = null ∧ ptr(ptr(cvars + 16) + 24) = null ∧ ptr(cvars + 24) = ptr(cvars + 16) ∧ ptr(cvars + 32) = ptr(cvars + 16)) ∧ (u64(cvars + 40) = 2 → (ptr(ptr(cvars + 16) + 16) = null ∧ ptr(ptr(cvars + 16) + 24) ≠ null) ∨ (ptr(ptr(cvars + 16) + 16) ≠ null ∧ ptr(ptr(cvars + 16) + 24) = null)) ∧ (3 ≤ u64(cvars + 40) → ptr(ptr(cvars + 16) + 16) ≠ null ∧ ptr(ptr(cvars + 16) + 24) ≠ null)",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_",
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp8cvar_intERKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_St4lessIS6_ESaISt4pairIKS6_S6_EEEPKciii@gameserver/src/session_tools_test.cpp",
-          "sha256": "3fb518b2e2878f54d16ef3a467132ffc08fc5cb79cde1f4a2bb0e6d7e061403d"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp8cvar_intERKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_St4lessIS6_ESaISt4pairIKS6_S6_EEEPKciii@gameserver/src/udp_server.cpp",
-          "sha256": "9983cac090649d28969e6580d1fd450d46f424045f1c72ecf3c167f59f6d8346"
-        }
-      ]
-    },
-    {
       "assumption_id": "settings-text",
       "kind": "caller_obligation",
-      "statement": "The name and the value of the setting at the root of the tree are live texts of fewer than 65535 bytes, and the name is not empty. The same holds for every other setting, which no expression can say. Each text is a constant or comes from the command set_cvar in one datagram of at most 65535 bytes, so a client can choose both.",
+      "statement": "The name and the value of each setting are live texts of fewer than 65535 bytes, and the name is not empty. Each text is a constant or comes from the command set_cvar in one datagram of at most 65535 bytes, so a client can choose both.",
       "guarantor": "caller",
       "guarantor_detail": "StudioUdpServer::handle_datagram, through SessionTools::handle",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(ptr(cvars + 16) + 40) < 65535 ∧ plain(ptr(ptr(cvars + 16) + 32), u64(ptr(cvars + 16) + 40) + 1) ∧ 1 ≤ u64(ptr(cvars + 16) + 40) ∧ u64(ptr(cvars + 16) + 72) < 65535 ∧ plain(ptr(ptr(cvars + 16) + 64), u64(ptr(cvars + 16) + 72) + 1)",
+      "lean_expr": "each(i, u64(cvars + 40), string(entry(cvars, 64, i), 2) ∧ 1 ≤ u64(entry(cvars, 64, i) + 8) ∧ u64(entry(cvars, 64, i) + 8) < 65535 ∧ u64(entry(cvars, 64, i) + 40) < 65535)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_",
@@ -1302,11 +964,11 @@
     {
       "assumption_id": "request-decoded-text",
       "kind": "caller_obligation",
-      "statement": "When obj has members, the name and the text of the member at the root of their tree contain no zero byte. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build. The same holds for every other member, which no expression can say. A value that is no text has an empty one.",
+      "statement": "The name and the text of each member of obj contain no zero byte. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build. A value that is no text has an empty one.",
       "guarantor": "caller",
       "guarantor_detail": "The on_ functions of SessionTools, through the JSON library of the analysed build",
       "formal_role": "hypothesis",
-      "lean_expr": "1 ≤ u64(obj + 128) → terminated(ptr(ptr(obj + 104) + 32)) ∧ strlen(ptr(ptr(obj + 104) + 32)) = u64(ptr(obj + 104) + 32 + 8) ∧ terminated(ptr(ptr(obj + 104) + 96)) ∧ strlen(ptr(ptr(obj + 104) + 96)) = u64(ptr(obj + 104) + 96 + 8)",
+      "lean_expr": "each(i, u64(obj + 128), terminated(ptr(entry(obj + 88, 168, i))) ∧ strlen(ptr(entry(obj + 88, 168, i))) = u64(entry(obj + 88, 168, i) + 8) ∧ terminated(ptr(entry(obj + 88, 168, i) + 64)) ∧ strlen(ptr(entry(obj + 88, 168, i) + 64)) = u64(entry(obj + 88, 168, i) + 72))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
@@ -1351,11 +1013,11 @@
     {
       "assumption_id": "settings-decoded-text",
       "kind": "caller_obligation",
-      "statement": "The name and the value of the setting at the root of the tree contain no zero byte. Each is a constant of the program or a text that on_diag_console read from a request. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build. The same holds for every other setting, which no expression can say.",
+      "statement": "The name and the value of each setting contain no zero byte. Each is a constant of the program or a text that on_diag_console read from a request. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build.",
       "guarantor": "caller",
       "guarantor_detail": "The constructor of StudioUdpServer and StudioUdpServer::on_diag_console, through the JSON library of the analysed build",
       "formal_role": "hypothesis",
-      "lean_expr": "terminated(ptr(ptr(cvars + 16) + 32)) ∧ strlen(ptr(ptr(cvars + 16) + 32)) = u64(ptr(cvars + 16) + 40) ∧ terminated(ptr(ptr(cvars + 16) + 64)) ∧ strlen(ptr(ptr(cvars + 16) + 64)) = u64(ptr(cvars + 16) + 72)",
+      "lean_expr": "each(i, u64(cvars + 40), terminated(ptr(entry(cvars, 64, i))) ∧ strlen(ptr(entry(cvars, 64, i))) = u64(entry(cvars, 64, i) + 8) ∧ terminated(ptr(entry(cvars, 64, i) + 32)) ∧ strlen(ptr(entry(cvars, 64, i) + 32)) = u64(entry(cvars, 64, i) + 40))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_",
@@ -1374,56 +1036,20 @@
           "sha256": "dc2155474d70334abe8d347dd82e013e582fb0365cbbb726efe55362c98daaea"
         }
       ]
-    },
-    {
-      "assumption_id": "map-entries",
-      "kind": "library_behavior",
-      "statement": "The JSON library of the analysed build keeps the members of an object in a std::map, and the server keeps its settings in one. The C++ library keeps the entries of a std::map in a valid tree. Every entry is a live block of its own from operator new that holds the complete key and value, the links between the entries agree with each other and with the header, the keys are in order, and the map's count is the number of entries.",
-      "guarantor": "library",
-      "guarantor_detail": "std::map of the C++ library",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
-        "third_party/studio_compat/nlohmann/json.hpp: object_t, find",
-        "gameserver/src/session_tools.hpp: cvar_int, find"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNKSt23_Rb_tree_const_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_EEptEv",
-          "sha256": "13864c108cfd7b938228b17ecaafb2ff697a25fcce9e7b91011180424ab81d87"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES5_St4lessIS5_ESaISt4pairIKS5_S5_EEE3endEv",
-          "sha256": "ea7e9998d3f029fe5cb14f67a7b7b248503e2324d1f12f7ae9abc8d86070741c"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES5_St4lessIS5_ESaISt4pairIKS5_S5_EEE4findERS9_",
-          "sha256": "763e1044f83d61ad7a75808d49ab8f281754101c13d086c25dd6e117285795b3"
-        }
-      ]
     }
   ],
   "exclusions": [
     {
-      "subject": "the entries of a std::map",
-      "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+      "subject": "the order of the keys in a std::map",
+      "reason": "The conditions say that a std::map is a valid tree with the right links, colours and number of entries. They don't say that its keys are in order or differ from each other. A proof holds for any order. An input that fails can hold a map that no program builds, so its keys have to be checked before it confirms a finding."
     },
     {
-      "subject": "requests with more than one field",
-      "reason": "A JSON object keeps its members in a std::map, and no expression can describe a tree of any size. The conditions describe an object with no or one member completely, except for the parts of an array or object inside it. For larger objects they describe the root only, and the rest is said in words. A result about a function that searches the members therefore stays open."
-    },
-    {
-      "subject": "settings beyond the root of their tree",
-      "reason": "The conditions describe a table of settings with one entry completely. The server's table has at least five, and for those they describe the root and say that the first and the last node are live. The rest is said in words."
+      "subject": "what is inside an array or object in a request",
+      "reason": "A member of a request can be an array or an object. The conditions give its type and leave open what it holds, because the functions of this contract don't look inside it."
     },
     {
       "subject": "the JSON library (nlohmann::json)",
-      "reason": "field_int, field_clamped and field_text rely on find, end, the type checks and get to read a value without changing it. In the analysed build this is the stand-in library, whose object layout the conditions use. Strings that its parser returns contain no zero byte. A proof does not use that, because the library of the deployed server does not have this limit. Only a confirmation has to respect it, because it runs in the analysed build. A description of the library that several contracts share can replace the conditions on its trees."
+      "reason": "field_int, field_clamped and field_text rely on find, end, the type checks and get to read a value without changing it. In the analysed build this is the stand-in library, whose object layout the conditions use. Strings that its parser returns contain no zero byte. A proof does not use that, because the library of the deployed server does not have this limit. Only a confirmation has to respect it, because it runs in the analysed build."
     },
     {
       "subject": "receiving datagrams (recvfrom in gameserver/src/udp_server.cpp)",
@@ -1446,9 +1072,7 @@
       "assumptions": [
         "request-object",
         "request-value",
-        "request-node",
         "request-member",
-        "request-single",
         "request-decoded-text",
         "text-result-apart",
         "settings-decoded-text"
@@ -1476,7 +1100,7 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sha256": "26ca47362483fad5d7c1ea96b73316b5e5cd68791e23028bb7eced2bd7964b53",
       "sizes": []
     }
   ]

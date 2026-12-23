@@ -54,6 +54,8 @@ _BASIS_TEXT = {
     "direct": "whether a real caller can supply those inputs is not established",
     "stubbed_callee": "it can depend on values returned by functions without a body, and whether a real "
                       "caller can supply those inputs is not established",
+    "external_variable": "it can depend on a variable that another file defines, which held any value here, and "
+                         "whether a real caller can supply those inputs is not established",
     "arbitrary_object_state": "it starts from arbitrary object contents that real code may never produce",
 }
 
@@ -102,6 +104,7 @@ class _Attempt:
     harness: Harness | None = None
     harness_artifact: dict[str, Any] | None = None
     stubs: list[str] = field(default_factory=list)
+    external_variables: bool = False
     output: dict[str, Any] | None = None
     execution: dict[str, Any] | None = None
     coverage: dict[str, Any] | None = None
@@ -227,7 +230,8 @@ class EsbmcAnalysis(Analysis):
             raise EngineStopped("function_time_budget", "the time budget for this function is exhausted")
 
     def _check(self, target: _Target, mode: str, limit: int, unwind: int) -> _Attempt:
-        attempt = _Attempt(mode, limit, unwind, "inconclusive", [])
+        attempt = _Attempt(mode, limit, unwind, "inconclusive", [], external_variables=bool(
+            target.listing.dependencies(target.function.symbol)["external_variables"]))
         first_call = len(self.calls)
         try:
             attempt.harness = harness = build_harness(
@@ -352,7 +356,9 @@ class EsbmcAnalysis(Analysis):
     def _basis(attempt: _Attempt) -> str:
         if attempt.mode == "arbitrary":
             return "arbitrary_object_state"
-        return "stubbed_callee" if attempt.stubs else "direct"
+        if attempt.stubs:
+            return "stubbed_callee"
+        return "external_variable" if attempt.external_variables else "direct"
 
     def _reason(self, attempt: _Attempt, result: str) -> str:
         if result == "counterexample_candidate":
@@ -388,7 +394,7 @@ class EsbmcAnalysis(Analysis):
         function = target.function
         dependencies = target.listing.dependencies(function.symbol)
         capped: dict[str, Any] = {"indirect_calls": dependencies["indirect_calls"]}
-        for name in ("stubbed", "modelled"):
+        for name in ("stubbed", "modelled", "external_variables"):
             values = list(dependencies[name])  # type: ignore[call-overload]
             capped[name] = values[:self.settings.max_dependencies]
             capped[f"omitted_{name}"] = max(0, len(values) - self.settings.max_dependencies)

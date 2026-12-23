@@ -1,7 +1,7 @@
 """The tables of the Lean coverage index, written as an ordinary index shard."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -18,7 +18,11 @@ FUNCTIONS, FINDINGS = "functions", "findings"
 
 @dataclass(frozen=True)
 class Table:
-    """Columns to search by. Everything else a row has is in ``record_json``, never shortened."""
+    """Columns to search by. Everything else a row has is in ``record_json``, never shortened.
+
+    ``record_json`` names the row's sources by their number in ``SOURCE_LISTS``, because thousands of rows share
+    one list. ``restore`` gives the whole row back.
+    """
 
     name: str
     columns: tuple[str, ...]
@@ -26,6 +30,7 @@ class Table:
     lookups: tuple[tuple[str, ...], ...] = ()
 
 
+SOURCE_LISTS, SOURCE_LIST = "lean_source_lists", "source_list"
 SOURCES = Table("lean_sources", ("path", "job", "artifact", "status"), ("path",))
 COMPONENTS = Table("lean_components", ("component", "status"), ("component",))
 FUNCTION_ROWS = Table(
@@ -90,21 +95,41 @@ class CoverageBuilder(IndexBuilder):
         self._rows = rows
 
     def _write_lookup(self, database: sqlite3.Connection) -> None:
+        lists = {text: number for number, text in enumerate(sorted({
+            encode(row["sources"]) for rows in self._rows.values() for row in rows if "sources" in row}))}
+        database.execute(f"CREATE TABLE {SOURCE_LISTS}({SOURCE_LIST} INTEGER PRIMARY KEY, record_json)")
+        database.executemany(f"INSERT INTO {SOURCE_LISTS} VALUES (?, ?)", ((number, text) for text, number in lists.items()))
         for table in self._tables:
             columns = ", ".join((*table.columns, "record_json"))
             database.execute(f"CREATE TABLE {table.name}({columns}, PRIMARY KEY({', '.join(table.key)})) WITHOUT ROWID")
             database.executemany(
                 f"INSERT INTO {table.name} VALUES ({', '.join('?' * (len(table.columns) + 1))})",
-                _ordered(table, self._rows.get(table.name, ())))
+                _ordered(table, self._rows.get(table.name, ()), lists))
             for number, lookup in enumerate(table.lookups):
                 database.execute(f"CREATE INDEX {table.name}_{number} ON {table.name}({', '.join(lookup)})")
 
 
-def _ordered(table: Table, rows: Iterable[Row]) -> list[tuple[Any, ...]]:
+def _ordered(table: Table, rows: Iterable[Row], lists: Mapping[str, int]) -> list[tuple[Any, ...]]:
     """One tuple per row in key order. A repeated row is kept once; two different rows with one key are an error."""
-    encoded = {(*(_cell(row[name]) for name in table.columns), encode(row)) for row in rows}
+    encoded = {(*(_cell(row[name]) for name in table.columns), _record(table, row, lists)) for row in rows}
     key = [table.columns.index(name) for name in table.key]
     return sorted(encoded, key=lambda row: [str(row[index]) for index in key])
+
+
+def _record(table: Table, row: Row, lists: Mapping[str, int]) -> str:
+    """What the columns do not say. A column holds a boolean as a number, so the record keeps it too."""
+    record = {name: value for name, value in row.items() if name not in table.columns or isinstance(value, bool)}
+    if "sources" in record:
+        record[SOURCE_LIST] = lists[encode(record.pop("sources"))]
+    return encode(record)
+
+
+def restore(table: Table, values: Sequence[Any], sources: Callable[[int], str]) -> dict[str, Any]:
+    """The row that was written, from its columns and ``record_json``."""
+    row = {**dict(zip(table.columns, values)), **json.loads(values[-1])}
+    if SOURCE_LIST in row:
+        row["sources"] = json.loads(sources(row.pop(SOURCE_LIST)))
+    return dict(sorted(row.items()))
 
 
 def encode(row: Any) -> str:

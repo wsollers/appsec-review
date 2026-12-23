@@ -24,6 +24,7 @@ INSIDE = {
     "at the end": ("writable(this_, 80)", "ptr(this_ + 64) = this_ + 80"),
     "one of several": ("writable(this_, 80)", "ptr(this_ + 64) = null ∨ ptr(this_ + 64) = this_ ∨ ptr(this_ + 64) = this_ + 8"),
     "two in a row": ("readable(this_, 48)", "ptr(this_) = this_ + 16", "ptr(ptr(this_)) = ptr(this_) + 24"),
+    "no variable": ("writable(this_, 32)", "ptr(this_ + 8) = this_ + 16", "not_in_variable(ptr(this_ + 8))", "not_in_variable(this_ + 40)"),
     "stored only": ("from_new(ptr(this_))", "ptr(this_ + 8) = ptr(this_) + 16", "writable(ptr(this_), 500)"),
     "each entry": ("writable(this_, 96)", "every(i, 2, ptr(this_ + 48 * i) = this_ + 48 * i + 16)",
                    "every(i, 2, plain(ptr(this_ + 48 * i), 32))"),
@@ -105,6 +106,10 @@ OUTSIDE = {
         "every(i, 4, readable(ptr(this_ + 8 * u8(q + i)), 16 * i))"),
     "no end over another pointer": ("readable(this_, 100)", "ptr(this_) = this_ + 32", "every(i, 4, ptr(this_ + 8 * i) = ptr(q) + 8 * i)",
                                     "every(i, 4, readable(ptr(this_ + 8 * i), 48))"),
+    "counted": ("readable(this_, 48)", "ptr(this_ + 8) = this_ + 16", "ptr(q) = this_ + 40", "readable(ptr(this_ + 32), 9)",
+                "total(i, 4, 1 if ptr(q + 8 * i) = ptr(this_ + 32)) = 1"),
+    "counted if unequal": ("readable(this_, 48)", "ptr(q) = this_ + 40", "readable(ptr(this_ + 32), 9)",
+                           "total(i, 4, 1 if ptr(q + 8 * i) ≠ ptr(this_ + 32)) = 0"),
     # Two entries can be the same one although their indexes have different names or numbers.
     "another name for the index": ("readable(this_, 100)", "every(i, 4, i < 2 → ptr(this_ + 8 * i) = this_ + 60)",
                                    "every(j, 4, j ≥ 2 → ptr(this_ + 8 * j) = this_ + 8)", "every(j, 4, readable(ptr(this_ + 8 * j), 41))"),
@@ -137,6 +142,8 @@ ALMOST = {
     "two names for the index": ("readable(this_, 96)", "every(i, 4, ptr(this_ + 8 * i) = this_ + 60)", "every(j, 4, readable(ptr(this_ + 8 * j), 36))"),
     "places that are never the same": ("readable(this_, 32)", "every(i, 2, ptr(this_ + 16 * i) = this_ + 24)",
                                        "readable(ptr(this_ + 8), 9)"),
+    "counted": ("readable(this_, 48)", "ptr(q) = this_ + 40", "readable(ptr(this_ + 32), 8)",
+                "total(i, 4, 1 if ptr(q + 8 * i) = ptr(this_ + 32)) = 1"),
     "limited where tied": ("writable(this_, 48)", "ptr(this_) = this_ + 16 ∧ a.toNat ≤ 15 ∨ ptr(this_) = null",
                            "ptr(this_) = null ∨ readable(ptr(this_), a.toNat)"),
 }
@@ -179,6 +186,7 @@ OBJECT = {
     "text": (("terminated(this_)",), True),
     "text of an entry": (("readable(this_, 12)", "strlen(this_ + 4) < 8"), True),
     "entries": (("chained(i, a.toNat, 4, u32(this_ + i))",), True),
+    "list": (("writable(this_, 12)", "linked(x, this_, ptr(x), from_heap(x))"), True),
     # The same by way of another pointer.
     "another argument": (("this_ = q", "writable(q, 12)"), False),
     "another argument for more": (("this_ = q", "writable(q, 13)"), True),

@@ -30,7 +30,6 @@ from appsec_review.lean.determination.counterexample import (
     SensitivityResult,
     version_evidence,
 )
-from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.disagreements import model_disagreement
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
@@ -115,7 +114,11 @@ class Decider:
     def decide(self) -> tuple[Case, ...]:
         """Every claim of the run, each with its one result."""
         cases = [self._case(claim) for claim in self.inputs.claims.claims]
-        self._removed([row for row in cases if self._may_be_removed(row)])
+        for case in cases:
+            if why := self.inputs.unusable.get(case.claim.claim_id):
+                case.route = Route.STOPPED
+                leave_undecided(case, UndecidedReason.TOOL_FAILURE, why)
+        self._removed([row for row in cases if row.result is None and self._may_be_removed(row)])
         repeated = repeated_claims(self.inputs.claims)
         for case in cases:
             if case.result is None:
@@ -147,9 +150,11 @@ class Decider:
         name = (ground.contract_id, len(new))
         if name not in self._grounds:
             start = self.inputs.grounds[ground.contract_id]
-            state = _with_disagreements(start.state, new)
-            self._grounds[name] = replace(start, state=replace(state, others={
-                other: _with_disagreements(row, new) for other, row in state.others.items()}))
+            before = start.state.disagreements
+            # If nobody looked for earlier ones, those of this run do not make up for it.
+            known = None if before is None else before.and_new(new)
+            self._grounds[name] = replace(start, state=replace(start.state, disagreements=known, others={
+                other: replace(row, disagreements=known) for other, row in start.state.others.items()}))
         return self._grounds[name]
 
     # -- what is known before anything runs
@@ -490,11 +495,6 @@ def _read_sensitivity(tried: SensitivityResult) -> tuple[StepResult, str]:
         text + "".join(f"\n{line}" for line in lines))
 
 
-def _with_disagreements(state: DecisionState, new: tuple[ModelDisagreement, ...]) -> DecisionState:
-    """If nobody looked for earlier ones, those of this run do not make up for it."""
-    return state if state.disagreements is None else replace(state, disagreements=(*state.disagreements, *new))
-
-
 def _seen_to_differ(case: Case, found: SearchResult) -> tuple[ModelDisagreement, ...]:
     """What a search saw of wrong models, as records. Of an input that it did not keep only the text is left."""
     state, rows = case.ground.state, []
@@ -503,8 +503,9 @@ def _seen_to_differ(case: Case, found: SearchResult) -> tuple[ModelDisagreement,
         kept = [(row.function_id, row.seen, row.line, row.log_sha256) for row in found.differences if row.kind is kind]
         rows.extend((kind, *row) for row in kept or [(case.statement.function_id, text, None, None)
                                                      for text in texts[:1]])
-    return tuple(model_disagreement(kind, name, state.manifest, state.graph, case.claim.ref, printable(seen), line, log)
-                 for kind, name, seen, line, log in rows)
+    return tuple(model_disagreement(
+        kind, name, state.manifest, state.graph, test_sha256=state.native_environment_sha256, seen=printable(seen),
+        claim=case.claim.ref, case=line, log_sha256=log) for kind, name, seen, line, log in rows)
 
 
 def _earlier_proofs(case: Case) -> tuple[KnownProof, ...]:

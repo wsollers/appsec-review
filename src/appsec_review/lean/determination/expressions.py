@@ -7,8 +7,10 @@ only say what this file gives a meaning to, and every one of them can be decided
 Values
   ``n.toNat`` / ``n.toInt``   an integer parameter read as unsigned / signed. A bare ``n`` is refused.
   ``flag``                    a ``Bool`` parameter is a condition.
-  ``trunc(x)`` / ``finite(x)``  a ``double`` without its fraction / whether it is a finite number. No other
-                              arithmetic or order of doubles can be written. ``x = y`` compares their bits.
+  ``trunc(x)`` / ``finite(x)`` / ``nan(x)``  a ``double`` without its fraction / whether it is a finite number / whether
+                              it is a NaN. An infinite x is neither. No other arithmetic or order of doubles can be
+                              written. ``x = y`` compares their bits. A ``double`` that the function of a statement
+                              receives has no name: the statement is about every value of it, also a NaN.
   ``result``                  the returned value, read the same way. A pair is ``result.1``, ``result.2``.
   ``x.pos.y.toNat``           a member of a structure that is passed in a register, or of ``result`` if one is returned
                               there. An element of an array is ``x.arr[3].toNat``. The names are the ones the model's
@@ -41,9 +43,8 @@ Bytes between the members never have a value, and nothing can be said about them
 
 ``every(i, 16, C)`` says that C holds for each whole number i from 0 to 15, as in
 ``every(i, 16, readable(table + 24 * i, 24))``. The count is written as a number. It is for arrays, where
-the place of an element follows from its number. It cannot describe a linked list: there the next place is
-found only by following pointers, and how many there are is open. For the entries of a ``std::map`` there are
-the words ``map`` and ``entry`` of ``library_words.py``.
+the place of an element follows from its number. For a linked list there is ``linked``, and for the entries of a
+``std::map`` there are the words ``map`` and ``entry`` of ``library_words.py``.
 
 ``total(i, 24, E)`` is the sum of the number E over the same values of i, and ``total(i, 24, E if C)`` adds
 up only those for which C holds, as in ``total(i, 24, u32(slots + 16 * i + 8) if u64(slots + 16 * i) ≥ since)``.
@@ -53,6 +54,12 @@ C can compare numbers and test truth values. It cannot ask which memory is there
 own, as in ``chained(i, u64(log + 8), 40, 40 + u32(ptr(log) + i + 8))``. i is where an entry starts, counted from the
 start of the first: 0, then E for i = 0, and so on. The last one has to end at exactly n, and E is at least 40. How
 many there are is open. C holds for each of them and may be left out.
+
+``linked(x, P, E, C)`` is for a list whose next entry is found by following a pointer, as in
+``linked(x, ptr(list), ptr(x + 8), from_heap(x) ∧ plain(x, 8))``. x is the address of an entry: first P, then E each
+time, until that is null. With P = null there are no entries and it is true. How many there are is open, but none
+comes twice, so every list ends. C holds for each of them. It has to say that x is the start of an object that is
+alive, with ``from_heap(x)``, ``from_malloc(x)``, ``from_new(x)``, ``from_new_array(x)`` or ``created(x)``.
 
 ``Scope.words`` adds words that ``library_words.py`` explains. Every contract has those about a ``std::string``
 and its text, as in ``string(this_ + 24)``. A described library brings others, for its own objects.
@@ -119,6 +126,8 @@ class Term:
     So has ``total``, whose ``args`` are the number to add up and, if there is one, the condition for it.
     ``each`` is the same with a count that is not written as a number. It has the count as its first argument,
     only a library's words can make one, and it may be about nothing at all.
+    ``linked`` has the first entry, the next one and the condition as ``args``. Its index is a pointer, and ``before``
+    says which memory limits how many entries there can be.
     ``family`` has a piece of memory for each index, for the fact ``disjoint``. Its arguments are the count, the memory and,
     if there is one, the condition for it. A count that is written as a number is its value too.
     ``meaning`` is set on a fact that is not in ``FACTS`` but comes from ``Scope.words`` or ``Scope.registers``.
@@ -156,7 +165,6 @@ class Fact:
     words: str
     means: str
     defined: str = ""
-    needs: tuple[str, ...] = ()
     low: int | None = None
     high: int | None = None
     memory: bool = True
@@ -170,120 +178,127 @@ class Fact:
 # Lean definitions a statement may need, in the order in which ``helper_module.py`` prints them. A new one also
 # belongs in its ``_LATER``, or every statement changes.
 HELPERS = MappingProxyType({
-    "moved'": (f"""\
+    "moved'": f"""\
 /-- The pointer `n` bytes after `p`. -/
 def moved' (p : {POINTER}) (n : Int) : {POINTER} :=
   match p with
   | .null => .null
-  | .loc b i => .loc b (i + n)""", ()),
-    "object'": (f"""\
+  | .loc b i => .loc b (i + n)""",
+    "object'": f"""\
 /-- The live object `p` points into, and where in it. Nothing if `p` is null or the object is gone. -/
 def object' (m : {MEM}) (p : {POINTER}) : Option ({BLOCK} × Int) :=
   match p with
   | .null => none
   | .loc b i => match m.block? b with
     | some o => if o.live then some (o, i) else none
-    | none => none""", ()),
-    "readable'": (f"""\
+    | none => none""",
+    "readable'": f"""\
 def readable' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
   match object' m p with
   | some (o, i) => decide (0 ≤ n) && decide (0 ≤ i) && decide (i + n ≤ o.data.size)
-  | none => false""", ("object'",)),
-    "writable'": (f"""\
+  | none => false""",
+    "writable'": f"""\
 def writable' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
   readable' m p n && match object' m p with
   | some (o, _) => o.kind.writable
-  | none => false""", ("readable'",)),
-    "aligned'": (f"""\
+  | none => false""",
+    "aligned'": f"""\
 def aligned' (m : {MEM}) (p : {POINTER}) (k : Int) : Bool :=
   match object' m p with
   | some (o, i) => (o.align : Int) % k == 0 && i % k == 0
-  | none => false""", ("object'",)),
-    "bytes'": (f"""\
+  | none => false""",
+    "bytes'": f"""\
 def bytes' (m : {MEM}) (p : {POINTER}) (n : Int) : List {BYTE} :=
   match object' m p with
   | some (o, i) => (List.range n.toNat).map fun k => o.data.getD (i.toNat + k) .undef
-  | none => []""", ("object'",)),
-    "initialized'": (f"""\
+  | none => []""",
+    "initialized'": f"""\
 def initialized' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
-  readable' m p n && (bytes' m p n).all fun | .undef => false | _ => true""", ("readable'", "bytes'")),
-    "exact'": (f"""\
+  readable' m p n && (bytes' m p n).all fun | .undef => false | _ => true""",
+    "exact'": f"""\
 /-- Whether the `n` bytes at `p` are initialized and none is part of a NaN whose bits are open. -/
 def exact' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
-  readable' m p n && (bytes' m p n).all fun | .undef | .nan _ _ => false | _ => true""", ("readable'", "bytes'")),
-    "plain'": (f"""\
+  readable' m p n && (bytes' m p n).all fun | .undef | .nan _ _ => false | _ => true""",
+    "plain'": f"""\
 def plain' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
-  readable' m p n && (bytes' m p n).all fun | .val _ => true | _ => false""", ("readable'", "bytes'")),
-    "number'": (f"""\
+  readable' m p n && (bytes' m p n).all fun | .val _ => true | _ => false""",
+    "number'": f"""\
 /-- The unsigned little-endian number in the `n` bytes at `p`, if they are all there and plain. -/
 def number' (m : {MEM}) (p : {POINTER}) (n : Nat) : Option Nat :=
-  if readable' m p n then (CxxModel.leNat (bytes' m p n)).toOption else none""", ("readable'", "bytes'")),
-    "pointer'": (f"""\
+  if readable' m p n then (CxxModel.leNat (bytes' m p n)).toOption else none""",
+    "pointer'": f"""\
 /-- The pointer stored at `p`, if one is. -/
 def pointer' (m : {MEM}) (p : {POINTER}) : Option {POINTER} :=
-  if readable' m p 8 then (CxxModel.decodePtr (bytes' m p 8)).toOption else none""", ("readable'", "bytes'")),
-    "distance'": (f"""\
+  if readable' m p 8 then (CxxModel.decodePtr (bytes' m p 8)).toOption else none""",
+    "distance'": f"""\
 /-- The exact number of bytes from `p` to `q`, if both are in one live object or just past its end. -/
 def distance' (m : {MEM}) (p q : {POINTER}) : Option Int :=
   match p, q, object' m p with
   | .loc b i, .loc c j, some (o, _) =>
     if b = c ∧ 0 ≤ i ∧ i ≤ o.data.size ∧ 0 ≤ j ∧ j ≤ o.data.size then some (j - i) else none
-  | _, _, _ => none""", ("object'",)),
-    "untilZero'": (f"""\
+  | _, _, _ => none""",
+    "untilZero'": f"""\
 def untilZero' (n : Nat) : List {BYTE} → Option Nat
   | .val v :: rest => if v = 0#8 then some n else untilZero' (n + 1) rest
-  | _ => none""", ()),
-    "length'": (f"""\
+  | _ => none""",
+    "length'": f"""\
 /-- How many bytes precede the first zero byte at or after `p`, if there is one in the object. -/
 def length' (m : {MEM}) (p : {POINTER}) : Option Nat :=
   match object' m p with
   | some (o, i) => if 0 ≤ i then untilZero' 0 (o.data.toList.drop i.toNat) else none
-  | none => none""", ("object'", "untilZero'")),
-    "lacks'": (f"""\
+  | none => none""",
+    "lacks'": f"""\
 /-- Whether a zero byte ends the bytes at `p` and none of those before it has the value `c`. -/
 def lacks' (m : {MEM}) (p : {POINTER}) (c : Int) : Bool :=
   match length' m p with
   | some n => (bytes' m p n).all fun | .val v => (v.toNat : Int) != c | _ => false
-  | none => false""", ("bytes'", "length'")),
-    "same'": (f"""\
-def same' (m : {MEM}) (p q : {POINTER}) (n : Int) : Bool := bytes' m p n == bytes' m q n""", ("bytes'",)),
-    "separate'": (f"""\
+  | none => false""",
+    "same'": f"""\
+def same' (m : {MEM}) (p q : {POINTER}) (n : Int) : Bool := bytes' m p n == bytes' m q n""",
+    "separate'": f"""\
 def separate' (p : {POINTER}) (n : Int) (q : {POINTER}) (k : Int) : Bool :=
   match p, q with
   | .loc b i, .loc c j => b != c || decide (n ≤ 0) || decide (k ≤ 0) || decide (i + n ≤ j) || decide (j + k ≤ i)
-  | _, _ => true""", ()),
-    "differentObjects'": (f"""\
+  | _, _ => true""",
+    "differentObjects'": f"""\
 /-- Whether `p` and `q` lead into two objects, or one of them is null. A released object still counts. -/
 def differentObjects' (p q : {POINTER}) : Bool :=
   match p, q with
   | .loc b _, .loc c _ => b != c
-  | _, _ => true""", ()),
-    "dangling'": (f"""\
+  | _, _ => true""",
+    "notInVariable'": f"""\
+/-- Whether `p` does not lead into a variable of the program that can change. -/
+def notInVariable' (m : {MEM}) (p : {POINTER}) : Bool :=
+  match p with
+  | .loc (.glob g) _ => match m.glob.lookup g with
+    | some b => b.kind != .global
+    | none => true
+  | _ => true""",
+    "dangling'": f"""\
 /-- Whether `p` points into an object that is gone: it was released, or its scope has ended. -/
 def dangling' (m : {MEM}) (p : {POINTER}) : Bool :=
   match p with
   | .null => false
-  | .loc b _ => (m.block? b).any fun o => !o.live""", ()),
-    "digits'": ("""\
+  | .loc b _ => (m.block? b).any fun o => !o.live""",
+    "digits'": """\
 /-- The decimal number at the start of a text, 0 if there is none, and what follows it. -/
 def digits' (n : Nat) : List Char → Nat × List Char
   | [] => (n, [])
-  | c :: t => if '0' ≤ c ∧ c ≤ '9' then digits' (10 * n + (c.toNat - 48)) t else (n, c :: t)""", ()),
-    "count'": (f"""\
+  | c :: t => if '0' ≤ c ∧ c ≤ '9' then digits' (10 * n + (c.toNat - 48)) t else (n, c :: t)""",
+    "count'": f"""\
 /-- A width or a precision: a number, or `*` for the next argument. With what is left of both lists. -/
 def count' (t : List Char) (vs : List {VALUE}) : Option (Int × List Char × List {VALUE}) :=
   match t, vs with
   | '*' :: t, .int 32 n :: vs => some (n.toInt, t, vs)
   | '*' :: _, _ => none
   | t, vs => some ((digits' 0 t).1, (digits' 0 t).2, vs)""",
-               ("digits'",)),
-    "size'": ("""\
+    "size'": """\
 /-- How many bits the length letters stand for, and what follows them. -/
 def size' : List Char → Option Nat × List Char
   | 'h' :: 'h' :: t | 'h' :: t => (some 32, t)
   | 'l' :: 'l' :: t | 'l' :: t | 'j' :: t | 'z' :: t | 't' :: t => (some 64, t)
-  | t => (none, t)""", ()),
-    "conversion'": (f"""\
+  | t => (none, t)""",
+    "conversion'": f"""\
 /-- One conversion after its `%`, if the next arguments fit it: the string it reads and at most how
 much of it, then what is left of both lists. -/
 def conversion' (t : List Char) (vs : List {VALUE}) :
@@ -302,8 +317,8 @@ def conversion' (t : List Char) (vs : List {VALUE}) :
   | c :: t, .int w _ :: vs =>
     if w == size.getD 32 && (['o', 'x', 'X'].contains c || (['d', 'i', 'u'].contains c && !flags.contains '#'))
     then some ([], t, vs) else none
-  | _, _ => none""", ("count'", "size'")),
-    "strings'": (f"""\
+  | _, _ => none""",
+    "strings'": f"""\
 /-- The strings that a `printf` format reads, if the arguments fit it. `n` is the length of the format. -/
 def strings' : Nat → List Char → List {VALUE} → Option (List ({POINTER} × Option Nat))
   | _, [], _ => some []
@@ -312,16 +327,16 @@ def strings' : Nat → List Char → List {VALUE} → Option (List ({POINTER} ×
     let (reads, t, vs) ← conversion' t vs
     return reads ++ (← strings' n t vs)
   | n + 1, _ :: t, vs => strings' n t vs
-  | 0, _, _ => none""", ("conversion'",)),
-    "extent'": (f"""\
+  | 0, _, _ => none""",
+    "extent'": f"""\
 /-- How many bytes are read to print the string at `p`, at most `limit`. Nothing if they are not all there. -/
 def extent' (m : {MEM}) (p : {POINTER}) (limit : Option Nat) : Option Nat :=
   match length' m p, limit with
   | some n, none => some (n + 1)
   | some n, some k => some (min (n + 1) k)
   | none, some k => if plain' m p k then some k else none
-  | none, none => none""", ("length'", "plain'")),
-    "format'": (f"""\
+  | none, none => none""",
+    "format'": f"""\
 /-- Whether the arguments `vs` fit the `printf` format at `p`, all it reads is there, and none of that
 is in one of the ranges `changed`. -/
 def format' (m : {MEM}) (p : {POINTER}) (vs : List {VALUE}) (changed : List ({POINTER} × Int)) : Bool :=
@@ -333,27 +348,26 @@ def format' (m : {MEM}) (p : {POINTER}) (vs : List {VALUE}) (changed : List ({PO
     | some reads => ((p, none) :: reads).all fun (q, limit) =>
       match extent' m q limit with
       | none => false
-      | some k => changed.all fun (r, j) => separate' q k r j""", ("bytes'", "length'", "strings'", "extent'", "separate'")),
-    "stores'": (f"""\
+      | some k => changed.all fun (r, j) => separate' q k r j""",
+    "stores'": f"""\
 /-- Where a `scanf` format stores and how many bytes, in this order, if the arguments fit it. Of all conversions only
 `%lg` is known. -/
 def stores' : List Char → List {VALUE} → Option (List ({POINTER} × Int))
   | [], _ => some []
   | '%' :: 'l' :: 'g' :: t, .ptr p :: vs => (stores' t vs).map fun rest => (p, 8) :: rest
-  | c :: t, vs => if c = '%' ∨ 128 ≤ c.toNat then none else stores' t vs""", ()),
-    "places'": (f"""\
+  | c :: t, vs => if c = '%' ∨ 128 ≤ c.toNat then none else stores' t vs""",
+    "places'": f"""\
 /-- The same for the format at `p`. Nothing if the text there has no end. -/
 def places' (m : {MEM}) (p : {POINTER}) (vs : List {VALUE}) : Option (List ({POINTER} × Int)) :=
   match length' m p with
   | none => none
   | some n => stores' ((bytes' m p n).map fun | .val v => Char.ofNat v.toNat | _ => '%') vs""",
-                ("bytes'", "length'", "stores'")),
-    "disjoint'": (f"""\
+    "disjoint'": f"""\
 /-- Whether no two of these ranges share a byte. -/
 def disjoint' : List ({POINTER} × Int) → Bool
   | [] => true
-  | (p, n) :: rest => rest.all (fun (q, k) => separate' p n q k) && disjoint' rest""", ("separate'",)),
-    "scan'": (f"""\
+  | (p, n) :: rest => rest.all (fun (q, k) => separate' p n q k) && disjoint' rest""",
+    "scan'": f"""\
 /-- Whether the text at `p` is a constant and a `scanf` format that the arguments `vs` fit, the text at `s` ends in a
 zero byte, and every place that the format stores to can be written, is aligned and shares no byte with another one or
 with the text at `s`. -/
@@ -361,88 +375,98 @@ def scan' (m : {MEM}) (p s : {POINTER}) (vs : List {VALUE}) : Bool :=
   match object' m p, length' m s, places' m p vs with
   | some (o, _), some n, some l =>
     !o.kind.writable && disjoint' ((s, (n : Int) + 1) :: l) && l.all fun (q, k) => writable' m q k && aligned' m q k
-  | _, _, _ => false""", ("object'", "length'", "places'", "disjoint'", "writable'", "aligned'")),
-    "takenFirst'": (f"""\
+  | _, _, _ => false""",
+    "takenFirst'": f"""\
 /-- `m` with those of these places as they are in `a` that a function like `sscanf` can have changed if it returned `n`:
 the first `n`. With -1 it can have stopped after any of them, so then it is all from the first on that are set in `a`. -/
 def takenFirst' (m a : {MEM}) (n : Int) (l : List ({POINTER} × Int)) : {MEM} :=
   (if n < 0 then l.takeWhile fun (p, k) => plain' a p k else l.take n.toNat).foldl (fun m (p, k) => taken' m a p k) m""",
-                    ("plain'", "taken'")),
-    "assigned'": (f"""\
+    "assigned'": f"""\
 /-- Whether a function like `sscanf` can have returned `n` and left `a`, if its format stores to these places: `n` is
 -1 or a number of places, and the first `n` of them are set. -/
 def assigned' (a : {MEM}) (n : Int) (l : List ({POINTER} × Int)) : Bool :=
-  decide (-1 ≤ n) && decide (n ≤ l.length) && (l.take n.toNat).all fun (p, k) => plain' a p k""", ("plain'",)),
-    "unchanged'": (f"""\
+  decide (-1 ≤ n) && decide (n ≤ l.length) && (l.take n.toNat).all fun (p, k) => plain' a p k""",
+    "unchanged'": f"""\
 def unchanged' (m a : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
-  readable' m p n && readable' a p n && bytes' m p n == bytes' a p n""", ("readable'", "bytes'")),
-    "compared'": (f"""\
+  readable' m p n && readable' a p n && bytes' m p n == bytes' a p n""",
+    "compared'": f"""\
 /-- Whether it is known if the `n` bytes at `p` changed: not if the bits of a NaN are open and there
 was something else before or after it. -/
 def compared' (m a : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
-  bytes' m p n == bytes' a p n || (bytes' m p n ++ bytes' a p n).all fun | .nan _ _ => false | _ => true""", ("bytes'",)),
-    "owned'": (f"""\
+  bytes' m p n == bytes' a p n || (bytes' m p n ++ bytes' a p n).all fun | .nan _ _ => false | _ => true""",
+    "owned'": f"""\
 def owned' (k : {KIND}) (m : {MEM}) (p : {POINTER}) : Bool :=
   match object' m p with
   | some (o, i) => o.kind == k && i == 0
-  | none => false""", ("object'",)),
-    "heap'": (f"""\
+  | none => false""",
+    "heap'": f"""\
 def heap' (m : {MEM}) (p : {POINTER}) : Bool :=
-  owned' .malloc m p || owned' .new m p || owned' .newArray m p""", ("owned'",)),
-    "created'": (f"""\
+  owned' .malloc m p || owned' .new m p || owned' .newArray m p""",
+    "created'": f"""\
 /-- Whether `p` is the start of an object that is live in `a` and that `m` does not have. -/
 def created' (m a : {MEM}) (p : {POINTER}) : Bool :=
   match p, object' a p with
   | .loc (.dyn n) i, some _ => decide (m.dyn.size ≤ n) && i == 0
-  | _, _ => false""", ("object'",)),
-    "allocated'": (f"""\
+  | _, _ => false""",
+    "allocated'": f"""\
 /-- The total size of the heap objects created between two memories, also if released since. -/
 def allocated' (m a : {MEM}) : Nat :=
   (a.dyn.toList.drop m.dyn.size).foldl (fun n o =>
-    if o.kind == .malloc || o.kind == .new || o.kind == .newArray then n + o.data.size else n) 0""", ()),
-    "taken'": (f"""\
+    if o.kind == .malloc || o.kind == .new || o.kind == .newArray then n + o.data.size else n) 0""",
+    "taken'": f"""\
 /-- `m` with the `n` bytes at `p` as they are in `a`. -/
 def taken' (m a : {MEM}) (p : {POINTER}) (n : Int) : {MEM} :=
   match p with
   | .null => m
-  | .loc b i => m.write b i.toNat (bytes' a p n)""", ("bytes'",)),
-    "takenIf'": (f"""\
+  | .loc b i => m.write b i.toNat (bytes' a p n)""",
+    "takenIf'": f"""\
 /-- `m` with the `n` bytes at `p` as they are in `a`, if `may` is true. -/
 def takenIf' (m a : {MEM}) (may : Bool) (p : {POINTER}) (n : Int) : {MEM} := if may then taken' m a p n else m""",
-                 ("taken'",)),
-    "varied'": (f"""\
+    "varied'": f"""\
 /-- `m` with these variables, each with its size, as they are in `a`. -/
 def varied' (m a : {MEM}) : List (String × Int) → {MEM}
   | [] => m
-  | (name, n) :: rest => varied' (taken' m a (.loc (.glob name) 0) n) a rest""", ("taken'",)),
-    "function'": (f"""\
+  | (name, n) :: rest => varied' (taken' m a (.loc (.glob name) 0) n) a rest""",
+    "function'": f"""\
 /-- Whether one of the pointers is the address of a function. -/
 def function' (ps : List {POINTER}) : Bool :=
   ps.any fun p => match p with
     | .loc (.code _) _ => true
-    | _ => false""", ()),
-    "errno'": (f"""\
+    | _ => false""",
+    "variedBut'": f"""\
+/-- `m` with every variable that can change as it is in `a`, except those with one of these names. -/
+def variedBut' (m a : {MEM}) (kept : List String) : {MEM} :=
+  {{ m with glob := m.glob.map fun row =>
+    if row.2.kind != .global || kept.contains row.1 then row else
+      match a.glob.lookup row.1 with
+      | some b => if b.data.size = row.2.data.size then (row.1, {{ row.2 with data := b.data }}) else row
+      | none => row }}""",
+    "calledBack'": f"""\
+/-- The same if one of the pointers `ps` is the address of a function, and otherwise just `m`. -/
+def calledBack' (m a : {MEM}) (ps : List {POINTER}) (kept : List String) : {MEM} :=
+  if function' ps then variedBut' m a kept else m""",
+    "errno'": f"""\
 /-- The storage of `errno`. -/
-def errno' : List CxxModel.Storage := {ERRNO_STORAGE}""", ()),
-    "hasErrno'": (f"""\
+def errno' : List CxxModel.Storage := {ERRNO_STORAGE}""",
+    "hasErrno'": f"""\
 /-- Whether `errno` is in memory and holds a number. -/
-def hasErrno' (m : {MEM}) : Bool := m.hasState errno' && plain' m (.loc (.glob "{ERRNO}") 0) 4""", ("errno'", "plain'")),
-    "errnoFrom'": (f"""\
+def hasErrno' (m : {MEM}) : Bool := m.hasState errno' && plain' m (.loc (.glob "{ERRNO}") 0) 4""",
+    "errnoFrom'": f"""\
 /-- `m` with `errno` as it is in `a`, if that is a number. -/
 def errnoFrom' (m a : {MEM}) : {MEM} :=
-  if plain' a (.loc (.glob "{ERRNO}") 0) 4 then taken' m a (.loc (.glob "{ERRNO}") 0) 4 else m""", ("plain'", "taken'")),
-    "released'": (f"""\
+  if plain' a (.loc (.glob "{ERRNO}") 0) 4 then taken' m a (.loc (.glob "{ERRNO}") 0) 4 else m""",
+    "released'": f"""\
 /-- `m` without the object `p` points into: it can no longer be used or released. -/
 def released' (m : {MEM}) (p : {POINTER}) : {MEM} :=
   match p with
   | .null => m
-  | .loc b _ => m.modifyBlock b fun o => {{ o with live := false }}""", ()),
-    "total'": ("""\
+  | .loc b _ => m.modifyBlock b fun o => {{ o with live := false }}""",
+    "total'": """\
 /-- `f 0 + f 1 + …`, with `n` numbers in all. -/
 def total' : Nat → (Nat → Int) → Int
   | 0, _ => 0
-  | n + 1, f => total' n f + f n""", ()),
-    "walk'": ("""\
+  | n + 1, f => total' n f + f n""",
+    "walk'": """\
 /-- Goes from entry to entry, from `i`, where one starts, to `i + size i`, where it ends, until `n`. `each` has to
 hold for every entry on the way. `other` is the answer if an entry is smaller than `low` or ends after `n`. The first
 number is how many entries there can still be. -/
@@ -453,20 +477,42 @@ def walk' (n : Nat) (low : Int) (size : Nat → Int) (each : Nat → Bool) (othe
     else if n < i + low then other
     else if each i then
       if low ≤ size i ∧ i + size i ≤ n then walk' n low size each other more (i + (size i).toNat) else other
-    else false""", ()),
-    "chained'": ("""\
+    else false""",
+    "chained'": """\
 /-- Whether entries fill the range from 0 to `n` without a gap. The one that starts at `i` is `size i` long, which
 is at least `low`, and `each i` holds. With `n = 0` there are none. -/
 def chained' (n low : Int) (size : Nat → Int) (each : Nat → Bool) : Bool :=
-  decide (0 ≤ n) && walk' n.toNat low size each false n.toNat 0""", ("walk'",)),
-    "chainThere'": ("""\
+  decide (0 ≤ n) && walk' n.toNat low size each false n.toNat 0""",
+    "chainThere'": """\
 /-- Whether `there i` holds for every entry that `chained'` has to look at. That includes the first one whose size
 does not fit, but none after it, and none for which not even `low` bytes are left. -/
 def chainThere' (n low : Int) (size : Nat → Int) (there : Nat → Bool) : Bool :=
-  walk' n.toNat low size there true n.toNat 0""", ("walk'",)),
-    "grown'": (f"""\
+  walk' n.toNat low size there true n.toNat 0""",
+    "grown'": f"""\
 /-- `m` with the objects that `a` has beyond those of `m`. -/
-def grown' (m a : {MEM}) : {MEM} := {{ m with dyn := m.dyn ++ a.dyn.extract m.dyn.size a.dyn.size }}""", ()),
+def grown' (m a : {MEM}) : {MEM} := {{ m with dyn := m.dyn ++ a.dyn.extract m.dyn.size a.dyn.size }}""",
+    "follow'": f"""\
+/-- Whether `each` holds for `p`, `next p` and so on up to null. After `limit` of them the answer is `other`. -/
+def follow' (next : {POINTER} → {POINTER}) (each : {POINTER} → Bool) (other : Bool) : (limit : Nat) → {POINTER} → Bool
+  | _, .null => true
+  | 0, _ => other
+  | more + 1, p => each p && follow' next each other more (next p)""",
+    "linked'": f"""\
+/-- Whether a list starts at `p`: it goes on at `next` until that is null, `each` holds for every entry, and no entry
+comes twice. Every entry is the start of another object of `m`, so a list with more entries than `m` has objects comes
+back to one of them and never ends. -/
+def linked' (m : {MEM}) (p : {POINTER}) (next : {POINTER} → {POINTER}) (each : {POINTER} → Bool) : Bool :=
+  follow' next each false m.dyn.size p""",
+    "linkThere'": f"""\
+/-- Whether `there` holds for every entry that `linked'` has to look at. -/
+def linkThere' (m : {MEM}) (p : {POINTER}) (next : {POINTER} → {POINTER}) (there : {POINTER} → Bool) : Bool :=
+  follow' next there true m.dyn.size p""",
+    "releasedList'": f"""\
+/-- `m` after the objects that start at `p`, `next p` and so on up to null were released, at most `limit` of them. -/
+def releasedList' (next : {POINTER} → {POINTER}) : (limit : Nat) → {POINTER} → {MEM} → {MEM}
+  | _, .null, m => m
+  | 0, _, m => m
+  | more + 1, p, m => releasedList' next more (next p) (released' m p)""",
 })
 
 
@@ -476,99 +522,103 @@ def _number(size: int, signed: bool) -> Fact:
     kind = "signed" if signed else "unsigned"
     return Fact((P,), N, value, f"the {kind} {bits}-bit number stored at {{0}}",
                 f"the {size} bytes from p as a little-endian {kind} number. They have to be readable and plain.",
-                f"(({read}).isSome = true)", ("number'",),
+                f"(({read}).isSome = true)",
                 -(1 << bits - 1) if signed else 0, (1 << bits - signed) - 1)
 
 
 def _owned(kind: str, call: str) -> Fact:
     return Fact((P,), C, f"(owned' .{kind} {{m}} {{0}} = true)", f"{{0}} is the start of a live object from {call}",
-                f"p points to the first byte of an object that {call} returned and that has not been released.",
-                needs=("owned'",))
+                f"p points to the first byte of an object that {call} returned and that has not been released.")
 
 
 FACTS = MappingProxyType({
     "readable": Fact((P, N), C, "(readable' {m} {0} {1} = true)", "{0} points to at least {1} bytes of live memory",
                      "n is not negative, p is not null, the object p points into has not been released, and the "
-                     "n bytes from p are inside it. They may be uninitialized.", needs=("readable'",)),
+                     "n bytes from p are inside it. They may be uninitialized."),
     "writable": Fact((P, N), C, "(writable' {m} {0} {1} = true)",
                      "{0} points to at least {1} bytes of live memory that may be written",
-                     "readable(p, n), and the object is not a constant.", needs=("writable'",)),
+                     "readable(p, n), and the object is not a constant."),
     "initialized": Fact((P, N), C, "(initialized' {m} {0} {1} = true)", "the {1} bytes at {0} are all initialized",
-                        "readable(p, n), and every one of the bytes has been written.", needs=("initialized'",)),
+                        "readable(p, n), and every one of the bytes has been written."),
     "plain": Fact((P, N), C, "(plain' {m} {0} {1} = true)", "the {1} bytes at {0} all hold ordinary data",
-                  "initialized(p, n), and none of the bytes is part of a stored pointer.", needs=("plain'",)),
+                  "initialized(p, n), and none of the bytes is part of a stored pointer."),
     "aligned": Fact((P, N), C, "(aligned' {m} {0} {1} = true)", "{0} is aligned to {1} bytes",
-                    "p points into a live object at an address that is a multiple of k.", needs=("aligned'",)),
+                    "p points into a live object at an address that is a multiple of k."),
     "terminated": Fact((P,), C, "((length' {m} {0}).isSome = true)", "{0} points to a zero-terminated string",
                        "a zero byte follows at or after p inside the same live object, with only ordinary data "
-                       "before it.", needs=("length'",)),
+                       "before it."),
     "strlen": Fact((P,), N, "(((length' {m} {0}).getD 0 : Nat) : Int)", "the length of the string at {0}",
                    "the number of bytes before the first zero byte. terminated(p) has to hold.",
-                   "((length' {m} {0}).isSome = true)", ("length'",), low=0),
+                   "((length' {m} {0}).isSome = true)", low=0),
     "lacks": Fact((P, N), C, "(lacks' {m} {0} {1} = true)",
                   "the zero-terminated string at {0} contains no byte with the value {1}",
                   "none of the bytes before the first zero byte has the value n, which has to be written as a number "
                   "from 1 to 255. terminated(p) has to hold. If it does not, the condition is false.",
-                  "((length' {m} {0}).isSome = true)", ("length'", "lacks'")),
+                  "((length' {m} {0}).isSome = true)"),
     **{f"{'i' if signed else 'u'}{8 * size}": _number(size, signed)
        for signed in (False, True) for size in (1, 2, 4, 8)},
     "ptr": Fact((P,), P, "((pointer' {m} {0}).getD .null)", "the pointer stored at {0}",
                 "the 8 bytes from p, which have to be readable and hold one whole pointer.",
-                "((pointer' {m} {0}).isSome = true)", ("pointer'",)),
+                "((pointer' {m} {0}).isSome = true)"),
     "distance": Fact((P, P), N, "((distance' {m} {0} {1}).getD 0)",
                      "the number of bytes from {0} to {1}, both in the same live object,",
                      "the exact number of bytes from p to q, negative if q comes first. It is never wrapped or cut "
                      "off at zero. Both have to point into the same live object or just past its end. If either is "
                      "null, outside the object, or in another or a released object, the condition is false.",
-                     "((distance' {m} {0} {1}).isSome = true)", ("distance'",)),
+                     "((distance' {m} {0} {1}).isSome = true)"),
     "same": Fact((P, P, N), C, "(same' {m} {0} {1} {2} = true)", "the {2} bytes at {0} and at {1} are equal",
                  "the n bytes from p equal the n bytes from q. Both ranges have to be initialized, and hold no NaN "
                  "that the program computed, because its exact bits are not known.",
-                 "(exact' {m} {0} {2} = true ∧ exact' {m} {1} {2} = true)", ("exact'", "same'")),
+                 "(exact' {m} {0} {2} = true ∧ exact' {m} {1} {2} = true)"),
     "separate": Fact((P, N, P, N), C, "(separate' {0} {1} {2} {3} = true)",
                      "the {1} bytes at {0} and the {3} bytes at {2} do not overlap",
-                     "no byte belongs to both the n bytes from p and the k bytes from q.",
-                     needs=("separate'",), memory=False),
+                     "no byte belongs to both the n bytes from p and the k bytes from q.", memory=False),
     "different_objects": Fact((P, P), C, "(differentObjects' {0} {1} = true)",
                               "{0} and {1} do not point into the same object in memory",
                               "p and q point into two different heap allocations or variables, or at least one of them is "
-                              "null. A member and what it is part of, or two elements of one array, count as the same "
-                              "object. Only where each pointer comes from counts, also if that object has been released "
-                              "since. Releasing or resizing the object at p leaves the one at q as it is, which "
-                              "separate(p, n, q, k) does not say.",
-                              needs=("differentObjects'",), memory=False),
+                              "null. This only compares where the two pointers come from, also if that object has been "
+                              "released since. So it is false for a member and the object that contains it, and for two elements "
+                              "of one array. It does not say which accesses are allowed: one that leaves a member or an "
+                              "array is undefined even if it stays inside the object that contains it. Releasing or resizing the "
+                              "object at p leaves the one at q as it is, which separate(p, n, q, k) does not say.", memory=False),
     "dangling": Fact((P,), C, "(dangling' {m} {0} = true)",
                      "{0} points into an object that has been released or whose scope has ended",
                      "p is not null, and the object it points into was there but is gone: it was released, or it was a "
                      "local variable of a call that has ended. Nothing can be read or written through p. The condition is "
-                     "false for a pointer that never led to an object.", needs=("dangling'",)),
+                     "false for a pointer that never led to an object."),
+    "not_in_variable": Fact((P,), C, "(notInVariable' {m} {0} = true)",
+                            "{0} does not point into a variable of the program or into errno",
+                            "p is null or leads to something else: a heap allocation, a local variable of a caller, a "
+                            "constant or a function. A variable is any object that exists as long as the program runs and can "
+                            "be changed, also one that the function does not name itself. So writing to a variable leaves what "
+                            "p leads to as it is. Pointers stored at p can still lead into one."),
     "unchanged": Fact((P, N), C, "(unchanged' {before} {m} {0} {1} = true)",
                       "the {1} bytes at {0} are the same after the call as before it",
                       "readable(p, n) both before and after the call, with the same n bytes. The exact bits of a NaN that "
                       "the program computed are not known: another such NaN in its place counts as the same, and "
                       "if anything else was or is there, the condition is false.",
-                      "(compared' {before} {m} {0} {1} = true)", ("unchanged'", "compared'"), after_only=True),
+                      "(compared' {before} {m} {0} {1} = true)", after_only=True),
     "allocated": Fact((), N, "((allocated' {before} {m} : Nat) : Int)", "the heap memory the call allocated, in bytes",
-                      "the total size of all heap objects the call created, including those it released again.",
-                      needs=("allocated'",), low=0, after_only=True),
+                      "the total size of all heap objects the call created, including those it released again.", low=0, after_only=True),
     "created": Fact((P,), C, "(created' {before} {m} {0} = true)",
                     "{0} is the start of a live object that did not exist before the call",
                     "p points to the first byte of an object that the call created and that has not been released. So it "
-                    "shares no memory with anything the caller already had. What kind of object it is stays open.",
-                    needs=("created'",), after_only=True),
+                    "shares no memory with anything the caller already had. What kind of object it is stays open.", after_only=True),
     "from_malloc": _owned("malloc", "malloc"),
     "from_new": _owned("new", "new"),
     "from_new_array": _owned("newArray", "new[]"),
     "from_heap": Fact((P,), C, "(heap' {m} {0} = true)", "{0} is the start of a live heap object",
                       "p points to the first byte of an object from malloc, new or new[] that has not been released. "
-                      "Which of the three it came from is open, so it cannot be released with free or delete.",
-                      needs=("heap'",)),
+                      "Which of the three it came from is open, so it cannot be released with free or delete."),
     "is_function": Fact((P,), C, "({is_one})", "{0} is the address of {named}",
                         "p is the address of one of the functions named after it, each as the program that this statement "
                         "is about has it. Null is not. It says nothing about what the function does, or about "
                         "memory that it needs.", memory=False),
     "finite": Fact((Sort.REAL,), C, "(({0}).trunc.isSome = true)", "{0} is a finite number",
                    "x is a number: neither infinite nor NaN.", memory=False),
+    "nan": Fact((Sort.REAL,), C, "(({0}).isNaN = true)", "{0} is a NaN",
+                "x is one of the values that stand for no number, whatever its bits are. Infinity is not one of them.",
+                memory=False),
     "trunc": Fact((Sort.REAL,), N, "(({0}).trunc.getD 0)", "{0} without its fraction",
                   "the whole number that is left when the fraction of x is dropped, as when C converts it to an integer. It "
                   "is exact, however large x is. It has no value unless finite(x).",
@@ -585,8 +635,7 @@ _FORMAT = Fact((P,), C, "(format' {m} {0} [{passed}] [{changed}] = true)",
                "at least as long as its precision. It counts what is in memory when the call is made. So if the format "
                "can be any text, there are calls that do not fit. Floating point numbers, wide characters, %n and "
                "numbered arguments never fit. Arguments that the format does not use are allowed. Nothing checks whether "
-               "an integer is signed, or what the pointer for a %p points to.",
-               needs=("format'",))
+               "an integer is signed, or what the pointer for a %p points to.")
 # The same for ``scan F, S``.
 _SCAN = Fact((P, P), C, "(scan' {m} {0} {1} [{passed}] = true)",
              "the text at {0} is a constant and a scanf format that fits {passed}, and the text at {1} ends in a zero byte",
@@ -597,14 +646,18 @@ _SCAN = Fact((P, P), C, "(scan' {m} {0} {1} [{passed}] = true)",
              "text at q or its zero byte. It counts what is in memory when the call is made. Arguments that the format does "
              "not use are allowed. Nothing checks that the pointers have the type double *. C leaves the behaviour undefined "
              "if the number in the text is too large for a double. The manual of glibc does not say what happens then. The "
-             "statement takes it that the call returns and that the 8 bytes hold some number.",
-             needs=("scan'",))
+             "statement takes it that the call returns and that the 8 bytes hold some number.")
 _ALL_FACTS = MappingProxyType({**FACTS, "format": _FORMAT, "scan": _SCAN})
 EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
          "whole condition is false.")
 TOTAL = ("The sum of the number E over each whole number i from 0 to n - 1, or with 'if C' over those for which C holds. It "
          "is exact and never wraps. C can compare numbers, test truth values and compare pointers. If C reads something that "
          "is not there for one of them, or E for one that counts, the whole condition is false.")
+LINKED = ("A list is found by following pointers. x is the address of an entry: first P and then each time E, until that is "
+          "null. C holds for every entry, and it says that each one is the start of a live object. No entry comes twice, so "
+          "a list that comes back to one of its entries makes the condition false. With P = null there are no entries and "
+          "the condition is true. If E or C reads something that is not there for one of them, the whole condition is "
+          "false.")
 CHAINED = ("Entries follow each other without a gap. i is where an entry starts, counted from the start of the first, so i is 0 "
            "and then each time i + E, where the entry before it ends. The last one ends at exactly n. Every E is at least k, "
            "a written number, and no entry ends after n. C, if there is one, holds for every entry. With n = 0 there are no "
@@ -632,6 +685,7 @@ class Scope:
     ``variables`` are the names for ``variable(...)``. None takes any name, and the caller has to check them.
     ``functions`` are the names for ``is_function(...)``.
     ``registers`` has the members of each parameter, and of the result, that is a structure in a register.
+    ``unnamed`` are parameters that only the error for them knows.
     Each of ``words`` reads what follows ``word(``, up to and with the closing bracket.
     """
 
@@ -641,6 +695,7 @@ class Scope:
     variables: tuple[str, ...] | None = ()
     functions: tuple[str, ...] = ()
     registers: tuple[RegisterLayout, ...] = ()
+    unnamed: tuple[str, ...] = ()
 
     @property
     def after(self) -> bool:
@@ -694,8 +749,10 @@ KEYWORDS = ("result", "null", "old", "errno")
 _MEMBER, IS_SET = "a member", "is_set"
 _NO_NUMBER = re.compile(r"[*&]|\b(?:float|double)\b")
 _REPEATED = MappingProxyType({"every": "C", "total": "E"})  # with what is said for each index
-_INDEXED = MappingProxyType({**{name: f"i, n, {what}" for name, what in _REPEATED.items()}, "chained": "i, n, k, E, C"})
-_OPEN = ("each", "chained", "family")  # how often these repeat something need not be written in the condition
+_INDEXED = MappingProxyType({**{name: f"i, n, {what}" for name, what in _REPEATED.items()}, "chained": "i, n, k, E, C",
+                             "linked": "x, P, E, C"})
+_OPEN = ("each", "chained", "linked", "family")  # how often these repeat something need not be written
+_STARTS = ("from_heap", "from_malloc", "from_new", "from_new_array", "created")  # true only at the start of a live object
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:
@@ -849,7 +906,9 @@ class Parser:
             raise ExpressionError(f"expected a value but found {text!r}")
         if self.rows[self.at] == ("sign", "("):
             self.at += 1
-            named = {"old": self.old, "every": self.every, "total": self.total, "chained": self.chained}.get(text)
+            forms: dict[str, Callable[[], Term]] = {
+                "old": self.old, "every": self.every, "total": self.total, "chained": self.chained, "linked": self.linked}
+            named = forms.get(text)
             return self.fact(text) if named is None else named()
         if text == "allocations_succeed":
             raise ExpressionError("allocations_succeed has to be a whole precondition of its own")
@@ -970,6 +1029,35 @@ class Parser:
                                   "nothing about the entries")
         return self.make("chained", C, (end, *parts), name=name, value=low.value)
 
+    def linked(self, bare: bool = False) -> Term:
+        """``bare`` is for the clause ``releases``, where the condition is always that x starts a heap object."""
+        name = self.index_name("linked")
+        start = self.want(self.implication(), P)
+        if pointer_start(start).op == "null":
+            raise ExpressionError(f"{show(start, self.before)} is null, so linked({name}, ...) has no entries")
+        self.need(",")
+        index = self.indices[name] = Term("index", P, name=name)
+        step = self.want(self.implication(), P)
+        if not any(_is_memory(row) and index in row.walk() for row in step.walk()):
+            raise ExpressionError(f"{show(step, self.before)} does not read where the entry after {name} is; an example is "
+                                  f"ptr({name} + 8)")
+        when = from_heap(index)
+        if not bare:
+            starts = ", ".join(f"{row}({name})" for row in _STARTS)
+            if self.rows[self.at] == ("sign", ")"):
+                raise ExpressionError(f"linked({name}, ...) needs a condition for each entry. It has to say what starts there, with "
+                                      f"one of {starts}")
+            self.need(",")
+            when = self.want(self.implication(), C)
+            if not _starts(when, index):
+                raise ExpressionError(f"the condition in linked({name}, ...) has to say that each entry is the start of an object, "
+                                      f"with one of {starts}. Only then does a list that never ends come back to an entry")
+            if len(truth(when)) == 1:
+                raise ExpressionError(f"{show(when, self.before)} is never true, so there can be no entry")
+        self.need(")")
+        del self.indices[name]
+        return self.make("linked", C, (start, step, when), name=name, before=self.before)
+
     def counted(self, when: Term, index: Term, count: int, what: str = "total") -> Term:
         """The condition for a number to count. It decides about values, so it hides no question about memory.
 
@@ -1014,15 +1102,17 @@ class Parser:
             raise ExpressionError("the byte that lacks(p, n) rules out has to be a number from 1 to 255")
         if name == "distance":
             self.informative(*args)
-        if name == "different_objects" and _start(args[0]) == _start(args[1]):
+        if name == "not_in_variable" and pointer_start(args[0]).op in ("null", "variable"):
+            raise ExpressionError(f"not_in_variable({show(args[0], self.before)}) is known without any condition")
+        if name == "different_objects" and pointer_start(args[0]) == pointer_start(args[1]):
             raise ExpressionError(f"both pointers in different_objects({show(args[0], self.before)}, {show(args[1], self.before)}) "
-                                  f"are counted from {show(_start(args[0]), self.before)}, so they never point into different ones")
+                                  f"are counted from {show(pointer_start(args[0]), self.before)}, so they never point into different ones")
         return self.make("fact", fact.gives, tuple(args), name=name, before=self.before or not fact.memory,
                          low=fact.low, high=fact.high)
 
     def functions(self, pointer: Term) -> list[Term]:
         """The names after the pointer in ``is_function``."""
-        if _start(pointer).op in ("null", "variable"):
+        if pointer_start(pointer).op in ("null", "variable"):
             raise ExpressionError(f"{show(pointer, self.before)} is never the address of a function")
         found: list[Term] = []
         while self.take(","):
@@ -1043,10 +1133,10 @@ class Parser:
     def informative(self, p: Term, q: Term) -> None:
         """Refuse a distance whose value is known without looking at what the function does."""
         shown = f"distance({show(p, self.before)}, {show(q, self.before)})"
-        if _start(p).op == _start(q).op == "variable" and _start(p) != _start(q):
+        if pointer_start(p).op == pointer_start(q).op == "variable" and pointer_start(p) != pointer_start(q):
             raise ExpressionError(f"both ends of {shown} are in different objects, so it has no value")
-        if _start(p) == _start(q):
-            raise ExpressionError(f"both ends of {shown} are counted from {show(_start(p), self.before)}, so its value "
+        if pointer_start(p) == pointer_start(q):
+            raise ExpressionError(f"both ends of {shown} are counted from {show(pointer_start(p), self.before)}, so its value "
                                   "is fixed; use readable(p, n) to say that memory is there")
         if not self.before and not has_output(p) and not has_output(q):
             raise ExpressionError(f"the call cannot change {shown}; write old(distance({show(p)}, {show(q)}))")
@@ -1055,7 +1145,8 @@ class Parser:
         if name in KEYWORDS and name in self.types:
             raise ExpressionError(f"{name} is also a parameter of this function, so its meaning is unclear")
         if name in self.indices:
-            return self.read(self.make("index", N, name=name, low=0, high=self.indices[name].high), "")
+            index = self.indices[name]
+            return self.read(self.make("index", index.sort, name=name, low=index.low, high=index.high), "")
         if name == "null":
             return self.make("null", P)
         if name == "errno":
@@ -1077,6 +1168,9 @@ class Parser:
             raise ExpressionError("the function returns two values; write result.1 or result.2")
         if name == "variable" and name not in self.types:
             raise ExpressionError("variable needs the name of the variable in brackets, as in variable(retries)")
+        if name in self.scope.unnamed:
+            raise ExpressionError(f"{name} is a floating-point number, and no condition can name one that the function "
+                                  "receives. The statement covers every value of it")
         if name not in self.types:
             raise ExpressionError(f"{name} is not a parameter; the parameters are {', '.join(self.types) or 'none'}")
         if held_size(self.types[name]) is not None:
@@ -1242,6 +1336,18 @@ def region(text: str, scope: Scope) -> tuple[Term, Term]:
     return start, size
 
 
+def to_release(text: str, scope: Scope) -> Term:
+    """The place that ``P`` stands for, or the list that ``linked(x, P, E)`` stands for."""
+    parser = Parser(text, scope)
+    if parser.rows[:2] != [("name", "linked"), ("sign", "(")]:
+        return place(text, scope)
+    parser.at = 2
+    entries = parser.linked(bare=True)
+    if parser.rows[parser.at][0] != "end":
+        raise ExpressionError(f"did not expect {parser.rows[parser.at][1]!r}")
+    return entries
+
+
 def two_places(text: str, scope: Scope) -> tuple[Term, Term]:
     """The two pointers that ``P, Q`` stands for."""
     parser = Parser(text, scope)
@@ -1329,9 +1435,9 @@ def at_least_one(term: Term) -> Term:
     return Term("<", C, (Term("number", N, low=0, high=0), term))
 
 
-def _start(term: Term) -> Term:
+def pointer_start(term: Term) -> Term:
     """The pointer that offsets are added to."""
-    return _start(term.args[0]) if term.op.startswith("move") else term
+    return pointer_start(term.args[0]) if term.op.startswith("move") else term
 
 
 def _fact(term: Term) -> Fact:
@@ -1405,7 +1511,7 @@ def has_input(term: Term, place: bool = False) -> bool:
         return not (place and term.sort is P)
     if _is_memory(term) and term.before:
         return True
-    return any(has_input(row, place or term.op == "fact" and row.sort is P) for row in term.args)
+    return any(has_input(row, place or term.op in ("fact", "linked") and row.sort is P) for row in term.args)
 
 
 def indices(term: Term) -> frozenset[Term]:
@@ -1420,7 +1526,9 @@ def indices(term: Term) -> frozenset[Term]:
 
 
 def _index(term: Term) -> Term:
-    """The index of an ``every``, an ``each``, a ``total``, a ``chained`` or a ``family``."""
+    """The index of an ``every``, an ``each``, a ``total``, a ``chained``, a ``family`` or a ``linked``."""
+    if term.op == "linked":
+        return Term("index", P, name=term.name)
     return Term("index", N, name=term.name, low=0, high=None if term.op in ("each", "chained") or not term.value else
                 term.value - 1)
 
@@ -1432,13 +1540,31 @@ def _for_each(every: Term, body: Term) -> Term:
 
 def _for_some(every: Term, body: Term) -> Term:
     """That it holds at least once."""
-    if every.op == "chained":
+    if every.op in ("chained", "linked"):
         if _index(every) not in indices(body):
-            return both(at_least_one(every.args[0]), body)
+            return both(_has_entries(every), body)
         # Without the first part this would also be true for entries that do not end where the next one starts.
-        entries = replace(every, args=every.args[:2])
-        return both(entries, negated(replace(entries, args=(*entries.args, negated(body)))))
+        starts = entry_starts(every) if every.op == "linked" else ()
+        entries, without = (replace(every, args=(*every.args[:2], *((both(*rows),) if rows else ())))
+                            for rows in (starts, (*starts, negated(body))))
+        return both(entries, negated(without))
     return negated(_for_each(every, negated(body)))
+
+
+def _starts(when: Term, index: Term) -> tuple[Term, ...]:
+    """What a condition says about ``index`` that is true only at the start of a live object."""
+    return tuple(row for row in required(when) if row.name in _STARTS and row.args == (index,))
+
+
+def entry_starts(term: Term) -> tuple[Term, ...]:
+    """The same for the entries of a ``linked``."""
+    return _starts(term.args[2], _index(term))
+
+
+def _has_entries(term: Term) -> Term:
+    """That an ``each``, a ``chained`` or a ``linked`` is about something."""
+    first = term.args[0]
+    return Term("≠", C, (first, Term("null", P))) if term.op == "linked" else at_least_one(first)
 
 
 def _is_some(term: Term) -> bool:
@@ -1538,7 +1664,7 @@ def pins_output(term: Term) -> Term | None:
         return term if has_input(term) and all(pins_output(row) for row in _parts(term, "∨")) else None
     if _is_some(term):
         return term if has_input(term) and pins_output(negated(term.args[0].args[0])) else None
-    pinned = (pins_output(term.args[-1]) is not None if term.op in ("→", "every", "chained") else
+    pinned = (pins_output(term.args[-1]) is not None if term.op in ("→", "every", "chained", "linked") else
               has_output(term) and (term.op == "=" or term.op == "fact" and term.name in ("same", "is_function")))
     return term if pinned else None
 
@@ -1551,7 +1677,7 @@ def conclusions(term: Term) -> Iterator[Term]:
             yield from conclusions(row)
     elif term.op in ("→", "every", "each"):
         yield from conclusions(term.args[-1])
-    elif term.op == "chained":
+    elif term.op in ("chained", "linked"):
         yield term
         for row in term.args[2:]:
             yield from conclusions(row)
@@ -1564,10 +1690,10 @@ def conclusions(term: Term) -> Iterator[Term]:
 def openings(term: Term) -> Iterator[Term]:
     """The conditional parts and alternatives of a condition: where it can hold without saying much."""
     term = _spread(term)
-    if term.op in ("→", "∨", *_OPEN) or _is_some(term) or term.op == "¬" and term.args[0].op == "chained":
+    if term.op in ("→", "∨", *_OPEN) or _is_some(term) or term.op == "¬" and term.args[0].op in _OPEN:
         yield term
     for row in (_parts(term, term.op) if term.op in ("∧", "∨") else term.args[-1:] if term.op in ("→", "every") else
-                term.args[2:] if term.op == "chained" else
+                term.args[2:] if term.op in ("chained", "linked") else
                 (negated(term.args[0].args[0]),) if _is_some(term) else ()):
         yield from openings(row)
 
@@ -1588,10 +1714,10 @@ def situations(term: Term, given: tuple[Term, ...] = ()) -> tuple[Term, ...]:
     elif term.op == "every":
         rows = [both(*given, _for_some(term, row)) for row in situations(term.args[0])]
     elif term.op == "each":
-        rows = [both(*given, at_least_one(term.args[0])),
+        rows = [both(*given, _has_entries(term)),
                 *(both(*given, _for_some(term, row)) for row in situations(term.args[1]))]
-    elif term.op == "chained":
-        rows = [both(*given, at_least_one(term.args[0])),
+    elif term.op in ("chained", "linked"):
+        rows = [both(*given, _has_entries(term)),
                 *(both(*given, _for_some(term, row)) for part in term.args[2:] for row in situations(part))]
     elif _is_some(term):
         every = term.args[0]
@@ -1735,6 +1861,10 @@ def show(term: Term, before: bool = True) -> str:
     if term.op == "chained":
         end, *rest = (show(row, before) for row in term.args)
         return f"chained({', '.join((term.name, end, str(term.value), *rest))})"
+    if term.op == "linked":
+        if term.before and not before:
+            return f"old({show(term, True)})"
+        return f"linked({', '.join((term.name, *(show(row, before) for row in term.args)))})"
     if term.op == "result":
         return f"result.{term.name}" if term.name else "result"
     if term.op in ("signed", "unsigned"):
@@ -1768,7 +1898,7 @@ def lean(term: Term) -> str:
         text = term.name if term.op == "parameter" else f"{RESULT}.{term.name}" if term.name else RESULT
         return f"({text} = true)" if term.sort is C else text
     if term.op == "index":
-        return f"({term.name}'' : Int)"
+        return f"{term.name}''" if term.sort is P else f"({term.name}'' : Int)"
     if term.op in ("every", "each"):
         return _repeated(term, args[-1])
     if term.op == "total":
@@ -1780,6 +1910,8 @@ def lean(term: Term) -> str:
     if term.op == "chained":
         when = f"decide {args[2]}" if len(args) == 3 else "true"
         return f"(chained' {_entries(term)} ({_function(term, term.args[2:], when)}) = true)"
+    if term.op == "linked":
+        return f"(linked' {_list(term)} ({_function(term, term.args[2:], f'decide {args[2]}')}) = true)"
     if term.op == "unsigned":
         return f"(BitVec.toNat {args[0]} : Int)"
     if term.op == "signed":
@@ -1835,6 +1967,16 @@ def _entries(term: Term) -> str:
     return f"{lean(end)} {term.value} ({_function(term, (size,), lean(size))})"
 
 
+def _list(term: Term) -> str:
+    first, step = term.args[:2]
+    return f"{BEFORE if term.before else AFTER} {lean(first)} ({following(term)})"
+
+
+def following(term: Term) -> str:
+    """The next entry of a ``linked`` as a function of the one before it, in Lean."""
+    return _function(term, term.args[1:2], lean(term.args[1]))
+
+
 def _all(*parts: str | None) -> str | None:
     rows = [row for row in parts if row is not None]
     return None if not rows else rows[0] if len(rows) == 1 else f"({' ∧ '.join(rows)})"
@@ -1866,6 +2008,10 @@ def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
         inside = _all(*(defined(row, known) for row in rest))
         return _all(defined(end, known), None if inside is None else
                     f"(chainThere' {_entries(term)} ({_function(term, rest, f'decide {inside}')}) = true)")
+    if term.op == "linked":
+        inside = _all(*(defined(row, known) for row in term.args[1:]))
+        return _all(defined(term.args[0], known), None if inside is None else
+                    f"(linkThere' {_list(term)} ({_function(term, term.args[1:], f'decide {inside}')}) = true)")
     if term.op in _REPEATED:
         # A number that does not count need not be there: the same as for a condition with a case before it.
         inside = defined(term.args[0] if len(term.args) == 1 else implies(term.args[1], term.args[0]), known)
@@ -1934,21 +2080,6 @@ def decidable_by(long: bool, terms: Iterable[Term]) -> str:
     return f"repeat' first\n{parts}    | infer_instance"
 
 
-def helpers(terms: Iterable[Term], also: Iterable[str] = ()) -> tuple[str, ...]:
-    """The Lean definitions the terms use, and those named in ``also``, in a fixed order."""
-    wanted = {*also, *(name for term in terms for row in term.walk()
-                       for name in (("moved'",) if row.op.startswith("move") else ("total'",) if row.op == "total" else
-                                    ("chained'", "chainThere'") if row.op == "chained" else
-                                    _fact(row).needs if row.op == "fact" else ()))}
-    pending = list(wanted)
-    while pending:
-        for name in HELPERS[pending.pop()][1]:
-            if name not in wanted:
-                wanted.add(name)
-                pending.append(name)
-    return tuple(text for name, (text, _) in HELPERS.items() if name in wanted)
-
-
 _WORDS = MappingProxyType({"=": "equals", "≠": "is different from", "<": "is less than", "≤": "is at most",
                            ">": "is more than", "≥": "is at least"})
 
@@ -1989,6 +2120,9 @@ def say(term: Term, before: bool = True) -> str:
         return (f"entries follow each other without a gap from 0 to exactly [{args[0]}], or there are none and it is 0, "
                 f"where the entry that starts at {term.name} is [{args[1]}] long and that is at least {term.value}"
                 + (f", and for each of them, [{args[2]}]" if len(args) == 3 else ""))
+    if term.op == "linked":
+        return (f"[{args[0]}] is null, or a list starts there: its entries are at {term.name}, which is first [{args[0]}] and "
+                f"then each time [{args[1]}] until that is null, no entry comes twice, and for each of them, [{args[2]}]")
     if term.op == "result":
         text = {"": "the returned value", "1": "the first returned value", "2": "the second returned value"}[term.name]
         return f"{text} is true" if term.sort is C else text
@@ -2042,6 +2176,7 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
             *((f"every(i, n, C): {EVERY}",) if "every" in repeats else ()),
             *((f"total(i, n, E if C): {TOTAL}",) if "total" in repeats else ()),
             *((f"chained(i, n, k, E, C): {CHAINED}",) if "chained" in repeats else ()),
+            *((f"linked(x, P, E, C): {LINKED}",) if "linked" in repeats else ()),
             *((f"variable(name): {_VARIABLE_MEANS}",) if named - {ERRNO} else ()),
             *((f"errno: {_ERRNO_MEANS}",) if ERRNO in named else ()),
             *((f"x.m.toNat, x.m.toInt: {MEMBER}",) if _MEMBER in used else ()),

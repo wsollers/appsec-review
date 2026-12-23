@@ -19,6 +19,7 @@ from appsec_review.lean.determination.bundle import load_correspondence_part
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.identity import Cost, SourceLocation
+from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.tracing import follow_claim
@@ -246,6 +247,14 @@ def test_a_job_that_reported_gaps_makes_the_run_incomplete(tmp_path: Path) -> No
     state = next(row for row in made.run.record.jobs if row.job_id == COMPARE)
     assert [(row.code.value, row.count) for row in state.gaps] == [("producer_failed", 1)]
     assert not made.run.record.complete and set(made.gaps) == {COMPARE}
+
+
+def test_a_build_that_mostly_failed_is_named(tmp_path: Path) -> None:
+    broken = tuple(IncompleteUnit(f"src/{index}.cpp", "no such header") for index in range(3))
+    target = replace(ONE, files=4, incomplete=broken)
+    made = saved(tmp_path, Upstream(target, (SCRIPT,), (target,), unfrozen=(loose(SCRIPT),), results=(loose(SCRIPT),)))
+    assert not made.run.record.complete and set(made.gaps) == {"release"}
+    assert "3 of 4 files of build profile release did not compile" in made.gaps["release"]
 
 
 def test_a_contract_without_a_model_is_named_and_its_claims_are_kept(tmp_path: Path) -> None:

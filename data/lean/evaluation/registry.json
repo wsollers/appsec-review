@@ -12,8 +12,7 @@
       "second_labels_sha256": "70ca7676b498321fb0663e1dae1243fb058be225b45631a8adc2254032932c7e",
       "answers_sha256": {
         "model_reading": "68e7894b9cf2bb8dc634ac2fb0bda91fe3afac6fab29fafb4832ee5714861ae4"
-      },
-      "not_tested_sha256": "4a7cb3ee2a590ee4756e4092a94bb0434fee5245727edcb731193d71025d6e61"
+      }
     },
     {
       "list_id": "ddnet-fix-history-r0",
@@ -40,6 +39,21 @@
       "answers_sha256": {
         "model_reading": "5af128aba4f6e6ed616dd7e5f8bc282d50782d090352413d8fa03227c38e0dfe"
       }
+    }
+  ],
+  "scanner_alerts": [
+    {
+      "alerts_id": "ddnet-github-extended-20.2.1",
+      "target": "ddnet",
+      "suite": "cpp-security-extended.qls",
+      "used_for": "question C only",
+      "sarif_sha256": "4335b8762c4e6233bfab0fc908dcbd594307bd276546f3e54c264d99c06cc021",
+      "alerts": 15,
+      "list_sha256": "de742ac8f089fd17d9c152b6ea20898c369687ce160f5a110a495992e3233d93",
+      "labels_sha256": "05a3682367f3c4cf3a905d41fb6be771b536d3b68cf4a632894eb90bf84429f3",
+      "second_labels_sha256": "8d828a7ec57d759fa05de2402f046cf3054a6d3395a891742814698352998d77",
+      "corrected_labels_sha256": "1d7e0060c49a3e115770a415eab731d5023e747dfce78a9f3d70a500dc08f3e4",
+      "corrected_labels": 1
     }
   ],
   "case_rules": [
@@ -169,6 +183,24 @@
       "commit": "5096e72707875a72413c0be673493021dcd936d5"
     },
     {
+      "commit": "cdf4ea5acb22c20c1ba8cb47fd2823e5f6a373bd"
+    },
+    {
+      "commit": "91ac1b6969f0ac99c5d703f6a4a92363b27bd432"
+    },
+    {
+      "commit": "331331e5255b8d392bf68ddc0942ae687077b862"
+    },
+    {
+      "commit": "04719d687f9eb5c36062507f5d6b99f4333bc9f2"
+    },
+    {
+      "commit": "986c5520595068c0945037d2ccf3e47ea8c25cfb"
+    },
+    {
+      "commit": "6185b4c35300a6885b1236276195c2b68a6d0cbe"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -210,15 +242,15 @@
     },
     {
       "commit": null,
-      "still_missing": "the fixes for comparing functions that call outside code, also with chosen answers, so that no wrong model passes as tested"
+      "still_missing": "the fix so that the checking agent is always asked whether a direct caller only hands a value on, also when no function above it is listed as missing and when the direct caller is compiler-generated or library code"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a difference between model and compiled code found by the search counts for everything that rests on the function, also in later rounds"
+      "still_missing": "the fix so that a recorded difference between model and compiled code ends only after its input ran again with the new model and both agreed, and counts for every modeled function that ran for that input"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a search result that the model never produced ends undecided"
+      "still_missing": "the fix so that a function that reads a value nobody set does not pass as tested although the model left out a call to outside code before that read, and so that the record of a comparison says which description of an outside function it tested"
     },
     {
       "commit": null,

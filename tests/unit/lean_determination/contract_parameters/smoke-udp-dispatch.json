@@ -21,9 +21,5 @@
     "getenv": "ptr (ptr)",
     "poll": "i32 (ptr, i64, i32)",
     "send": "i64 (i32, ptr, i64, i32)"
-  },
-  "in_words": [
-    "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff entries",
-    "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26 entries"
-  ]
+  }
 }

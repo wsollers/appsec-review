@@ -35,7 +35,8 @@ RANGES: dict[str, tuple[tuple[int, int | tuple[int] | None], ...]] = {
 #: The facts that say something about an address or a number, and need no byte there.
 NO_RANGE = frozenset({
     "aligned", "distance", "different_objects", "dangling", "from_malloc", "from_new", "from_new_array", "from_heap",
-    "is_function", "finite", "trunc",
+    "is_function",
+    "not_in_variable", "finite", "nan", "trunc",
 })  # fmt: skip
 #: Everything else that a condition is made of. What is inside is looked at on its own.
 OTHER = frozenset({

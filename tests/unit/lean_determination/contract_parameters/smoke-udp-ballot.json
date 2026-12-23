@@ -17,11 +17,5 @@
     "studio_udp::Ballot::voters": "this_:Ptr",
     "studio_udp::Ballot::approvals": "this_:Ptr"
   },
-  "outside": {},
-  "in_words": [
-    "studio_udp.Ballot.cast:b4b0178305 entries",
-    "studio_udp.Ballot.open:b5c2524758 entries",
-    "studio_udp.Ballot.withdraw:23cd0fe878 entries",
-    "studio_udp.Ballot.-Ballot:2b5b98fbaa entries"
-  ]
+  "outside": {}
 }
