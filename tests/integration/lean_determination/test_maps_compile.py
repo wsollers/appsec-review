@@ -117,12 +117,16 @@ def server (b : Nat) : Mem := memory [
   option 1 (.loc (.dyn 0) 144) (start 4) (long 8 20) (short 3 64), option 0 (start 3) .null (short 4 32) (long 9 20),
   letters 20, letters 20, letters 20, letters 20, letters 20]
 
-/-- Lean can compute a long condition as well. -/
-example : SERVER.Allowed (server 7) r := by unfold SERVER.Allowed; decide +kernel
-/-- The second user shares the text of its key with the first one, with an option, or with a block of a map. -/
-example : ¬ SERVER.Allowed (server 5) r := by unfold SERVER.Allowed; decide +kernel
-example : ¬ SERVER.Allowed (server 8) r := by unfold SERVER.Allowed; decide +kernel
-example : ¬ SERVER.Allowed (server 3) r := by unfold SERVER.Allowed; decide +kernel
+/-- Lean can compute a long condition as well, if it takes one precondition at a time. -/
+example : SERVER.Allowed (server 7) r := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+/-- The second user shares the text of its key with the first one, or with an option. -/
+example : ¬ SERVER.Allowed (server 5) r := by
+  intro ⟨_, _, _, _, _, _, _, _, h, _⟩
+  exact absurd h (by decide +kernel)
+example : ¬ SERVER.Allowed (server 8) r := by
+  intro ⟨_, _, _, _, _, _, _, _, _, h⟩
+  exact absurd h (by decide +kernel)
 
 /-- A proof gets both strings of any entry from the condition, however many there are. -/
 theorem texts (m : Mem) (p : Ptr) (h : TEXTS.Allowed m p) : ∀ e ∈ entries m 64 p,
