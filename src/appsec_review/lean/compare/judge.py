@@ -321,13 +321,15 @@ def native_kind(run: Run) -> str:
 
 
 def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None:
-    """The source line a report blames. Frames of code that a contract stands in for are skipped."""
+    """The source line a report blames. Frames of code that a contract stands in for are skipped.
+
+    The harness has a ``main`` of its own below every frame of the target, which may also have one."""
     if report.get("file"):
         return report["file"], int(report["line"])
-    frames = report.get("frames", [])
+    frames = [f for f in report.get("frames", []) if not f[1].endswith(HARNESS)]
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
     for _, file, line in frames[inner:]:
-        if file and "compiler-rt" not in file and not file.endswith(HARNESS) and file != "??":
+        if file and "compiler-rt" not in file and file != "??":
             return file, line
     return None
 
