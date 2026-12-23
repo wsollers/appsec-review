@@ -159,8 +159,8 @@ def test_records_of_wrong_models_are_saved_with_the_round(tmp_path: Path) -> Non
     closed(first.index)
     assert load_bundle(tmp_path, ref.sha256) == first
     assert load_correspondence_part(tmp_path, ref.sha256).disagreements == (found,)
-    foreign = replace(found, model_sha256=sha("another model"))
-    for rows, message in (((foreign,), "a model that the round does not have"), ((found, found), "is there twice")):
+    foreign = replace(found, functions=(replace(found.functions[0], model_sha256=sha("another model")),))
+    for rows, message in (((foreign,), "a model that it does not have"), ((found, found), "is there twice")):
         with pytest.raises(ValueError, match=message):
             save_bundle(tmp_path / "bundle", replace(without, disagreements=rows))
     (tmp_path / "documents" / f"{found.ref.sha256}.json").unlink()

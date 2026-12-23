@@ -21,6 +21,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.lean.determination.acceptance import check_complete
 from appsec_review.lean.determination.identity import Cost
+from appsec_review.lean.determination.disagreements import Unfound
 from appsec_review.lean.determination.model import ModelDisagreement
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.reuse import count_undecided
@@ -30,7 +31,7 @@ from appsec_review.runtime import DispatchClass, Job, JobContext, TargetAccess, 
 
 from . import inputs as shared
 from .decide import Decider
-from .inputs import Inputs, with_facts
+from .inputs import Inputs, modeled_parts, with_facts
 from .lemmas import FactLemmas
 from .outcome import Case
 from .reading import Lost, Reader
@@ -88,6 +89,18 @@ def _needs_facts(inputs: Inputs) -> bool:
                for part in inputs.grounds[row.contract.id].state.facts_needed(row.assumption_ids).values())
 
 
+def _few(names: Sequence[str]) -> str:
+    more = f" and {len(names) - 2} more" if len(names) > 2 else ""
+    return ", ".join(name if len(name) <= 80 else f"{name[:77]}..." for name in names[:2]) + more
+
+
+def _unfound(row: Unfound) -> str:
+    held = (f"{_few(row.instead)} has the same name or code and counts as the same" if row.instead else
+            "Nothing modeled has the same name or code, so a changed copy under a new name is not held back")
+    return (f"an earlier round saw a wrong model where {_few([gone.key for gone in row.gone])} "
+            f"{'ran' if row.item.traced else 'can have run'}, and no build has it any more. {held}")
+
+
 def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> list[Any]:
     """What this run could not examine because something was missing or broke."""
     inputs = stage.inputs
@@ -101,6 +114,10 @@ def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> 
               f"{contract_id}: {count} record(s) of whether real calls fit the description of an outside function are "
               "missing or can't be read, so no claim that rests on one of these descriptions can be refuted")
              for contract_id, count in sorted(lost.items())]
+    known = next((row.state.disagreements for row in inputs.grounds.values()), None)
+    if known is not None:
+        rows += [(GapCode.INPUT_UNAVAILABLE, row.item.disagreement_id, _unfound(row))
+                 for row in known.unfound(inputs.builds.values(), modeled_parts(inputs.grounds))]
     if (facts is not None and facts.settings_sha256 != stage.settings_sha256
             and any(row.problem is not None for row in facts.facts)):
         rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
