@@ -1,0 +1,3340 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app",
+  "title": "Smoke C++ store, receipts, session tickets and partner webhooks (app/src/economy.cpp, app/src/matchmaking.cpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.hex_decode:c8b67a299a",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hex_decode",
+      "linkage_name": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 61,
+      "end_line": 72,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "signature-bytes-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "hex is a live std::string and err_msg is zero-terminated, both apart from the result.",
+          "lean_expr": "aligned(hex, 8) ∧ u64(hex + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hex), u64(hex + 8) + 1) ∧ separate(agg_result, 24, hex, 32) ∧ separate(agg_result, 24, ptr(hex), u64(hex + 8) + 1) ∧ terminated(err_msg) ∧ separate(agg_result, 24, err_msg, strlen(err_msg) + 1)",
+          "assumption_ids": [
+            "receipt-signature-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.hex_decode:996c515340",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hex_decode",
+      "linkage_name": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 185,
+      "end_line": 200,
+      "preconditions": [
+        {
+          "precondition_id": "input-text",
+          "statement": "hex is a live std::string.",
+          "lean_expr": "aligned(hex, 8) ∧ u64(hex + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hex), u64(hex + 8) + 1)",
+          "assumption_ids": [
+            "webhook-signature-text"
+          ]
+        },
+        {
+          "precondition_id": "result-vector",
+          "statement": "out is a new, empty std::vector apart from the string.",
+          "lean_expr": "writable(out, 24) ∧ aligned(out, 8) ∧ ptr(out) = null ∧ ptr(out + 8) = null ∧ ptr(out + 16) = null ∧ separate(out, 24, hex, 32) ∧ separate(out, 24, ptr(hex), u64(hex + 8) + 1)",
+          "assumption_ids": [
+            "webhook-signature-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.hex_encode:6e995d383c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hex_encode",
+      "linkage_name": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 43,
+      "end_line": 52,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "economy-string-result"
+          ]
+        },
+        {
+          "precondition_id": "input-readable",
+          "statement": "data has len initialized bytes, at most 1 MiB, apart from the result.",
+          "lean_expr": "plain(data, len.toNat) ∧ len.toNat ≤ 0x100000 ∧ separate(agg_result, 32, data, len.toNat)",
+          "assumption_ids": [
+            "economy-digest-bytes"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "test-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.hex_encode:fce4b7e308",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hex_encode",
+      "linkage_name": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 158,
+      "end_line": 167,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "matchmaking-string-result"
+          ]
+        },
+        {
+          "precondition_id": "input-readable",
+          "statement": "data has len initialized bytes, at most 1 MiB, apart from the result.",
+          "lean_expr": "plain(data, len.toNat) ∧ len.toNat ≤ 0x100000 ∧ separate(agg_result, 32, data, len.toNat)",
+          "assumption_ids": [
+            "ticket-digest-bytes"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.hex_nibble:5c466e326d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hex_nibble",
+      "linkage_name": "_ZN12_GLOBAL__N_110hex_nibbleEcRh",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 169,
+      "end_line": 183,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "out is one writable byte.",
+          "lean_expr": "writable(out, 1)",
+          "assumption_ids": [
+            "webhook-nibble-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.hex_nibble:2d740e63cf",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hex_nibble",
+      "linkage_name": "_ZN12_GLOBAL__N_110hex_nibbleEh",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 54,
+      "end_line": 59,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.read_int64:921b017bcb",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::read_int64",
+      "linkage_name": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 134,
+      "end_line": 143,
+      "preconditions": [
+        {
+          "precondition_id": "value-and-message",
+          "statement": "val is a live JSON value and err_msg is zero-terminated.",
+          "lean_expr": "readable(val, 136) ∧ aligned(val, 8) ∧ terminated(err_msg)",
+          "assumption_ids": [
+            "integer-value"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.url_encode:10cb0024a0",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::url_encode",
+      "linkage_name": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 56,
+      "end_line": 67,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "matchmaking-string-result"
+          ]
+        },
+        {
+          "precondition_id": "input-text",
+          "statement": "value is a live std::string apart from the result.",
+          "lean_expr": "aligned(value, 8) ∧ u64(value + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(value), u64(value + 8) + 1) ∧ separate(agg_result, 32, value, 32) ∧ separate(agg_result, 32, ptr(value), u64(value + 8) + 1)",
+          "assumption_ids": [
+            "query-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.with_query:fb3e57ac36",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::with_query",
+      "linkage_name": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 69,
+      "end_line": 79,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "matchmaking-string-result"
+          ]
+        },
+        {
+          "precondition_id": "path-and-query",
+          "statement": "base_path is a live std::string and params a live multimap, both apart from the result.",
+          "lean_expr": "aligned(base_path, 8) ∧ u64(base_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(base_path), u64(base_path + 8) + 1) ∧ separate(agg_result, 32, base_path, 32) ∧ separate(agg_result, 32, ptr(base_path), u64(base_path + 8) + 1) ∧ readable(params, 48) ∧ aligned(params, 8) ∧ separate(agg_result, 32, params, 48)",
+          "assumption_ids": [
+            "query-inputs"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.forward_get:fad89c82b9",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::forward_get",
+      "linkage_name": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 115,
+      "end_line": 121,
+      "preconditions": [
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "response-object"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "subject and backend_path are live std::string objects apart from res, and missing_msg is zero-terminated.",
+          "lean_expr": "aligned(subject, 8) ∧ u64(subject + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(subject), u64(subject + 8) + 1) ∧ aligned(backend_path, 8) ∧ u64(backend_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(backend_path), u64(backend_path + 8) + 1) ∧ terminated(missing_msg) ∧ separate(res, 88, subject, 32) ∧ separate(res, 88, ptr(subject), u64(subject + 8) + 1) ∧ separate(res, 88, backend_path, 32) ∧ separate(res, 88, ptr(backend_path), u64(backend_path + 8) + 1)",
+          "assumption_ids": [
+            "forwarded-request"
+          ]
+        },
+        {
+          "precondition_id": "known-subject",
+          "statement": "subject is alice, bob or anonymous.",
+          "lean_expr": "((u64(subject + 8) = 5 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 108 ∧ u8(ptr(subject) + 2) = 105 ∧ u8(ptr(subject) + 3) = 99 ∧ u8(ptr(subject) + 4) = 101) ∨ (u64(subject + 8) = 3 ∧ u8(ptr(subject)) = 98 ∧ u8(ptr(subject) + 1) = 111 ∧ u8(ptr(subject) + 2) = 98) ∨ (u64(subject + 8) = 9 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 110 ∧ u8(ptr(subject) + 2) = 111 ∧ u8(ptr(subject) + 3) = 110 ∧ u8(ptr(subject) + 4) = 121 ∧ u8(ptr(subject) + 5) = 109 ∧ u8(ptr(subject) + 6) = 111 ∧ u8(ptr(subject) + 7) = 117 ∧ u8(ptr(subject) + 8) = 115))",
+          "assumption_ids": [
+            "forwarded-subject"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.relay_reply:289e814241",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::relay_reply",
+      "linkage_name": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 94,
+      "end_line": 113,
+      "preconditions": [
+        {
+          "precondition_id": "reply-and-message",
+          "statement": "reply is a live result apart from res, and the message is zero-terminated.",
+          "lean_expr": "initialized(reply, 8) ∧ aligned(reply, 8) ∧ (ptr(reply) = null ∨ (readable(ptr(reply), 88) ∧ aligned(ptr(reply), 8) ∧ initialized(ptr(reply), 4) ∧ u64(ptr(reply) + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(reply) + 56), u64(ptr(reply) + 56 + 8) + 1) ∧ separate(res, 88, ptr(reply), 88) ∧ separate(res, 88, ptr(ptr(reply) + 56), u64(ptr(reply) + 64) + 1))) ∧ separate(res, 88, reply, 8) ∧ terminated(missing_msg)",
+          "assumption_ids": [
+            "matchmaking-reply"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "response-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.storage_host:56c010c5a8",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::storage_host",
+      "linkage_name": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 28,
+      "end_line": 31,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "economy-string-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "settings-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.storage_host:aca6b68722",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::storage_host",
+      "linkage_name": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 30,
+      "end_line": 33,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "matchmaking-string-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "settings-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.storage_port:691eaa57bf",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::storage_port",
+      "linkage_name": "_ZN12_GLOBAL__N_112storage_portEv",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 33,
+      "end_line": 36,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.storage_port:253027b392",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::storage_port",
+      "linkage_name": "_ZN12_GLOBAL__N_112storage_portEv",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 35,
+      "end_line": 38,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.apply_timeouts:193ab07174",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::apply_timeouts",
+      "linkage_name": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 22,
+      "end_line": 26,
+      "preconditions": [
+        {
+          "precondition_id": "client-object",
+          "statement": "client is a live httplib::Client.",
+          "lean_expr": "writable(client, 64) ∧ aligned(client, 8)",
+          "assumption_ids": [
+            "client-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.apply_timeouts:5efcdd4fb5",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::apply_timeouts",
+      "linkage_name": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 24,
+      "end_line": 28,
+      "preconditions": [
+        {
+          "precondition_id": "client-object",
+          "statement": "client is a live httplib::Client.",
+          "lean_expr": "writable(client, 64) ∧ aligned(client, 8)",
+          "assumption_ids": [
+            "client-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.store_hmac_key:be73ff42b9",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::store_hmac_key",
+      "linkage_name": "_ZN12_GLOBAL__N_114store_hmac_keyB5cxx11Ev",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 38,
+      "end_line": 41,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "economy-string-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "settings-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.webhook_secret:090611b386",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::webhook_secret",
+      "linkage_name": "_ZN12_GLOBAL__N_114webhook_secretB5cxx11Ev",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 45,
+      "end_line": 49,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "matchmaking-string-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "settings-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.hmac_sha256_raw:f171aad134",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hmac_sha256_raw",
+      "linkage_name": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 117,
+      "end_line": 132,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has 32 writable bytes.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 1)",
+          "assumption_ids": [
+            "mac-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "key and message are live std::string objects apart from the result.",
+          "lean_expr": "aligned(key, 8) ∧ u64(key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(key), u64(key + 8) + 1) ∧ aligned(message, 8) ∧ u64(message + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(message), u64(message + 8) + 1) ∧ separate(agg_result, 32, key, 32) ∧ separate(agg_result, 32, ptr(key), u64(key + 8) + 1) ∧ separate(agg_result, 32, message, 32) ∧ separate(agg_result, 32, ptr(message), u64(message + 8) + 1)",
+          "assumption_ids": [
+            "mac-inputs"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "key holds at most 128 KiB.",
+          "lean_expr": "u64(key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "receipt-key-size"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.parse_json_body:1685c237a5",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::parse_json_body",
+      "linkage_name": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 81,
+      "end_line": 92,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from the result.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "json-request"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ticket_hmac_key:2c67cedcf2",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ticket_hmac_key",
+      "linkage_name": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 40,
+      "end_line": 43,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "matchmaking-string-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "settings-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.base64url_encode:3086dfc1ed",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::base64url_encode",
+      "linkage_name": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 123,
+      "end_line": 156,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "matchmaking-string-result"
+          ]
+        },
+        {
+          "precondition_id": "input-text",
+          "statement": "input is a live std::string of at most 1 MiB, apart from the result.",
+          "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x100000 ∧ plain(ptr(input), u64(input + 8) + 1) ∧ separate(agg_result, 32, input, 32) ∧ separate(agg_result, 32, ptr(input), u64(input + 8) + 1)",
+          "assumption_ids": [
+            "ticket-content"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.optional_subject:30a7969734",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::optional_subject",
+      "linkage_name": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 51,
+      "end_line": 54,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "matchmaking-string-result"
+          ]
+        },
+        {
+          "precondition_id": "request-and-resolver",
+          "statement": "req is a live httplib::Request apart from the result, and require_subject holds a function.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "assumption_ids": [
+            "optional-subject-inputs"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.base64_decode_str:9be0bfbffb",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::base64_decode_str",
+      "linkage_name": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 83,
+      "end_line": 115,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "economy-string-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "input is a live std::string and err_msg is zero-terminated, both apart from the result.",
+          "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(input), u64(input + 8) + 1) ∧ separate(agg_result, 32, input, 32) ∧ separate(agg_result, 32, ptr(input), u64(input + 8) + 1) ∧ terminated(err_msg) ∧ separate(agg_result, 32, err_msg, strlen(err_msg) + 1)",
+          "assumption_ids": [
+            "receipt-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.parse_json_object:6117e507aa",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::parse_json_object",
+      "linkage_name": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 145,
+      "end_line": 159,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from the result.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "json-request"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.parse_strict_epoch:2f021586ae",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::parse_strict_epoch",
+      "linkage_name": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 202,
+      "end_line": 215,
+      "preconditions": [
+        {
+          "precondition_id": "input-text",
+          "statement": "text is a live std::string.",
+          "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1)",
+          "assumption_ids": [
+            "webhook-timestamp-text"
+          ]
+        },
+        {
+          "precondition_id": "result-storage",
+          "statement": "ts is a live, aligned 64-bit integer apart from the string.",
+          "lean_expr": "writable(ts, 8) ∧ aligned(ts, 8) ∧ separate(ts, 8, text, 32) ∧ separate(ts, 8, ptr(text), u64(text + 8) + 1)",
+          "assumption_ids": [
+            "webhook-timestamp-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.relay_economy_reply:bf27aca7b7",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::relay_economy_reply",
+      "linkage_name": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 171,
+      "end_line": 193,
+      "preconditions": [
+        {
+          "precondition_id": "reply-and-messages",
+          "statement": "reply is a live result apart from res, and both messages are zero-terminated.",
+          "lean_expr": "initialized(reply, 8) ∧ aligned(reply, 8) ∧ (ptr(reply) = null ∨ (readable(ptr(reply), 88) ∧ aligned(ptr(reply), 8) ∧ initialized(ptr(reply), 4) ∧ u64(ptr(reply) + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(reply) + 56), u64(ptr(reply) + 56 + 8) + 1) ∧ separate(res, 88, ptr(reply), 88) ∧ separate(res, 88, ptr(ptr(reply) + 56), u64(ptr(reply) + 64) + 1))) ∧ separate(res, 88, reply, 8) ∧ terminated(missing_msg) ∧ terminated(conflict_fallback)",
+          "assumption_ids": [
+            "economy-reply"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "response-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.is_supported_partner:9b43c490cc",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::is_supported_partner",
+      "linkage_name": "_ZN12_GLOBAL__N_120is_supported_partnerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 217,
+      "end_line": 218,
+      "preconditions": [
+        {
+          "precondition_id": "input-text",
+          "statement": "partner is a live std::string.",
+          "lean_expr": "aligned(partner, 8) ∧ u64(partner + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(partner), u64(partner + 8) + 1)",
+          "assumption_ids": [
+            "webhook-partner-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.extract_backend_error:e965d79a60",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::extract_backend_error",
+      "linkage_name": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 161,
+      "end_line": 169,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "economy-string-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "body is a live std::string and fallback is zero-terminated, both apart from the result.",
+          "lean_expr": "aligned(body, 8) ∧ u64(body + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(body), u64(body + 8) + 1) ∧ separate(agg_result, 32, body, 32) ∧ separate(agg_result, 32, ptr(body), u64(body + 8) + 1) ∧ terminated(fallback) ∧ separate(agg_result, 32, fallback, strlen(fallback) + 1)",
+          "assumption_ids": [
+            "error-reply-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.b64_value:2314353001",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::b64_value",
+      "linkage_name": "_ZN12_GLOBAL__N_19b64_valueEh",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 74,
+      "end_line": 81,
+      "preconditions": []
+    },
+    {
+      "function_id": "camera.mint_session_ticket:1bfe2301f1",
+      "role": "entry",
+      "qualified_name": "camera::mint_session_ticket",
+      "linkage_name": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 225,
+      "end_line": 257,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "matchmaking-string-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "The four texts are live std::string objects apart from the result.",
+          "lean_expr": "aligned(owner, 8) ∧ u64(owner + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(owner), u64(owner + 8) + 1) ∧ aligned(region, 8) ∧ u64(region + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(region), u64(region + 8) + 1) ∧ aligned(playlist, 8) ∧ u64(playlist + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(playlist), u64(playlist + 8) + 1) ∧ aligned(hmac_key, 8) ∧ u64(hmac_key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hmac_key), u64(hmac_key + 8) + 1) ∧ separate(agg_result, 32, owner, 32) ∧ separate(agg_result, 32, ptr(owner), u64(owner + 8) + 1) ∧ separate(agg_result, 32, region, 32) ∧ separate(agg_result, 32, ptr(region), u64(region + 8) + 1) ∧ separate(agg_result, 32, playlist, 32) ∧ separate(agg_result, 32, ptr(playlist), u64(playlist + 8) + 1) ∧ separate(agg_result, 32, hmac_key, 32) ∧ separate(agg_result, 32, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+          "assumption_ids": [
+            "ticket-inputs"
+          ]
+        },
+        {
+          "precondition_id": "known-owner",
+          "statement": "owner is alice or bob.",
+          "lean_expr": "((u64(owner + 8) = 5 ∧ u8(ptr(owner)) = 97 ∧ u8(ptr(owner) + 1) = 108 ∧ u8(ptr(owner) + 2) = 105 ∧ u8(ptr(owner) + 3) = 99 ∧ u8(ptr(owner) + 4) = 101) ∨ (u64(owner + 8) = 3 ∧ u8(ptr(owner)) = 98 ∧ u8(ptr(owner) + 1) = 111 ∧ u8(ptr(owner) + 2) = 98))",
+          "assumption_ids": [
+            "ticket-owner"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "hmac_key holds at most 128 KiB.",
+          "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "ticket-key-size"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.verify_store_receipt:379918faac",
+      "role": "entry",
+      "qualified_name": "camera::verify_store_receipt",
+      "linkage_name": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 221,
+      "end_line": 267,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one VerifiedStoreReceipt.",
+          "lean_expr": "writable(agg_result, 112) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "receipt-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "The four texts are live std::string objects apart from the result.",
+          "lean_expr": "aligned(receipt_b64, 8) ∧ u64(receipt_b64 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(receipt_b64), u64(receipt_b64 + 8) + 1) ∧ aligned(signature_hex, 8) ∧ u64(signature_hex + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(signature_hex), u64(signature_hex + 8) + 1) ∧ aligned(expected_owner, 8) ∧ u64(expected_owner + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(expected_owner), u64(expected_owner + 8) + 1) ∧ aligned(hmac_key, 8) ∧ u64(hmac_key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hmac_key), u64(hmac_key + 8) + 1) ∧ separate(agg_result, 112, receipt_b64, 32) ∧ separate(agg_result, 112, ptr(receipt_b64), u64(receipt_b64 + 8) + 1) ∧ separate(agg_result, 112, signature_hex, 32) ∧ separate(agg_result, 112, ptr(signature_hex), u64(signature_hex + 8) + 1) ∧ separate(agg_result, 112, expected_owner, 32) ∧ separate(agg_result, 112, ptr(expected_owner), u64(expected_owner + 8) + 1) ∧ separate(agg_result, 112, hmac_key, 32) ∧ separate(agg_result, 112, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+          "assumption_ids": [
+            "receipt-check-inputs"
+          ]
+        },
+        {
+          "precondition_id": "known-owner",
+          "statement": "expected_owner is alice or bob.",
+          "lean_expr": "((u64(expected_owner + 8) = 5 ∧ u8(ptr(expected_owner)) = 97 ∧ u8(ptr(expected_owner) + 1) = 108 ∧ u8(ptr(expected_owner) + 2) = 105 ∧ u8(ptr(expected_owner) + 3) = 99 ∧ u8(ptr(expected_owner) + 4) = 101) ∨ (u64(expected_owner + 8) = 3 ∧ u8(ptr(expected_owner)) = 98 ∧ u8(ptr(expected_owner) + 1) = 111 ∧ u8(ptr(expected_owner) + 2) = 98))",
+          "assumption_ids": [
+            "receipt-owner"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "hmac_key holds at most 128 KiB.",
+          "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "receipt-check-key-size"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.compute_checkout_order:5115175972",
+      "role": "entry",
+      "qualified_name": "camera::compute_checkout_order",
+      "linkage_name": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 199,
+      "end_line": 214,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one CheckoutOrder.",
+          "lean_expr": "writable(agg_result, 48) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "order-result"
+          ]
+        },
+        {
+          "precondition_id": "input-text",
+          "statement": "sku_id is a live std::string apart from the result.",
+          "lean_expr": "aligned(sku_id, 8) ∧ u64(sku_id + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(sku_id), u64(sku_id + 8) + 1) ∧ separate(agg_result, 48, sku_id, 32) ∧ separate(agg_result, 48, ptr(sku_id), u64(sku_id + 8) + 1)",
+          "assumption_ids": [
+            "order-inputs"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.verify_partner_webhook:c386ed6bc5",
+      "role": "entry",
+      "qualified_name": "camera::verify_partner_webhook",
+      "linkage_name": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 259,
+      "end_line": 295,
+      "preconditions": [
+        {
+          "precondition_id": "input-texts",
+          "statement": "The four texts are live std::string objects.",
+          "lean_expr": "aligned(timestamp_header, 8) ∧ u64(timestamp_header + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(timestamp_header), u64(timestamp_header + 8) + 1) ∧ aligned(raw_body, 8) ∧ u64(raw_body + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw_body), u64(raw_body + 8) + 1) ∧ aligned(signature_header, 8) ∧ u64(signature_header + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(signature_header), u64(signature_header + 8) + 1) ∧ aligned(secret, 8) ∧ u64(secret + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(secret), u64(secret + 8) + 1)",
+          "assumption_ids": [
+            "webhook-inputs"
+          ]
+        },
+        {
+          "precondition_id": "clock-range",
+          "statement": "now_epoch is between 0 and 2^40.",
+          "lean_expr": "0 ≤ now_epoch.toInt ∧ now_epoch.toInt ≤ 0x10000000000",
+          "assumption_ids": [
+            "clock-range"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "secret holds at most 128 KiB.",
+          "lean_expr": "u64(secret + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "webhook-secret-size"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.compute_hmac_sha256_hex:139d36dbbb",
+      "role": "entry",
+      "qualified_name": "camera::compute_hmac_sha256_hex",
+      "linkage_name": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 216,
+      "end_line": 219,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "economy-string-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "key and message are live std::string objects apart from the result.",
+          "lean_expr": "aligned(key, 8) ∧ u64(key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(key), u64(key + 8) + 1) ∧ aligned(message, 8) ∧ u64(message + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(message), u64(message + 8) + 1) ∧ separate(agg_result, 32, key, 32) ∧ separate(agg_result, 32, ptr(key), u64(key + 8) + 1) ∧ separate(agg_result, 32, message, 32) ∧ separate(agg_result, 32, ptr(message), u64(message + 8) + 1)",
+          "assumption_ids": [
+            "mac-inputs"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "key holds at most 128 KiB.",
+          "lean_expr": "u64(key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "receipt-key-size"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "test-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes:6249a963d1",
+      "role": "entry",
+      "qualified_name": "camera::register_economy_routes",
+      "linkage_name": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 269,
+      "end_line": 387,
+      "preconditions": [
+        {
+          "precondition_id": "server-and-resolver",
+          "statement": "server is a live httplib::Server and require_subject holds a function.",
+          "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+          "assumption_ids": [
+            "route-registration"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes:3903d5f813",
+      "role": "entry",
+      "qualified_name": "camera::register_matchmaking_routes",
+      "linkage_name": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 297,
+      "end_line": 402,
+      "preconditions": [
+        {
+          "precondition_id": "server-and-resolver",
+          "statement": "server is a live httplib::Server and require_subject holds a function.",
+          "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+          "assumption_ids": [
+            "route-registration"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.operator:c4f3e4323d",
+      "role": "entry",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 270,
+      "end_line": 276,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live and holds a resolver function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "economy-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.operator:fbc9c74903",
+      "role": "entry",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 278,
+      "end_line": 284,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live and holds a resolver function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "economy-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.operator:ea5b656989",
+      "role": "entry",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 286,
+      "end_line": 321,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live and holds a resolver function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "economy-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.operator:40d126c9e1",
+      "role": "entry",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 323,
+      "end_line": 355,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live and holds a resolver function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "economy-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.operator:db1fedc7f6",
+      "role": "entry",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 357,
+      "end_line": 386,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live and holds a resolver function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "economy-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:76566674c1",
+      "role": "entry",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 298,
+      "end_line": 326,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live and holds a resolver function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "matchmaking-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:5cd0948da3",
+      "role": "entry",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 329,
+      "end_line": 333,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live and holds a resolver function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "matchmaking-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:f3f67ab5b8",
+      "role": "entry",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 336,
+      "end_line": 340,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live and holds a resolver function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "matchmaking-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:80cd7ff9b7",
+      "role": "entry",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 343,
+      "end_line": 367,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live and holds a resolver function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "matchmaking-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:b11f72d9e6",
+      "role": "entry",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 369,
+      "end_line": 401,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live.",
+          "lean_expr": "readable(this_, 1)",
+          "assumption_ids": [
+            "webhook-handler-object"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "assumption_ids": [
+            "matchmaking-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "economy-string-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: the callers of every function that returns std::string"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/economy.cpp",
+          "sha256": "573630153a764a74e069a1637bc7f514146789a0d77b8ab935a6ed147b3ed62e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/economy.cpp",
+          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114store_hmac_keyB5cxx11Ev@app/src/economy.cpp",
+          "sha256": "cacb4b45c9854d5193240211c1e7a36334b2bdd3230853cc163c23cd175a5e6c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a1a08c3fa51ca8b95a0c62f82aa323c645539ab3dbf90a675c72b89e36914c3e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "16a0fd3d69d2c60bf6a825091f4ebac7033764e07a01f126d8e02a1ee2660bdc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "matchmaking-string-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: the callers of every function that returns std::string"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
+          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "35feef9734ccc124965402257d8beff5c823920d43996d4dab83fdc8a10d42d6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/matchmaking.cpp",
+          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114webhook_secretB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "11dbe393c5625903720f9b995c6213ed82a8ded5fb5566a76dde65b1acc4e115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/matchmaking.cpp",
+          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "ecffbea24f1b592d0801745692c6e769e29e04f7b7bef98b28a7b5630a30b5d9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "json-result",
+      "kind": "caller_obligation",
+      "statement": "The returned JSON value of 136 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: parse_json_object",
+        "app/src/matchmaking.cpp: parse_json_body"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/matchmaking.cpp",
+          "sha256": "65cb8d4595a5b73f9b0379a5843c057bb6e7764800886a25472c5c1d57327f46"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/economy.cpp",
+          "sha256": "5dede0b9abbb38d5865727d9fa6b12cb0c06338dbfe0d0d20683b5b22477c5e5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/matchmaking.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/economy.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "signature-bytes-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::vector of 24 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: verify_store_receipt, sig_bytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "0cdf6e33abf3a714a8bb68ae70c1654858ce29d58c930188c044a9f2499de811"
+        }
+      ]
+    },
+    {
+      "assumption_id": "order-result",
+      "kind": "caller_obligation",
+      "statement": "The returned CheckoutOrder of 48 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 48) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.hpp: CheckoutOrder"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
+          "sha256": "e5d7380c7442b5660b39d6b4d5654fbc144f04a1348ad22de93a59d71aa2540d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
+          "sha256": "def221319e6c4201ef61d0cf6a63c3da764a6b7559a907822dc8dda2d5b45bfb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-result",
+      "kind": "caller_obligation",
+      "statement": "The returned VerifiedStoreReceipt of 112 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 112) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.hpp: VerifiedStoreReceipt"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6399eb4d1997846a857fd881b99d3d5de8c64ab13b9bfe5b83bf78099e2055ff"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::array of 32 bytes is built in live storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: compute_hmac_sha256_hex and verify_store_receipt, mac"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "client-object",
+      "kind": "caller_obligation",
+      "statement": "client is a live httplib::Client, 64 bytes in the analysed build. Every caller passes its own local variable store. In economy.cpp the callers are the five route handlers. In matchmaking.cpp they are three route handlers and forward_get.",
+      "guarantor": "caller",
+      "guarantor_detail": "The route handlers and forward_get, each with its local variable store",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(client, 64) ∧ aligned(client, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, store",
+        "app/src/matchmaking.cpp: register_matchmaking_routes and forward_get, store",
+        "third_party/studio_compat/httplib.h: Client"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/economy.cpp",
+          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/matchmaking.cpp",
+          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/economy.cpp",
+          "sha256": "7c79b278a021412f0ea5141e191e37c9121797b7568aa67049f8f09996f1ec6b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/matchmaking.cpp",
+          "sha256": "fc451de8905f6a53163ad7faa0169e21d3307b19597f03808f8b27853cc5f375"
+        }
+      ]
+    },
+    {
+      "assumption_id": "economy-reply",
+      "kind": "caller_obligation",
+      "statement": "reply is a live httplib::Result. It holds nothing when the storage service could not be reached or gave no usable answer, and otherwise a live Response that does not overlap res. The status, the headers and the body come from that service, so they can be anything, and the body has no size limit. The five economy handlers are the only callers. Each passes the result of its own request and constant messages.",
+      "guarantor": "caller",
+      "guarantor_detail": "The five economy route handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(reply, 8) ∧ aligned(reply, 8) ∧ (ptr(reply) = null ∨ (readable(ptr(reply), 88) ∧ aligned(ptr(reply), 8) ∧ initialized(ptr(reply), 4) ∧ u64(ptr(reply) + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(reply) + 56), u64(ptr(reply) + 56 + 8) + 1) ∧ separate(res, 88, ptr(reply), 88) ∧ separate(res, 88, ptr(ptr(reply) + 56), u64(ptr(reply) + 64) + 1))) ∧ separate(res, 88, reply, 8) ∧ terminated(missing_msg) ∧ terminated(conflict_fallback)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, the relay_economy_reply calls",
+        "third_party/studio_compat/httplib.h: Client::send_request, Result, Response"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/economy.cpp",
+          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/economy.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "matchmaking-reply",
+      "kind": "caller_obligation",
+      "statement": "reply is a live httplib::Result. It holds nothing when the storage service could not be reached or gave no usable answer, and otherwise a live Response that does not overlap res. The status, the headers and the body come from that service, so they can be anything, and the body has no size limit. The ticket, heartbeat and webhook handlers and forward_get are the only callers. Each passes the result of its own request and a constant message.",
+      "guarantor": "caller",
+      "guarantor_detail": "Three matchmaking route handlers and forward_get",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(reply, 8) ∧ aligned(reply, 8) ∧ (ptr(reply) = null ∨ (readable(ptr(reply), 88) ∧ aligned(ptr(reply), 8) ∧ initialized(ptr(reply), 4) ∧ u64(ptr(reply) + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(reply) + 56), u64(ptr(reply) + 56 + 8) + 1) ∧ separate(res, 88, ptr(reply), 88) ∧ separate(res, 88, ptr(ptr(reply) + 56), u64(ptr(reply) + 64) + 1))) ∧ separate(res, 88, reply, 8) ∧ terminated(missing_msg)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes and forward_get, the relay_reply calls",
+        "third_party/studio_compat/httplib.h: Client::send_request, Result, Response"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "response-object",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. The HTTP server creates one for each request and passes it to the route handler, which passes it on unchanged. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The route handlers, with the response that the HTTP server gave them",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res",
+        "app/src/economy.cpp: register_economy_routes",
+        "app/src/matchmaking.cpp: register_matchmaking_routes, forward_get"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "b0a6e69d42305312a9869b6606265cddb750e795b2deca35c30acda76aef8f08"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/economy.cpp",
+          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/economy.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "error-reply-text",
+      "kind": "caller_obligation",
+      "statement": "body is a live std::string and fallback a zero-terminated text, and neither overlaps the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only relay_economy_reply calls extract_backend_error, with the body that the storage service sent and a constant message. The body may have any length and content.",
+      "guarantor": "caller",
+      "guarantor_detail": "relay_economy_reply, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(body, 8) ∧ u64(body + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(body), u64(body + 8) + 1) ∧ separate(agg_result, 32, body, 32) ∧ separate(agg_result, 32, ptr(body), u64(body + 8) + 1) ∧ terminated(fallback) ∧ separate(agg_result, 32, fallback, strlen(fallback) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: relay_economy_reply"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a1a08c3fa51ca8b95a0c62f82aa323c645539ab3dbf90a675c72b89e36914c3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "forwarded-request",
+      "kind": "caller_obligation",
+      "statement": "subject and backend_path are live std::string objects that do not overlap res, and missing_msg is a constant, zero-terminated text. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The ticket lookup passes a constant path followed by the identifier that its route pattern matched. The queue statistics pass the result of with_query, whose length and escaped content the client chooses.",
+      "guarantor": "caller",
+      "guarantor_detail": "The ticket lookup and queue statistics handlers, the only callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(subject, 8) ∧ u64(subject + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(subject), u64(subject + 8) + 1) ∧ aligned(backend_path, 8) ∧ u64(backend_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(backend_path), u64(backend_path + 8) + 1) ∧ terminated(missing_msg) ∧ separate(res, 88, subject, 32) ∧ separate(res, 88, ptr(subject), u64(subject + 8) + 1) ∧ separate(res, 88, backend_path, 32) ∧ separate(res, 88, ptr(backend_path), u64(backend_path + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes, the forward_get calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "b0a6e69d42305312a9869b6606265cddb750e795b2deca35c30acda76aef8f08"
+        }
+      ]
+    },
+    {
+      "assumption_id": "forwarded-subject",
+      "kind": "caller_obligation",
+      "statement": "subject is alice, bob or anonymous. The ticket lookup passes the result of the subject function in api.cpp, which returns only alice or bob and otherwise throws. The queue statistics pass the result of optional_subject, which returns either that or the constant anonymous. This says which names exist. It does not say that the login service named the right one.",
+      "guarantor": "caller",
+      "guarantor_detail": "The ticket lookup and queue statistics handlers, through subject in api.cpp and optional_subject",
+      "formal_role": "hypothesis",
+      "lean_expr": "((u64(subject + 8) = 5 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 108 ∧ u8(ptr(subject) + 2) = 105 ∧ u8(ptr(subject) + 3) = 99 ∧ u8(ptr(subject) + 4) = 101) ∨ (u64(subject + 8) = 3 ∧ u8(ptr(subject)) = 98 ∧ u8(ptr(subject) + 1) = 111 ∧ u8(ptr(subject) + 2) = 98) ∨ (u64(subject + 8) = 9 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 110 ∧ u8(ptr(subject) + 2) = 111 ∧ u8(ptr(subject) + 3) = 110 ∧ u8(ptr(subject) + 4) = 121 ∧ u8(ptr(subject) + 5) = 109 ∧ u8(ptr(subject) + 6) = 111 ∧ u8(ptr(subject) + 7) = 117 ∧ u8(ptr(subject) + 8) = 115))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: subject, main",
+        "app/src/matchmaking.cpp: optional_subject, register_matchmaking_routes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/matchmaking.cpp",
+          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "json-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. Only the POST handlers call parse_json_object and parse_json_body, each with the request that the HTTP server gave it. The client chooses every header and every byte of the body. The headers and parameters inside are valid containers as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The checkout, gift, redeem-receipt, ticket and heartbeat handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, the parse_json_object calls",
+        "app/src/matchmaking.cpp: register_matchmaking_routes, the parse_json_body calls",
+        "third_party/studio_compat/httplib.h: Request, Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/matchmaking.cpp",
+          "sha256": "65cb8d4595a5b73f9b0379a5843c057bb6e7764800886a25472c5c1d57327f46"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/economy.cpp",
+          "sha256": "5dede0b9abbb38d5865727d9fa6b12cb0c06338dbfe0d0d20683b5b22477c5e5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/matchmaking.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/economy.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "optional-subject-inputs",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request that does not overlap the result, and require_subject is a std::function that holds a function. Only the queue statistics handler calls optional_subject, with the request that the HTTP server gave it and the resolver that main passed when it registered the routes. That resolver is the subject function in api.cpp.",
+      "guarantor": "caller",
+      "guarantor_detail": "The queue statistics handler, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes, the optional_subject call",
+        "app/src/api.cpp: main, subject"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/matchmaking.cpp",
+          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/matchmaking.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "integer-value",
+      "kind": "caller_obligation",
+      "statement": "val is a live JSON value, 136 bytes in the analysed build, and err_msg a zero-terminated text. The checkout and gift handlers pass a member of the client's JSON body, and verify_store_receipt a member of the receipt. The value can have any type and any number. Every message is a constant.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_store_receipt and the checkout and gift handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(val, 136) ∧ aligned(val, 8) ∧ terminated(err_msg)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: verify_store_receipt and register_economy_routes, the read_int64 calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc@app/src/economy.cpp",
+          "sha256": "fd08a905804206c12ed322d6e48809fe2ddd900a2757a844587937bb078405fd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc@app/src/economy.cpp",
+          "sha256": "a952600f17cffa899f32f6872f66df2d008c4031bd86ace030c61cb481c13560"
+        }
+      ]
+    },
+    {
+      "assumption_id": "query-text",
+      "kind": "caller_obligation",
+      "statement": "value is a live std::string that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only with_query calls url_encode, with the names and values of the client's query, so the client chooses their length and content.",
+      "guarantor": "caller",
+      "guarantor_detail": "with_query, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(value, 8) ∧ u64(value + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(value), u64(value + 8) + 1) ∧ separate(agg_result, 32, value, 32) ∧ separate(agg_result, 32, ptr(value), u64(value + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: with_query"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "35feef9734ccc124965402257d8beff5c823920d43996d4dab83fdc8a10d42d6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "query-inputs",
+      "kind": "caller_obligation",
+      "statement": "base_path is a live std::string and params a live multimap, 48 bytes in the analysed build, and neither overlaps the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only the queue statistics handler calls with_query, with a constant path and the query of the client's request. The client chooses how many parameters there are and what they contain. The multimap is valid inside as well, which no expression can say. Only with_query calls url_encode.",
+      "guarantor": "caller",
+      "guarantor_detail": "The queue statistics handler, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(base_path, 8) ∧ u64(base_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(base_path), u64(base_path + 8) + 1) ∧ separate(agg_result, 32, base_path, 32) ∧ separate(agg_result, 32, ptr(base_path), u64(base_path + 8) + 1) ∧ readable(params, 48) ∧ aligned(params, 8) ∧ separate(agg_result, 32, params, 48)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes, the with_query call",
+        "third_party/studio_compat/httplib.h: Request"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "35feef9734ccc124965402257d8beff5c823920d43996d4dab83fdc8a10d42d6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/matchmaking.cpp",
+          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/matchmaking.cpp",
+          "sha256": "06e0da141f33c3baacbdc1ba0ae7158d79dd2f34ba984eaedd7de9dab21d41be"
+        }
+      ]
+    },
+    {
+      "assumption_id": "order-inputs",
+      "kind": "caller_obligation",
+      "statement": "sku_id is a live std::string that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The checkout handler passes the sku_id and the quantity of the client's JSON body, so the text may have any length and content and the quantity may be any 64-bit number. The test program passes constants.",
+      "guarantor": "caller",
+      "guarantor_detail": "The checkout handler and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(sku_id, 8) ∧ u64(sku_id + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(sku_id), u64(sku_id + 8) + 1) ∧ separate(agg_result, 48, sku_id, 32) ∧ separate(agg_result, 48, ptr(sku_id), u64(sku_id + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, the compute_checkout_order call",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
+          "sha256": "e5d7380c7442b5660b39d6b4d5654fbc144f04a1348ad22de93a59d71aa2540d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-signature-text",
+      "kind": "caller_obligation",
+      "statement": "hex is a live std::string and err_msg a zero-terminated text, and neither overlaps the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only verify_store_receipt calls this hex_decode, with the client's signature and a constant message. The signature may have any length and content. Only hex_decode calls hex_nibble.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_store_receipt, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(hex, 8) ∧ u64(hex + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hex), u64(hex + 8) + 1) ∧ separate(agg_result, 24, hex, 32) ∧ separate(agg_result, 24, ptr(hex), u64(hex + 8) + 1) ∧ terminated(err_msg) ∧ separate(agg_result, 24, err_msg, strlen(err_msg) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: verify_store_receipt, signature_hex"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_nibbleEh@app/src/economy.cpp",
+          "sha256": "67d664f0c7917c8c2b460dc18f16d56e076393225780b0c7295f8950497f0b69"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-text",
+      "kind": "caller_obligation",
+      "statement": "input is a live std::string and err_msg a zero-terminated text, and neither overlaps the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only verify_store_receipt calls base64_decode_str, with the client's receipt and a constant message. The receipt may have any length and content. Only base64_decode_str calls b64_value.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_store_receipt, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(input), u64(input + 8) + 1) ∧ separate(agg_result, 32, input, 32) ∧ separate(agg_result, 32, ptr(input), u64(input + 8) + 1) ∧ terminated(err_msg) ∧ separate(agg_result, 32, err_msg, strlen(err_msg) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: verify_store_receipt, receipt_b64"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19b64_valueEh@app/src/economy.cpp",
+          "sha256": "33c6ae04b91c6ce9a5ca4e51538bacbefc1bc74bb554778c402e59641e178c44"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-inputs",
+      "kind": "caller_obligation",
+      "statement": "key and message are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. verify_store_receipt passes the server's key and the client's receipt, which nothing has checked yet. The test program passes constants through compute_hmac_sha256_hex. The message may have any length and content.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_store_receipt, and the main function of the test program through compute_hmac_sha256_hex",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(key, 8) ∧ u64(key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(key), u64(key + 8) + 1) ∧ aligned(message, 8) ∧ u64(message + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(message), u64(message + 8) + 1) ∧ separate(agg_result, 32, key, 32) ∧ separate(agg_result, 32, ptr(key), u64(key + 8) + 1) ∧ separate(agg_result, 32, message, 32) ∧ separate(agg_result, 32, ptr(message), u64(message + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: verify_store_receipt, compute_hmac_sha256_hex",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "16a0fd3d69d2c60bf6a825091f4ebac7033764e07a01f126d8e02a1ee2660bdc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "economy-digest-bytes",
+      "kind": "caller_obligation",
+      "statement": "data points to len initialized bytes, at most 1 MiB, that do not overlap the result. Only compute_hmac_sha256_hex calls this hex_encode, with a local array of 32 bytes and its size, and only the test program calls that function.",
+      "guarantor": "caller",
+      "guarantor_detail": "compute_hmac_sha256_hex, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(data, len.toNat) ∧ len.toNat ≤ 0x100000 ∧ separate(agg_result, 32, data, len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: compute_hmac_sha256_hex, mac"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/economy.cpp",
+          "sha256": "573630153a764a74e069a1637bc7f514146789a0d77b8ab935a6ed147b3ed62e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-check-inputs",
+      "kind": "caller_obligation",
+      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The redeem-receipt handler passes two strings of the client's JSON body as receipt and signature, so the client chooses their length and content. The test program passes constants and a receipt it signed itself. now_epoch may be any number. Only verify_store_receipt calls hex_decode and base64_decode_str, and only those call hex_nibble and b64_value.",
+      "guarantor": "caller",
+      "guarantor_detail": "The redeem-receipt handler and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(receipt_b64, 8) ∧ u64(receipt_b64 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(receipt_b64), u64(receipt_b64 + 8) + 1) ∧ aligned(signature_hex, 8) ∧ u64(signature_hex + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(signature_hex), u64(signature_hex + 8) + 1) ∧ aligned(expected_owner, 8) ∧ u64(expected_owner + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(expected_owner), u64(expected_owner + 8) + 1) ∧ aligned(hmac_key, 8) ∧ u64(hmac_key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hmac_key), u64(hmac_key + 8) + 1) ∧ separate(agg_result, 112, receipt_b64, 32) ∧ separate(agg_result, 112, ptr(receipt_b64), u64(receipt_b64 + 8) + 1) ∧ separate(agg_result, 112, signature_hex, 32) ∧ separate(agg_result, 112, ptr(signature_hex), u64(signature_hex + 8) + 1) ∧ separate(agg_result, 112, expected_owner, 32) ∧ separate(agg_result, 112, ptr(expected_owner), u64(expected_owner + 8) + 1) ∧ separate(agg_result, 112, hmac_key, 32) ∧ separate(agg_result, 112, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, the verify_store_receipt call",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_nibbleEh@app/src/economy.cpp",
+          "sha256": "67d664f0c7917c8c2b460dc18f16d56e076393225780b0c7295f8950497f0b69"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc@app/src/economy.cpp",
+          "sha256": "fd08a905804206c12ed322d6e48809fe2ddd900a2757a844587937bb078405fd"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19b64_valueEh@app/src/economy.cpp",
+          "sha256": "33c6ae04b91c6ce9a5ca4e51538bacbefc1bc74bb554778c402e59641e178c44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6399eb4d1997846a857fd881b99d3d5de8c64ab13b9bfe5b83bf78099e2055ff"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-owner",
+      "kind": "caller_obligation",
+      "statement": "expected_owner is alice or bob. The redeem-receipt handler passes the result of its resolver. main registers the subject function in api.cpp as that resolver, and it returns only alice or bob and otherwise throws. The test program passes alice and bob. This says which names exist. It does not say that the login service named the right one.",
+      "guarantor": "caller",
+      "guarantor_detail": "The redeem-receipt handler, through subject in api.cpp, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "((u64(expected_owner + 8) = 5 ∧ u8(ptr(expected_owner)) = 97 ∧ u8(ptr(expected_owner) + 1) = 108 ∧ u8(ptr(expected_owner) + 2) = 105 ∧ u8(ptr(expected_owner) + 3) = 99 ∧ u8(ptr(expected_owner) + 4) = 101) ∨ (u64(expected_owner + 8) = 3 ∧ u8(ptr(expected_owner)) = 98 ∧ u8(ptr(expected_owner) + 1) = 111 ∧ u8(ptr(expected_owner) + 2) = 98))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: subject, main",
+        "app/src/economy.cpp: register_economy_routes, owner",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-inputs",
+      "kind": "caller_obligation",
+      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The ticket handler passes two strings of the client's JSON body as region and playlist, so the client chooses their length and content. The test program passes constants. expires_at may be any number. Only mint_session_ticket calls base64url_encode and this hex_encode.",
+      "guarantor": "caller",
+      "guarantor_detail": "The ticket handler and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(owner, 8) ∧ u64(owner + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(owner), u64(owner + 8) + 1) ∧ aligned(region, 8) ∧ u64(region + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(region), u64(region + 8) + 1) ∧ aligned(playlist, 8) ∧ u64(playlist + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(playlist), u64(playlist + 8) + 1) ∧ aligned(hmac_key, 8) ∧ u64(hmac_key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hmac_key), u64(hmac_key + 8) + 1) ∧ separate(agg_result, 32, owner, 32) ∧ separate(agg_result, 32, ptr(owner), u64(owner + 8) + 1) ∧ separate(agg_result, 32, region, 32) ∧ separate(agg_result, 32, ptr(region), u64(region + 8) + 1) ∧ separate(agg_result, 32, playlist, 32) ∧ separate(agg_result, 32, ptr(playlist), u64(playlist + 8) + 1) ∧ separate(agg_result, 32, hmac_key, 32) ∧ separate(agg_result, 32, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes, the mint_session_ticket call",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
+          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "ecffbea24f1b592d0801745692c6e769e29e04f7b7bef98b28a7b5630a30b5d9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-owner",
+      "kind": "caller_obligation",
+      "statement": "owner is alice or bob. The ticket handler passes the result of its resolver. main registers the subject function in api.cpp as that resolver, and it returns only alice or bob and otherwise throws. The test program passes alice. This says which names exist. It does not say that the login service named the right one.",
+      "guarantor": "caller",
+      "guarantor_detail": "The ticket handler, through subject in api.cpp, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "((u64(owner + 8) = 5 ∧ u8(ptr(owner)) = 97 ∧ u8(ptr(owner) + 1) = 108 ∧ u8(ptr(owner) + 2) = 105 ∧ u8(ptr(owner) + 3) = 99 ∧ u8(ptr(owner) + 4) = 101) ∨ (u64(owner + 8) = 3 ∧ u8(ptr(owner)) = 98 ∧ u8(ptr(owner) + 1) = 111 ∧ u8(ptr(owner) + 2) = 98))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: subject, main",
+        "app/src/matchmaking.cpp: register_matchmaking_routes, owner",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-content",
+      "kind": "caller_obligation",
+      "statement": "input is a live std::string of at most 1 MiB that does not overlap the result. Only mint_session_ticket calls base64url_encode, with its local string canonical. That string holds fixed words, the owner, the region, the playlist and a number. The function first checks the region against a short list and the playlist against a pattern with a maximum length. The owner is alice or bob, because the subject function in api.cpp returns nothing else. Together that is fewer than 300 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "mint_session_ticket, the only caller, with its local string canonical",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x100000 ∧ plain(ptr(input), u64(input + 8) + 1) ∧ separate(agg_result, 32, input, 32) ∧ separate(agg_result, 32, ptr(input), u64(input + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: mint_session_ticket, canonical, playlist_re and the region check",
+        "app/src/api.cpp: subject"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-digest-bytes",
+      "kind": "caller_obligation",
+      "statement": "data points to len initialized bytes, at most 1 MiB, that do not overlap the result. Only mint_session_ticket calls this hex_encode, with its local array mac and the length 32. HMAC has written those 32 bytes, because the function throws when HMAC fails or reports another length.",
+      "guarantor": "caller",
+      "guarantor_detail": "mint_session_ticket, the only caller, with its local array mac",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(data, len.toNat) ∧ len.toNat ≤ 0x100000 ∧ separate(agg_result, 32, data, len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: mint_session_ticket, mac and mac_len",
+        "third_party/studio_compat/openssl/studio_ossl_impl.hpp: HMAC"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
+          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-inputs",
+      "kind": "caller_obligation",
+      "statement": "The four texts are live std::string objects. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The webhook handler passes two header values and the body of a request that needs no login, so anyone who can reach the server chooses their length and content. The secret comes from webhook_secret. The test program passes constants. Only verify_partner_webhook calls parse_strict_epoch and this hex_decode, and only that hex_decode calls hex_nibble.",
+      "guarantor": "caller",
+      "guarantor_detail": "The webhook handler and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(timestamp_header, 8) ∧ u64(timestamp_header + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(timestamp_header), u64(timestamp_header + 8) + 1) ∧ aligned(raw_body, 8) ∧ u64(raw_body + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw_body), u64(raw_body + 8) + 1) ∧ aligned(signature_header, 8) ∧ u64(signature_header + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(signature_header), u64(signature_header + 8) + 1) ∧ aligned(secret, 8) ∧ u64(secret + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(secret), u64(secret + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes, the verify_partner_webhook call",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
+          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_nibbleEcRh@app/src/matchmaking.cpp",
+          "sha256": "975591b156632330afbea447a4fd11231fdb3e434f3ba293e489e65c846dfff3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl@app/src/matchmaking.cpp",
+          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "0faa776d908755c8b8d7c7c37e4e78897238e469a4fa06b3a4687cc64e86c9bc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "clock-range",
+      "kind": "environment",
+      "statement": "now_epoch is between 0 and 2^40. The webhook handler passes std::time in seconds. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds since 1970, which ends in the year 2262, and refuses to set an earlier date than 1970. The test program passes constants near 1.8 billion. Nothing here says that the clock is right.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through the range of its real-time clock",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ now_epoch.toInt ∧ now_epoch.toInt ≤ 0x10000000000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes, std::time",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "0faa776d908755c8b8d7c7c37e4e78897238e469a4fa06b3a4687cc64e86c9bc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-timestamp-text",
+      "kind": "caller_obligation",
+      "statement": "text is a live std::string. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only verify_partner_webhook calls parse_strict_epoch, with the timestamp header of the request. The sender chooses its length and content.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_partner_webhook, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: verify_partner_webhook, timestamp_header"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl@app/src/matchmaking.cpp",
+          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-timestamp-result",
+      "kind": "caller_obligation",
+      "statement": "ts is a live, aligned 64-bit integer that does not overlap the string. verify_partner_webhook passes its local variable ts.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_partner_webhook, the only caller, with its local variable ts",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(ts, 8) ∧ aligned(ts, 8) ∧ separate(ts, 8, text, 32) ∧ separate(ts, 8, ptr(text), u64(text + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: verify_partner_webhook, ts"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl@app/src/matchmaking.cpp",
+          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-signature-text",
+      "kind": "caller_obligation",
+      "statement": "hex is a live std::string. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only verify_partner_webhook calls this hex_decode, with everything after the prefix sha256= of the signature header. The sender chooses its length and content. Only hex_decode calls hex_nibble.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_partner_webhook, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(hex, 8) ∧ u64(hex + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hex), u64(hex + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: verify_partner_webhook, signature_header"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
+          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_nibbleEcRh@app/src/matchmaking.cpp",
+          "sha256": "975591b156632330afbea447a4fd11231fdb3e434f3ba293e489e65c846dfff3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-signature-result",
+      "kind": "caller_obligation",
+      "statement": "out is a live std::vector that is empty and owns no memory yet, and it does not overlap the string. verify_partner_webhook declares its local vector provided_sig directly before the call and passes it unchanged.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_partner_webhook, the only caller, with its new local vector provided_sig",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 24) ∧ aligned(out, 8) ∧ ptr(out) = null ∧ ptr(out + 8) = null ∧ ptr(out + 16) = null ∧ separate(out, 24, hex, 32) ∧ separate(out, 24, ptr(hex), u64(hex + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: verify_partner_webhook, provided_sig"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
+          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-nibble-result",
+      "kind": "caller_obligation",
+      "statement": "out refers to one writable byte. Only hex_decode calls hex_nibble, with one of its two local bytes. c may be any byte.",
+      "guarantor": "caller",
+      "guarantor_detail": "hex_decode, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: hex_decode, hi and lo"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_nibbleEcRh@app/src/matchmaking.cpp",
+          "sha256": "975591b156632330afbea447a4fd11231fdb3e434f3ba293e489e65c846dfff3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-partner-text",
+      "kind": "caller_obligation",
+      "statement": "partner is a live std::string. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only the webhook handler calls is_supported_partner, with the part of the request path that its route pattern matched.",
+      "guarantor": "caller",
+      "guarantor_detail": "The webhook handler, the only caller, with its local string partner",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(partner, 8) ∧ u64(partner + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(partner), u64(partner + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes, partner"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_120is_supported_partnerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-key-size",
+      "kind": "environment",
+      "statement": "key holds at most 128 KiB. The server reads it from an environment variable or uses a constant from the source. x86-64 Linux limits one environment string to 128 KiB when it starts a program, and the application never changes its own environment. The test program passes short constants. Nothing here says that the key is secret, random or long.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through its limit for one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(key + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: store_hmac_key and its caller",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "16a0fd3d69d2c60bf6a825091f4ebac7033764e07a01f126d8e02a1ee2660bdc"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-check-key-size",
+      "kind": "environment",
+      "statement": "hmac_key holds at most 128 KiB. The server reads it from an environment variable or uses a constant from the source. x86-64 Linux limits one environment string to 128 KiB when it starts a program, and the application never changes its own environment. The test program passes short constants. Nothing here says that the key is secret, random or long.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through its limit for one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: store_hmac_key and its caller",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6399eb4d1997846a857fd881b99d3d5de8c64ab13b9bfe5b83bf78099e2055ff"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-key-size",
+      "kind": "environment",
+      "statement": "hmac_key holds at most 128 KiB. The server reads it from an environment variable or uses a constant from the source. x86-64 Linux limits one environment string to 128 KiB when it starts a program, and the application never changes its own environment. The test program passes short constants. Nothing here says that the key is secret, random or long.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through its limit for one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: ticket_hmac_key and its caller",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "ecffbea24f1b592d0801745692c6e769e29e04f7b7bef98b28a7b5630a30b5d9"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-secret-size",
+      "kind": "environment",
+      "statement": "secret holds at most 128 KiB. The server reads it from an environment variable or uses a constant from the source. x86-64 Linux limits one environment string to 128 KiB when it starts a program, and the application never changes its own environment. The test program passes short constants. Nothing here says that the key is secret, random or long.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through its limit for one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(secret + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: webhook_secret and its caller",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "0faa776d908755c8b8d7c7c37e4e78897238e469a4fa06b3a4687cc64e86c9bc"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "test-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. Only the test program reaches these two functions. It passes a constant key and a receipt of fewer than 1000 bytes, so a request is far below 1 MiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for requests below 1 MiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy_test.cpp: main",
+        "app/src/economy.cpp: compute_hmac_sha256_hex, hex_encode"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/economy.cpp",
+          "sha256": "4ed6361d9a654c9e7c2bd2c9c3a96b3a456ecd001d6c57b95dcb1f03a004bef8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "3b5f57814d0b86b3598d5058f5c054c841d528848550f3658974964f87485f5c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/economy.cpp",
+          "sha256": "b172d7ccb8518dce7b2f9bc7a44b1c0b3fdbff27399d6c72dbb954381f1f097f"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "16a0fd3d69d2c60bf6a825091f4ebac7033764e07a01f126d8e02a1ee2660bdc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "settings-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function copies one environment string, which Linux limits to 128 KiB, or a short constant. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for at most 128 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: storage_host, store_hmac_key",
+        "app/src/matchmaking.cpp: storage_host, ticket_hmac_key, webhook_secret",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/economy.cpp",
+          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114store_hmac_keyB5cxx11Ev@app/src/economy.cpp",
+          "sha256": "cacb4b45c9854d5193240211c1e7a36334b2bdd3230853cc163c23cd175a5e6c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114webhook_secretB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "11dbe393c5625903720f9b995c6213ed82a8ded5fb5566a76dde65b1acc4e115"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/economy.cpp",
+          "sha256": "47715e2087738fa9d2a20e534b1476d840135fc75f96cf330741f05e9f42f073"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "ba798ff12c0439b2de38bf0abf7faa75086cc2c1f4d0d265d234b1a217afd8f6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114store_hmac_keyB5cxx11Ev@app/src/economy.cpp",
+          "sha256": "3dae22e9e80a99d346052b0b9d8620463236a5d4439de2c48f662aca92e84713"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114webhook_secretB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "7a32e40bae8fddd77e2f7f34c0caca4324bb44e2b8e262f770947bd99dda3426"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "6da27c730deb6f7208f6237f7a9901a77d7cf3e89c8251c625dbda4bedd9cfa3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The inputs come from one HTTP request, from one environment variable or from constants. The HTTP server of the analysed build stops reading headers before 70000 bytes and refuses a body above 3 MiB, and Linux limits an environment string to 128 KiB. Each of these functions copies its inputs a few times and parses no JSON, so one call needs a few tens of megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for the few tens of megabytes one request can need",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "0cdf6e33abf3a714a8bb68ae70c1654858ce29d58c930188c044a9f2499de811"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
+          "sha256": "a6a1e84d1e1b868dce1680ef7756f3d6bc7ace5bfc6d644461916d1555e12d4e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
+          "sha256": "c2cf26a2f246d4ea0682ce0948a882cf81b699462a0ef98a1a4692c7820340fc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc@app/src/economy.cpp",
+          "sha256": "a952600f17cffa899f32f6872f66df2d008c4031bd86ace030c61cb481c13560"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "eae11a755ac70647f02754eabbbf6ad0fbb09fc7ade103e19679392a21f624a6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/matchmaking.cpp",
+          "sha256": "06e0da141f33c3baacbdc1ba0ae7158d79dd2f34ba984eaedd7de9dab21d41be"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "c1a5b275225eee996bfc5129d3b8548fa0847266c63cd8d1a328de0eac83c22d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "2d9250bff6644b45accf541d96e816f1b0db65be0cda16ee859556d950c4dbc7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "9e98418e7f579e80608886b4f1c69234cd47e5a038aa563c4ea262641e98040f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
+          "sha256": "def221319e6c4201ef61d0cf6a63c3da764a6b7559a907822dc8dda2d5b45bfb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "9a5199093834d3787dc4da2eecb2e3ddf4ba023d7f7372ba2fb94e663bf90352"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-registration",
+      "kind": "caller_obligation",
+      "statement": "server is a live httplib::Server, 120 bytes in the analysed build, and require_subject is a std::function that holds a function and does not overlap the server. Only main in api.cpp calls the two functions, once each and before it calls listen. It passes its local server and the function subject.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function in api.cpp, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main",
+        "third_party/studio_compat/httplib.h: Server"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "52ca76fd1ba627991947e2215be9c53cf4250655cd89f19ef457dcea741ffbc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "d95f6aee27cba5a17278a1f86b7bc7ae4cb0aa3ddff84c7ca9a9595eec97920d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "economy-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap res. Its method, path and body are live strings. The HTTP server calls these handlers from Server::handle_connection, once for each request whose method and path match, and builds req from what it received. Anyone who can reach port 8443 chooses every byte of the path, the query, the headers and the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say. The functions in the anonymous namespace of economy.cpp are called only from economy.cpp, as their own assumptions say.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/economy.cpp: register_economy_routes",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_nibbleEh@app/src/economy.cpp",
+          "sha256": "67d664f0c7917c8c2b460dc18f16d56e076393225780b0c7295f8950497f0b69"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc@app/src/economy.cpp",
+          "sha256": "fd08a905804206c12ed322d6e48809fe2ddd900a2757a844587937bb078405fd"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/economy.cpp",
+          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_portEv@app/src/economy.cpp",
+          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/economy.cpp",
+          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114store_hmac_keyB5cxx11Ev@app/src/economy.cpp",
+          "sha256": "cacb4b45c9854d5193240211c1e7a36334b2bdd3230853cc163c23cd175a5e6c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/economy.cpp",
+          "sha256": "5dede0b9abbb38d5865727d9fa6b12cb0c06338dbfe0d0d20683b5b22477c5e5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/economy.cpp",
+          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
+          "sha256": "a1a08c3fa51ca8b95a0c62f82aa323c645539ab3dbf90a675c72b89e36914c3e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19b64_valueEh@app/src/economy.cpp",
+          "sha256": "33c6ae04b91c6ce9a5ca4e51538bacbefc1bc74bb554778c402e59641e178c44"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "matchmaking-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap res. Its method, path and body are live strings. The HTTP server calls these handlers from Server::handle_connection, once for each request whose method and path match, and builds req from what it received. Anyone who can reach port 8443 chooses every byte of the path, the query, the headers and the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say. The webhook route needs no login, and the queue statistics work without one. The functions in the anonymous namespace of matchmaking.cpp are called only from matchmaking.cpp, as their own assumptions say.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/matchmaking.cpp: register_matchmaking_routes",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
+          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
+          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_nibbleEcRh@app/src/matchmaking.cpp",
+          "sha256": "975591b156632330afbea447a4fd11231fdb3e434f3ba293e489e65c846dfff3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "35feef9734ccc124965402257d8beff5c823920d43996d4dab83fdc8a10d42d6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/matchmaking.cpp",
+          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "b0a6e69d42305312a9869b6606265cddb750e795b2deca35c30acda76aef8f08"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/matchmaking.cpp",
+          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_portEv@app/src/matchmaking.cpp",
+          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/matchmaking.cpp",
+          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114webhook_secretB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/matchmaking.cpp",
+          "sha256": "65cb8d4595a5b73f9b0379a5843c057bb6e7764800886a25472c5c1d57327f46"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@app/src/matchmaking.cpp",
+          "sha256": "11dbe393c5625903720f9b995c6213ed82a8ded5fb5566a76dde65b1acc4e115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/matchmaking.cpp",
+          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl@app/src/matchmaking.cpp",
+          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_120is_supported_partnerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
+          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-response",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. The HTTP server creates it for this one request and sets only its status before the call. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, with its local variable res",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-resolver",
+      "kind": "caller_obligation",
+      "statement": "The handler object is live and its copy of require_subject holds a function. main passes the function subject when it registers the routes, each handler keeps its own copy, and nothing changes that copy later. The server keeps the handler until the program ends.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function in api.cpp, which passes subject, and httplib::Server, which keeps the handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main",
+        "app/src/economy.cpp: register_economy_routes",
+        "app/src/matchmaking.cpp: register_matchmaking_routes",
+        "third_party/studio_compat/httplib.h: Server::Route"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-handler-object",
+      "kind": "caller_obligation",
+      "statement": "The handler object of the webhook route is live. It captures nothing. The server keeps it until the program ends.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server, which keeps the handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes",
+        "third_party/studio_compat/httplib.h: Server::Route"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. app/Dockerfile builds the server that is deployed with the real Debian packages, GCC and the Release setting. A statement about code that includes library code holds only for the analysed build. This also covers every object size and every request limit above."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two handlers can run at once. The handlers share the statics that are set up on first use, the environment and the clock."
+    },
+    {
+      "subject": "the exception handler of the server (app/src/api.cpp)",
+      "reason": "The functions here throw camera::Problem on purpose for bad input. They rely on the server to catch it and on the handler that main registers to turn it into its status, and any other std::exception into status 500. A statement that such a function throws nothing is false by design."
+    },
+    {
+      "subject": "the login service (subject in app/src/api.cpp, http://127.0.0.1:8091/internal/introspect)",
+      "reason": "Every route except the webhook relies on this service to say whose access token it is. The queue statistics ask it only when the request has an Authorization header. The answer can differ for identical requests. Nothing here says that the answer is right."
+    },
+    {
+      "subject": "the storage service (CAMERA_STORAGE_HOST and CAMERA_STORAGE_PORT)",
+      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to enforce balances, ownership and single use of receipts. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. The port text goes through atoi."
+    },
+    {
+      "subject": "the keys (STUDIO_STORE_HMAC_KEY, STUDIO_TICKET_HMAC_KEY, STUDIO_WEBHOOK_SECRET)",
+      "reason": "Each key is read from the environment on every use, and a constant from the source is used when the variable is missing or empty. Nothing here says that a key is secret, random or long. The three readers and storage_host and storage_port rely on getenv to return null or a zero-terminated text that stays unchanged."
+    },
+    {
+      "subject": "the system clock (std::time)",
+      "reason": "Whether a receipt has expired, whether a webhook is recent and when a ticket ends are only as right as the host's clock. The operator can set it, and it can go backwards. Two identical requests can see different times."
+    },
+    {
+      "subject": "OpenSSL (HMAC, EVP_sha256 and CRYPTO_memcmp)",
+      "reason": "The callers rely on HMAC with SHA-256 to write exactly 32 bytes into their 64-byte buffer, to set the length to 32 and to return null when it fails. They rely on CRYPTO_memcmp to read exactly the given number of bytes and to return 0 only when all of them are equal. Identical calls give identical results. That nobody can compute a matching code without the key is a belief about the algorithm, and no expression can state it."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "The handlers rely on parse to throw parse_error for malformed text, on contains, is_string and is_number_integer to report the real type, and on dump to return complete, correctly escaped text. Clients and the storage service choose the text, including how deeply it is nested. Identical calls give identical results."
+    },
+    {
+      "subject": "memory while JSON is parsed or a storage reply is read",
+      "reason": "No assumption says that memory requests succeed in the handlers, parse_json_object, parse_json_body, extract_backend_error, relay_economy_reply, relay_reply, forward_get, optional_subject or verify_store_receipt. A JSON body of 3 MiB can grow to more than 400 MiB of values in the analysed build, and a reply from the storage or login service has no size limit."
+    },
+    {
+      "subject": "the standard library (std::regex, std::isdigit, std::isalnum and streams)",
+      "reason": "The checks of playlist names, receipt identifiers, idempotency keys and route paths rely on std::regex_match to match the whole text. The character checks rely on the C locale, which the server never changes. Identical calls give identical results."
+    },
+    {
+      "subject": "objects that are set up on first use",
+      "reason": "compute_checkout_order keeps its catalog in a static local, and mint_session_ticket, verify_store_receipt and the checkout handler keep regular expressions there. Each relies on C++ to set the object up once and completely. No expression can state what such an object holds before a call."
+    }
+  ]
+}

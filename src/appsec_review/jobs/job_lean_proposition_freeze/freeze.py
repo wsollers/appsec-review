@@ -12,8 +12,13 @@ from appsec_review.lean.determination.dependencies import DependencyChange
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.mapping import Choice, freeze, templates_for
 from appsec_review.lean.determination.model import ModelFunction
-from appsec_review.lean.determination.proposition import FrozenProposition, check_coverage, check_proposition
-from appsec_review.lean.determination.render import NotRendered
+from appsec_review.lean.determination.proposition import (
+    FrozenProposition,
+    Property,
+    check_coverage,
+    check_proposition,
+)
+from appsec_review.lean.determination.render import NotRendered, read_question
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
 from appsec_review.lean.determination.reuse import follow_on
 from appsec_review.lean.determination.rounds import RoundItem, total_cost
@@ -101,10 +106,15 @@ def model_module(function: ModelFunction) -> str:
 
 
 def candidate_functions(claim: Claim, component: Component) -> tuple[str, ...]:
-    """The contract functions whose model covers all the claimed code. Raises ``NotRendered`` when none does."""
+    """The contract functions whose model covers all the claimed code and that a statement can be about.
+
+    Raises ``NotRendered`` when there is none, because no answer of the author could change that.
+    """
     manifest, graph = component.manifest, component.graph
     claimed = {key for place in claim.locations for key in functions_at(place, graph)}
-    found, blocked = [], []
+    found: list[str] = []
+    blocked: list[ModelFunction] = []
+    unusable: list[NotRendered] = []
     for scoped in component.contract.functions:
         function = manifest.function(scoped.function_id)
         if function is None or not function.in_target or function.compiler_generated or (
@@ -114,12 +124,19 @@ def candidate_functions(claim: Claim, component: Component) -> tuple[str, ...]:
         if not claimed <= {row.key for row in reached}:
             continue
         missing = next((row for row in reached if not row.modeled), None)
-        if missing is None:
-            found.append(function.function_id)
-        else:
+        if missing is not None:
             blocked.append(missing)
+            continue
+        try:
+            read_question(Property(PropertyTemplate.NO_UNDEFINED_BEHAVIOR), function, component.contract, manifest)
+        except NotRendered as error:
+            unusable.append(error)
+        else:
+            found.append(function.function_id)
     if found:
         return tuple(found)
+    if unusable:
+        raise unusable[0]
     if blocked:
         raise NotRendered(R.FUNCTION_NOT_MODELED,
                           f"{blocked[0].qualified_name} has no model: {blocked[0].not_modeled_detail}",

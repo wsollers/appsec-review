@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -113,9 +114,9 @@ class _Compilers:
 
 def _freeze_all(unit: UnitContext, settings: PropositionFreezeSettings, inputs: Inputs, repository_root: Path,
                 infer: Infer, runner_factory: Callable[..., Any] | None) -> tuple[tuple[Done, ...], Cost, Freezer]:
-    job, store = unit.job, _Store(unit.job)
+    job, store, scratch = unit.job, _Store(unit.job), unit.unit_root / "scratch"
     compilers = _Compilers(lambda: build_lean_runner(job, settings, repository_root=repository_root,  # type: ignore[arg-type]
-                                                     runner_factory=runner_factory), unit.unit_root / "scratch")
+                                                     runner_factory=runner_factory), scratch)
     authors: list[Author] = []
     lock = threading.Lock()
 
@@ -143,6 +144,8 @@ def _freeze_all(unit: UnitContext, settings: PropositionFreezeSettings, inputs: 
 
     with PublicationThreadPoolExecutor(max_workers=settings.workers, thread_name_prefix="lean-freeze") as pool:
         done = tuple(pool.map(finish, zip(claims, work)))
+    # Compiled modules are large. Their sources are inputs of this job or stored with each try.
+    shutil.rmtree(scratch, ignore_errors=True)
     return done, Cost(wall_ms=spent, container_ms=spent, cost_microusd=0), freezer
 
 

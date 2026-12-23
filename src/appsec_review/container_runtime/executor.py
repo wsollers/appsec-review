@@ -24,8 +24,8 @@ from appsec_review.container_runtime.identity import application_runtime_user, g
 from appsec_review.container_runtime.measurement import (
     InvocationMeasurement, SUPERVISOR_PATH, TreeSitterInvocation,
 )
+from appsec_review.container_runtime.output_files import output_sha256, write_output, write_output_json
 from appsec_review.config.native_dagster import native_execution_requested
-from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.runtime.resources import reserve_execution, review_resources_active, tracked_container
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime._process_capture import PipeCapture
@@ -646,13 +646,14 @@ class ContainerExecutor:
                     failed_outcome = None
                     if timeout_error is not None:
                         stdout, stderr = timeout_error.output or b"", timeout_error.stderr or b""
-                        stdout_path.write_bytes(stdout[:tool.output_bytes])
-                        stderr_path.write_bytes(stderr[:tool.output_bytes])
+                        kept_stdout, kept_stderr = stdout[:tool.output_bytes], stderr[:tool.output_bytes]
+                        write_output(request.scratch_root, "raw/stdout.bin", kept_stdout)
+                        write_output(request.scratch_root, "raw/stderr.bin", kept_stderr)
                         partial.update(
                             cleanup="UNCONFIRMED", capture_complete=False,
                             stdout_path=stdout_path.relative_to(self.run_root).as_posix(),
                             stderr_path=stderr_path.relative_to(self.run_root).as_posix(),
-                            stdout_sha256=file_sha256(stdout_path), stderr_sha256=file_sha256(stderr_path),
+                            stdout_sha256=output_sha256(kept_stdout), stderr_sha256=output_sha256(kept_stderr),
                             stdout_truncated=len(stdout) > tool.output_bytes,
                             stderr_truncated=len(stderr) > tool.output_bytes)
                         if exc is timeout_error:
@@ -661,11 +662,12 @@ class ContainerExecutor:
                         else:
                             # A safety stop can be external cancellation, not the execution deadline.
                             partial.update(timed_out=None, capture_timeout_seconds=timeout_error.timeout)
-                        atomic_json(receipt_path, partial)
+                        write_output_json(request.scratch_root, "execution.json", partial)
                     if measurement is not None:
                         termination = terminate_measured()
                         reference = measurement.finish(failed_outcome, error=exc, cleanup=termination)
-                        atomic_json(receipt_path, {**partial, "metrics_receipt": reference})
+                        write_output_json(request.scratch_root, "execution.json",
+                                          {**partial, "metrics_receipt": reference})
                     raise
                 if not outcome.oom_killed:
                     container_id, state_oom = (
@@ -699,9 +701,11 @@ class ContainerExecutor:
                     termination = terminate_measured() if outcome.timed_out else None
                     measurement.finish(outcome, cleanup=termination)
                 if safety.active():
-                    stdout_path.write_bytes(outcome.stdout[:tool.output_bytes])
-                    stderr_path.write_bytes(outcome.stderr[:tool.output_bytes])
-                    atomic_json(receipt_path, {
+                    kept_stdout = outcome.stdout[:tool.output_bytes]
+                    kept_stderr = outcome.stderr[:tool.output_bytes]
+                    write_output(request.scratch_root, "raw/stdout.bin", kept_stdout)
+                    write_output(request.scratch_root, "raw/stderr.bin", kept_stderr)
+                    write_output_json(request.scratch_root, "execution.json", {
                         "schema": "appsec-review/container-execution-partial/1",
                         "tool_id": tool.tool_id, "image_id": image_id, "container_name": name,
                         "started_at": started, "completed_at": _stamp(),
@@ -711,8 +715,8 @@ class ContainerExecutor:
                         "oom_killed": outcome.oom_killed, "cleanup": "PENDING",
                         "stdout_truncated": len(outcome.stdout) > tool.output_bytes,
                         "stderr_truncated": len(outcome.stderr) > tool.output_bytes,
-                        "stdout_sha256": file_sha256(stdout_path),
-                        "stderr_sha256": file_sha256(stderr_path),
+                        "stdout_sha256": output_sha256(kept_stdout),
+                        "stderr_sha256": output_sha256(kept_stderr),
                         **({"metrics_receipt": measurement.receipt} if measurement is not None else {}),
                     })
                     expected = (outcome.exit_code in request.accepted_exit_codes
@@ -729,8 +733,8 @@ class ContainerExecutor:
         completed = _stamp()
         stdout = outcome.stdout[:tool.output_bytes]
         stderr = outcome.stderr[:tool.output_bytes]
-        stdout_path.write_bytes(stdout)
-        stderr_path.write_bytes(stderr)
+        write_output(request.scratch_root, "raw/stdout.bin", stdout)
+        write_output(request.scratch_root, "raw/stderr.bin", stderr)
         mount_receipts = tuple({
             "source": str(mount.source.resolve()), "target": mount.target,
             "runtime_source": str(effective_sources[mount.target]), "read_only": mount.read_only,
@@ -756,9 +760,9 @@ class ContainerExecutor:
         )
         receipt = asdict(result)
         receipt["terminal_status"] = result.terminal_status
-        receipt["stdout_sha256"] = file_sha256(stdout_path)
-        receipt["stderr_sha256"] = file_sha256(stderr_path)
+        receipt["stdout_sha256"] = output_sha256(stdout)
+        receipt["stderr_sha256"] = output_sha256(stderr)
         if measurement is not None:
             receipt["metrics_receipt"] = measurement.receipt
-        atomic_json(receipt_path, receipt)
+        write_output_json(request.scratch_root, "execution.json", receipt)
         return result
