@@ -415,8 +415,31 @@ say that. The library file names it under `limits`, and each description that ne
   undecided with `assumption_unconfirmed`, and the text names what was found and where. Confirmed findings are
   not affected.
 
-The manifest has the result under `searches`, one row for each program. The job does not fill it yet, so a limit
-with names counts as not shown until it does.
+The job searches every program of the contract. The manifest has the result under `searches`, one row for each
+program, with every use found and everything that could not be read. If a limit is not met, the job also
+reports a gap that names the program, the use and the descriptions concerned.
+
+**What is searched:**
+
+- Every function that can run: what `main` reaches, what runs before and after it, functions whose address one
+  of these takes, and the functions of the contract with what they reach. Code that nothing calls doesn't
+  count, for example an unused part of a bundled library.
+- What the variables these functions name hold at first, such as a table of function pointers. Names in inline
+  assembly count too.
+- The libraries that a program linked in the build image would get, together with the libraries those need. The
+  library that defines a name doesn't count as using it.
+
+**What makes a search incomplete,** so that no limit with names is met in that program:
+
+- A file did not compile, or one has assembly outside its functions.
+- The contract does not say that the callers of this program were checked, or the build has no such `main`.
+- The program uses `dlopen`, `dlmopen`, `dlsym` or `dlvsym`.
+- No library of the image has an outside function that the program uses, or a needed library is not there.
+- The project has its own system root. The libraries that it links are not the ones in the image.
+
+**Not covered:** a library that another library loads while the program runs, a library that the build links
+although no code that can run names anything from it, and an outside function whose name is only put together
+in assembly.
 
 ### Library files of outside functions
 
@@ -499,6 +522,7 @@ listed function that has no model.
   `%20` for a space in the file. 1 to 16 names in double quotes. The job refuses a contract with a name that
   the build does not have, that is a variable, or that is a second name of another function. The message
   says which name to use instead.
+  A function that the build defines in several different ways is accepted, but a call to it stays undecided.
 - **Null:** if the pointer can also be null, write `ptr(p) = null ∨ is_function(ptr(p), ...)`.
 - **Data for the callback:** put it into the same condition. A `std::function` is 32 bytes with GCC's library:
   the captured data at 0, the manager at 16 and the invoker at 24. If it can hold two different handlers, each
@@ -516,6 +540,9 @@ listed function that has no model.
 - **Functions without code in the program:** `free` or a function of another library can be on the list. If the
   model has a rule for it, the rule runs. Otherwise the call counts as outside code, and the contract has to
   describe it with `external:<name>`.
+
+Naming a callback adds everything it calls to the model. The function that calls it can then need descriptions
+(`external:<name>`) for library functions that it did not reach before.
 
 `named_functions` in the manifest lists every name with the program's definitions of it in `keys`. For a
 function that the program only declares, `keys` is empty. No statement can name a function that is not there.
@@ -599,6 +626,17 @@ These stay in the list even if they are fine:
 - a pointer that was moved before it was passed on, or that points to a member that is no array, if the length is
   not known
 - anything passed on inside functions that call each other in a circle
+
+`uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
+from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a
+parameter, a variable, or memory that the code creates itself. When in doubt it is `true`:
+
+- a pointer that the code kept in memory itself and reads back, unless the compiler's `mem2reg` step removes that
+- text of a `std::string`, except when the string is only built, measured or released
+- any call out of the model that gets a pointer, and any function that a pointer can lead to
+- a function with an entry in `unchecked_limits`
+
+Releasing memory through such a pointer does not count, because it uses no bytes.
 
 ## What is kept from an earlier round
 
@@ -804,7 +842,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L580) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L590) |
 
 ### Accepted input declarations
 

@@ -61,6 +61,10 @@ class Property:
         return result
 
 
+#: The longest text of a statement or of one of its modules.
+LONGEST = 200_000
+
+
 @dataclass(frozen=True, slots=True)
 class StatementModule:
     """A module that code printed for statements, such as the words for the objects of a library."""
@@ -71,7 +75,7 @@ class StatementModule:
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> StatementModule:
         read = Fields(raw, where)
-        result = cls(read.lean_name("name"), read.text("source", 200_000))
+        result = cls(read.lean_name("name"), read.text("source", LONGEST))
         read.done()
         return result
 
@@ -103,7 +107,7 @@ class LeanStatement:
     def from_mapping(cls, raw: object, where: str) -> LeanStatement:
         read = Fields(raw, where)
         result = cls(read.lean_name("module"), read.lean_name("constant"),
-                     read.scalars("imports", "lean_name", limit=64, minimum=1), read.text("source", 200_000),
+                     read.scalars("imports", "lean_name", limit=64, minimum=1), read.text("source", LONGEST),
                      read.optional("modules", lambda name: read.items(name, StatementModule.from_mapping, limit=64)) or ())
         read.done()
         if len(result.sources) != len(result.modules) + 1:
