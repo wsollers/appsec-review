@@ -181,7 +181,7 @@ def test_a_kind_counts_like_words_that_name_it() -> None:
     row, handing = about(text="parse sends the reply too early."), Scene.of(
         *NEEDS, "writable(out, cap.toNat)", parameters=COPY, possible_errors=tuple(sorted(K)))
     refused(handing.freeze(row, failure_classes=(F.UNSET_DATA,), claimed_error_kinds=(K.UNINITIALIZED_READ,)),
-            R.PROPERTY_NOT_EXPRESSIBLE, "words")
+            R.UNSET_DATA_NOT_COVERED)
     said = ensures("result.toInt = 0 → initialized(out, 1)")
     assert handing.frozen(row, said, failure_classes=(F.UNSET_DATA,)).property == said
     refused(handing.freeze(row, RIGHT, failure_classes=(F.UNSET_DATA,)), R.UNSET_DATA_NOT_COVERED)
@@ -195,9 +195,11 @@ def test_a_rule_about_a_kind_without_a_statement_ends_the_finding(rule: str) -> 
     assert NOT_COVERED[rule].value in error.value.explanation
 
 
-def test_an_unlisted_rule_stays_without_an_answer() -> None:
-    refused(Scene.of(*NEEDS).freeze(about("CWE-131"), failure_classes=(F.OUT_OF_BOUNDS,),
-                                   claimed_error_kinds=(K.OUT_OF_BOUNDS_READ,)), R.RULE_NOT_MAPPED, "CWE-131")
+def test_a_cwe_that_is_in_no_table_leaves_the_answer_to_the_kinds() -> None:
+    scene, row, faults = Scene.of(*NEEDS), about("CWE-131"), (K.OUT_OF_BOUNDS_READ,)
+    assert scene.frozen(row, failure_classes=(F.OUT_OF_BOUNDS,), claimed_error_kinds=faults).claimed_error_kinds == faults
+    refused(scene.freeze(row, failure_classes=(), claimed_error_kinds=faults), R.NO_CLAIMED_FAILURE)
+    refused(scene.freeze(about(alert=alert("cpp/some-rule")), claimed_error_kinds=faults), R.RULE_NOT_MAPPED)
 
 
 @pytest.mark.parametrize(("kinds", "shown"), [
@@ -205,6 +207,7 @@ def test_an_unlisted_rule_stays_without_an_answer() -> None:
 def test_a_wrong_result_confirms_only_a_finding_that_reports_one(kinds: set[F], shown: bool) -> None:
     assert confirmed_by_result(about(), kinds) is shown
     assert confirmed_by_result(about("CWE-125"), kinds)
+    assert not any(confirmed_by_result(about(rule), kinds) for rule in ("CWE-617", "CWE-248", "CWE-835"))
 
 
 def test_a_lead_is_judged_by_the_failure_chosen_for_it() -> None:
