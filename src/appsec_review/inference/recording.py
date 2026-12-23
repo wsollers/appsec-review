@@ -456,6 +456,7 @@ def _result(value: Any, *, legacy: bool = False) -> ModelResult:
         "peak_input_tokens",
         "peak_output_tokens",
         "model_limits",
+        "model_answer",
     }
     if type(value) is not dict or not required <= set(value) or set(value) - required - metadata - optional:
         raise ExecutionContractError("invalid model recording result fields")
@@ -472,8 +473,9 @@ def _result(value: Any, *, legacy: bool = False) -> ModelResult:
             raise ExecutionContractError("invalid recorded usage or connection duration")
     if value.get("client_reused") is not None and type(value["client_reused"]) is not bool:
         raise ExecutionContractError("invalid recorded client reuse")
-    if value.get("model_limits") is not None and type(value["model_limits"]) is not dict:
-        raise ExecutionContractError("invalid recorded model limits")
+    for name in ("model_limits", "model_answer"):
+        if value.get(name) is not None and type(value[name]) is not dict:
+            raise ExecutionContractError("invalid recorded " + name.replace("_", " "))
     _text(value["raw_response"], _RESPONSE_BYTES, optional=True)
     for name in ("served_model", "served_provider"):
         _text(value[name], 256, optional=True)
@@ -576,6 +578,7 @@ def _replay(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
         client_reused=None,
         client_cold_start_ms=None,
         model_limits=None,
+        model_answer=None,
     )
     return attach_peak_tokens(
         replayed,
