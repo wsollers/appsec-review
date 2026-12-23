@@ -52,8 +52,6 @@ from .outcome import Case, confirm, leave_undecided, refute, stop_at_obstacles
 from .proving import Attempt, KnownProof
 from .records import LeanUse, Route, Step, StepKind, StepResult
 
-# Reasons that only say the time was too short, so the next run works on the claim again.
-_CONTINUED = (UndecidedReason.RESOURCE_LIMIT, UndecidedReason.NOT_REACHED)
 T = TypeVar("T")
 
 
@@ -145,12 +143,12 @@ class Decider:
             case.route, case.result = Route.KEPT, kept
 
     def _kept(self, case: Case, repeated: frozenset[str]) -> DeterminationResult | None:
-        """The earlier decision, when nothing it rests on changed. One that time prevented is not kept."""
+        """The earlier decision, when nothing it rests on changed."""
         upkeep, state = case.upkeep, case.ground.state if case.ground else None
         if upkeep is None or upkeep.decision.action is not UpkeepAction.KEEP or state is None or case.earlier is None:
             return None
         before = case.earlier_result(upkeep.previous)
-        if before is None or before.undecided_reason in _CONTINUED:
+        if before is None:
             return None
         planned = upkeep.result
         if planned is not None and planned.claim == case.claim.ref and not check_determination(
