@@ -38,6 +38,8 @@ from .records import RoundItems
 from .settings import JOB_ID as SEARCH_JOB_ID, DeterminationSettings
 from .tools import TOOL_IO
 
+_LONGEST_GAP = 480
+
 
 class Toolbox(Protocol):
     """What ``Workshop`` offers to these jobs."""
@@ -103,6 +105,16 @@ class Stage:
                 tuple(row.ref for row in sorted(contracts, key=lambda row: row.contract_id)),
                 tuple(row.component.manifest.ref for row in inputs.grounds.values()),
                 tuple(row.round_id for row in inputs.rounds), self.settings_sha256, *added_up(self.preparation.done))
+
+    def lost(self) -> list[tuple[GapCode, str, str]]:
+        """A gap for everything that both jobs had to do without."""
+        inputs = self.inputs
+        rows = [(row.contract_id, f"no model of {row.contract_id} was published") for row in inputs.unmodeled]
+        rows += [(name, f"the models of {name} were not compared with the compiled code, so no claim about it can be "
+                        "refuted or confirmed")
+                 for name, row in inputs.grounds.items() if not row.compared]
+        rows += [(row.scope, row.text[:_LONGEST_GAP]) for row in inputs.lost]
+        return [(GapCode.INPUT_UNAVAILABLE, *row) for row in rows]
 
     def sources(self, rows: Iterable[DeterminationResult | FactProof]) -> dict[str, bytes]:
         """The text of every proof that one of these records names."""

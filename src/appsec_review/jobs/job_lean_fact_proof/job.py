@@ -69,9 +69,10 @@ def _prove(stage: Stage) -> tuple[Mapping[str, Any], Sequence[Any], Mapping[str,
     facts = FactProver(stage.inputs, stage.tools, stage.search, stage.store, stage.meter, stage.preparation,
                        stage.workers, stage.deadline).prove()
     document = _publish(stage, facts)
-    gaps = [producer_gap(GapCode.PRODUCER_REPORTED_GAP, row.record.detail[:480], unit_id=stage.unit.unit_id,
-                         scope_id=row.statement.ref.sha256)
-            for row in facts if row.record.unfinished and row.pointless is None and row.first is None]
+    rows = stage.lost()
+    rows += [(GapCode.PRODUCER_REPORTED_GAP, row.statement.ref.sha256, row.record.detail[:480])
+             for row in facts if row.record.unfinished and row.pointless is None and row.first is None]
+    gaps = [producer_gap(code, text, unit_id=stage.unit.unit_id, scope_id=scope) for code, scope, text in rows]
     counts = Counter("proved" if row.record.proof is not None else "unproved" for row in facts)
     return document, gaps, {"facts": len(facts), "outcomes": dict(sorted(counts.items()))}
 

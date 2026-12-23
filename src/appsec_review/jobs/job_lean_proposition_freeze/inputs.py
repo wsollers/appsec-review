@@ -147,11 +147,14 @@ def load_contracts(context: JobContext) -> tuple[ComponentContract, ...]:
 
 
 def load_choice(context: JobContext, contracts: Iterable[ComponentContract]) -> ContractChoice | None:
-    """Which contract answers for a function that several of them list."""
+    """Which contract answers for a function that several of them list. Null when nothing readable says so."""
     rows = context.inputs(LEAN_CONTRACT_CHOICE)
     if len(rows) > 1:
         raise ValueError(f"expected one contract choice, found {len(rows)}")
-    choice = ContractChoice.from_mapping(rows[0].read_json()) if rows else None
+    try:
+        choice = ContractChoice.from_mapping(rows[0].read_json()) if rows else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
     if choice is not None and (
             strays := {row.contract_id for row in contracts} - {row.contract_id for row in choice.contracts}):
         raise ValueError(f"the contract choice does not know the published contract {min(strays)}")

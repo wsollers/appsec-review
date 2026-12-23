@@ -27,7 +27,8 @@ NAMESPACE = "Determination"
 # statements that need it import it. So an added definition leaves every other statement as it is.
 _LATER = (("differentObjects'",), ("dangling'",), ("usedGone'",), ("walk'", "chained'", "chainThere'"), ("varied'",),
           ("function'",), ("errno'", "hasErrno'", "errnoFrom'"),
-          ("stores'", "places'", "disjoint'", "scan'", "takenFirst'", "assigned'"))
+          ("stores'", "places'", "disjoint'", "scan'", "takenFirst'", "assigned'"), ("notInVariable'",),
+          ("variedBut'",), ("calledBack'",), ("follow'", "linked'", "linkThere'"), ("releasedList'",))
 _OUTCOME = "CxxModel.Outcome"
 _ENDINGS = MappingProxyType({
     (False, False): "returned'", (True, False): "returnedOrThrew'", (False, True): "returnedOrStopped'",
@@ -83,10 +84,10 @@ def every_module() -> tuple[tuple[str, str], ...]:
     """The name and the text of each module, after those that it imports."""
     later = {name for group in _LATER for name in group}
     rows = [_module(("CxxModel",), (
-        f"deriving instance DecidableEq for {BLOCK}", *(text for name, (text, _) in HELPERS.items() if name not in later),
+        f"deriving instance DecidableEq for {BLOCK}", *(text for name, text in HELPERS.items() if name not in later),
         *(_ending(*row) for row in product((False, True), repeat=2))))]
     for group in _LATER:
-        blocks = [_OWN.get(name) or HELPERS[name][0] for name in group]
+        blocks = [_OWN.get(name) or HELPERS[name] for name in group]
         rows.append(_module((name for name, _ in _needed(rows, blocks)), blocks))
     return tuple(rows)
 

@@ -25,8 +25,8 @@ def names(texts: tuple[str, ...]) -> set[str]:
 def test_a_changed_definition_changes_every_statement(monkeypatch: pytest.MonkeyPatch, fresh: object) -> None:
     before = Scene.of("n.toNat = 1").statement(NO_UB)
     assert "aligned'" not in names(used_definitions(before))
-    text, needs = expressions.HELPERS["aligned'"]
-    monkeypatch.setattr(helper_module, "HELPERS", {**expressions.HELPERS, "aligned'": (f"{text}\n-- changed", needs)})
+    text = expressions.HELPERS["aligned'"]
+    monkeypatch.setattr(helper_module, "HELPERS", {**expressions.HELPERS, "aligned'": f"{text}\n-- changed"})
     helper_module.every_module.cache_clear()
     after = Scene.of("n.toNat = 1").statement(NO_UB)
     assert after.source != before.source and after.module != before.module
@@ -37,7 +37,8 @@ def test_a_later_definition_changes_only_the_statements_that_use_it() -> None:
     first, *later = helper_module.every_module()
     plain = Scene.of("n.toNat = 1").statement(NO_UB)
     assert [row.name for row in plain.modules] == [first[0]]
-    for condition, name in (("different_objects(p, out)", "differentObjects'"), ("dangling(p)", "dangling'")):
+    for condition, name in (("different_objects(p, out)", "differentObjects'"), ("dangling(p)", "dangling'"),
+                            ("not_in_variable(p)", "notInVariable'")):
         (own,) = [row for row in later if name in names((row[1],))]
         using = Scene.of("n.toNat = 1", condition).statement(NO_UB)
         assert name not in first[1]
