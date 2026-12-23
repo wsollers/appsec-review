@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, optional_field, plain, read_lines
+from ._fields import MODEL_DEPENDENCY_LIMIT, MODEL_LIST_LIMIT, Document, Fields, optional_field, plain, read_lines
 from .claims import Claim
 from .component import ComponentContract, with_limits
 from .identity import Agent, Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
@@ -204,12 +204,14 @@ class FrozenProposition(Document):
             read.scalars("model_functions", "identifier", limit=100_000, minimum=1),
             Property.from_mapping(read.take("property"), "proposition.property"),
             read.enums("claimed_error_kinds", ModelErrorKind),
-            read.scalars("precondition_ids", "identifier"), read.scalars("assumption_ids", "identifier"),
-            read.scalars("disputed_assumption_ids", "identifier"),
+            read.scalars("precondition_ids", "identifier"),
+            read.scalars("assumption_ids", "identifier", limit=MODEL_LIST_LIMIT),
+            read.scalars("disputed_assumption_ids", "identifier", limit=MODEL_LIST_LIMIT),
             LeanStatement.from_mapping(read.take("statement"), "proposition.statement"),
-            read_lines(read, "reading", 1),
+            read_lines(read, "reading", 1, limit=MODEL_LIST_LIMIT),
             ClaimMapping.from_mapping(read.take("mapping"), "proposition.mapping"),
-            read_dependencies(read, "depends_on", 1), read.scalars("other_versions", "identifier"),
+            read_dependencies(read, "depends_on", 1, limit=MODEL_DEPENDENCY_LIMIT),
+            read.scalars("other_versions", "identifier"),
             read.optional("claimed_endings", lambda name: read.enums(name, RunEnding)) or (),
         )
         read.done()

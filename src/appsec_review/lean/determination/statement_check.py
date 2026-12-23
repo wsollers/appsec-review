@@ -20,7 +20,7 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, optional_field, plain, read_lines
+from ._fields import MODEL_LIST_LIMIT, Document, Fields, optional_field, plain, read_lines
 from .claims import Claim, FlowStep, read_flow
 from .component import ComponentContract, ContractFunction, ExternalAssumption, OutsideInterface, with_limits
 from .facts import Modeled
@@ -312,8 +312,10 @@ class StatementCheckRequest(Document):
             read.enum("subject", CheckSubject), read.text("question"),
             read.optional("finding", lambda name: FindingText.from_mapping(read.take(name), f"request.{name}")),
             read.optional("formal_text", lambda name: read.text(name, 2 * LONGEST)),
-            read.scalars("formal_context", "argument", unique=False), read_lines(read, "reading"),
-            read.items("conditions", ConditionText.from_mapping), read.items("excerpts", Excerpt.from_mapping),
+            read.scalars("formal_context", "argument", unique=False),
+            read_lines(read, "reading", limit=MODEL_LIST_LIMIT),
+            read.items("conditions", ConditionText.from_mapping, limit=MODEL_LIST_LIMIT),
+            read.items("excerpts", Excerpt.from_mapping),
             read.scalars("omitted", "text"),
         )
         read.done()

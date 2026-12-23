@@ -212,7 +212,7 @@ def term_exprs(t: T) -> list[E]:
     if k in ("jump", "back"):
         return list(t.term[2])
     if k in ("tail", "invoke"):
-        return list(t.term[1].args)
+        return [*t.term[1].args, *t.term[1].limits]
     return []
 
 
