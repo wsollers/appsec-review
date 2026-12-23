@@ -132,6 +132,24 @@
           "assumption_ids": [
             "rig-memory"
           ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "session_id contains no zero byte.",
+          "lean_expr": "terminated(ptr(session_id)) ∧ strlen(ptr(session_id)) = u64(session_id + 8)",
+          "assumption_ids": [
+            "rig-session-decoded"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "filled",
+          "statement": "session_id is not empty.",
+          "lean_expr": "1 ≤ u64(session_id + 8)",
+          "assumption_ids": [
+            "rig-session-filled"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -229,6 +247,24 @@
           "assumption_ids": [
             "segment-memory"
           ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "raw contains no zero byte.",
+          "lean_expr": "terminated(ptr(raw)) ∧ strlen(ptr(raw)) = u64(raw + 8)",
+          "assumption_ids": [
+            "segment-decoded"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "filled",
+          "statement": "raw is not empty.",
+          "lean_expr": "1 ≤ u64(raw + 8)",
+          "assumption_ids": [
+            "segment-filled"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -712,13 +748,121 @@
       ]
     },
     {
+      "assumption_id": "segment-decoded",
+      "kind": "caller_obligation",
+      "statement": "raw contains no zero byte. It is the ID of a session, which ensure_session takes from a request or makes from a counter. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::ensure_session and on_camera_sync, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(raw)) ∧ strlen(ptr(raw)) = u64(raw + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "fbc20d405cfbe87e1e9c53e1726036a8e0c6976c98fab24a6a18d47b2c9f000e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-session-decoded",
+      "kind": "caller_obligation",
+      "statement": "session_id contains no zero byte. It is the ID of a session, which ensure_session takes from a request or makes from a counter. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::ensure_session and on_camera_sync, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(session_id)) ∧ strlen(ptr(session_id)) = u64(session_id + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "b2e512f28e603d12e90964d92f77d550f19c9ce72c5a3596f59579fdec8e9b21"
+        }
+      ]
+    },
+    {
+      "assumption_id": "segment-filled",
+      "kind": "caller_obligation",
+      "statement": "raw is not empty. on_camera_sync calls ensure_session first, which replaces an empty ID by one that it makes from a counter, and passes the ID of the session it returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_camera_sync, through the order of its calls",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(raw + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "fbc20d405cfbe87e1e9c53e1726036a8e0c6976c98fab24a6a18d47b2c9f000e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-session-filled",
+      "kind": "caller_obligation",
+      "statement": "session_id is not empty. on_camera_sync calls ensure_session first, which replaces an empty ID by one that it makes from a counter, and passes the ID of the session it returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_camera_sync, through the order of its calls",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(session_id + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "b2e512f28e603d12e90964d92f77d550f19c9ce72c5a3596f59579fdec8e9b21"
+        }
+      ]
+    },
+    {
       "assumption_id": "external:__errno_location",
       "kind": "library_behavior",
-      "statement": "__errno_location returns the address of the calling thread's errno, an int of 4 bytes that is always live and set. It changes no memory. Nothing is said about the value of errno, which earlier library calls leave there.",
+      "statement": "__errno_location returns the address of errno, a live and aligned int that is always set. errno belongs to the C library, so the model first sees it when this function returns its address. The formal text allows a different int with a different value on every call. That covers the changes that other library calls make to errno in between.",
       "guarantor": "library",
       "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; ensures writable(result, 4) ∧ aligned(result, 4) ∧ initialized(result, 4)",
+      "lean_expr": "returns; creates; ensures writable(result, 4) ∧ aligned(result, 4) ∧ initialized(result, 4)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: connect_in_progress, send_interrupted",
@@ -794,10 +938,6 @@
       "reason": "post_camera_rig relies on dump() to return complete, correctly escaped text. dump() needs the whole tree below the value to be intact, and no condition can say that. It stays outside the model."
     },
     {
-      "subject": "growing a text (std::string::insert and its helpers)",
-      "reason": "format_endpoint and post_camera_rig join strings through library functions that can move the text to a new block and free the old one. No condition can say yet that memory was freed, so these functions are left undescribed. Claims about format_endpoint that depend on them stay undecided."
-    },
-    {
       "subject": "the build that was analysed",
       "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
     },
@@ -809,17 +949,21 @@
   "differences": [
     {
       "difference_id": "json-library",
-      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat.",
-      "deployed": "gameserver/Dockerfile builds the server with the real nlohmann-json package.",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [
+        "rig-value",
+        "segment-decoded",
+        "rig-session-decoded"
+      ],
       "source_paths": [
         "third_party/studio_compat"
-      ],
-      "assumptions": []
+      ]
     },
     {
       "difference_id": "compiler",
-      "analysed": "Clang without optimization.",
-      "deployed": "gameserver/Dockerfile builds the server with GCC and -O2.",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
       "assumptions": [],
       "source_paths": []
     }
