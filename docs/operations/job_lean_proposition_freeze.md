@@ -80,6 +80,14 @@ that input out, and only a yes lets the finding be refuted. The model may also d
 assumption, which leaves the finding undecided. The guidance prefers a statement about a caller that
 receives the reported input from outside, because there the limit is proved and not assumed.
 
+**Findings whose rule and CWE say nothing about the failure.** For these, the same answer also names
+every kind of failure that the finding's text reports, from a closed list. A missing or unknown name
+means asking again. Every name stays for all later answers about the claim, even if the answer it came
+from was refused, so the model cannot drop one to get a statement. If no kind of statement covers one
+of the named failures, the claim ends as `failure_not_covered` without another call. Otherwise the
+statement has to cover all of them. `job_lean_statement_check` asks another model the same question
+separately.
+
 **Telemetry.** Every model call is written to the run's telemetry when it starts
 (`MODEL_CALL_STARTED`) and when it ends (`MODEL_CALL_COMPLETED`, with its tokens and time). An
 interrupted run therefore still shows which calls it made.

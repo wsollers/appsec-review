@@ -8,6 +8,7 @@ from typing import Any
 
 from appsec_review.inference import Infer
 from appsec_review.lean import asking, validate_lean_document
+from appsec_review.lean.determination import failures
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import Precondition
@@ -17,7 +18,7 @@ from appsec_review.lean.determination.proposition import Property, used_assumpti
 from appsec_review.lean.determination.render import read_question
 from appsec_review.lean.determination.rules import hint_for
 from appsec_review.lean.determination.statement_check import FindingText, may_rule_out
-from appsec_review.lean.determination.vocabulary import ModelErrorKind, PropertyTemplate
+from appsec_review.lean.determination.vocabulary import FailureClass, ModelErrorKind, PropertyTemplate
 
 from .inputs import Component
 from .settings import PropositionFreezeSettings
@@ -128,6 +129,10 @@ def describe_question(claim: Claim, component: Component, functions: Mapping[str
         "templates": [row.value for row in templates],
         "error_kinds": ({"fixed_by_the_rule": [row.value for row in hint.error_kinds]} if hint else
                         {"choose_from": [row.value for row in ModelErrorKind]}),
+        **({"failure_classes": {
+            "how_to_name": failures.HOW_TO_NAME,
+            "choose_from": [{"failure_class": row.value, "means": text} for row, text in failures.MEANINGS.items()],
+        }} if failures.needs_classes(claim) else {}),
         "functions": [_function(first, others, component) for first, *others in functions.values()],
         "assumptions": [{"assumption_id": item, "kind": named[item].kind.value, "statement": named[item].statement,
                          **({"formal_text": named[item].lean_expr} if named[item].lean_expr else {})}
@@ -140,15 +145,34 @@ def describe_question(claim: Claim, component: Component, functions: Mapping[str
     }
 
 
+def named_classes(raw: Any) -> frozenset[FailureClass]:
+    """The kinds of failure that an answer names, also when the answer cannot be used for another reason."""
+    rows = raw.get("failure_classes") if isinstance(raw, Mapping) else None
+    return frozenset(row for row in FailureClass if row.value in rows) if isinstance(rows, list) else frozenset()
+
+
+def _wrong_classes(raw: Mapping[str, Any], summary: Mapping[str, Any]) -> str | None:
+    named = raw.get("failure_classes", ())
+    if "failure_classes" not in summary:
+        return "failure_classes must be left out, because the task does not ask for it" if named else None
+    if unknown := sorted(set(named) - {row.value for row in FailureClass}):
+        return f"failure_classes names {', '.join(unknown)}, which the task does not list"
+    if not named and not summary.get("fixed", {}).get("failure_classes"):
+        return "failure_classes must name every kind of failure that the finding reports"
+    return None
+
+
 def read_answer(raw: Any, summary: Mapping[str, Any], repository_root: Path) -> tuple[Answer | None, tuple[str, ...]]:
     """The answer, or what is wrong with its form. Whether it can be frozen is not checked here."""
     if not isinstance(raw, Mapping):
         return None, ("the answer is not a JSON object",)
     if errors := validate_lean_document(ANSWER_FILE, raw, repository_root):
         return None, tuple(errors)
+    fault = _wrong_classes(raw, summary)
+    errors = [fault] if fault else []
     if raw["answer"] == "no_property":
-        return Answer(None, None, None, (), (), raw["rationale"]), ()
-    errors = []
+        return (None, tuple(errors)) if errors else (
+            Answer(None, None, None, (), (), raw["rationale"]), ())
     try:
         chosen = Property.from_mapping(raw["property"], "property")
     except ValueError as error:
