@@ -324,6 +324,22 @@ Each finding was asked once in each run, so little is known about how much the a
 The result holds for the author's instructions and question with these SHA-256 digests: `SKILL.md`
 `a42bd31a8d5b`, `author.py` `e80d63f286cd`.
 
+**These instructions have changed since, and the new ones have not been measured.** They now say two things
+that the four findings without a statement needed:
+
+- `no_undefined_behavior` covers an access that leaves an array or a member but stays inside the object around it.
+- For data that was never set, the template depends on whether this call uses the data or hands it on through
+  memory. An output buffer is no longer a reason to choose `postcondition`. If the function can hand memory to
+  its caller, a run can confirm the finding, but a proof can't dismiss it (`unset_data_not_covered`).
+
+They also say what a statement can state about a `double`: nothing about one that the function receives, and of
+a returned one only whether it is finite or a NaN and what its whole part is. The question lists those facts
+only if one of the offered functions returns a `double`.
+
+`tests/unit/lean_determination/member_findings.json` has six new findings for them: four about members and two
+about data that was never set. What is expected of each was written down before any model was asked, and
+`test_member_findings.py` runs these expected answers through the job.
+
 ## Settings
 
 | Setting | Meaning |

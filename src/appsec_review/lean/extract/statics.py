@@ -45,11 +45,12 @@ Item = int | tuple[Address, int]
 
 @dataclass(frozen=True)
 class GlobalData:
-    """Storage with known contents that never change."""
+    """Storage with known contents that never change. Two ``named`` constants never share their storage."""
 
     name: str
     align: int
     data: tuple[Item, ...]
+    named: bool = False
 
 
 @dataclass(frozen=True)
@@ -245,7 +246,7 @@ class Statics:
         assert gv is not None
         align = max(gv.align, 1)
         if gv.constant and gv.linkage not in ("weak", "common"):
-            return GlobalData(name, align, self.contents(unit, gv))
+            return GlobalData(name, align, self.contents(unit, gv), not gv.unnamed)
         return Storage(name, align, self.units[unit].layout.size(gv.ty), gv.constant, unit, symbol, gv.thread_local)
 
     # -- contents

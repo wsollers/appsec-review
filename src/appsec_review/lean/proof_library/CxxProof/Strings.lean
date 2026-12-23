@@ -178,15 +178,14 @@ theorem wp_string_index {x : BitVec 64} {Q : Ptr → Mem → Prop} (hb : Blk m b
     (hi : 0 ≤ i ∧ i + N.toNat ≤ n' ∧ N.toNat < 2 ^ 63 := by cxx_side) (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) :
     wp (StdString.index (.loc b o) x s) Q E m := by
   have e : x.toInt = x.toNat := BitVec.toInt_eq_toNat_of_lt (by omega)
-  rw [StdString.index, wp_bind]
-  refine wp_string_size hb h ?_ ha
-  rw [wp_bind]
-  refine wp_string_data hb h ?_ ha
-  have : (m.strict && decide (N.toNat < x.toNat)) = false := by cases m.strict <;> simp; omega
-  rw [wp_bind]
-  refine wp_getMem ?_
-  simp only [this, Bool.false_eq_true, ite_false, e]
-  exact wp_ptrAdd hc q (by omega)
+  rw [StdString.index]
+  refine wp_requiring ?_ ?_
+  · rw [wp_bind]
+    exact wp_string_size hb h (wp_if (fun k => absurd k (by omega)) fun _ => trivial) ha
+  · rw [wp_bind]
+    refine wp_string_data hb h ?_ ha
+    rw [e]
+    exact wp_ptrAdd hc q (by omega)
 
 @[inherit_doc wp_string_index]
 theorem wp_string_end {Q : Ptr → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o (.loc c i) N)

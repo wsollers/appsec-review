@@ -38,8 +38,9 @@ from typing import Any, NamedTuple
 from . import contracts
 from .library import Key, Library
 from .llir import Instr, IRSyntaxError, Layout, Type, Value
+from .loops import Fixed, distance, runs
 from .pointees import HINT, Declared, Pointees, Types, empty
-from .ssa import callee_name, promote
+from .ssa import Phi, callee_name, promote
 from .statics import GlobalData
 from .translate import Project, Refused, Translated, _Translator, call_type, check_results
 
@@ -242,6 +243,9 @@ class _Reader:
         self.g = promote(self.declared.convert(check_results(fn)))
         self.declared.use(self.g)
         self.steps: list[Step] = []
+        self.runs = runs(self.g, self.declared.defs, self.fixed)
+        #: The block that is being read.
+        self.block = self.g.order[0]
         #: The parameters that are pointers passed as integers.
         self.numbers = {fn.params[k].name for k in self.p.registers(*key).pointers}
 
@@ -270,6 +274,27 @@ class _Reader:
                 return None
             v = i.args[0]
         return limit.data if limit.op == "limit" else None
+
+    def fixed(self, v: Value) -> Fixed:
+        """``v`` without the constant distances that were added to it, and their sum.
+
+        A conversion ends that if it makes the address stand for a part."""
+        total = 0
+        while True:
+            i = self.declared.defs.get(v.data) if v.kind == "local" else None
+            if v.kind == "gep":
+                source, _, args = v.data
+            elif i is not None and i.op == "getelementptr" and i.args:
+                source, args = i.info["source"], i.args
+            elif i is not None and i.op == HINT and i.args and self.standing(i.args[0], i.info["type"]) is None:
+                v = i.args[0]
+                continue
+            else:
+                return v, total
+            more = distance(self.lay, source, args[1:])
+            if more is None:
+                return v, total
+            v, total = args[0], total + more
 
     # -- conversions
 
@@ -385,7 +410,8 @@ class _Reader:
 
     def operand(self, v: Value) -> Operand:
         if v.kind == "local":
-            return v.data
+            run = self.runs.get(v.data)
+            return f"{v.data} inside" if run is not None and self.g.dominates(run.body, self.block) else v.data
         if v.kind in ("null", "zero", "undef", "poison", "int"):
             return NOTHING
         if v.kind == "global":
@@ -439,11 +465,25 @@ class _Reader:
         g = self.g
         for n in g.order:
             for phi in g.phis[n]:
-                if carries(self.lay, phi.ty):
-                    self.add("join", *[self.operand(v) for v in phi.incoming.values() if v is not None], dst=phi.name)
+                if (run := self.runs.get(phi.name)) is not None:
+                    self.block = run.entry
+                    start = self.operand(run.start)
+                    self.add("move", start, dst=phi.name, path=(("move", run.low, run.high),))
+                    self.add("move", start, dst=f"{phi.name} inside", path=(("move", *run.inside),))
+                elif carries(self.lay, phi.ty):
+                    self.add("join", *self.incoming(phi), dst=phi.name)
+            self.block = n
             for ins in g.blocks[n].instrs:
                 self.instruction(ins)
         return self.steps
+
+    def incoming(self, phi: Phi) -> list[Operand]:
+        found = []
+        for before, v in phi.incoming.items():
+            if v is not None:
+                self.block = before
+                found.append(self.operand(v))
+        return found
 
     def instruction(self, ins: Instr) -> None:
         a = ins.args

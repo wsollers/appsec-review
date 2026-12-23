@@ -43,6 +43,7 @@ from appsec_review.lean.determination.vocabulary import (
     DependencyKind,
     FormalRole,
     Guarantor,
+    ModelErrorKind,
 )
 from appsec_review.lean.extract import library
 from appsec_review.lean.runner import LeanCommandOutcome
@@ -71,6 +72,7 @@ class Modeled(Checkout):
     memcpy: str | None = None  # the installed library whose memcpy parse relies on
     ends: tuple[str, ...] = ()  # functions parse can call that end the program
     outside: tuple[tuple[str, str, str], ...] = ()  # name, compiled type and description of others it can call
+    faults: tuple[ModelErrorKind, ...] = (ModelErrorKind.OUT_OF_BOUNDS_READ,)  # what its operations can report
 
     @property
     def contract(self) -> ComponentContract:
@@ -92,7 +94,7 @@ class Modeled(Checkout):
     def manifest(self) -> ModelManifest:
         given = super().manifest
         own = (*((("ext", "functions that are not modeled", "Ext"),) if self.outside else ()), *self.own)
-        rows = tuple(replace(row, model_symbol=f"Model.t.{row.function_id}.run", result_type=RESULT,
+        rows = tuple(replace(row, model_symbol=f"Model.t.{row.function_id}.run", result_type=RESULT, possible_errors=self.faults,
                              parameters=tuple(ModelParameter(*item) for item in (*own, *COPY))) if row.modeled else row
                      for row in given.functions)
         relied = () if self.memcpy is None else (ExternalAssumption(

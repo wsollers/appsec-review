@@ -1224,7 +1224,7 @@ def test_a_variant_leaves_the_same_calls_outside_the_model(tmp_path: Path, compi
         project.boundary = frozenset({"peer"})
     elif rule == "local":
         project.boundary = frozenset({"peer@src/peer.c"})
-        project.know(project.ambiguous, {("src/peer.c", "peer"): "peer@src/peer.c"})
+        project.know(project.ambiguous, {("src/peer.c", "peer"): "peer@src/peer.c"}, {})
     else:
         project.ambiguous = lambda _, symbol: symbol == "peer"
     result = sensitivity(asked, replace(FEW, edits=1))
