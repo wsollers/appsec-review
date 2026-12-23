@@ -69,6 +69,8 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
         "function-local static with dynamic initialization",
         "call to a function with several different definitions",
         "format ",
+        "jump out of the function",
+        "call that can return twice",
     ),
     Reason.UNSUPPORTED_TYPE: (
         "value of type ",
@@ -140,6 +142,8 @@ PLAIN: dict[str, str] = {
     "format directive": "formats text with a directive that the model does not cover ({0})",
     "format string with too few arguments": "formats text with fewer arguments than the pattern needs ({0})",
     "format argument of the wrong type": "formats text with an argument that does not fit the pattern ({0})",
+    "jump out of the function": "can leave without returning while the program goes on ({0})",
+    "call that can return twice": "calls {0}, which can return a second time",
     "compiler intrinsic": "uses a compiler operation that the generator does not support ({0})",
 }
 #: Compiler operations with a meaning of their own to a reader.

@@ -164,7 +164,7 @@
         {
           "precondition_id": "buffer",
           "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
-          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
           ]
@@ -192,7 +192,7 @@
         {
           "precondition_id": "buffer",
           "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
-          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
           ]
@@ -208,7 +208,7 @@
         {
           "precondition_id": "position",
           "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
           ]
@@ -236,7 +236,7 @@
         {
           "precondition_id": "buffer",
           "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
-          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
           ]
@@ -252,7 +252,7 @@
         {
           "precondition_id": "position",
           "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
           ]
@@ -260,7 +260,7 @@
         {
           "precondition_id": "string",
           "statement": "`pStr` is a zero-terminated string that is not part of the packer or its buffer. `Limit` has any value.",
-          "lean_expr": "terminated(pStr) ∧ separate(pStr, strlen(pStr) + 1, ptr(this_ + 0), u64(this_ + 8)) ∧ separate(pStr, strlen(pStr) + 1, this_, 32 + 1)",
+          "lean_expr": "terminated(pStr) ∧ separate(pStr, strlen(pStr) + 1, ptr(this_), u64(this_ + 8)) ∧ separate(pStr, strlen(pStr) + 1, this_, 32 + 1)",
           "assumption_ids": [
             "ADDED-STRING"
           ]
@@ -288,7 +288,7 @@
         {
           "precondition_id": "buffer",
           "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
-          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
           ]
@@ -304,7 +304,7 @@
         {
           "precondition_id": "position",
           "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
           ]
@@ -312,7 +312,7 @@
         {
           "precondition_id": "data",
           "statement": "`Size` is not negative. If it is positive, `pData` points to `Size` readable bytes that are not part of the packer's buffer.",
-          "lean_expr": "0 ≤ Size.toInt ∧ (0 < Size.toInt → readable(pData, Size.toInt) ∧ separate(pData, Size.toInt, ptr(this_ + 0), u64(this_ + 8)))",
+          "lean_expr": "0 ≤ Size.toInt ∧ (0 < Size.toInt → readable(pData, Size.toInt) ∧ separate(pData, Size.toInt, ptr(this_), u64(this_ + 8)))",
           "assumption_ids": [
             "ADDED-DATA"
           ]
@@ -377,7 +377,7 @@
         {
           "precondition_id": "position",
           "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
           ]
@@ -421,7 +421,7 @@
         {
           "precondition_id": "position",
           "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
           ]
@@ -465,7 +465,7 @@
         {
           "precondition_id": "position",
           "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
           ]
@@ -509,7 +509,7 @@
         {
           "precondition_id": "position",
           "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
           ]
@@ -553,7 +553,7 @@
         {
           "precondition_id": "position",
           "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
           ]
@@ -597,7 +597,7 @@
         {
           "precondition_id": "position",
           "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
           ]
@@ -633,7 +633,7 @@
         {
           "precondition_id": "buffer",
           "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
-          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
           ]
@@ -649,7 +649,7 @@
         {
           "precondition_id": "position",
           "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
           ]
@@ -677,7 +677,7 @@
         {
           "precondition_id": "buffer",
           "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
-          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
           ]
@@ -713,7 +713,7 @@
         {
           "precondition_id": "position",
           "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
           ]
@@ -769,7 +769,7 @@
         {
           "precondition_id": "position",
           "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
           ]
@@ -805,7 +805,7 @@
         {
           "precondition_id": "position",
           "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
-          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
           ]
@@ -872,7 +872,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt4PackEPhii",
-          "sha256": "4cc7f1d1689d771e9f50867d9c43e56298c18751b37efad67f42b6cf374c9725"
+          "sha256": "a0ec93d2d15b17eb8578cd41de89ce09b715be327b4101976034fbd49312768f"
         }
       ]
     },
@@ -893,7 +893,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt6UnpackEPKhPii",
-          "sha256": "693082ee0c97cf8641561e5f19e49a5b1f7d5628f3bdf584442dc9e231075e88"
+          "sha256": "ed985e772f50fa049764a2aa1850994b7afd59d62da4336fd757f7c27d3397b3"
         }
       ]
     },
@@ -914,7 +914,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt6UnpackEPKhPii",
-          "sha256": "693082ee0c97cf8641561e5f19e49a5b1f7d5628f3bdf584442dc9e231075e88"
+          "sha256": "ed985e772f50fa049764a2aa1850994b7afd59d62da4336fd757f7c27d3397b3"
         }
       ]
     },
@@ -936,17 +936,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
-          "sha256": "1367cf27727bc6dc1619f87c5ab192785971bc60348f17ee27ffdc49834d91f3"
+          "sha256": "16b76d1bf27f570498fbf2d193f4e3148d0366c6bab175edc87cb02eb8e65a68"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt8CompressEPKviPvi",
-          "sha256": "736d9bda4163f560c88f5a4ea6ef544d3f88ba25a0ee6eae1870ab00a9322a05"
+          "sha256": "010d0fb25ad6ca0f46954d5441505accbe0c8ad66a5ef846c8cbb301a533b562"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN13CDemoRecorder5WriteEiPKvi",
-          "sha256": "0152acb83c5d1a4c03a8b76371bc5bc38a541ae043df329d8f418ca7d20a475d"
+          "sha256": "8f3ee7af349a8a337b3cc30baf96bca29e44706ff5700de05c722498e327d1fa"
         }
       ]
     },
@@ -968,12 +968,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt8CompressEPKviPvi",
-          "sha256": "736d9bda4163f560c88f5a4ea6ef544d3f88ba25a0ee6eae1870ab00a9322a05"
+          "sha256": "010d0fb25ad6ca0f46954d5441505accbe0c8ad66a5ef846c8cbb301a533b562"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN13CDemoRecorder5WriteEiPKvi",
-          "sha256": "0152acb83c5d1a4c03a8b76371bc5bc38a541ae043df329d8f418ca7d20a475d"
+          "sha256": "8f3ee7af349a8a337b3cc30baf96bca29e44706ff5700de05c722498e327d1fa"
         }
       ]
     },
@@ -994,7 +994,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
-          "sha256": "1367cf27727bc6dc1619f87c5ab192785971bc60348f17ee27ffdc49834d91f3"
+          "sha256": "16b76d1bf27f570498fbf2d193f4e3148d0366c6bab175edc87cb02eb8e65a68"
         }
       ]
     },
@@ -1018,7 +1018,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker5ResetEPKvi",
-          "sha256": "9ddd51c5a0e507a5e9e43ba664d68e49d8a1cd9c4ecd8ae7102b31c264643d45"
+          "sha256": "90ca684ac3978c5a680a17e0c7a8523c251730613a7e21e28ee1ab8289749e14"
         },
         {
           "kind": "function_closure",
@@ -1069,47 +1069,47 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker15GetIntOrDefaultEi",
-          "sha256": "8af3d1fab4a4a8bdbb20a1ad5ca6e83c7a850575991f813e04b8d2803ecca3c6"
+          "sha256": "8bd5b9904bd7dc94b5fb6db7ddb9aeac3ed0a45f09eee83cc60153128030cdad"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker18GetUncompressedIntEv",
-          "sha256": "fe8d44e24b50edf0f69505e3a11619376ae17f4891d14c28b97b11d11262b259"
+          "sha256": "fbfcc6b8594d7940a8d598d63986fe109ed4ea203ac4d53c237d6073242b9870"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
-          "sha256": "6b07c0b846be8af2203d40a1b3828a2d408701852c2e448af05974f87599db54"
+          "sha256": "3f83ca6873f8a4db20a4985c051f1bba391a07ca637cbce4b545ed9d0c650ffb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "ec2c24b468b66c3c1f38ba97d0c6f8509ede59692f0044ef2ad4e66749495c2e"
+          "sha256": "7028149ccc5ad6fa60dd0130254a103e3aa574c4f4bc0c888b26be42230a0061"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "f3d281fc4ae8620791cc8352412f613d783ff7976efd15b92dfa986d824eff6e"
+          "sha256": "9004b67d0898c3435c9f0acb41aa26364febba923161282bf72819cae0231433"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "5d5ab5754f4925895a3c16ab12b2c4a57e21d58bc1d9c296d00bfaf60203c9af"
+          "sha256": "4a8adf53623a298d435d5e80b1f46bef0ebaf08454ef332e14664007c6b4d851"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteDataEv",
-          "sha256": "794fe4dfe3975873caf25e04f344c5729d14fe8ffdddfb94d640721621c87c93"
+          "sha256": "a3b29f71f4c8268573e939daac8a64b94f60123ce0644faf50413186a38ac09a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteSizeEv",
-          "sha256": "794fe4dfe3975873caf25e04f344c5729d14fe8ffdddfb94d640721621c87c93"
+          "sha256": "6d7c92cda96daa6041aa2bac0cd6b57dfba98101fd80a6d14d2f8dd2da632003"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker5ErrorEv",
-          "sha256": "67f8390cee9a8642ed641be09cac12e226493d2753e901fadfc492846c8602b7"
+          "sha256": "95da556474826d65009208af61dae695241489f538c6a5215114336022369605"
         }
       ]
     },
@@ -1132,32 +1132,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker15GetIntOrDefaultEi",
-          "sha256": "8af3d1fab4a4a8bdbb20a1ad5ca6e83c7a850575991f813e04b8d2803ecca3c6"
+          "sha256": "8bd5b9904bd7dc94b5fb6db7ddb9aeac3ed0a45f09eee83cc60153128030cdad"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker18GetUncompressedIntEv",
-          "sha256": "fe8d44e24b50edf0f69505e3a11619376ae17f4891d14c28b97b11d11262b259"
+          "sha256": "fbfcc6b8594d7940a8d598d63986fe109ed4ea203ac4d53c237d6073242b9870"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
-          "sha256": "6b07c0b846be8af2203d40a1b3828a2d408701852c2e448af05974f87599db54"
+          "sha256": "3f83ca6873f8a4db20a4985c051f1bba391a07ca637cbce4b545ed9d0c650ffb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "ec2c24b468b66c3c1f38ba97d0c6f8509ede59692f0044ef2ad4e66749495c2e"
+          "sha256": "7028149ccc5ad6fa60dd0130254a103e3aa574c4f4bc0c888b26be42230a0061"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "f3d281fc4ae8620791cc8352412f613d783ff7976efd15b92dfa986d824eff6e"
+          "sha256": "9004b67d0898c3435c9f0acb41aa26364febba923161282bf72819cae0231433"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "5d5ab5754f4925895a3c16ab12b2c4a57e21d58bc1d9c296d00bfaf60203c9af"
+          "sha256": "4a8adf53623a298d435d5e80b1f46bef0ebaf08454ef332e14664007c6b4d851"
         }
       ]
     },
@@ -1168,7 +1168,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "Reset stores the buffer's start, start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are private, and the class has no friend and no subclass (packer.h:53-79).",
       "formal_role": "hypothesis",
-      "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+      "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/packer.h:53-79",
@@ -1210,7 +1210,7 @@
       "guarantor": "caller",
       "guarantor_detail": "The buffer is a member of the same object in both subclasses, so it lives exactly as long as the packer (packer.h:37-51, teehistorian.cpp:16-26). The two fields that hold the buffer and its size are const.",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+      "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/packer.h:11-51",
@@ -1220,22 +1220,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker5ResetEv",
-          "sha256": "c26ced1fc4a1caf63f0ae6e946e6011910587920a2b858088c750792967542c8"
+          "sha256": "ca8fbe7ca674090fbcea9446829b32a3ff2780fa7931a126c7c597e95ddbbf74"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "c73232f9bf0c5d58634ae7455d159b65f5a417401f4dc8a6645252f5dc5969c1"
+          "sha256": "da9f8dc3ae889b758b9f0d4286a09689e1547452b6c250d4606e0c4f6a47de59"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "20bb0ced08154522f572bd805fdc25af5e1867d56d826604befcb68916730f40"
+          "sha256": "0462a72cd13c15c5078d38dbfa76383cb1b826bf9b9c3375611f3c9e9023ed6c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "3e63c2fed8bd55e48a55016e58c2b85e3292852bb1b5089c17cdede26901689d"
+          "sha256": "b506d64b49dfa2f6e0f1981fe86ad0a412bffb88f20f300a808d7cb0e8a849e0"
         },
         {
           "kind": "direct_callers",
@@ -1245,12 +1245,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4DataEv",
-          "sha256": "2d1cd2d4a9e279a95f913e398f2213d774e266e21f88102c0b56fdeb7c7ea765"
+          "sha256": "5ee8739c3ad159aa09234cc63c8fa764c50ae253fa6568b9e51f10becd2a15e3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "475f12aab98aecea6ef8d1516b1b6ac86fe6501849fdcac708568569e1dd8e16"
+          "sha256": "6405766215815ab757b975fe7bb5359e9ed5adaa0232907d910acf7c60874caa"
         }
       ]
     },
@@ -1273,27 +1273,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "c73232f9bf0c5d58634ae7455d159b65f5a417401f4dc8a6645252f5dc5969c1"
+          "sha256": "da9f8dc3ae889b758b9f0d4286a09689e1547452b6c250d4606e0c4f6a47de59"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "20bb0ced08154522f572bd805fdc25af5e1867d56d826604befcb68916730f40"
+          "sha256": "0462a72cd13c15c5078d38dbfa76383cb1b826bf9b9c3375611f3c9e9023ed6c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "3e63c2fed8bd55e48a55016e58c2b85e3292852bb1b5089c17cdede26901689d"
+          "sha256": "b506d64b49dfa2f6e0f1981fe86ad0a412bffb88f20f300a808d7cb0e8a849e0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "475f12aab98aecea6ef8d1516b1b6ac86fe6501849fdcac708568569e1dd8e16"
+          "sha256": "6405766215815ab757b975fe7bb5359e9ed5adaa0232907d910acf7c60874caa"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker5ErrorEv",
-          "sha256": "a3c9bf674c2bac0706e1de6f8e38cca5ef7cf7da27c386cc52c11e5d629a8b93"
+          "sha256": "64d517005eac73ce2fa6a37d23308fdf6729776d1ea7fa3e03aebefc61bc8695"
         }
       ]
     },
@@ -1304,7 +1304,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "The constructor stores the buffer and its size in const fields (packer.cpp:10-14), and Reset sets the other three (packer.cpp:16-21). The Add methods compare with the end before they move the position forward (packer.cpp:23-94). All fields are private, so the two subclasses cannot write them either (packer.h:11-32).",
       "formal_role": "hypothesis",
-      "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+      "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
       "origin": "model",
       "source_refs": [
         "src/engine/shared/packer.h:11-51",
@@ -1325,7 +1325,7 @@
       "guarantor": "caller",
       "guarantor_detail": "The callers pass literals, members and configuration strings that are always terminated, and strings that an unpacker returned.",
       "formal_role": "hypothesis",
-      "lean_expr": "terminated(pStr) ∧ separate(pStr, strlen(pStr) + 1, ptr(this_ + 0), u64(this_ + 8)) ∧ separate(pStr, strlen(pStr) + 1, this_, 32 + 1)",
+      "lean_expr": "terminated(pStr) ∧ separate(pStr, strlen(pStr) + 1, ptr(this_), u64(this_ + 8)) ∧ separate(pStr, strlen(pStr) + 1, this_, 32 + 1)",
       "origin": "model",
       "source_refs": [
         "src/engine/server/server.cpp:879-930",
@@ -1336,7 +1336,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "3e63c2fed8bd55e48a55016e58c2b85e3292852bb1b5089c17cdede26901689d"
+          "sha256": "b506d64b49dfa2f6e0f1981fe86ad0a412bffb88f20f300a808d7cb0e8a849e0"
         }
       ]
     },
@@ -1347,7 +1347,7 @@
       "guarantor": "caller",
       "guarantor_detail": "The callers pass sizeof of an object, the size of a vector or of another packer, or a chunk that was cut to the size of its source (server.cpp:1141-1165, 1442-1466). An empty vector may give a null pointer (server.cpp:2769-2799).",
       "formal_role": "hypothesis",
-      "lean_expr": "0 ≤ Size.toInt ∧ (0 < Size.toInt → readable(pData, Size.toInt) ∧ separate(pData, Size.toInt, ptr(this_ + 0), u64(this_ + 8)))",
+      "lean_expr": "0 ≤ Size.toInt ∧ (0 < Size.toInt → readable(pData, Size.toInt) ∧ separate(pData, Size.toInt, ptr(this_), u64(this_ + 8)))",
       "origin": "model",
       "source_refs": [
         "src/engine/server/server.cpp:1141-1167",
@@ -1359,7 +1359,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "20bb0ced08154522f572bd805fdc25af5e1867d56d826604befcb68916730f40"
+          "sha256": "0462a72cd13c15c5078d38dbfa76383cb1b826bf9b9c3375611f3c9e9023ed6c"
         }
       ]
     },
@@ -1377,22 +1377,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker5ResetEv",
-          "sha256": "c26ced1fc4a1caf63f0ae6e946e6011910587920a2b858088c750792967542c8"
+          "sha256": "ca8fbe7ca674090fbcea9446829b32a3ff2780fa7931a126c7c597e95ddbbf74"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "c73232f9bf0c5d58634ae7455d159b65f5a417401f4dc8a6645252f5dc5969c1"
+          "sha256": "da9f8dc3ae889b758b9f0d4286a09689e1547452b6c250d4606e0c4f6a47de59"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "20bb0ced08154522f572bd805fdc25af5e1867d56d826604befcb68916730f40"
+          "sha256": "0462a72cd13c15c5078d38dbfa76383cb1b826bf9b9c3375611f3c9e9023ed6c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "3e63c2fed8bd55e48a55016e58c2b85e3292852bb1b5089c17cdede26901689d"
+          "sha256": "b506d64b49dfa2f6e0f1981fe86ad0a412bffb88f20f300a808d7cb0e8a849e0"
         },
         {
           "kind": "direct_callers",
@@ -1402,17 +1402,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4DataEv",
-          "sha256": "2d1cd2d4a9e279a95f913e398f2213d774e266e21f88102c0b56fdeb7c7ea765"
+          "sha256": "5ee8739c3ad159aa09234cc63c8fa764c50ae253fa6568b9e51f10becd2a15e3"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "475f12aab98aecea6ef8d1516b1b6ac86fe6501849fdcac708568569e1dd8e16"
+          "sha256": "6405766215815ab757b975fe7bb5359e9ed5adaa0232907d910acf7c60874caa"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker5ErrorEv",
-          "sha256": "a3c9bf674c2bac0706e1de6f8e38cca5ef7cf7da27c386cc52c11e5d629a8b93"
+          "sha256": "64d517005eac73ce2fa6a37d23308fdf6729776d1ea7fa3e03aebefc61bc8695"
         }
       ]
     },
@@ -1430,52 +1430,52 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker15GetIntOrDefaultEi",
-          "sha256": "8af3d1fab4a4a8bdbb20a1ad5ca6e83c7a850575991f813e04b8d2803ecca3c6"
+          "sha256": "8bd5b9904bd7dc94b5fb6db7ddb9aeac3ed0a45f09eee83cc60153128030cdad"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker18GetUncompressedIntEv",
-          "sha256": "fe8d44e24b50edf0f69505e3a11619376ae17f4891d14c28b97b11d11262b259"
+          "sha256": "fbfcc6b8594d7940a8d598d63986fe109ed4ea203ac4d53c237d6073242b9870"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
-          "sha256": "6b07c0b846be8af2203d40a1b3828a2d408701852c2e448af05974f87599db54"
+          "sha256": "3f83ca6873f8a4db20a4985c051f1bba391a07ca637cbce4b545ed9d0c650ffb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker5ResetEPKvi",
-          "sha256": "9ddd51c5a0e507a5e9e43ba664d68e49d8a1cd9c4ecd8ae7102b31c264643d45"
+          "sha256": "90ca684ac3978c5a680a17e0c7a8523c251730613a7e21e28ee1ab8289749e14"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "ec2c24b468b66c3c1f38ba97d0c6f8509ede59692f0044ef2ad4e66749495c2e"
+          "sha256": "7028149ccc5ad6fa60dd0130254a103e3aa574c4f4bc0c888b26be42230a0061"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "f3d281fc4ae8620791cc8352412f613d783ff7976efd15b92dfa986d824eff6e"
+          "sha256": "9004b67d0898c3435c9f0acb41aa26364febba923161282bf72819cae0231433"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "5d5ab5754f4925895a3c16ab12b2c4a57e21d58bc1d9c296d00bfaf60203c9af"
+          "sha256": "4a8adf53623a298d435d5e80b1f46bef0ebaf08454ef332e14664007c6b4d851"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteDataEv",
-          "sha256": "794fe4dfe3975873caf25e04f344c5729d14fe8ffdddfb94d640721621c87c93"
+          "sha256": "a3b29f71f4c8268573e939daac8a64b94f60123ce0644faf50413186a38ac09a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteSizeEv",
-          "sha256": "794fe4dfe3975873caf25e04f344c5729d14fe8ffdddfb94d640721621c87c93"
+          "sha256": "6d7c92cda96daa6041aa2bac0cd6b57dfba98101fd80a6d14d2f8dd2da632003"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker5ErrorEv",
-          "sha256": "67f8390cee9a8642ed641be09cac12e226493d2753e901fadfc492846c8602b7"
+          "sha256": "95da556474826d65009208af61dae695241489f538c6a5215114336022369605"
         }
       ]
     },
@@ -1493,7 +1493,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN7CPackerC2Ev",
-          "sha256": "0ab4ba3ea29c54cdfc7ae194d0cc9fff42597ac8728384df5072d87611eb2e9f"
+          "sha256": "637922124f01b2dbe01f5da0f006f7b7816889c852378330ad6a2007c1da6a10"
         }
       ]
     }

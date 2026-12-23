@@ -82,7 +82,7 @@ def model_request(checker: Checker, task: CheckTask) -> ModelRequest:
         summary={
             "task": SPECIALIZED_WORKERS[WORKER_ID].task,
             "guidance_bundle_sha256": checker.bundle["sha256"],
-            "check": task.request.to_dict(),
+            "check": _numbered(task.request.to_dict()),
             "response_contract": compile_response_contract(ANSWER_SCHEMA, role=role),
         },
         allowed_scanners=(), allowed_build_systems=(), allowed_components=(),
@@ -90,6 +90,14 @@ def model_request(checker: Checker, task: CheckTask) -> ModelRequest:
         provider=model.provider, model=model.model, reasoning=model.reasoning,
         max_input_tokens=model.max_input_tokens, max_output_tokens=model.max_output_tokens,
     )
+
+
+def _numbered(request: dict[str, Any]) -> dict[str, Any]:
+    """Start every source line with its number. A model that has to count lines names the wrong ones."""
+    return {**request, "excerpts": [
+        {**row, "text": "\n".join(f"{number}: {line}" for number, line
+                                  in enumerate(row["text"].split("\n"), row["start_line"]))}
+        for row in request["excerpts"]]}
 
 
 class _Spent:

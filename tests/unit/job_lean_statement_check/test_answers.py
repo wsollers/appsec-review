@@ -39,6 +39,16 @@ def test_an_unreadable_answer_is_asked_for_again_and_both_calls_are_counted(tmp_
     assert model.requests[1].repair_errors and not model.requests[0].repair_errors
 
 
+def test_the_model_reads_every_source_line_with_its_real_number(tmp_path: Path) -> None:
+    model, task = Model(lambda _: says()), tasks(tmp_path)[0]
+    ask(checker(), task, infer=model)
+    shown = [(row["path"], *line.split(": ", 1)) for row in model.requests[0].summary["check"]["excerpts"]
+             for line in row["text"].split("\n")]
+    assert len(shown) == sum(row.end_line - row.start_line + 1 for row in task.request.excerpts) > 1
+    for path, number, text in shown:
+        assert (tmp_path / path).read_text().split("\n")[int(number) - 1] == text
+
+
 @pytest.mark.parametrize("failure, category", [
     (ProviderError("down"), "provider_error"), (ModelTimeout("slow"), "timeout"),
     (reply({"answer": "maybe"}), "model_output_invalid"),

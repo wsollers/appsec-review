@@ -619,6 +619,7 @@
         "tests/unit/job_lean_statement_check/test_command.py",
         "tests/unit/job_lean_statement_check/test_contract.py",
         "tests/unit/job_lean_statement_check/test_job.py",
+        "tests/unit/job_lean_statement_check/test_job_gaps.py",
         "tests/unit/job_lean_statement_check/test_questions.py"
       ],
       "integration": [],
@@ -1126,9 +1127,13 @@
     },
     "job_lean_proposition_freeze": {
       "unit": [
-        "tests/unit/job_lean_proposition_freeze/test_contract.py"
+        "tests/unit/job_lean_proposition_freeze/test_contract.py",
+        "tests/unit/job_lean_proposition_freeze/test_rounds.py",
+        "tests/unit/job_lean_proposition_freeze/test_statements.py"
       ],
-      "integration": [],
+      "integration": [
+        "tests/integration/job_lean_proposition_freeze/test_freeze_in_container.py"
+      ],
       "acceptance": [],
       "live": []
     }

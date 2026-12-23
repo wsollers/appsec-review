@@ -188,9 +188,7 @@ def _unit(repository_root: Path, infer: Infer,
             return {"terminal_status": ProducerStatus.NOT_APPLICABLE.value, "sha256": None, "gaps": []}
         claims = load_claims(job)
         if claims is None:
-            return {"terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value, "sha256": None, "gaps": [
-                producer_gap(GapCode.INPUT_UNAVAILABLE, "no claim set was published, so there is nothing to freeze",
-                             unit_id=unit.unit_id)]}
+            raise ValueError("no lean_claim_set was published")
         components, unmodeled = load_components(job, contracts)
         rounds = load_rounds(repository_root, previous_rounds(resolved_configuration(job.run_root)), claims,
                              components)
@@ -203,6 +201,12 @@ def _unit(repository_root: Path, infer: Infer,
                 "sha256": canonical_json_sha256(document), "claims": len(done), "frozen": frozen,
                 "undecided": len(done) - frozen, "gaps": gaps}
     return freeze
+
+
+def _job_status(_: JobContext, result: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The unit executor reports a target without a component contract as a success."""
+    status = result.get("outputs", {}).get(UNIT_ID, {}).get("terminal_status")
+    return {**result, "terminal_status": status} if status == ProducerStatus.NOT_APPLICABLE.value else result
 
 
 def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> None:
@@ -253,5 +257,6 @@ def build_job(*, infer: Infer = default_infer,
         JOB_ID, "lean_proposition_freeze", UnitExecutor(units).execute, units=units,
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.CHECKOUT,
         dispatch=DispatchClass.REVIEW_GRAPH, input_validators=(_validate_input,),
-        output_validators=(_validate_output,), schema_identity=LEAN_FREEZE_ROUND_ITEMS.schema,
+        output_validators=(_validate_output,), result_transform=_job_status,
+        schema_identity=LEAN_FREEZE_ROUND_ITEMS.schema,
     )
