@@ -349,6 +349,7 @@ def {name}.run (i : BitVec 32) : M (BitVec 32) := do
     statement = frozen.statement
     base = statement.constant.rpartition(".")[0]
     halves = "".join(f"""\
+open {base}.Version{number} in
 theorem half{number} : {base}.Version{number}.statement := by
   intro m i _
   refine ⟨0, ?_⟩
