@@ -90,8 +90,7 @@
           "lean_expr": "i32(this_ + 88) = u64(this_ + 80)",
           "assumption_ids": [
             "voters-counted"
-          ],
-          "confirms_only": true
+          ]
         }
       ]
     },
@@ -370,6 +369,14 @@
           "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1)",
           "assumption_ids": [
             "voter-apart"
+          ]
+        },
+        {
+          "precondition_id": "voters",
+          "statement": "voters_ is the number of entries in roll_.",
+          "lean_expr": "i32(this_ + 88) = u64(this_ + 80)",
+          "assumption_ids": [
+            "voters-counted"
           ]
         }
       ]
@@ -1192,23 +1199,17 @@
     },
     {
       "assumption_id": "voters-counted",
-      "kind": "caller_obligation",
-      "statement": "voters_ is the number of entries in roll_. cast and withdraw change both by one, and open sets both to 0. on_ballot makes one call at a time.",
-      "guarantor": "caller",
-      "guarantor_detail": "SessionTools::on_ballot, which makes one call at a time",
+      "kind": "data_invariant",
+      "statement": "Between calls, voters_ is the number of entries in roll_. Both start at 0. cast and withdraw change both by one, open sets both to 0, and no other function changes them. cast counts a voter before the map makes the entry, so this rests on the condition that requests for memory succeed. voters_ is at offset 88 and the number of entries at offset 80 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: open, cast and withdraw are its only functions that change the map or voters_",
       "formal_role": "hypothesis",
       "lean_expr": "i32(this_ + 88) = u64(this_ + 80)",
       "origin": "model",
       "source_refs": [
-        "gameserver/src/ballot.hpp: Ballot::open, Ballot::cast, Ballot::withdraw",
-        "gameserver/src/session_tools.hpp: SessionTools::on_ballot"
+        "gameserver/src/ballot.hpp: class Ballot, open, cast, withdraw"
       ],
       "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
-          "sha256": "6edc25269af094e3bfb72f9e7b21b4b2f556c602fc35977172c8a5a16d39972e"
-        },
         {
           "kind": "function_closure",
           "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
@@ -1221,10 +1222,60 @@
         },
         {
           "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot5closeEv",
+          "sha256": "dd72a2fb7b05ac0308c522c47e002d76bf21b29300f171c726daf907eb1bfb7e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6finishERb",
+          "sha256": "caee1aeffd8ec0b7a8097e0909586d3bda8bef322120c138d5c96426947e2ab3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6reopenEv",
+          "sha256": "761c5fc32732723f6d483c840605d23fef9d0924c42f349a2113ea0288cf4df2"
+        },
+        {
+          "kind": "function_closure",
           "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
           "sha256": "c80c65fb8767c62d2a03c30905083c31832dc28a14952d20de3835f8b3b1abc8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6BallotC2Ev",
+          "sha256": "35572c016bdeb88c5a96a2e97308aba1145436b896597c1363018715fd5d4b24"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::Ballot"
+        ],
+        "established_by": [
+          "studio_udp.Ballot.Ballot:892703247c"
+        ],
+        "kept_by": [
+          "studio_udp.Ballot.open:b5c2524758",
+          "studio_udp.Ballot.cast:b4b0178305",
+          "studio_udp.Ballot.withdraw:23cd0fe878",
+          "studio_udp.Ballot.close:ce68f8a3a0",
+          "studio_udp.Ballot.reopen:1ca9862c04",
+          "studio_udp.Ballot.finish:433a25821a",
+          "studio_udp.Ballot.approval_percent:bef4750513",
+          "studio_udp.Ballot.topic:f0d467d51d",
+          "studio_udp.Ballot.voters:e9ecf625eb",
+          "studio_udp.Ballot.approvals:c366918bfe",
+          "studio_udp.Ballot.phase_name:80cb5ca1c2"
+        ],
+        "ended_by": [
+          "studio_udp.Ballot.-Ballot:2b5b98fbaa"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "some-voters",
@@ -1281,6 +1332,10 @@
     {
       "subject": "the entries of a std::map",
       "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+    },
+    {
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
     },
     {
       "subject": "the build that was analysed",

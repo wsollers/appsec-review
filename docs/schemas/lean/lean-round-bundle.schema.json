@@ -124,6 +124,13 @@
         "type": "string",
         "pattern": "^[0-9a-f]{64}$"
       }
+    },
+    "description_tests": {
+      "type": "array",
+      "description": "How the descriptions of outside functions held up when the real functions were called. Without the key there are none.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
     }
   },
   "$defs": {

@@ -22,9 +22,10 @@ from appsec_review.lean.determination.libraries import (
     LibraryFunction,
     LibrarySymbol,
     LibraryTerms,
+    LibraryType,
 )
 from appsec_review.lean.determination.model import ModelManifest
-from appsec_review.lean.determination.vocabulary import AuthorKind
+from appsec_review.lean.determination.vocabulary import AuthorKind, TypeForm
 from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
@@ -219,6 +220,17 @@ def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_fil
     (folder / "libc-2.39.json").write_text(json.dumps(other.to_dict()), encoding="utf-8")
     contract["libraries"][0]["sha256"] = other.identity_sha256
     assert "but the build calls it as i32 (i32)" in bench.run({NAME: contract}).messages
+
+    stream = LibraryType("stream", "lib::Stream", TypeForm.OBJECT, "An open stream.")
+    with_type = replace(shared, terms=replace(shared.terms, types=(stream,)))
+    for functions, said in ((with_type.functions, "stream: the build has no debug information about lib::Stream."),
+                            (with_type.functions[1:], None)):
+        described = replace(with_type, functions=functions)
+        (folder / "libc-2.39.json").write_text(json.dumps(described.to_dict()), encoding="utf-8")
+        contract["libraries"] = [{"library_id": "libc-2.39", "sha256": described.identity_sha256,
+                                  "sizes": [{"type": "stream", "bytes": 8, "align": 8}]}]
+        got = bench.run({NAME: contract})
+        assert (got.component(NAME)["status"], said is None or said in got.messages) == ("failed" if said else "generated", True)
 
 
 def test_a_function_that_cannot_be_translated_is_listed_and_the_job_completes(bench: Bench) -> None:

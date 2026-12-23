@@ -4982,8 +4982,8 @@
       "reason": "The handlers rely on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing, on the reading functions to leave a request unchanged and on the constructors to build a reply. In the analysed build this is the stand-in library, whose object layout the conditions use. Strings that its parser returns contain no zero byte. A proof does not use that, because the library of the deployed server does not have this limit. Only a confirmation has to respect it, because it runs in the analysed build."
     },
     {
-      "subject": "memory for all sessions at once",
-      "reason": "handle_datagram, on_state_tick and on_diag_console have no assumption that requests for memory succeed. The last two list every session or setting, whose number and size no condition limits, and handle_datagram calls them. The operating system can refuse a single request that is large enough. The destructor of the server needs no memory."
+      "subject": "requests for memory in handle_datagram, on_state_tick and on_diag_console",
+      "reason": "No condition says whether they succeed, so a result about these three covers both outcomes. The destructor of the server needs no memory."
     },
     {
       "subject": "the ticket key (STUDIO_TICKET_HMAC_KEY)",
