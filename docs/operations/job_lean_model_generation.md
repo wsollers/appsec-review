@@ -227,6 +227,24 @@ published in both cases, but no decision may rest on a contradicted assumption.
 Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
 check also leaves out the traps that the job itself adds to find undefined behavior.
 
+### Functions that two contracts cover
+
+The job takes every contract with the name of the target, whatever commit it was written for. Two of them can
+therefore cover the same function. `job_lean_proposition_freeze` then uses the first contract, by ID, that has a
+model of the function, and the assumptions of the other contract do not count. If no contract has a model of it,
+claims about the function stay undecided.
+
+The job reports a gap for every two such contracts and says which contract is used for which function. The
+gap names up to three functions for each contract. `shared_functions` in `summary.json` lists all of them,
+and `used` is null if no contract has a model. The components are published as usual.
+
+Two functions count as the same if this build has them on the same source lines. This includes two versions of
+a template and a function in two build profiles. Functions of two files that only have the same name do not
+count. A contract is left out of this check if its build profile has no inventory.
+
+A claim that names several places uses the first contract that has a model of a function at any of them. A claim
+whose statement is kept from an earlier round stays with the contract of that round.
+
 ### Functions whose exceptions end the program
 
 If nothing catches an exception, C++ ends the program where the exception is thrown. No other code of the
@@ -360,6 +378,7 @@ full error.
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
+| `producer_reported_gap` with `both cover` | Two contracts cover the same source function, so claims about it can use only one of them. | See [Functions that two contracts cover](#functions-that-two-contracts-cover). Take the function out of one contract, or point `contracts` to a folder with one version of each contract. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |

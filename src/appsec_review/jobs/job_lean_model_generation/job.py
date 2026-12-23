@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,14 @@ from appsec_review.lean.extract.build_difference import COVERING, BuildCompariso
 from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
-from appsec_review.lean.extract.manifest import BlockingFunction, ModelPackage, Toolchain, build_manifest
+from appsec_review.lean.extract.manifest import (
+    BlockingFunction,
+    ManifestError,
+    ModelPackage,
+    Toolchain,
+    build_manifest,
+    scoped_functions,
+)
 from appsec_review.lean.extract.returning import doubt
 from appsec_review.lean.extract.uncaught import Exceptions, caught
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
@@ -148,6 +156,8 @@ class _Generation:
     components: dict[str, dict[str, Any]] = field(default_factory=dict)
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
+    places: dict[str, dict[str, tuple]] = field(default_factory=dict)  # The source lines of each contract's functions.
+    modeled: dict[str, set[str]] = field(default_factory=dict)
     lean: LeanTools | None = None
     host_failures: list[str] = field(default_factory=list)
 
@@ -211,6 +221,42 @@ class _Generation:
             self.gap(f"no component has a model because a tool or the host failed; resume the run after fixing it: "
                      f"{self.host_failures[0]}", code=GapCode.OUTPUT_MISSING, retryable=True)
 
+    def place(self, contract: ComponentContract, graph: CallGraph) -> None:
+        """Note where the functions of a contract are in this build. Claims find their contract by source lines."""
+        try:
+            found, _ = scoped_functions(contract, graph)
+        except ManifestError:
+            return  # The component fails with the same error, and says so.
+        rows = {item: graph.rows[key] for item, key in found.items()}
+        self.places[contract.contract_id] = {
+            item: (row.source_path, row.start_line, row.end_line) if row.start_line else (row.source_path, row.key)
+            for item, row in rows.items()}
+
+    def report_shared(self) -> list[dict[str, Any]]:
+        """A gap for each two contracts that cover the same source function, with the contract that is used for it."""
+        covering: dict[tuple, dict[str, list[str]]] = defaultdict(dict)
+        for name, places in sorted(self.places.items()):
+            for item, place in sorted(places.items()):
+                covering[place].setdefault(name, []).append(item)
+        pairs: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for rows in covering.values():
+            # The freeze job takes the first contract by ID that has a model of the function.
+            used = next((name for name, items in rows.items()
+                         if self.modeled.get(name, set()).intersection(items)), None)
+            for first, second in combinations(rows, 2):
+                pairs[first, second].append({"functions": {first: rows[first], second: rows[second]}, "used": used})
+        for (first, second), shared in sorted(pairs.items()):
+            chosen: dict[str | None, list[str]] = defaultdict(list)
+            for row in shared:
+                chosen[row["used"]].extend(row["functions"][first])
+            parts = [f"{f'contract {used}' if used else 'no contract'} for {', '.join(names[:3])}"
+                     + f" and {len(names) - 3} more" * (len(names) > 3)
+                     for used, names in sorted(chosen.items(), key=lambda row: (row[0] is None, row[0] or ""))]
+            self.gap(f"contracts {first} and {second} both cover {len(shared)} function{'s' * (len(shared) > 1)}. "
+                     "A new claim uses the first contract by ID that has a model of its function: "
+                     f"{'; '.join(parts)}", first)
+        return [{"contracts": list(pair), "functions": shared} for pair, shared in sorted(pairs.items())]
+
     # Build profiles
 
     def generate(self, contracts: Sequence[ComponentContract]) -> None:
@@ -273,6 +319,8 @@ class _Generation:
         if self.lean is None:
             self.lean = self.lean_factory(self.repository, self.run_root, self.settings, self.tool_io / "lean-version")
         graph = CallGraph(inventory)
+        for contract in contracts:
+            self.place(contract, graph)
         libraries: list[LinkedLibrary] = []
         self.attempt(f"finding the library files for build profile {name}", (),
                      lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
@@ -322,6 +370,7 @@ class _Generation:
                 self.gap(f"Component {name}: {text}", name)
         for text in caught(rebound.contract, manifest):
             self.gap(f"Component {name}: {text}", name)
+        self.modeled[name] = {row.function_id for row in manifest.functions if row.modeled}
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
             boundary_functions=plain(manifest.boundary_functions),
@@ -459,6 +508,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
     if selection.contracts:
         run.generate(selection.contracts)
         run.ask_for_a_retry()
+    shared = run.report_shared()
     status = (ProducerStatus.COMPLETED_WITH_GAPS if run.gaps else ProducerStatus.COMPLETED if selection.contracts
               else ProducerStatus.NOT_APPLICABLE)
     known = {contract.contract_id for contract in selection.contracts}
@@ -469,6 +519,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
         "unused_previous_rounds": [row.contract_id for row in settings.previous_rounds if row.contract_id not in known],
         "unused_boundary_functions": [row.contract_id for row in settings.boundary_functions
                                       if row.contract_id not in known],
+        "shared_functions": shared,
         "gaps": run.gaps,
     }
     unit.job.write_json(LEAN_MODEL_GENERATION_TOOL_IO, "summary.json", result)
@@ -477,7 +528,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
 
 def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
     return {"components": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
-            "unused_boundary_functions": []}
+            "unused_boundary_functions": [], "shared_functions": []}
 
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,

@@ -448,6 +448,48 @@ def test_a_failing_component_leaves_the_others(bench: Bench) -> None:
     assert set(functions_of(got, "second")) == {"other", "last"}
 
 
+@pytest.mark.parametrize("profile", [fakes.PROFILE, "debug-server"], ids=["one-profile", "two-profiles"])
+def test_a_function_that_two_contracts_cover_is_a_gap_and_both_components_are_published(
+        bench: Bench, profile: str) -> None:
+    second = {**bench.contract(CALLS, ("low", "other"), "second"), "build_profile": profile}
+    got = bench.run({NAME: bench.contract(CALLS, ("low", "next")), "second": second}, CALLS)
+
+    low = functions_of(got)["low"].function_id
+    [gap] = got.result["gaps"]
+    assert gap["retryable"] is False and gap["reason"] == (
+        "contracts packets and second both cover 1 function. A new claim uses the first contract by ID that has a model "
+        f"of its function: contract packets for {low}")
+    assert got.result["shared_functions"] == [{"contracts": [NAME, "second"], "functions": [
+        {"functions": {NAME: [low], "second": [low]}, "used": NAME}]}]
+    assert functions_of(got)["low"].modeled and functions_of(got, "second")["low"].modeled
+
+
+def test_functions_of_two_files_with_the_same_name_are_not_shared(bench: Bench) -> None:
+    files = {"a.c": "local low and 1\nnext call low\n", "b.c": "\nlocal low and 2\nlast call low\n"}
+    contracts = {name: bench.contract({path: files[path]}, ("low", caller), name)
+                 for name, path, caller in ((NAME, "a.c", "next"), ("second", "b.c", "last"))}
+    got = bench.run(contracts, files)
+
+    assert [row["linkage_name"] for contract in contracts.values() for row in contract["functions"]].count("low") == 2
+    assert all(functions_of(got, name)["low"].modeled for name in contracts)
+    assert got.result["gaps"] == [] and got.result["shared_functions"] == []
+
+
+def test_a_shared_function_uses_the_first_contract_that_has_a_model_of_it(bench: Bench) -> None:
+    files = {"a.c": "low asm\nnext call low\nwait asm\n"}
+    got = bench.run({"first": bench.contract(files, ("next", "wait"), "first"),
+                     "second": fakes.describing(bench.contract(files, ("next", "wait"), "second"), "low"),
+                     "third": fakes.describing(bench.contract(files, ("next",), "third"), "low")}, files)
+
+    assert not functions_of(got, "first")["next"].modeled and functions_of(got, "second")["next"].modeled
+    next_, wait = (functions_of(got, "second")[name].function_id for name in ("next", "wait"))
+    said = {tuple(gap["reason"].split()[1:4:2]): gap["reason"].split(": ", 1)[1]
+            for gap in got.result["gaps"] if "both cover" in gap["reason"]}
+    assert said == {("first", "second"): f"contract second for {next_}; no contract for {wait}",
+                    ("first", "third"): f"contract second for {next_}",
+                    ("second", "third"): f"contract second for {next_}"}
+
+
 def test_missing_cpp_output_is_a_gap_and_not_an_empty_result(bench: Bench) -> None:
     def gone(_run_root: Path) -> Any:
         raise ValueError("no accepted C++ build")
