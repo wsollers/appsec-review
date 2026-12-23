@@ -36,7 +36,7 @@ from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sh
 from . import variables
 from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer, wrong_outcomes
-from .descriptions import CallChecks, Description, applying, check_calls, lean_module, module_name, without_place
+from .descriptions import CallChecks, Description, applying, check_calls, lean_modules, module_name, without_place
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
 from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
@@ -575,8 +575,7 @@ class Comparer:
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
         checked = {name for p in plans for name, checks in p.result.described.items() if not checks.not_run}
         used = [n for n, d in enumerate(self.descriptions) if d.assumption_id in checked]
-        modules |= {module_name(n): lean_module(
-            n, self.descriptions[n], self.descriptions[n].assumption_id in self.leaving_out_throws) for n in used}
+        modules |= lean_modules(used, self.descriptions, self.leaving_out_throws)
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Answers"])
         good = [e if e.module.name not in rejected else None for e in entries]

@@ -7,10 +7,11 @@ on the memory that both sides had at the call and on what the real function then
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Container, Iterator, Mapping, Sequence
+from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from appsec_review.lean.determination.expressions import helpers, value_types, variables_of
+from appsec_review.lean.determination.expressions import value_types, variables_of
+from appsec_review.lean.determination.helper_module import NAMESPACE, shared_modules
 from appsec_review.lean.determination.outside import Outside as Description
 
 from .judge import (
@@ -131,11 +132,9 @@ def lean_module(number: int, d: Description, leaves_out_throws: bool = False) ->
     names = " ".join([BEFORE, *(name for name, _ in d.signature.parameters)])
     back, shown = _result(d)
     text = [
-        "import CxxModel\nimport CxxModel.Answers",
         "/-! Written by code from an assumption of the component contract. Do not edit. -/",
         OPTIONS,
-        f"namespace {module_name(number)}",
-        *helpers(d.terms, d.helpers),
+        f"namespace {module_name(number)}\nopen {NAMESPACE}",
         *d.definitions(0, size > LONG)[:4],
         f"""def description : CxxModel.Answers.Description where
   number := {number}
@@ -156,7 +155,17 @@ def lean_module(number: int, d: Description, leaves_out_throws: bool = False) ->
     | _, _, _, _ => false""",
         f"end {module_name(number)}",
     ]
-    return "\n\n".join(text) + "\n"
+    needed = ("CxxModel", "CxxModel.Answers", *(name for name, _ in shared_modules(*text)))
+    return "\n".join(f"import {name}" for name in needed) + "\n\n" + "\n\n".join(text) + "\n"
+
+
+def lean_modules(
+    numbers: Iterable[int], descriptions: Sequence[Description], leaving_out_throws: Container[str]
+) -> dict[str, str]:
+    """The modules of these descriptions and the shared ones that they import."""
+    own = {module_name(n): lean_module(n, descriptions[n], descriptions[n].assumption_id in leaving_out_throws)
+           for n in numbers}
+    return own | dict(shared_modules(*own.values())) if own else {}
 
 
 def check_calls(native: Run, model: Run, case: Case) -> Iterator[tuple[int, int, str, str, str]]:
