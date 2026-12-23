@@ -574,7 +574,7 @@ example : ¬ TALL.Allowed (mem [bytes (20 :: List.replicate 18 8 ++ [99])]) (P 0
 example : ¬ TALL.Allowed (mem [bytes (20 :: List.replicate 18 8 ++ [7])]) (P 0) := by decide
 def many : Mem := mem [{ kind := .malloc, data := (Array.range 1048560).map fun i => .val (if i % 24 = 20 then 24 else 0) }]
 def steps (n low : Int) : Bool :=
-  let size i := ((number' many (moved' (P 0) (i + 20)) 4).getD 0 : Int)
+  let size (i : Nat) : Int := (number' many (moved' (P 0) (i + 20)) 4).getD 0
   chained' n low size (fun _ => true) && chainThere' n low size (fun i => (number' many (moved' (P 0) (i + 20)) 4).isSome)
 #guard steps 1048560 24
 #guard !steps 1048559 24
