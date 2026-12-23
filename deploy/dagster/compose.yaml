@@ -32,6 +32,8 @@ x-dagster-environment: &dagster-environment
   APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES: ${APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES:-}
   APPSEC_REVIEW_MAX_COPILOT_DAEMONS: ${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-10}
   APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS: ${APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS:-10}
+  # How many Lean containers may run at once.
+  APPSEC_REVIEW_LEAN_CONTAINERS: ${APPSEC_REVIEW_LEAN_CONTAINERS:-2}
 
 x-dagster-service: &dagster-service
   # The exact image ID that lifecycle.py start/reload verified on this host against the trusted keys;

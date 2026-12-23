@@ -30,6 +30,8 @@ from .statement_check import (
     input_limits_sha256,
     kind_sha256,
     kinds_to_check,
+    reported_input_sha256,
+    reported_inputs,
 )
 from .tracing import functions_at, may_be_generated
 from .vocabulary import CheckSubject, DependencyChangeKind, DependencyKind
@@ -292,15 +294,19 @@ def callers_unseen(program: Program, graph: CallGraph) -> str | None:
     return None
 
 
-def rests_on_callers(ground: Grounds, state: DecisionState) -> bool:
-    """Whether the decision relies on something that another program with the same functions could break."""
+def rests_on_callers(proposition: FrozenProposition, ground: Grounds, state: DecisionState) -> bool:
+    """Whether another program with the same functions could break what the decision relies on.
+
+    One could also pass the reported input that the callers looked at do not.
+    """
     known = assumption_index(state.contract, state.manifest)
-    return any(known[item].differs_by_program for item in ground.assumption_ids if item in known)
+    return bool(reported_inputs(proposition, state.contract)) or any(
+        known[item].differs_by_program for item in ground.assumption_ids if item in known)
 
 
 def _caller_coverage(claim: Claim, proposition: FrozenProposition, ground: Grounds,
                      state: DecisionState) -> list[Dependency]:
-    if not rests_on_callers(ground, state):
+    if not rests_on_callers(proposition, ground, state):
         return []
     return [Dependency(K.CALLER_COVERAGE, "programs", canonical_json_sha256([
         [row.program_id, row.main_path, callers_unseen(row, state.graph)]
@@ -335,9 +341,13 @@ def questions(proposition: FrozenProposition, state: DecisionState,
     limits are not in this list. Neither are the questions about other contracts, which
     ``ground_questions`` gives for each part of the grounds.
     """
+    contract = state.contract
     return (
         (CheckSubject.LEAN_STATEMENT, "statement", proposition.reading_sha256),
         *ground_questions(Grounds.of(proposition, state), state, used.setup),
+        *((CheckSubject.REPORTED_INPUT, item, reported_input_sha256(
+            proposition, row, contract, state.manifest, state.graph, state.others))
+          for item in reported_inputs(proposition, contract) if (row := contract.assumption(item)) is not None),
         *((CheckSubject.OUTSIDE_ANSWER, row.answer_id, row.content_sha256) for row in used.scripted))
 
 

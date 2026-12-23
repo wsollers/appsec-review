@@ -17,7 +17,7 @@ from typing import Any, Protocol
 from appsec_review.inference import Infer
 from appsec_review.lean import validate_lean_document
 from appsec_review.lean.asking import ModelAgent, Reply, printable
-from appsec_review.lean.determination.checker import ProofCheck, Question
+from appsec_review.lean.determination.checker import ProofCheck, Question, Refusal
 from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement
@@ -37,6 +37,10 @@ AGENT_NAME = "proof-writer"
 THEOREM = "statement_holds"
 #: Earlier attempts that are shown with their full text. Of older ones only the error is shown.
 _FULL_ATTEMPTS = 2
+_OUT_OF_MEMORY = "excessive memory consumption"
+_SPLIT_ADVICE = ("Lean ran out of memory or time, which says nothing about whether the statement holds. Move the "
+                 "arithmetic out of the large proof into small separate lemmas about plain variables, with only the "
+                 "hypotheses they need, and prove one lemma for each called function.")
 _NOTHING = Cost(cost_microusd=0)
 
 Provable = FrozenProposition | FactStatement
@@ -300,7 +304,7 @@ class ProofSearch:
             self._note(work, reply, folder, TryResult.REFUSED, checked.done.detail, checked, source)
             last = f"The last one was refused: {checked.done.refusal}: {checked.done.detail}"
             work.attempts.append({"lean": source.decode(), "refused_because": checked.done.refusal,
-                                  "message": printable(checked.done.detail)})
+                                  "message": printable(checked.done.detail), **_advice(checked.done)})
         return ended(StepResult.SPENT, f"None of the {examined} proofs that were tried holds. {last}")
 
     def _keep(self, work: _Work, reply: Reply[Answer]) -> str:
@@ -320,6 +324,11 @@ class ProofSearch:
             total_cost([reply, checked]) if checked is not None else reply.cost,
             checked.lean if checked is not None else LeanUse(), reply.usage_reported, reply.agent.provider,
             reply.agent.model, folder))
+
+
+def _advice(refused: ProofCheck) -> dict[str, str]:
+    spent = refused.refusal is Refusal.LIMIT_REACHED or _OUT_OF_MEMORY in refused.detail
+    return {"advice": _SPLIT_ADVICE} if spent else {}
 
 
 def _out_of_time(when: str) -> Step:
