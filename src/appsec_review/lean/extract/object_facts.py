@@ -18,7 +18,7 @@ from math import gcd
 
 from ..determination.expressions import Scope, Term, condition
 from .leanprint import lean_type
-from .llir import Function
+from .llir import Function, Module, Type
 from .objects import WORD, Access, Objects, Thing
 from .pointers import ANYWHERE, INLINE, STRING, ZERO, Shift, shift
 from .translate import RESERVED, ident, scalar
@@ -88,6 +88,16 @@ def parameters(fn: Function) -> tuple[tuple[str, str], ...]:
     return tuple(out)
 
 
+def result_type(module: Module, ty: Type) -> str:
+    """The type of a returned value as the model gives it. A small object comes back as two values."""
+    whole = module.expand(ty)
+    if whole[0] == "struct":
+        return lean_type(tuple(scalar(part) for part in whole[2]))
+    if whole[0] == "array":
+        return lean_type((scalar(whole[2]),) * whole[1])
+    return lean_type(scalar(ty))
+
+
 class Changes:
     def __init__(self, objects: Objects) -> None:
         self.objects = objects
@@ -133,11 +143,12 @@ class _Look:
     def __init__(self, objects: Objects, listed: Listed) -> None:
         self.o, self.key = objects, listed.key
         unit, name = objects.program.by_key[listed.key]
-        fn = objects.program.digests[unit].m.function(name)
+        module = objects.program.digests[unit].m
+        fn = module.function(name)
         types = parameters(fn)
         self.index: Mapping[str, int] = {n: k for k, (n, _) in enumerate(types)}
-        result = lean_type(scalar(fn.ret))
-        self.term = condition(listed.text, Scope(types, result if "result" in listed.text else None))
+        returned = result_type(module, fn.ret) if "result" in listed.text else None
+        self.term = condition(listed.text, Scope(types, returned))
         self.regions: set[Region] = set()
         self.reached = False
 

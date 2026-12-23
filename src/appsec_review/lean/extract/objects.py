@@ -11,7 +11,7 @@ containers of different users stay apart. Its effects count as those of that use
 
 The order of statements is not used, so a function that may write an object is one that contains such
 a write, whether or not it can happen at a given time. What cannot be followed is reported with its
-reason and never left out: see ``Objects.lost``. Beyond what ``pointers`` assumes, the result relies
+reason and never left out: see ``Objects.lost`` and ``Objects.blind``. Beyond what ``pointers`` assumes, the result relies
 on three things: code outside the build only reaches addresses that the program gave to it, an
 address that is stored as a number and read back as a pointer is seen only if it was stored whole,
 and the characters of a string are never used as an address.
@@ -31,6 +31,7 @@ from .pointers import (
     INLINE,
     RESULT,
     STRING,
+    TABLES,
     ZERO,
     Address,
     Effect,
@@ -198,6 +199,9 @@ class Objects:
         self.rules[self.unknown][("escape",)] = None
         self.add(self.unknown, {self.place(self.library, ANYWHERE)})
         self.exceptions = self.node()
+        #: Holds what is never an address: null, other constants, and text that is loaded as a number.
+        self.nothing = self.node()
+        self.add(self.nothing, {self.place(Thing("constant", "nothing", text=True), ZERO)})
         self.waiting: list[Instance] = []
 
     # -- reading ----------------------------------------------------------------------
@@ -631,6 +635,11 @@ class Objects:
             return self.thing(self.where[target], target)
         if target in m.globals_text:
             g = m.global_var(target)
+            if target in TABLES and not m.defines_global(target):
+                table = self.shared(("outside", target), lambda: Thing("variable", target))
+                for k, member in enumerate(TABLES[target].split(), 2):
+                    self.edge(self.known(self.thing(unit, member)), self.cell(table, Shift(k * WORD)))
+                return table
             if not m.defines_global(target):
                 return self.shared(("outside", target), lambda: Thing("library", target))
             one = (unit if g.linkage in ("internal", "private") else "", target)
@@ -845,19 +854,19 @@ class Objects:
             self.edge(self.known(made), dst)  # type: ignore[arg-type]
         elif op == "join":
             for x in src:
-                if x is not None:
-                    self.edge(x, dst)  # type: ignore[arg-type]
+                self.edge(self.nothing if x is None else x, dst)  # type: ignore[arg-type]
+        elif op in ("move", "load", "text") and first is None:
+            self.edge(self.nothing, dst)  # type: ignore[arg-type]
         elif op == "move":
-            if first is not None and e.shift == ZERO:
+            if e.shift == ZERO:
                 self.edge(first, dst)  # type: ignore[arg-type]
-            elif first is not None:
-                self.rule(first, "move", dst, e.shift)
+            else:
+                self.rule(first, "move", dst, e.shift)  # type: ignore[arg-type]
         elif op in ("load", "text"):
-            if first is not None:
-                self.rule(first, op, dst, _is_aligned(e))
+            self.rule(first, op, dst, _is_aligned(e))  # type: ignore[arg-type]
         elif op == "store":
-            if first is not None and src[1] is not None:
-                self.rule(first, "store", src[1], _is_aligned(e))
+            if first is not None:
+                self.rule(first, "store", self.nothing if src[1] is None else src[1], _is_aligned(e))
         elif op == "inline":
             if first is not None:
                 self.rule(first, "inline")
@@ -903,8 +912,8 @@ class Objects:
             for p in new:
                 thing, at = places[p]
                 if thing.text:
-                    continue
-                if isinstance(thing, Group):
+                    self.edge(self.nothing, rule[1])
+                elif isinstance(thing, Group):
                     self.edge(self.exit(thing, at, rule[2], kind == "text"), rule[1])
                 elif thing.kind == "library":
                     self.edge(self.reader(thing, at), rule[1])
@@ -1010,8 +1019,7 @@ class Objects:
             self.targets[site].add(key)
             i = self.instance(key, owner)
             for k, x in enumerate(src):
-                if x is None:
-                    continue
+                x = self.nothing if x is None else x
                 if k < i.code.parameters:
                     self.edge(x, i.base + k)
                 elif i.code.vararg:
@@ -1037,8 +1045,7 @@ class Objects:
             self.node()
         i = Instance(code, base, owner, f"{name}@{site}")
         for k, x in enumerate(src[: code.parameters]):
-            if x is not None:
-                self.edge(x, base + k)
+            self.edge(self.nothing if x is None else x, base + k)
         if dst is not None:
             self.edge(base + code.names[RESULT], dst)
         self.link(i)
@@ -1112,11 +1119,16 @@ class Objects:
         return out
 
     def blind(self) -> dict[str, set[str]]:
-        """Functions with a write or call whose address leads to nothing known, and which."""
+        """Functions with a write or call whose address leads to nothing known, and which.
+
+        An address that can only be null is known: nothing is written or called there."""
         out: dict[str, set[str]] = defaultdict(set)
-        calls = ((owner, e, -1 if site not in self.targets else n) for site, (owner, e, n) in enumerate(self.calls))
-        for owner, e, n in (*self.accesses, *calls):
-            if (n < 0 or not self.leads(n)) and e.what != "exception":
+        null = self.leads(self.nothing)
+        calls = ((o, e, n) for site, (o, e, n) in enumerate(self.calls) if site not in self.targets)
+        found = [*((o, e) for o, e, n in self.accesses if not self.leads(n))]
+        found += [(o, e) for o, e, n in calls if n < 0 or self.leads(n) != null]
+        for owner, e in found:
+            if e.what != "exception":
                 out[owner].add(f"{e.op} in line {e.ins.dbg if e.ins else None}: {e.ins.text.strip() if e.ins else e}")
         return out
 
@@ -1306,7 +1318,7 @@ def _shortened(steps: list[Effect]) -> list[Effect]:
         return None if x in seen else x
 
     kept = [renamed(e, name) if e.dst not in same else e for e in kept]
-    kept = [e for e in kept if not (e.op in ("move", "load", "text", "inline", "free", "write") and e.src[0] is None)]
+    kept = [e for e in kept if not (e.op in ("inline", "free", "write") and e.src[0] is None)]
     moves: dict[Operand, Effect] = {}
     for k, e in enumerate(kept):
         if e.op == "move" and defined[e.dst] == 1:
