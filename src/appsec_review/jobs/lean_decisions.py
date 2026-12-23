@@ -28,6 +28,7 @@ from appsec_review.reporting.suite.lean_determination import LeanDecisions, make
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
 from appsec_review.reporting.suite.lean_nothing_judged import Cause, NothingJudged, Supplied, group
 from appsec_review.reporting.suite.library_advisories import LibraryAdvisories
+from appsec_review.review.models import ClaimState
 from appsec_review.runtime.artifacts import Artifact, ResolvedInput
 from appsec_review.runtime.job import JobContext
 from appsec_review.storage import atomic_bytes
@@ -45,6 +46,9 @@ from .job_lean_round_record.records import NO_MODEL, published_run, round_folder
 
 INPUTS = (LEAN_RUN_RECORD, LEAN_ROUND_BUNDLE, LEAN_CLAIM_INTAKE)
 PAGE_INPUTS = (*INPUTS, DEPENDENCY_HANDOFF, NATIVE_ADVISORY_LOOKUP)
+# What the final report counts as an explicit negative. A claim without enough evidence was not rejected.
+REJECTED = frozenset({ClaimState.CONTRADICTED, ClaimState.NOT_REACHABLE,
+                      ClaimState.NOT_EXPLOITABLE_IN_OBSERVED_CONFIGURATION})
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,24 +111,30 @@ def read_decisions(context: JobContext, *, move_refuted: bool) -> PublishedDecis
     found = context.require_inputs(LEAN_CLAIM_INTAKE)
     if len(found) != 1:
         raise LeanReportError(f"this run has {len(found)} records of how its findings were read")
-    claims_of, left_out = _findings_of_review(found[0].read_json(), run.claims)
-    return PublishedDecisions(decisions, make_marks(decisions, claims_of, left_out, move_refuted))
+    claims_of, left_out, rejected = _findings_of_review(found[0].read_json(), run.claims)
+    return PublishedDecisions(decisions, make_marks(decisions, claims_of, left_out, move_refuted, rejected))
 
 
-def _findings_of_review(intake: Mapping[str, Any], claims: ClaimSet) -> tuple[dict[str, list[str]], dict[str, str]]:
-    """Which claims each finding of the review itself became, and why the others became none.
+def _findings_of_review(intake: Mapping[str, Any], claims: ClaimSet,
+                        ) -> tuple[dict[str, list[str]], dict[str, str], set[str]]:
+    """Which claims each finding of the review itself became, why the others became none, and which
+    findings the review rejected.
 
-    A claim that continues an earlier one keeps the finding ID of the earlier run. Only the intake record
-    has the ID that this run's reports use.
+    A claim that continues an earlier one keeps the finding ID and the state of the earlier run. Only the
+    intake record has those of this run.
     """
     if intake["claim_set"]["sha256"] != claims.identity_sha256:
         raise LeanReportError("the findings were read again after the Lean run was saved")
     claims_of: defaultdict[str, list[str]] = defaultdict(list)
+    rejected = set()
     for row in intake["claims"]:
         if row["source_id"] == RUN_SOURCE_ID and row["reported"] is not None:
-            claims_of[row["reported"]["source_finding_id"]].append(row["claim_id"])
+            finding = row["reported"]["source_finding_id"]
+            claims_of[finding].append(row["claim_id"])
+            if row["reported"]["upstream_state"] in REJECTED:
+                rejected.add(finding)
     return dict(claims_of), {row.source_finding_id: words(row.reason) for row in claims.excluded
-                             if row.source_id == RUN_SOURCE_ID}
+                             if row.source_id == RUN_SOURCE_ID}, rejected
 
 
 def _no_decisions(context: JobContext) -> NoDecisions | None:
@@ -181,13 +191,14 @@ def _from(folder: Path, item: ResolvedInput, context: JobContext) -> str | None:
     return Path(os.path.relpath(found, folder.resolve())).as_posix()
 
 
-def with_decisions(report: Mapping[str, Any], assembled: Mapping[str, Any], id_key: str, lists: Sequence[str],
-                   fixed_lists: Sequence[str] = ()) -> Mapping[str, Any]:
+def with_decisions(report: Mapping[str, Any], assembled: Mapping[str, Any], id_key: str, state_key: str,
+                   lists: Sequence[str], fixed_lists: Sequence[str] = ()) -> Mapping[str, Any]:
     """The report as its readable forms show it. If the Lean jobs were off, it is the report itself."""
     lean = assembled.get("lean") or {}
     if "notice" in lean:
         return {**report, NOTICE: tuple(lean["notice"])}
-    return marked_view(report, LeanMarks.from_json(lean["marks"]) if lean else None, id_key, lists, fixed_lists)
+    return marked_view(report, LeanMarks.from_json(lean["marks"]) if lean else None, id_key, state_key, lists,
+                       fixed_lists)
 
 
 def check_page(run_root: Path, assembled: Mapping[str, Any]) -> None:

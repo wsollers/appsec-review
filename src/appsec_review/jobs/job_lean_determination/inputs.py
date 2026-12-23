@@ -39,6 +39,7 @@ from appsec_review.lean.determination.proposition import FrozenProposition, chec
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import StatementCheck, index_checks
 from appsec_review.lean.determination.upkeep import kept_state, plan_upkeep
+from appsec_review.lean.proof_library import proof_library_digest
 from appsec_review.runtime import JobContext
 
 CONSUMES = (
@@ -155,7 +156,7 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
     rounds = load_rounds(context, Path(context.repository_root), claims, components)
     compared = _compared(context)
     checks = standing_checks(context, rounds, statement_checker)
-    grounds = {}
+    grounds, library = {}, proof_library_digest()
     for component in components:
         contract_id = component.contract.contract_id
         items, records = compared.get(folders[contract_id], ({}, {}))
@@ -163,7 +164,7 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
             items, records = {}, {}
         grounds[contract_id] = Ground(component, folders[contract_id], DecisionState(
             component.contract, component.manifest, component.graph, records, proof_checker(), settings_sha256,
-            items.get("native_environment_sha256", _NOT_COMPARED), checks))
+            items.get("native_environment_sha256", _NOT_COMPARED), checks, proof_library_sha256=library))
     inputs = Inputs(
         claims, connected(grounds), unmodeled, _planned(rounds, grounds, statement_checker),
         MappingProxyType({row.build_profile: CallGraph(row) for row in load_inventories(context)}),

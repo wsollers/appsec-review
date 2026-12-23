@@ -12,6 +12,7 @@ from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.component import ComponentContract, Precondition
 from appsec_review.lean.determination.vocabulary import DecisionBasis, DependencyKind, UndecidedReason
 from tests.unit.job_lean_determination.run import (
+    Calling,
     Given,
     Ran,
     Writer,
@@ -19,6 +20,9 @@ from tests.unit.job_lean_determination.run import (
     fails,
     finding,
     gives_up,
+    lemma,
+    lemmas,
+    needs,
     proves,
     run,
     target,
@@ -27,7 +31,7 @@ from tests.unit.job_lean_statement_check import scene
 from tests.unit.lean_determination.examples import RECV, Target, closed, function, sha, throwing
 from tests.unit.lean_determination.runs import make_run, no_contract
 
-OTHER_PROOF = "theorem statement_holds : stated := by\n  decide"
+OTHER_PROOF = "by\n  decide"
 REFUTED, CONFIRMED = {"V-1": ("refuted", None)}, {"V-1": ("confirmed", None)}
 
 
@@ -66,6 +70,15 @@ def test_another_checker_checks_the_old_proof_without_a_model_call(tmp_path: Pat
     assert result.proof.checker == checker and done.row().route.value == "rechecked"
 
 
+def test_a_proof_in_several_modules_is_checked_again_as_a_whole(tmp_path: Path) -> None:
+    before = first(tmp_path, Calling.of(target()), writer=Writer.in_turn(
+        needs("read_u16"), lemmas(lemma("small")), proves("by\n  exact read_u16_1.small")))
+    done = run(tmp_path, kept(before, edited(before.given.target, "unrelated", checker=replace(
+        before.given.target.checker, sha256="7" * 64))), name="run-2", previous=[before.as_round()])
+    old, new = before.results["V-1"].proof.modules, done.results["V-1"].proof.modules
+    assert done.decided == REFUTED and len(old) == 2 and new == old and set(done.sources) == {row.sha256 for row in old}
+
+
 def test_a_claim_with_another_statement_is_decided_from_the_start(tmp_path: Path) -> None:
     before = first(tmp_path)
     more = Precondition("short", "a packet has at most 1500 bytes", "n.toNat <= 1500", ("caller-length",))
@@ -96,7 +109,7 @@ def test_an_old_proof_that_no_longer_holds_is_withdrawn(tmp_path: Path) -> None:
     assert done.decided == {"V-1": ("undecided", "no_proof_or_counterexample")}
     assert (result.basis, result.previous.result) == (DecisionBasis.WITHDRAWN, before.results["V-1"].ref)
     assert [name for name, _ in done.steps()] == ["counterexample", "sensitivity", "rerun", "proof"]
-    assert "omega" in done.writer.requests[0].summary["earlier_proof"]["lean"]
+    assert "omega" in done.writer.requests[0].summary["earlier_proof"]["modules"][0]["lean"]
 
 
 class LibraryPin(Target):

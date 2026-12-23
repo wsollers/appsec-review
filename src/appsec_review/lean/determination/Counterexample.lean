@@ -40,10 +40,19 @@ def mayDiffer : Outcome α → Bool
   | .ub .. | .stuck .. => true
   | .outOfFuel => false
 
+/-- The case with 190 in every byte that it leaves unset, as in the native build, or none if it sets all. -/
+def filled (c : Harness.Case) : Option Harness.Case :=
+  let unset (b : Block) := b.data.any fun | .undef => true | _ => false
+  let fill (b : Block) : Block := { b with data := b.data.map fun | .undef => .val 190#8 | x => x }
+  if c.blocks.any unset || c.vars.any fun v => unset v.2 then
+    some { c with blocks := c.blocks.map fill, vars := c.vars.map fun v => (v.1, fill v.2) }
+  else none
+
 /-- One line per case: its id, `allowed` followed by `within` if there is one, `holds`, the situations,
 and the outcome as the comparison harness prints it. A case that ends in undefined behaviour is run
-again as `<id>~` without the checks that sanitizers cannot make. A case whose result differs when
-open results do is printed again as `<id>?<name>`, with the name from `picks`. -/
+again as `<id>~` without the checks that sanitizers cannot make. A case that ends in another way in
+which the statement is false is run again as `<id>=` with its unset bytes filled in. A case whose
+result differs when open results do is printed again as `<id>?<name>`, with the name from `picks`. -/
 def main (ask : Mem → List Val → Option Answer) (globals : List (String × Block)) (limit : Nat)
     (args : List String) : IO UInt32 := do
   let globals := Harness.dedup globals
@@ -61,6 +70,10 @@ def main (ask : Mem → List Val → Option Answer) (globals : List (String × B
         if a.outcome.isUB then
           if let some b := run pick false then
             h.putStrLn s!"{id}~ 0 0 - {Harness.showOutcome b.outcome}"
+        else if !a.holds then
+          if let some full := filled c then
+            if let some b := ask { Harness.initial globals limit full true with pick } full.args then
+              h.putStrLn s!"{id}= {show' b}"
       let first : Nat → Nat := fun _ => 0
       match run first true with
       | none => h.putStrLn s!"{c.id} 0 0 - harness the case does not fit the statement"

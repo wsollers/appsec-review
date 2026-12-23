@@ -196,8 +196,7 @@ class _Assembly:
         return tuple(statements[row] for row in stated if row in statements), kept, tuple(items)
 
     def _sources(self, results: Iterable[DeterminationResult], proofs: Iterable[FactProof]) -> dict[str, bytes]:
-        named = {row.proof.proof_source_sha256 for row in (*results, *proofs) if row.proof is not None}
-        named |= {row.proof.proof_source_sha256 for item in results for row in item.other_versions if row.proof is not None}
+        named = {key for row in (*results, *proofs) if row.proof is not None for key in row.proof.source_sha256s}
         return {key: self.made.sources[key] for key in sorted(named) if key in self.made.sources}
 
     def _part(self, name: str | None) -> ClaimSet:

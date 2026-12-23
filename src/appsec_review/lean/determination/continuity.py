@@ -46,7 +46,8 @@ class FollowedRound:
         return cls(bundle, claim_cases(bundle, graph))
 
     @classmethod
-    def of_uncovered(cls, part: SavedPart, graphs: Iterable[CallGraph]) -> FollowedRound:
+    def of_any_build(cls, part: SavedPart, graphs: Iterable[CallGraph]) -> FollowedRound:
+        """For claims without a contract, and for a round whose build was not measured this time."""
         return cls(part, uncovered_cases(part, graphs))
 
     @property

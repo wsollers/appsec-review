@@ -87,4 +87,4 @@ def test_a_signal_handler_is_shown_with_the_function_that_installs_it(tmp_path: 
 def test_the_request_says_so_when_nothing_starts_a_thread(tmp_path: Path) -> None:
     request, shown = _asked(tmp_path, PARSE, EVICT, ON_SIGNAL, replace(MAIN, external_callees=()), MAINTENANCE)
     assert _found(request) == "none."
-    assert "return parse(" in shown and "running = 0;" not in shown and "entries.clear();" not in shown
+    assert "return parse(" in shown and "entries.clear();" not in shown

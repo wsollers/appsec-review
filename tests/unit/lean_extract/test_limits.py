@@ -258,8 +258,7 @@ define dso_local void @make(ptr noundef %e) {
     assert accesses(text.replace("[16 x i8], i32", "[8 x i8], i32"), "make") == [("make", "library_call")]
 HANDLER = """
 define dso_local void @fill(ptr noundef %p) {
-  %q = getelementptr inbounds i8, ptr %p, i64 8
-  store i64 0, ptr %q, align 4
+  store i8 0, ptr %p, align 1
   ret void
 }
 define internal void @pick(ptr noundef %out) {
@@ -279,7 +278,8 @@ define dso_local void @run(ptr noundef %p) {
 def test_a_function_behind_a_pointer_may_get_a_part_of_any_length() -> None:
     limits = Limits(Library(project(HANDLER)))
     assert limits.places(("0.cpp", "fill")) == []
-    (found,) = limits.places(("0.cpp", "run"))
+    outside, found = limits.places(("0.cpp", "run"))
+    assert outside.access == "outside_call"
     (call,) = [s for s in limits.body(("0.cpp", "run")) if s.op == "through"]
     assert (found.function, found.access) == (("0.cpp", "fill"), "write") and found.called_from == (call.dbg,)
 

@@ -14,12 +14,14 @@ from typing import Any
 
 from appsec_review.interchange import ProducerStatus
 
-ROUND_JOB = "job_lean_round_record"
+ROUND_JOB, MODEL_JOB = "job_lean_round_record", "job_lean_model_generation"
 ENDED = frozenset({ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED,
                    ProducerStatus.NOT_APPLICABLE, ProducerStatus.COMPLETED_WITH_GAPS})
 ALL_CLAIMS, STOPPED_CLAIMS, NO_CLAIM = "all", "stopped_by_a_tool", "none"
 _LEAN = "job_lean_"
 _EVENTS = Path("data", "logs", "pipeline.jsonl")
+_SETTINGS = Path("data", "configuration", "resolved.json")
+_SUMMARY = Path("out", "lean_model_generation_tool_io", "summary.json")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +79,24 @@ def attempts_without_round(run: Path) -> tuple[Attempt, ...]:
            for folder in (root / ROUND_JOB).glob("*/attempt_*")):
         raise ValueError(f"{run.name} has a saved round, so its answers come from there")
     return _listed(root, {folder.name for folder in root.glob(f"{_LEAN}*")}, ())
+
+
+def check_contracts(run: Path, target: str, contracts_dir: str) -> None:
+    """Refuse a run that was not told to use these contracts, or that found none for its target.
+
+    Such a run leaves every claim undecided because of how it was started, which says nothing about the pipeline.
+    """
+    job = json.loads((run / _SETTINGS).read_bytes())["jobs"].get(MODEL_JOB)
+    if job is None:
+        raise ValueError(f"{run.name} is no result: {MODEL_JOB} is not part of its configuration")
+    used = {name: job["settings"][name] for name in ("target", "contracts_dir")}
+    if used != {"target": target, "contracts_dir": contracts_dir}:
+        raise ValueError(f"{run.name} is no result: it was started with target {used['target']!r} and contracts_dir "
+                         f"{used['contracts_dir']!r}, and registered with {target!r} and {contracts_dir!r}")
+    for instance in sorted((run / "jobs" / MODEL_JOB).glob("*")):
+        made = [folder / _SUMMARY for folder in _attempts(instance) if _status(folder).get("terminal_status") in ENDED]
+        if made and made[-1].is_file() and not json.loads(made[-1].read_bytes())["components"]:
+            raise ValueError(f"{run.name} is no result: it found no contract that it could use for its target")
 
 
 def _listed(root: Path, names: Iterable[str], used: Sequence[set[Path]]) -> tuple[Attempt, ...]:

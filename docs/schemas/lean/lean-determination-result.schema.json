@@ -75,6 +75,7 @@
         "snapshot_mismatch",
         "code_not_traceable",
         "function_not_in_scope",
+        "no_answering_contract",
         "function_not_modeled",
         "property_not_expressible",
         "stop_not_accepted",
@@ -83,6 +84,8 @@
         "release_not_modeled",
         "concurrency_not_modeled",
         "cost_not_modeled",
+        "failure_not_covered",
+        "failure_class_not_confirmed",
         "member_bounds_not_checked",
         "disputed_assumption",
         "input_not_ruled_out",
@@ -805,7 +808,8 @@
       "required": [
         "proposition_sha256",
         "theorem",
-        "proof_source_sha256",
+        "modules",
+        "library_sha256",
         "type_is_frozen_statement",
         "kernel_replayed",
         "axioms",
@@ -822,9 +826,42 @@
           "maxLength": 4096,
           "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
         },
-        "proof_source_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+        "modules": {
+          "type": "array",
+          "description": "The modules of the proof in the order they were compiled. The last one has the theorem.",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "module",
+              "sha256"
+            ],
+            "properties": {
+              "module": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "library_sha256": {
+          "description": "The digest of the lemma library, or null when the proof doesn't use it.",
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "type_is_frozen_statement": {
           "type": "boolean"
@@ -993,6 +1030,10 @@
         "log_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "still_running": {
+          "type": "boolean",
+          "description": "The original code ended within the step limit, and the variant did not, neither in the model nor in the native run within its time limit. Only for a claim about a call that never ends."
         }
       }
     },

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
 from functools import cached_property
 from pathlib import Path
@@ -153,8 +153,9 @@ def supplied(target: Target, name: str, title: str, *places: SourceLocation) -> 
     return replace(row, locations=places).with_gaps() if places else row
 
 
-def intake(run: Run, findings: Mapping[str, Sequence[str]]) -> dict[str, Any]:
-    """The parts of the intake record that the reports read. ``findings`` has the claims made from each finding."""
+def intake(run: Run, findings: Mapping[str, Sequence[str]], rejected: Collection[str] = ()) -> dict[str, Any]:
+    """The parts of the intake record that the reports read. ``findings`` has the claims made from each finding
+    and ``rejected`` the findings that the review rejected."""
     claims, earlier = run.saved.claims, run.saved.record.previous_run
     of = {claim_id: finding for finding, claim_ids in findings.items() for claim_id in claim_ids}
     left_out = Counter(row.source_id for row in claims.excluded)
@@ -166,17 +167,19 @@ def intake(run: Run, findings: Mapping[str, Sequence[str]]) -> dict[str, Any]:
                     for row in claims.sources], "claims": [
         {"claim_id": row.claim_id, "source_id": RUN_SOURCE_ID if row.claim_id in of else row.source_id,
          "reported": {"claim_id": row.claim_id, "source_finding_id": of.get(row.claim_id, row.source_finding_id),
+                      "upstream_state": "contradicted" if of.get(row.claim_id) in rejected else row.upstream_state,
                       "locations": [asdict(place) for place in row.locations]}}
         for row in claims.claims]}
 
 
-def publish(run_root: Path, run: Run, findings: Mapping[str, Sequence[str]], before: Run | None = None) -> Path:
+def publish(run_root: Path, run: Run, findings: Mapping[str, Sequence[str]], before: Run | None = None,
+            rejected: Collection[str] = ()) -> Path:
     """Returns the folder of the attempt that has the run record. ``before`` is the run that ``run`` follows."""
     saved = _attempt(run_root, LEAN_RUN_RECORD.job)
     save_run(saved / LEAN_RUN_RECORD.name, run.saved, run.bundles, before.parts if before else ())
     for bundle in run.bundles:
         save_bundle(saved / LEAN_ROUND_BUNDLE.name / round_folder(bundle.contract_id), bundle)
-    _publish_intake(run_root, intake(run, findings))
+    _publish_intake(run_root, intake(run, findings, rejected))
     return saved
 
 
