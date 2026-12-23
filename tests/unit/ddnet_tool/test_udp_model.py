@@ -333,7 +333,7 @@ define void @assign(ptr %o, ptr %from) !dbg !36 {
 !2 = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
 !10 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "CStore", file: !1, line: 1, size: 8, elements: !11)
 !11 = !{}
-!12 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "CHolder", scope: !10, file: !1, line: 2, size: 128, elements: !13)
+!12 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "CHolder", scope: !10, file: !1, line: 2, size: 128, elements: !13, identifier: "_ZTSN6CStore7CHolderE")
 !13 = !{!14, !15}
 !14 = !DIDerivedType(tag: DW_TAG_member, name: "m_pSnap", scope: !12, file: !1, line: 3, baseType: !16, size: 64)
 !15 = !DIDerivedType(tag: DW_TAG_member, name: "m_Size", scope: !12, file: !1, line: 4, baseType: !2, size: 32, offset: 64)
@@ -342,7 +342,9 @@ define void @assign(ptr %o, ptr %from) !dbg !36 {
 !18 = !{!19}
 !19 = !DIDerivedType(tag: DW_TAG_member, name: "m_Items", scope: !17, file: !1, line: 6, baseType: !2, size: 32, offset: 32)
 !20 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !12, size: 64)
-!30 = distinct !DISubprogram(name: "setSize", file: !1, line: 20)
+!21 = !DISubroutineType(types: !22)
+!22 = !{null, !20}
+!30 = distinct !DISubprogram(name: "setSize", file: !1, line: 20, type: !21)
 !31 = !DILocalVariable(name: "h", arg: 1, scope: !30, file: !1, line: 20, type: !20)
 !32 = !DILocation(line: 20, scope: !30)
 !33 = distinct !DISubprogram(name: "fill", file: !1, line: 25)
@@ -395,10 +397,11 @@ def test_a_saved_build_says_the_same_as_the_generator_without_reading_the_files_
 
     def view(program):
         return ({key: (body.internal, body.start, body.build, body.definition, sorted(body.targets))
-                 for key, body in program.bodies.items()}, program.keys, program.by_key)
+                 for key, body in program.bodies.items()}, program.keys, program.by_key,
+                {key: program.interface(key) for key in program.bodies})
 
     first = saved_build.load_build(tmp_path, build, ["fill"])
-    assert view(first) == view(plain)
+    assert view(first) == view(plain) and any(view(plain)[-1].values())
     monkeypatch.setattr(saved_build, "captured", lambda path, digest: pytest.fail(f"read {path}"))
     monkeypatch.setattr(saved_build, "measure", lambda capture: pytest.fail("measured again"))
     again = saved_build.load_build(tmp_path, build, ["fill"])
