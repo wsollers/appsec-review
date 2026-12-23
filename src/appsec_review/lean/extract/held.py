@@ -1,12 +1,20 @@
-"""Small structures that travel in a register although some of their bytes belong to no member.
+"""Small structures that travel in a register.
+
+Most of them need no care. Two kinds do.
+
+Some have bytes that belong to no member.
 
 Clang moves such a structure as one integer. The unused bytes are part of that integer, but C++ says
 nothing about their value. The compiled type does not always show them: a class with tail padding is
 compiled with an explicit member there. So the bytes are taken from the debug type.
+
+Others are nothing but a pointer. Clang passes one as an integer once the registers for arguments are
+used up. The function turns it back into a pointer first, so the model passes the pointer.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 
@@ -60,10 +68,14 @@ class Held:
 
 @dataclass(frozen=True)
 class Registers:
-    """How a function receives its parameters and returns its result. None stands for a plain value."""
+    """How a function receives its parameters and returns its result. None stands for a plain value.
+
+    ``pointers`` are the positions of the pointers that arrive as integers.
+    """
 
     params: tuple[Held | None, ...] = ()
     result: Held | None = None
+    pointers: frozenset[int] = frozenset()
 
     def __str__(self) -> str:
         """The members of every such structure. Empty when there is none."""
@@ -120,8 +132,15 @@ def held(module: Module, ref: int | None, offset: int, size: int, alone: bool) -
     return None if out.ranges == ((0, size),) else out
 
 
+def only_a_pointer(fn: Function, name: str) -> bool:
+    """Whether ``fn`` does nothing with the integer ``name`` but turn it into a pointer."""
+    mention = re.compile(r"%" + re.escape(name) + r"(?![\w.$-])")
+    uses = [ins for b in fn.blocks for ins in b.instrs if mention.search(ins.text)]
+    return bool(uses) and all(ins.op == "inttoptr" for ins in uses)
+
+
 def registers(module: Module, layout: Layout, fn: Function) -> Registers:
-    """The registers of ``fn`` that hold structures with unused bytes."""
+    """The registers of ``fn`` that hold structures with unused bytes or pointers that arrive as integers."""
 
     def one(ref: int | None, offset: int, ty: Type, alone: bool) -> Held | None:
         whole = ty[0] == "int" and ty[1] in (8, 16, 32, 64)
@@ -137,4 +156,9 @@ def registers(module: Module, layout: Layout, fn: Function) -> Registers:
         except (NoTypeInfo, IRSyntaxError):
             pass
     types = module.di_list((module.di((module.di(fn.dbg) or {}).get("type")) or {}).get("types"))
-    return Registers(params, one(types[0], 0, fn.ret, True) if types else None)
+    pointers = frozenset(
+        i
+        for i, (p, spec) in enumerate(zip(fn.params, params, strict=True))
+        if not spec and p.ty == ("int", 64) and (p.name or "").endswith(".coerce") and only_a_pointer(fn, p.name or "")
+    )
+    return Registers(params, one(types[0], 0, fn.ret, True) if types else None, pointers)

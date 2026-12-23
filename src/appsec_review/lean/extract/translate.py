@@ -265,7 +265,11 @@ def scalar(ty: Type) -> str:
 def call_type(ins: Instr) -> str:
     """The type of the function that an instruction calls, as text."""
     assert ins.args is not None and ins.ty is not None
-    return f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
+    shown = (
+        type_text(v.ty) + (f" to a copy of {type_text(at['byval'])}" if "byval" in at else "")
+        for v, at in zip(ins.args, ins.info["attrs"], strict=True)
+    )
+    return f"{type_text(ins.ty)} ({', '.join(shown)})"
 
 
 def nat(n: int) -> E:
@@ -349,6 +353,8 @@ class _Translator:
         self.defs: dict[str, tuple[str, int, Instr]] = {}
         self.uses: dict[str, list[tuple[str, int, Instr, int]]] = {}
         self.deferred: dict[str, bool] = {}
+        #: Copies that an outside function got by value. They end with its call.
+        self.ended: list[E] = []
         self.registers = project.registers(unit.name, fn.name)
 
     # -- bookkeeping
@@ -387,8 +393,8 @@ class _Translator:
         try:
             if fn.vararg:
                 raise Refuse("variadic function definition")
-            for q, spec in zip(fn.params, self.registers.params, strict=True):
-                ty = spec.ty if spec else scalar(q.ty)
+            for i, (q, spec) in enumerate(zip(fn.params, self.registers.params, strict=True)):
+                ty = spec.ty if spec else "p" if i in self.registers.pointers else scalar(q.ty)
                 name = self.fresh((q.name or "arg").removesuffix(".coerce"))
                 self.out.program.params.append((name, ty))
                 self.env[q.name or ""] = var(name, ty)
@@ -756,16 +762,39 @@ class _Translator:
         ins = self.g.slots.get(p.data) if p.kind == "local" else None
         whole = self.m.expand(ty)[0] in ("struct", "array")
         if ins is None:
-            if whole:
+            if not whole:
+                return
+            have = self.member_type(p)
+            if have is None or self.vectors(ty):
                 raise Refuse("aggregate load", detail=type_text(ty))
-            return
-        have = ins.info["alloc"]
+        else:
+            have = ins.info["alloc"]
         if have == ty:
             return
         solid = {off + i for off, t in self.lay.leaves(have) for i in range(self.lay.size(t))}
         need = {off + i for off, t in self.lay.leaves(ty) for i in range(self.lay.size(t))}
         if not need <= solid:
             raise Refuse(PADDED, detail=type_text(have))
+
+    def member_type(self, p: Value) -> Type | None:
+        """The type of the structure member that an address was computed for."""
+        d = self.defs.get(p.data) if p.kind == "local" else None
+        if d is None or d[2].op != "getelementptr" or len(d[2].args or []) < 3:
+            return None
+        ty: Type = self.m.expand(d[2].info["source"])
+        for a in (d[2].args or [])[2:]:
+            if ty[0] == "struct" and a.kind == "int":
+                ty = self.m.expand(ty[2][a.data])
+            elif ty[0] == "array":
+                ty = self.m.expand(ty[2])
+            else:
+                return None
+        return ty
+
+    def vectors(self, ty: Type) -> bool:
+        ty = self.m.expand(ty)
+        inner = ty[2] if ty[0] == "struct" else (ty[2],) if ty[0] == "array" else ()
+        return ty[0] == "vector" or any(self.vectors(t) for t in inner)
 
     def guard(self, ins: Instr) -> E | None:
         """The guard of a static or thread-local variable, if this load looks at its first byte."""
@@ -873,7 +902,10 @@ class _Translator:
                 raise Refuse("pointer converted to an integer")
             self.define(ins, E("ptrtoint", "i64", (self.val(a[0]),)))
         elif op == "inttoptr":
-            raise Refuse("integer converted to a pointer")
+            x = self.env.get(a[0].data) if a[0].kind == "local" else None
+            if x is None or x.ty != "p":  # Only a parameter that ``Registers.pointers`` lists is a pointer already.
+                raise Refuse("integer converted to a pointer")
+            self.define(ins, x)
         elif op == "bitcast":
             raise Refuse("bitcast")
         elif op == "icmp":
@@ -1014,12 +1046,15 @@ class _Translator:
     # -- calls
 
     def do_call(self, ins: Instr) -> tuple[Any, ...] | None:
+        self.ended = []
         s = self.call(ins)
         if s is None:
             return None
         if s.ty == "never":
             return ("tail", s)
         self.stmts.append(s)
+        for copy in self.ended:
+            self.emit("lifetimeEnd", "u", copy, dbg=ins.dbg)
         return None
 
     def call(self, ins: Instr) -> S | None:
@@ -1066,12 +1101,14 @@ class _Translator:
             if registers.result:
                 ret = registers.result.ty
             for i, (v, at) in enumerate(zip(ins.args, ins.info["attrs"], strict=True)):
+                if i in registers.pointers:
+                    e = self.val(v, "ptrtoint")
+                    if e.op != "ptrtoint":
+                        raise Refuse("integer converted to a pointer", detail=f"argument {i + 1} of {target[1]}")
+                    args.append(e.args[0])
+                    continue
                 e = self.argument(v, at, ins.dbg, registers.params[i] if i < len(registers.params) else None)
-                if "byval" in at:
-                    size = self.lay.size(at["byval"])
-                    e = self.bind("copy", "copyParam", "p", e, nat(size), nat(at.get("align", 1)), dbg=ins.dbg)
-                    self.out.program.frame = True
-                args.append(e)
+                args.append(self.passed(e, at, ins.dbg))
             if target not in self.out.callees:
                 self.out.callees.append(target)
             if sub is not None:
@@ -1081,9 +1118,11 @@ class _Translator:
         if isinstance(ret, tuple) and len(ret) != 2:
             raise Refuse("external function returning an aggregate", detail=name)
         for v, at in zip(ins.args, ins.info["attrs"], strict=True):
+            if "byval" in at and ins.op == "invoke":
+                raise Refuse("aggregate passed to an external function", detail=f"{name}, which can throw")
+            args.append(self.passed(self.argument(v, at, ins.dbg), at, ins.dbg))
             if "byval" in at:
-                raise Refuse("aggregate passed to an external function", detail=name)
-            args.append(self.argument(v, at, ins.dbg))
+                self.ended.append(args[-1])
         types = called(self.out.externals, outside, ins)
         if ins.info.get("vararg"):
             fixed = ins.info["fixed"]
@@ -1162,6 +1201,13 @@ class _Translator:
             self.reference(e, dbg)
         return e
 
+    def passed(self, e: E, attrs: dict[str, Any], dbg: int | None) -> E:
+        """What the callee receives: its own copy of a structure passed by value, else ``e`` itself."""
+        if "byval" not in attrs:
+            return e
+        self.out.program.frame = True
+        return self.bind("copy", "copyParam", "p", e, nat(self.lay.size(attrs["byval"])), nat(attrs.get("align", 1)), dbg=dbg)
+
     def reference(self, e: E, dbg: int | None) -> None:
         """A reference may not be null."""
         if e.ty == "p" and not (e.op in ("glob", "code") or (e.op == "var" and e.data in self.nonnull)):
@@ -1233,6 +1279,11 @@ class _Translator:
                 self.define(ins, const(1, "b"))
                 return None
             self.define(ins, self.bind(ins.name or "known", "openAnswer", "b", dbg=ins.dbg))
+            return None
+        bits = re.match(r"llvm\.(ctlz|cttz|abs)\.(i8|i16|i32|i64)$", name)
+        if bits and a[1].data == 1:  # The result for zero, or for the smallest number, is undefined.
+            r = self.bind(ins.name or "x", bits[1] + "C", bits[2], self.val(a[0]), dbg=ins.dbg)
+            self.env[ins.name or ""] = r
             return None
         if floats.intrinsic(self, name, ins):
             return None

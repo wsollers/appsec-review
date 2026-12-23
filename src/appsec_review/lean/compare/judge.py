@@ -50,7 +50,7 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "unreachable": ("execution reached an unreachable program point",),
     "writeConst": ("SEGV",),
     # libstdc++ marks what cannot happen in a valid std::string this way.
-    "libPrecondition": ("execution reached an unreachable program point",),
+    "libPrecondition": ("execution reached an unreachable program point", "which is not a valid argument"),
 }
 #: Kinds that no address or undefined-behaviour check reports, with why.
 UNOBSERVED = {
