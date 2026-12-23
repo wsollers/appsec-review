@@ -12,7 +12,10 @@
     "studio_udp.field_int:27dd2d7e2f": "obj:Ptr key:Ptr fallback:64",
     "studio_udp.field_int:b28eb13c4f": "obj:Ptr key:Ptr fallback:64"
   },
-  "outside": {},
+  "outside": {
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "_ZNSt13runtime_errorC1EPKc": "void (ptr, ptr)"
+  },
   "in_words": [
     "studio_udp.field_text:77af36c3e6 entries",
     "studio_udp.field_text:24b5c12297 entries",

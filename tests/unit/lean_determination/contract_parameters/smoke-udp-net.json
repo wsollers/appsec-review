@@ -10,5 +10,9 @@
     "(anonymous namespace)::sanitize_http_segment": "agg_result:Ptr raw:Ptr",
     "(anonymous namespace)::post_camera_rig": "host:Ptr port:Ptr session_id:Ptr rig_body:Ptr"
   },
-  "outside": {}
+  "outside": {
+    "__errno_location": "ptr ()",
+    "inet_ntop": "ptr (i32, ptr, ptr, i32)",
+    "ntohs": "i16 (i16)"
+  }
 }
