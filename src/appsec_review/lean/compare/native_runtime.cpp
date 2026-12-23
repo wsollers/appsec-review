@@ -536,15 +536,8 @@ static void run_case() {
   } catch (...) {
     g_active = false;
     const std::type_info *t = abi::__cxa_current_exception_type();
-    int status = 0;
-    char *name = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &status) : nullptr;
-#if LX_MEMORY
-    // The library that wrote the name is not part of this build, so its stores were not seen.
-    if (name) __msan_unpoison_string(name);
-#endif
-    for (char *c = name; c && *c; c++)
-      if (*c == ' ') *c = '_';
-    put("threw %s", name ? name : "unknown");
+    // The symbol of the type information, as the model names a class.
+    put("threw %s%s", t ? "_ZTI" : "unknown", t ? t->name() : "");
     if (LX_MEMORY) finish();
   }
   // The exception is destroyed by now, so its own storage is not left behind.

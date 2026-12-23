@@ -11,6 +11,8 @@ import re
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field
 
+from appsec_review.lean.extract.exceptions import thrown_type
+
 from . import floats
 
 #: Reports of an access outside every live block. A far-off address can hit anything.
@@ -195,7 +197,7 @@ def parse(line: str) -> tuple[str, Run]:
     _left(run, left.split())
     at = 0
     if status == "threw":
-        run.detail, at = words[0], 1
+        run.detail, at = thrown_type(words[0]), 1
     while at < len(words) and words[at] != "R":
         k = words[at]
         if k == "i":

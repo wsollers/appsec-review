@@ -44,3 +44,12 @@ def test_an_exception_must_be_handled_to_its_end_by_both() -> None:
 @pytest.mark.parametrize(("native", "model"), [(OK, OK + " L 1 24 5"), (OK + " L 0 24 -1", OK)], ids=["native", "model"])
 def test_a_side_that_cannot_tell_what_is_left_says_nothing(native: str, model: str) -> None:
     assert verdict(native, model)[0] == "value"
+
+
+@pytest.mark.parametrize(
+    ("native", "model", "result"),
+    [("_ZTISt9bad_alloc", "std::bad_alloc", "value"), ("_ZTI3Low", "_ZTI3Low", "value"), ("_ZTI3Low", "_ZTI4High", "mismatch")],
+    ids=["library", "own", "another"],
+)
+def test_both_name_the_class_of_an_exception_alike(native: str, model: str, result: str) -> None:
+    assert verdict(THREW.replace("std::bad_alloc", native), THREW.replace("std::bad_alloc", model))[0] == result
