@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_esbmc_analysis", "job_inference_security_review", "job_review_data_indexing", "job_review_package_assembly"]
-last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Finding-seeded ESBMC bounded analysis
 
