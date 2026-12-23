@@ -35,6 +35,8 @@ One unit, `generate.component_models`, does all of the work:
    Nobody writes a model by hand. The published contract gets the line numbers and digests of this code.
    Then [compare each modeled function with the build's code](#whether-the-build-has-the-same-code).
 5. Compile every module in the Lean image. A function whose module Lean rejects is listed as not modeled.
+   Components often call the same library functions. The job compiles a module once if its text, its imports,
+   the options and the Lean version are the same, and links the result into the folder of each component.
 6. If the settings name an earlier round of the component, [compare with it](#what-is-kept-from-an-earlier-round).
 7. Write the documents and `summary.json`, and a gap for everything that has no model or is in doubt.
 
@@ -495,8 +497,8 @@ reports a gap that names the program, the use and the descriptions concerned.
   count, for example an unused part of a bundled library.
 - What the variables these functions name hold at first, such as a table of function pointers. Names in inline
   assembly count too.
-- The libraries that a program linked in the build image would get, together with the libraries those need. The
-  library that defines a name doesn't count as using it.
+- The libraries that a program linked in the project's build image would get, together with the libraries those
+  need. The library that defines a name doesn't count as using it.
 
 **What makes a search incomplete,** so that no limit with names is met in that program:
 
@@ -504,7 +506,8 @@ reports a gap that names the program, the use and the descriptions concerned.
 - The contract does not say that the callers of this program were checked, or the build has no such `main`.
 - The program uses `dlopen`, `dlmopen`, `dlsym` or `dlvsym`.
 - No library of the image has an outside function that the program uses, or a needed library is not there.
-- The project has its own system root. The libraries that it links are not the ones in the image.
+- The image that the project was built in is gone or can't be used, or the project has its own system root and
+  its build receipt names no image.
 
 **Not covered:** a library that another library loads while the program runs, a library that the build links
 although no code that can run names anything from it, and an outside function whose name is only put together
@@ -547,7 +550,7 @@ contradict each other can't have one.
 
 ### Library files of outside functions
 
-`linked_libraries` in the manifest names the library file in the compiler image that has each outside
+`linked_libraries` in the manifest names the library file in the project's build image that has each outside
 function the models use, with its SHA-256 and its Debian package. Nothing is linked, so this is what a
 build in that image would link, and no reading of the shipped program. The rule has three steps:
 
@@ -558,8 +561,15 @@ build in that image would link, and no reading of the shipped program. The rule 
 3. If several do, or none does, the function is in no row. The same holds for functions that become part of
    the program from a static library of the compiler.
 
-A project with its own system root gets no rows, because it was built in another image. If the
-libraries cannot be read, a gap says so and the models are published without this list.
+The libraries are read in the image that the build receipt of the project names, without a network and with
+the image's own compiler. The job finds the image by its ID, because the tag may name another image by now.
+It never rebuilds the image, and no other image answers for it. Only a project whose receipt names no image
+and that has no system root of its own is answered from the tool image. If the libraries cannot be read, a
+gap says so and the models are published without this list.
+
+`<build profile>/libraries.json` in the job's tool output records which image was asked, and the path and
+SHA-256 of every library file that was read. The `library` pins of the assumptions still name the tool image,
+so they don't show when only the project's build image gets a new library.
 
 ## Calls through pointers
 
@@ -728,13 +738,20 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Access | Not in the list if |
 | --- | --- |
 | `memcpy`, `memcmp` and other library functions with a length, called through a wrapper such as `mem_copy(to, from, n)` | The caller passes an array member itself: the model then takes its size along and reports a longer access as `subobjectOob`. Or the length that the caller passes is constant or bounded, and fits. |
+| The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
+
+The rule for the last member holds only while the contract says nothing about bytes outside that one object. So `own_objects`
+in the manifest names each such parameter with the size of its class. If the contract does describe other bytes there, or
+an amount that is not known, no out-of-bounds finding about the function can be refuted either.
 
 These stay in the list even if they are fine:
 
 - a length that may be negative, because it becomes huge as an unsigned number
 - a pointer that was moved before it was passed on, or that points to a member that is no array, if the length is
   not known
+- the last member of a class if padding follows it, because a derived class may use the padding
+- a member of a parameter of a *called* function, because its caller may pass a part of a larger object
 - anything passed on inside functions that call each other in a circle
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
@@ -771,6 +788,11 @@ So is one about the callers of a function that can be reached through a function
 code could be such a caller.
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
+
+A library function that is not compiled into the program has the digest of the build image, so another image
+invalidates every assumption that names it. If a description of a compiled function also names a library function,
+such as `sendto` behind `net_udp_send`, the compiled code must really call it. A name without such a call gets no
+digest, and a [gap](#gaps) says so.
 
 ### What happened to each function
 
@@ -879,6 +901,7 @@ full error.
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
 | `producer_reported_gap` with `are not on the list` | A `caller_obligation` names the functions that a pointer can hold. The program uses the address of other functions of the same type. A function without debug information is not noticed. | Look at the callers. Add the functions that they can pass, or leave the list if they pass only the listed ones. |
+| `producer_reported_gap` with `no call by that name` | An assumption describes a compiled function and names library functions behind it, but the compiled code never calls one of them. | Correct the name in `describes`, or take it out. |
 | `producer_reported_gap` with `of the target also compiles its code` | Another project compiles the same files, and its code is different or could not be compared. No finding there can be refuted. | Read `other_builds` in the manifest. If a package is missing, set [`other_projects_tool_id`](#other-projects-that-compile-the-same-files) to an image that has it. A real difference stays. |
 | `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
@@ -931,9 +954,11 @@ folder name.
 | `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
 | `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
 | `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
-| `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |
+| `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<build profile>/libraries.json`, `<component>/lean/`, `failures/` and receipts |
 
-`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules.
+`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules. It is complete for
+its component, but components can share files as hard links, so never change a file in place. The output of Lean is
+in the folder of the first component that used the module.
 `job_lean_correspondence` uses both, so that it tests the published model and not a new one.
 `summary.json` has one row for each component whose files the source has. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the
@@ -955,7 +980,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L624) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L633) |
 
 ### Accepted input declarations
 

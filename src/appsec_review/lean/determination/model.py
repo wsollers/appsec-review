@@ -234,6 +234,25 @@ class RegisterLayout:
 
 
 @dataclass(frozen=True, slots=True)
+class OwnObject:
+    """A parameter that points to a class of ``size`` bytes, and for which ``unchecked_limits`` is shorter.
+
+    The model reports the left out accesses if the memory ends with that one object. A proof covers this only
+    if the contract says nothing about bytes before the pointer or ``size`` and more bytes behind it.
+    """
+
+    parameter: str
+    size: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> OwnObject:
+        read = Fields(raw, where)
+        result = cls(read.identifier("parameter"), read.integer("size", 1))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelFunction:
     """One compiled function and either its Lean definition or the reason there is none.
 
@@ -242,8 +261,8 @@ class ModelFunction:
     they do in ``FunctionFingerprint``. ``variables`` includes those of everything it calls.
 
     ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
-    was found, and null when nobody looked. ``registers`` has one entry for each parameter or result of
-    the Lean type ``Held n``.
+    was found, and null when nobody looked. ``own_objects`` has the parameters that it relies on.
+    ``registers`` has one entry for each parameter or result of the Lean type ``Held n``.
 
     ``uses_stored_pointers`` also covers everything it calls. It is false only when every access goes
     through a parameter, a variable, or memory that the code creates itself. It is true when the code uses
@@ -275,6 +294,7 @@ class ModelFunction:
     unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
     registers: tuple[RegisterLayout, ...] = optional_field(())
     uses_stored_pointers: bool | None = optional_field(None)
+    own_objects: tuple[OwnObject, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -293,6 +313,7 @@ class ModelFunction:
             read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
             read.optional("registers", lambda name: read.items(name, RegisterLayout.from_mapping, minimum=1)) or (),
             read.optional("uses_stored_pointers", read.boolean),
+            read.optional("own_objects", lambda name: read.items(name, OwnObject.from_mapping, minimum=1)) or (),
         )
         read.done()
         types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
@@ -307,6 +328,11 @@ class ModelFunction:
                 raise read.fail("unchecked_limits", "must not contain duplicates")
         if result.uses_stored_pointers is not None and not result.modeled:
             raise read.fail("uses_stored_pointers", "requires a model")
+        unique_by(result.own_objects, lambda row: row.parameter, f"{where}.own_objects")
+        if result.own_objects and result.unchecked_limits is None:
+            raise read.fail("own_objects", "requires unchecked_limits")
+        if not {row.parameter for row in result.own_objects} <= {item.name for item in result.parameters}:
+            raise read.fail("own_objects", "must name parameters of the model")
         model = (result.model_symbol, result.model_sha256, result.result_type)
         reason = (result.not_modeled_reason, result.not_modeled_detail)
         if result.modeled and (None in model or any(item is not None for item in reason)):
@@ -748,6 +774,8 @@ class ModelManifest(Document):
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
+        if named := next((row.assumption_id for row in result.generated_assumptions if row.searched), None):
+            raise ValueError(f"manifest: {named} names functions to search for, which only a contract can do")
         unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
         unique_by(result.searches, lambda row: row.program_id, "manifest.searches")
