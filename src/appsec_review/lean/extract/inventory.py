@@ -312,7 +312,10 @@ class Places:
 # -- the whole build -----------------------------------------------------------
 
 #: Options whose whole effect shows in the front-end IR, or that only change messages and output files.
-VISIBLE = re.compile(r"-(?:[DUIgwM]|isystem|iquote|idirafter|include|imacros|W(?!a,)|pedantic|f\w+-prefix-map=|fdiagnostics)")
+VISIBLE = re.compile(
+    r"-(?:[DUIgwM]|isystem|iquote|idirafter|include|imacros|W(?!a,)|pedantic|f\w+-prefix-map=|fdiagnostics"
+    r"|f(?:no-)?(?:pic|PIC|pie|PIE)$)"
+)
 VISIBLE_WITH_VALUE = {"-D", "-U", "-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-L", "-l"}
 WITH_VALUE = {"-Xclang", "-mllvm", "-target", "-x", "-arch", "--param", "-Xassembler"}
 
