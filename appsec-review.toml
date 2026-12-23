@@ -4307,6 +4307,20 @@ retry_on_invalid_output = true
 workers = 1
 [jobs.job_lean_determination.steps.publish.tasks.decisions]
 
+# Saves the finished round of every contract for a later run. The next run is told where to continue in
+# the settings of job_lean_model_generation. See docs/operations/job_lean_round_record.md.
+[jobs.job_lean_round_record]
+name = "lean_round_record"
+description = "Save the round of each component contract, and the claims no contract covers, so that a later run can continue from them."
+workers = 1
+
+[jobs.job_lean_round_record.settings]
+enabled = false
+
+[jobs.job_lean_round_record.steps.publish]
+workers = 1
+[jobs.job_lean_round_record.steps.publish.tasks.round_record]
+
 # Confirmed-only remediation proposes inert exact-byte patches and never changes the target. Validation
 # replays only the bounded native syntax adapter; build_checked never means runtime-fixed.
 [jobs.job_remediation_planning]

@@ -658,6 +658,19 @@
       "acceptance": [],
       "live": []
     },
+    "job_lean_round_record": {
+      "unit": [
+        "tests/unit/job_lean_round_record/test_after_determination.py",
+        "tests/unit/job_lean_round_record/test_contract.py",
+        "tests/unit/job_lean_round_record/test_job.py",
+        "tests/unit/job_lean_round_record/test_records.py",
+        "tests/unit/lean_determination/test_run_record.py",
+        "tests/unit/lean_determination/test_uncovered_claims.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_lean_formalization": {
       "unit": [
         "tests/unit/job_lean_formalization/test_lean_formalization.py",

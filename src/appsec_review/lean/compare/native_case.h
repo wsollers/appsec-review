@@ -28,4 +28,7 @@ struct LxSymbol {
 
 extern const LxSymbol lx_symbols[];
 
+/// Whether functions of which C++ only fixes the sign, or only whether it is zero, return -1, 0 or 1.
+extern const bool lx_signs;
+
 [[noreturn]] void lx_bad(const char *why);
