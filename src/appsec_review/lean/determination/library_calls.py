@@ -300,6 +300,7 @@ class LibraryCall:
         A function that returns or throws meets a description that contradicts itself about the return, by never
         returning. A statement would then hold for code that is wrong after the return. So every covered call must be
         able to end either way, unless a condition on the call itself rules that out, such as ``old(kind(arg1)) = array``.
+        Such a condition must be true of some covered call, or it would rule out every one.
         """
         if not (self.throws or self.ends):
             return ()
@@ -316,6 +317,13 @@ class LibraryCall:
             if term is None:
                 continue
             known = self._about_the_call(term)
+            if known:
+                found = "".join(f" ({name} : {lean_type(kind)})" for name, kind in (
+                    *self.signature.parameters, *((name, "Ptr") for name, _ in self.some)))
+                rows.append((f"Some{name}{number}", (
+                    f"/-- Some covered call meets what the description says about the calls that {way}. -/\n"
+                    f"def Some{name}{number} ({words.variable} : {words.module}.Meaning) : Prop :=\n"
+                    f"  ∃ ({BEFORE} : {MEM}){found},\n    Covered{number}{on} ∧ {lean_condition(both(*known))}")))
             rows.append((f"{name}{number}", (
                 f"/-- Each covered call can {way}{', if what the description says about the call itself is true' if known else ''}. -/\n"
                 f"def {name}{number} ({words.variable} : {words.module}.Meaning) : Prop :=\n"

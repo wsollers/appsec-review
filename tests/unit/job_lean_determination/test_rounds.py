@@ -12,7 +12,7 @@ import pytest
 from appsec_review.jobs.job_lean_determination import decide
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.component import ComponentContract, Precondition
-from appsec_review.lean.determination.vocabulary import DecisionBasis, DependencyKind, UndecidedReason
+from appsec_review.lean.determination.vocabulary import DecisionBasis, DependencyKind, FailureClass, UndecidedReason
 from tests.unit.job_lean_determination.run import (
     Calling,
     Given,
@@ -90,6 +90,22 @@ def test_a_proof_in_several_modules_is_checked_again_as_a_whole(tmp_path: Path) 
         before.given.target.checker, sha256="7" * 64))), name="run-2", previous=[before.as_round()])
     old, new = before.results["V-1"].proof.modules, done.results["V-1"].proof.modules
     assert done.decided == REFUTED and len(old) == 2 and new == old and set(done.sources) == {row.sha256 for row in old}
+
+
+def test_the_failures_that_a_finding_reports_are_asked_once_and_can_only_become_harder_to_show(tmp_path: Path) -> None:
+    def later(before: Ran) -> Given:
+        return Given.unnamed(edited(before.given.target, "unrelated"), lambda *_: before.given.statements[0])
+
+    waiting = run(tmp_path, Given.unnamed(target()))
+    assert waiting.decided == {"V-1": ("undecided", "failure_class_not_confirmed")}
+    first_round = waiting.as_round()
+    answered = run(tmp_path, later(waiting).read_as(FailureClass.OUT_OF_BOUNDS), name="run-2", previous=[first_round])
+    assert answered.decided == REFUTED
+    second_round = answered.as_round(first_round)
+    kept = run(tmp_path, later(answered), name="run-3", previous=[second_round])
+    assert kept.decided == REFUTED and not kept.bench.used and kept.row().route.value == "kept"
+    refused = run(tmp_path, later(answered).read_as(said="nothing found"), name="run-4", previous=[second_round])
+    assert refused.decided == {"V-1": ("undecided", "failure_class_not_confirmed")} and not refused.writer.requests
 
 
 def test_a_claim_with_another_statement_is_decided_from_the_start(tmp_path: Path) -> None:

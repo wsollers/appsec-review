@@ -239,3 +239,76 @@ def test_parameters_have_the_names_and_types_of_the_model() -> None:
     assert isinstance(result, Translated)
     names = [name for name, _ in result.program.params if name not in ("ext", "fuel")]
     assert [name for name, _ in parameters(fn)] == names
+
+
+#: A hash table: where its buckets are, a bucket of its own, and behind it a pointer and a number that are not part of the table.
+TABLE = """define void @_ZNSt10_HashtableIiE6insertEmPv(ptr %this, i64 %n, ptr %node) {
+entry:
+  %buckets = load ptr, ptr %this, align 8
+  %bytes = mul i64 %n, 8
+  call void @llvm.memset.p0.i64(ptr align 8 %buckets, i8 0, i64 %bytes, i1 false)
+  %bucket = getelementptr inbounds ptr, ptr %buckets, i64 %n
+  store ptr %node, ptr %bucket, align 8
+  ret void
+}
+define void @write(ptr %to) {
+entry:
+  store i32 1, ptr %to, align 4
+  ret void
+}
+define void @look(ptr %object, ptr %node, ptr %apart) {
+entry:
+  ret void
+}
+define void @fill(ptr %object, i64 %n, ptr %node) {
+entry:
+  call void @_ZNSt10_HashtableIiE6insertEmPv(ptr %object, i64 %n, ptr %node)
+  %buckets = load ptr, ptr %object, align 8
+  %bucket = getelementptr inbounds ptr, ptr %buckets, i64 PLACE
+  %found = load ptr, ptr %bucket, align 8
+  call void @write(ptr %found)
+  ret void
+}
+define i32 @main(i32 %count) {
+entry:
+  %object = alloca {ptr, ptr, ptr, i64}, align 8
+  %node = alloca i32, align 4
+  %apart = alloca i32, align 4
+  %n = zext i32 %count to i64
+  %own = getelementptr inbounds {ptr, ptr, ptr, i64}, ptr %object, i32 0, i32 1
+  %bytes = mul i64 %n, 8
+  %made = call ptr @_Znwm(i64 %bytes)
+  store ptr BUCKETS, ptr %object, align 8
+  %behind = getelementptr inbounds {ptr, ptr, ptr, i64}, ptr %object, i32 0, i32 2
+  store ptr %apart, ptr %behind, align 8
+  call void @fill(ptr %object, i64 %n, ptr %node)
+  call void @look(ptr %object, ptr %node, ptr %apart)
+  ret i32 0
+}
+declare ptr @_Znwm(i64)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+"""
+
+
+def written(folder: Path, buckets: str, text: str, *, place: str = "0", name: str = "") -> bool:
+    """Whether the program writes what the text speaks of."""
+    ir = TABLE.replace("BUCKETS", buckets).replace("PLACE", place)
+    if name:
+        ir = ir.replace("_ZNSt10_HashtableIiE6insertEmPv", name)
+    found = Changes(objects(folder, TARGET + ir, ["look"])).about([Listed("look", text)])
+    assert not found.unclear and not found.unreached and list(found.changes) == ["main"]
+    return "write" in found.changes["main"]
+
+
+def test_the_single_bucket_of_a_hash_table_is_one_field(tmp_path: Path) -> None:
+    assert written(tmp_path, "%own", "initialized(node, 4)")
+    assert not written(tmp_path, "%own", "initialized(apart, 4)")
+    assert not written(tmp_path, "%own", "initialized(object + 24, 8)")
+    # a function that is not the library's may leave the field
+    assert written(tmp_path, "%own", "initialized(object + 24, 8)", name="other")
+
+
+@pytest.mark.parametrize("place", ["0", "3", "%n"])
+def test_a_hash_table_with_more_buckets_uses_all_of_them(tmp_path: Path, place: str) -> None:
+    assert written(tmp_path, "%made", "initialized(node, 4)", place=place)
+    assert not written(tmp_path, "%made", "initialized(apart, 4)", place=place)

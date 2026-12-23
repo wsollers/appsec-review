@@ -123,7 +123,7 @@ def test_everything_a_decision_waits_for_is_asked(tmp_path: Path) -> None:
     scene, claim = buffer_target(generated=(("buffer_add", left_open("abort", None, ends=True)),)), finding()
     frozen = freeze(scene, claim)
     found = questions_about(code_of(scene, tmp_path), {claim.claim_id: claim}, [frozen])
-    awaited = dependencies.questions(frozen, scene.state)
+    awaited = dependencies.questions(claim, frozen, scene.state)
     assert {(row.subject, row.subject_sha256) for row in found.tasks} == {(kind, digest) for kind, _, digest in awaited}
     assert len(found.tasks) == len(awaited) and found.unasked == ()
     assert "library:abort" not in frozen.assumption_ids

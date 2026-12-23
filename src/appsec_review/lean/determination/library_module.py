@@ -32,6 +32,7 @@ from .vocabulary import AnswerKind
 
 SUPPORT = Path(__file__).resolve().parent / "support"
 OBJECTS = "CxxObjects"
+_ROOT = "Library"
 _MEMORY, _POINTER, _OWNS = "CxxModel.Mem", "CxxModel.Ptr", "CxxObjects.Owns"
 _PLAIN = {"text": "List (BitVec 8)", "number": "Int", "pointer": _POINTER}
 
@@ -68,6 +69,11 @@ def libraries_behind(statement: LeanStatement, uses: Iterable[LibraryUse]) -> tu
     return tuple(row.words.library_id for row in described_libraries(uses) if row.name in needed)
 
 
+def about_contents(statement: LeanStatement) -> bool:
+    """Whether the statement is about every possible content of some library's objects, so that no input decides it."""
+    return any(row.name.startswith(f"{_ROOT}.") for row in statement.modules)
+
+
 def lean_modules(libraries: Iterable[LibraryModule], *, shared: bool = False) -> tuple[StatementModule, ...]:
     """What a statement about these libraries has to be compiled with. With ``shared`` it uses ``OBJECTS`` in any case."""
     rows = tuple(StatementModule(row.name, row.source) for row in libraries)
@@ -77,9 +83,7 @@ def lean_modules(libraries: Iterable[LibraryModule], *, shared: bool = False) ->
 def scope_with(libraries: tuple[LibraryModule, ...], parameters: tuple[tuple[str, str], ...],
                result: str | None = None, *, variables: tuple[str, ...] = (), functions: tuple[str, ...] = ()) -> Scope:
     """What a condition can name. Raises ``ExpressionError`` if two libraries share a word."""
-    if not libraries:
-        return Scope(parameters, result, variables=variables, functions=functions)
-    first, *others = (row.words for row in libraries)
+    first, *others = (row.words for row in libraries) if libraries else (LibraryWords.shared(),)
     return first.along_with(others).scope(parameters, result, variables, functions)
 
 
@@ -87,9 +91,9 @@ def scope_with(libraries: tuple[LibraryModule, ...], parameters: tuple[tuple[str
 def library_module(use: LibraryUse) -> LibraryModule:
     """The module's name contains a digest of its text and of the definitions it uses, so equal names mean equal text."""
     identifier = re.sub(r"\W+", "_", use.library_id)
-    draft = _source(LibraryWords.of(use, f"library_{identifier}'", "Library.@"))
+    draft = _source(LibraryWords.of(use, f"library_{identifier}'", f"{_ROOT}.@"))
     digest = hashlib.sha256("\0".join((support_sha256(), draft)).encode()).hexdigest()
-    words = LibraryWords.of(use, f"library_{identifier}'", f"Library.of_{identifier}_{digest[:12]}")
+    words = LibraryWords.of(use, f"library_{identifier}'", f"{_ROOT}.of_{identifier}_{digest[:12]}")
     return LibraryModule(words, _source(words))
 
 
@@ -103,7 +107,7 @@ def support_sha256() -> str:
 
 def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanStatement:
     """Raises ``ExpressionError`` if a description has no exact meaning for the types its functions are compiled with."""
-    if use.sha256 != library.identity_sha256 or use.terms != library.terms:
+    if use.sha256 != library.identity_sha256 or use.terms != library.terms.pinned:
         raise ExpressionError(f"the contract does not use this version of library {library.library_id}")
     module = library_module(use)
     # There is no other library here, and a short name keeps the statement of a large library within its limit.
