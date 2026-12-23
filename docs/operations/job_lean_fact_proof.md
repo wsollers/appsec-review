@@ -126,6 +126,9 @@ An interrupted job starts over as a whole in a new attempt, like every other job
 attempt, because the runtime gives a job one attempt for all its parts. A finished job is reused while its
 inputs, settings and code stay the same, also when the determination job is repeated.
 
+The search settings belong to `job_lean_determination`, so changing them does not make the runtime repeat
+this job. Restart from this job to try the unproved facts with the new settings.
+
 A new run takes over the facts of an earlier round that still hold, as described under
 [Process](#process). They come from the saved round that `job_lean_model_generation` names, not from an
 earlier attempt.
@@ -143,7 +146,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L142) |
+| `publish` | `publish.facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L143) |
 
 ### Accepted input declarations
 
