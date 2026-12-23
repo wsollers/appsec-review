@@ -149,14 +149,18 @@ def test_a_claim_whose_statement_never_compiles_is_undecided(repository: Bench) 
     assert outcome.unfrozen["V-1"].explanation == "Lean rejected the statement: error: no"
 
 
-@pytest.mark.parametrize("option, title", [
-    ("may_throw", "An uncaught exception ends the server"), ("may_abort", "A failed assertion ends the server")])
-def test_an_end_is_not_accepted_when_the_finding_is_about_it(repository: Bench, option: str, title: str) -> None:
+@pytest.mark.parametrize("option, title, reason", [
+    ("may_throw", "An uncaught exception ends the server", "property_not_expressible"),
+    ("may_abort", "A failed assertion ends the server", "stop_not_accepted")])
+def test_an_end_is_not_accepted_when_the_finding_is_about_it(repository: Bench, option: str, title: str,
+                                                             reason: str) -> None:
     target = repository.target(ends=("abort",))
     model = Model([answer(**{option: True}), answer(**{option: True}), answer()])
     outcome = repository.freeze(target, [claim(target, title=title)], model)
     assert [(row.result, getattr(row, option)) for row in outcome.row().tries] == [
         ("refused", True), ("refused", True), ("frozen", False)]
+    first, second, frozen = outcome.row().tries
+    assert (first.refusal, second.refusal, frozen.refusal) == (reason, "property_not_expressible", None)
     assert model.asked[1].summary["fixed"] == {option: False}
     assert getattr(outcome.frozen["V-1"].property, option) is False
 
