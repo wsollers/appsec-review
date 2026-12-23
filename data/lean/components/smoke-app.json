@@ -5565,6 +5565,28 @@
           "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
         }
       ]
+    },
+    {
+      "assumption_id": "external:_ZNSt13runtime_errorC2EPKc",
+      "kind": "library_behavior",
+      "statement": "This constructor of std::runtime_error, which camera::Problem runs for its base class, makes the exception object in the 16 bytes at arg1 and copies the zero-terminated text at arg2 into new memory. It changes no other memory. It can throw std::bad_alloc instead. The text must not overlap the object.",
+      "guarantor": "library",
+      "guarantor_detail": "The C++ library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns or throws; requires writable(arg1, 16) ∧ aligned(arg1, 8) ∧ terminated(arg2) ∧ separate(arg1, 16, arg2, strlen(arg2) + 1); changes arg1, 16; creates",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: hex_decode and base64_decode_str throw Problem",
+        "app/src/media.hpp: Problem",
+        "C++17 [runtime.error]: explicit runtime_error(const char* what_arg)"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNSt13runtime_errorC2EPKc",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
     }
   ],
   "exclusions": [
