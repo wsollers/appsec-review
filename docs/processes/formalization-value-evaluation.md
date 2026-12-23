@@ -1024,8 +1024,17 @@ under `src/engine` are reported as a second, wider group and do not affect the v
 DDNet 20.2.1. So question B has nothing to judge there, and under the rules below the
 [verdict on added value over GitHub](#verdict-on-added-value-over-github) is "not enough evidence", whatever the
 pipeline does. The rules stay as they are, and alerts of the wider suite don't fill the gap. They are labelled and
-reported for question C only. Before the report relies on the zero, the evaluator checks that the scan has read the
-UDP code. A scan that missed those files would also report nothing.
+reported for question C only.
+
+The zero is not caused by files the scan missed: the evaluator found every UDP file in the source archive of the
+scan's database. The coordinator also reported that the same image and options found six of seven known flaws in a
+small test program.
+
+The wider suite gives 15 alerts. None lies in UDP code, and none in a function that a contract of 20.2.1 names, so
+the pipeline can only answer "no contract" for them. Question C therefore has nothing to judge in UDP code either.
+Five of the alerts belong to the wider group under `src/engine`. The labels of all 15 were hashed under
+`scanner_alerts` in the registry before the pipeline read the scan. A second agent labels them without seeing the
+first labels, and the hash of its answers is added there. There will be no scan with a third suite.
 
 **Question A: does GitHub's scan find the known issues?** Each known DDNet issue is checked in a
 snapshot that has it and a later one that does not.
@@ -1277,8 +1286,14 @@ for each finding.
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Every run:** the fix so that a `yes` of a model that stepped in for the checking agent
     [supports no refutation](#testing-the-checking-agent).
-  - **Every run:** the fixes for comparing functions that call outside code, also where the answers of that code are
-    chosen instead of real. A review found five defects by which a wrong model could pass as tested.
+  - **Every run:** one more fix for comparing functions that call outside code. If such a function reads a value that
+    nobody set, the comparison doesn't notice a call that the model left out before that read. So a wrong model can
+    still pass as tested. The five defects found earlier are fixed. The entry closes when the review's test has been
+    repeated on the new fix.
+  - **Every run:** the fix so that a contradicted description of outside code is recognized again when its ID differs.
+    A function called with several types gets a different ID for each type after the first, so the same description can
+    have different IDs in two contracts or two rounds. The contradiction is then missed, and a wrong refutation can
+    stand. This also affects a run with one round if more than one contract takes part.
   - **Every run:** the fix so that a refutation needs at least one conclusively compared input that reached the
     claimed place. Without it, a finding could be refuted from a model that was never tested there.
   - **DDNet:** the comparison of the models that the two builds give, one with the header that CMake precompiled and
@@ -1551,3 +1566,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | The user decided: if a model refuses, `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen` and `claude-opus-5.5` are tried in this order, with the same instructions. This replaces the rule that no other model is used after a block. It holds for the sessions that write harnesses and tests, for the preparation of DDNet and for the pipeline. A `yes` of a model that no planted test covers can't support a refutation, so the planted tests no longer count as not run only because another model answered something. Three fixes are now required by commit: contradictions are kept through every round, nothing that passes later ends one, and "never returns" needs the compiled code to confirm it. One more fix is open: the pipeline has to follow the rule about such a `yes`. Labels, lists, outcomes and thresholds are unchanged | The user's words: "If an agent is denying try Neon, Helium, hydrogen and opus 5.5 as fallbacks in that order". Without it, 63 findings of Smoke C++ and all 37 of DDNet would have had no non-Lean check. Nothing had been scored, and no pipeline or tool result on any finding existed |
 | 2026-12-23 | The coordinator has checked `957f7d37e` and `5096e7270`, so that entry is closed. GitHub's default suite reports no alert on DDNet 20.2.1, so the verdict on added value over GitHub will be "not enough evidence". Alerts of the wider suite don't replace the missing ones. Labels, lists, outcomes and thresholds are unchanged | Without this note, someone could later widen the group of alerts until the question has an answer. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the fix for a model that the compiled code contradicts is published, checked and now required by commit. It closes two entries. Decided with it: functions called by a contradicted function are not stopped, because each has its own comparison, and refutations resting on one are counted. The report now shows the non-Lean results by the model that wrote the harness or test, and what refused sessions cost. Labels, lists, outcomes and thresholds are unchanged | Without the fix, a model already known to be wrong could refute other findings. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The wider CodeQL suite gives 15 alerts on DDNet 20.2.1. The evaluator labelled them and published the hash of the labels before the pipeline read the scan. None lies in UDP code or in a function with a contract. The evaluator also checked that the scan with no alerts had read the UDP files. At the coordinator's request, one missing fix was added: a contradicted description must be recognized under another ID. The entry for functions that call outside code now names the one gap that is left. Labels of the registered lists, outcomes and thresholds are unchanged | The labels had to be fixed before the pipeline sees the alerts. Both gaps could let a wrong refutation stand. No pipeline or tool result on any finding existed |
