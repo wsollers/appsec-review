@@ -632,6 +632,7 @@
           "enum": [
             "assumed",
             "judged",
+            "searched",
             "proved"
           ]
         },
