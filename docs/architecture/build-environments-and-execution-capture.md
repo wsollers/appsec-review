@@ -340,6 +340,10 @@ the database step then leaves anything at a name that only later steps write, th
 gap that names it, and its query and export steps are skipped. Other leftovers are removed. A reused
 database clears nothing, so an interrupted scope keeps its finished query and export results.
 
+The captured build also says which source files a CodeQL database should hold. Missing files are a gap
+on the scope, and a database without any of them fails it. See
+[CodeQL analysis](../operations/codeql-analysis.md) for the rules and for what this cannot detect.
+
 The plain executor defaults to expecting only exit `0`. Remediation alone opts into `{0, 1}`:
 compiler rejection is comparison data, not a successful check or a first-error trigger.
 The opt-in never admits Docker's reserved errors or signal exits, never bypasses admission,

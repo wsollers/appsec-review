@@ -26,16 +26,18 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_lean_finding_verification.run_claims import read_run_claims, run_snapshot
+from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID
-from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings, PreviousRound
+from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
 from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
 from appsec_review.lean.contracts import validate_lean_document
-from appsec_review.lean.determination.bundle import INDEX_NAME, is_located, load_bundle
+from appsec_review.lean.determination.bundle import RoundBundle, is_located
 from appsec_review.lean.determination.claims import ClaimSet
 from appsec_review.lean.determination.continuity import ClaimOrigin, FollowedRound, JoinedClaim, join_claims
 from appsec_review.lean.determination.identity import SnapshotRef
 from appsec_review.lean.determination.intake import SourceTree, combine
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
+from appsec_review.lean.determination.run_record import SavedRun
 from appsec_review.lean.determination.vocabulary import ClaimGap, ExclusionReason, TraceStatus
 from appsec_review.runtime import Artifact, Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.configuration import configuration_snapshot
@@ -132,20 +134,29 @@ def _inventories(context: JobContext, source: _Source) -> dict[str, SnapshotInve
     return result
 
 
-def _previous_round(context: JobContext, configured: PreviousRound, target: str, graphs: Mapping[str, CallGraph]
-                    ) -> FollowedRound:
-    path = outside_target(context.repository_root, _target_root(context), configured.path)
-    bundle = load_bundle(path.parent if path.name == INDEX_NAME else path, configured.sha256)
-    if bundle.claims.target != target:
-        raise ValueError(f"the previous round is about target {bundle.claims.target}, not {target}")
-    if bundle.contract.contract_id != configured.contract_id:
-        raise ValueError(f"the previous round configured for {configured.contract_id} is about component "
-                         f"{bundle.contract.contract_id}")
-    profile = bundle.inventory.build_profile
-    if profile not in graphs:
-        raise ValueError(f"the claims of round {bundle.record.round_id} cannot be followed to the current code: "
-                         f"the run has no function inventory of build profile {profile}")
-    return FollowedRound.of(bundle, graphs[profile])
+@dataclass(frozen=True, slots=True)
+class _Previous:
+    """The previous run: the round of each contract, and the claims that no round has."""
+
+    run: SavedRun | None
+    rounds: tuple[RoundBundle, ...]
+
+    def followed(self, graphs: Mapping[str, CallGraph]) -> list[FollowedRound]:
+        for row in self.rounds:
+            if row.inventory.build_profile not in graphs:
+                raise ValueError(f"the claims of round {row.round_id} cannot be followed to the current code: the run "
+                                 f"has no function inventory of build profile {row.inventory.build_profile}")
+        found = [FollowedRound.of(row, graphs[row.inventory.build_profile]) for row in self.rounds]
+        return [*found, FollowedRound.of_uncovered(self.run.uncovered, graphs.values())] if self.run else found
+
+
+def _previous(context: JobContext, shared: ModelGenerationSettings, target: str) -> _Previous:
+    root = _target_root(context)
+    run, rounds = load_previous(shared, lambda path: outside_target(context.repository_root, root, path))
+    for row in (*rounds, *((run,) if run else ())):
+        if row.claims.target != target:
+            raise ValueError(f"the previous round is about target {row.claims.target}, not {target}")
+    return _Previous(run, rounds)
 
 
 def _claim_row(row: JoinedClaim, graphs: Iterable[CallGraph], definitions: Mapping[str, int | None]) -> dict[str, Any]:
@@ -238,7 +249,8 @@ def _collect(unit: UnitContext) -> Mapping[str, Any]:
     # New and followed claims then name the same snapshot, with both of its identities.
     graphs = {name: CallGraph(replace(row, snapshot=source.snapshot)) for name, row in inventories.items()}
     readings = _read_sources(context, settings, source)
-    previous = [_previous_round(context, row, target, graphs) for row in shared.previous_rounds]
+    earlier = _previous(context, shared, target)
+    previous = earlier.followed(graphs)
     if not readings and not previous:
         raise ValueError("no source of findings is configured")
     rows, parts = join_claims([row.part for row in readings], previous, tuple(graphs.values()))
@@ -253,8 +265,8 @@ def _collect(unit: UnitContext) -> Mapping[str, Any]:
         "commit": {"basis": source.commit.basis.value, "detail": source.commit.detail,
                    "files_matched": source.commit.files_matched, "files_in_commit": source.commit.files_in_commit},
         "inventories": [{"build_profile": name, **asdict(row.ref)} for name, row in inventories.items()],
-        "previous_rounds": [{"contract_id": row.bundle.contract.contract_id, **asdict(row.bundle.ref)}
-                            for row in previous],
+        "previous_rounds": [{"contract_id": row.contract_id, **asdict(row.ref)} for row in earlier.rounds],
+        "previous_run": asdict(earlier.run.ref) if earlier.run else None,
         "sources": [_source_row(row.source_id, claims, rows, of_source.get(row.source_id)) for row in claims.sources],
         "claims": [_claim_row(row, graphs.values(), definitions) for row in rows],
         "source_searches": [_search_row(row) for row in searches],
