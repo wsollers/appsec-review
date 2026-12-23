@@ -257,8 +257,13 @@ def test_lead_is_also_shown_where_a_tool_could_read_the_code() -> None:
     found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple([*blind, *rows[15:]]), {})])
     row = found["verdicts"]["value"]
     assert row["figures"]["pipeline_only"] == 20
-    assert row["notes"][-1] == ("CBMC or ESBMC could read the code for 25 of 40 findings. On those, only the pipeline "
-                                "was right on 5 and only the best non-Lean check on 4.")
+    assert row["notes"][-1] == ("On the 25 of 40 findings whose code CBMC or ESBMC could read, only the pipeline was "
+                                "right on 5 and only the best non-Lean check on 4.")
+    caveat = ("Neither CBMC nor ESBMC could read the code for 15 of 40 findings. On those, only the pipeline was right "
+              "on 15 and only the best non-Lean check on 0. That counts only against sanitizers")
+    [headline] = [line for line in render({**found, "corrections": []}).splitlines() if caveat in line]
+    assert headline.startswith(f"**{row['verdict']}**")
+    assert score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {})])["verdicts"]["value"]["caveat"] is None
     [shown] = [view["methods"] for view in found["lists"][0]["views"]
                if (view["view"], view["labels"]) == ("in scope", "certain")]
     assert {name: part["could_read"] for name, part in shown.items()} == {

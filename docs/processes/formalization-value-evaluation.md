@@ -528,7 +528,8 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
 - **When a tool cannot read the code**, a lead for the pipeline may only mean that the tool could not open
   the file. The report gives the number of findings each method could read. Beside each result against
   the best non-Lean check, it also gives the lead for only the findings that CBMC or ESBMC could read.
-  This does not change the result.
+  For the rest, the line that states the result also says how many there are, what the lead on them is, and
+  that it counts only against sanitizers. This does not change the result.
 - **Best non-Lean check**: CBMC, ESBMC and sanitizers combined. This is the baseline in the decision
   rule. It confirms a finding if any of the three meets the full confirmation standard.
   Otherwise it refutes the finding if CBMC or ESBMC has a valid refutation. Otherwise it is undecided.
@@ -868,3 +869,4 @@ every refutation that uses an assumption about callers or threads.
 | 2026-12-22 | Added a rule for facts about the target's own code that were judged but not proved. A refutation resting on an object's own state is undecided. One resting on callers stands, counts in full in every verdict, and is also reported apart, with the result each verdict would have without such refutations. CBMC and ESBMC follow the same rule. Added a test of the checking agent with false facts about callers. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | Pinned the published ESBMC image and header and repeated the check of what each tool can read, now with the game server, the app and CBMC on DDNet. Small test programs showed that a CBMC or ESBMC pass can miss an overrun inside one object, or a change made by a function without a body, so such a pass now needs an explicit assertion or a listed assumption. The report also shows the pipeline's lead on only the code those tools could read. No search has run on a finding. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | Recorded the Smoke C++ game server and app as gaps for ESBMC, because its header will not be extended to their JSON and HTTP libraries. Added the known ESBMC misses, and that harnesses allocate objects where the type is visible. Thresholds and the pinned versions are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | The line that states a result now also says how much of the code neither CBMC nor ESBMC could read, and that a lead there counts only against sanitizers. Before, only the notes and limits did. The results themselves are decided as before | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
