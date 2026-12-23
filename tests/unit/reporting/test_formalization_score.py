@@ -14,7 +14,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided as without_answer
 from appsec_review.lean.determination.bundle import save_bundle
 from appsec_review.lean.determination.claims import SourceLocation
-from appsec_review.lean.determination.component import ExternalAssumption
+from appsec_review.lean.determination.component import ExternalAssumption, FactKeepers
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
@@ -64,6 +64,7 @@ from appsec_review.reporting.formalization_score import (
 from tests.unit.lean_determination.examples import (
     AUTHOR,
     CHECKER,
+    FACT,
     PATH,
     Target,
     buffered,
@@ -762,7 +763,19 @@ def test_bundle_refutation_that_rests_on_a_proved_fact_is_read_without_problems(
     whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
     found = answers_from_parts("list-1", [[whole]], LISTED).rows["V-1"]
     assert (found.outcome, found.assumptions, found.problems, found.judged_callers) == ("refuted", YES, (), True)
-    assert found.object_facts
+
+
+@pytest.mark.parametrize(("target", "relies"), [
+    (Target(), False),
+    (buffered(), True),
+    (shared(packet={"facts": (replace(FACT, keepers=FactKeepers(
+        ("net::Buffer",), (), (), ("parse",), contracts=("buffers",))),)}), True),
+], ids=["no-fact", "own-fact", "fact-only-another-contract-keeps"])
+def test_bundle_refutation_rests_on_a_fact_about_an_object_wherever_it_is_kept(target: Target, relies: bool) -> None:
+    row = claim(target)
+    proposition = freeze(target, row)
+    whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
+    assert answers_from_parts("list-1", [[whole]], LISTED).rows["V-1"].object_facts is relies
 
 
 def test_bundle_shows_a_duty_that_may_be_object_state_as_an_unsupported_assumption() -> None:
@@ -926,6 +939,28 @@ def scored_on(found: Answers) -> dict[str, Any]:
     """The score if no finding is real."""
     cases = tuple(Case(label(key, False), {"pipeline": row}) for key, row in found.rows.items())
     return score([FindingSet("list-1", "ddnet", "fix_history", 0, cases, {"pipeline": found})])
+
+
+@pytest.mark.parametrize("status", ["COMPLETED_WITH_GAPS", "NOT_APPLICABLE"])
+def test_run_that_ended_without_a_model_is_finished_and_says_why(tmp_path: Path, status: str) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+    run = tmp_path / made.saved.record.run_id
+    intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+    write(intake / "out/lean_claim_set/lean-claim-set.json", claim_set(target, row).to_dict())
+    last = attempt(run, ROUND, 1, status, job_lean_claim_intake=1)
+    if status == "COMPLETED_WITH_GAPS":
+        (last / "gaps.jsonl").write_text("".join(
+            json.dumps({"scope_id": key, "reason": f"{key} got no model"}) + "\n" for key in ("packets", "codec")))
+
+    found = read_runs("list-1", named(made), [{"claims": str(intake / "out")}], tmp_path)
+    assert [(part.outcome, part.reason) for part in found.rows.values()] == [("undecided", "no_saved_round")]
+    scored = scored_on(found)
+    assert not any("did not finish" in note for note in scored["verdicts"]["value"]["notes"])
+    text = render({**scored, "corrections": []})
+    assert "finished. It saved no round, so all its claims are undecided." in text
+    assert ("Reasons given: packets got no model; codec got no model." in text) == (status == "COMPLETED_WITH_GAPS")
 
 
 def test_run_without_a_saved_round_leaves_every_claim_it_read_undecided(tmp_path: Path) -> None:

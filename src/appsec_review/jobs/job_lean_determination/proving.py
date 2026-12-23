@@ -102,6 +102,7 @@ def header(statement: LeanStatement) -> str:
 def describe_task(statement: Provable, modules: Mapping[str, str], known: KnownProof | None) -> dict[str, Any]:
     """Everything the writer is told, apart from its own attempts."""
     frozen, support = statement.statement, support_modules()
+    support |= {row.name: row.source for row in frozen.modules}
     texts, reached, waiting = {**modules, **support}, [], list(frozen.imports)
     while waiting:
         name = waiting.pop()

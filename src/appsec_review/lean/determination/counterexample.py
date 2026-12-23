@@ -48,6 +48,7 @@ from .claims import Claim
 from .component import ComponentContract
 from .facts import FactStatement
 from .identity import NamedValue, SourceLocation, lines_sha256
+from .library_module import OBJECTS
 from .model import ModelFunction
 from .proposition import FrozenProposition, LeanStatement
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
@@ -386,6 +387,8 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
              others: Mapping[str, str] | None = None, limited: bool = False) -> dict[str, Answer]:
     """Run a statement on cases. ``others`` are modules it imports that the function itself does not use."""
     library, build, statement = comparer.library, comparer.build, start.statement
+    if any(row.name == OBJECTS for row in statement.modules):
+        raise NotRun("not runnable", "the statement is about all possible contents of a library's objects")
     closure = models(library, [start.key])
     build.add({**(others or {}), **closure, "Counterexample": SUPPORT.read_text(),
                statement.module: statement.source})
@@ -795,9 +798,9 @@ class _Runs(_Asked):
     def context(self, cid: str) -> Case:
         case = self.case(cid)
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
-        variables = places(case)
+        variables, plans = places(case), [self.plan]
         return Case(len(case.buffers) - len(variables), private, self.comparer.library.replaced(self.start.key),
-                    self.locate, variables)
+                    self.locate, variables, self.comparer.unwatched(plans), self.comparer.prints(plans))
 
     def use(self, site: tuple[str, int]) -> frozenset[ModelErrorKind]:
         """How the code uses an element address that the model blames."""
