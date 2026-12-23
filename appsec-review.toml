@@ -4449,6 +4449,11 @@ workers = 1
 # rendering failure retains the LaTeX and a named gap, never an invented PDF. Protected dossier PDFs are
 # certified by the gate; the executive PDF reads their JSON only through the gate's hashes and never
 # includes a source excerpt.
+#
+# If the Lean determination jobs ran, this job and the detailed finding report also mark each finding in
+# the Markdown, HTML and PDF with its Lean decision, and this job writes lean-decisions.md and .html.
+# Refuted findings stay in the main lists. The optional setting move_refuted_findings = true, in either
+# job, lists them in a section of their own instead. The JSON never has a decision.
 [jobs.job_final_report_publication]
 name = "final_report_publication"
 workers = 1
