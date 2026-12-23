@@ -39,7 +39,21 @@ def stored(g: GlobalData) -> dict[int, Address]:
 
 def test_a_constant_without_addresses_is_a_list_of_byte_values() -> None:
     text = "@k = dso_local constant { i8, i32 } { i8 7, i32 258 }, align 4\n" + read("k")
-    assert block_text(translated(project(text)).globals["k"]) == "Block.ofNats 4 [7, 256, 256, 256, 2, 1, 0, 0]"
+    assert block_text(translated(project(text)).globals["k"]) == (
+        "{ Block.ofNats 4 [7, 256, 256, 256, 2, 1, 0, 0] with named := true }"
+    )
+
+
+@pytest.mark.parametrize("mark", ["", "local_unnamed_addr ", "unnamed_addr "])
+def test_only_constants_whose_address_has_a_meaning_have_their_own(mark: str) -> None:
+    t = translated(project(f"@k = linkonce_odr {mark}constant i8 7, align 1\n" + read("k")))
+    assert t.globals["k"].named is (mark != "unnamed_addr ")
+    assert ("with named := true" in block_text(t.globals["k"])) is (mark != "unnamed_addr ")
+
+
+def test_a_literal_has_no_name() -> None:
+    t = translated(project('@.str = private unnamed_addr constant [2 x i8] c"a\\00", align 1\n' + read(".str")))
+    assert [block_text(g) for g in t.globals.values()] == ["Block.ofNats 1 [97, 0]"]
 
 
 def test_a_table_of_addresses_brings_everything_it_leads_to() -> None:
@@ -60,8 +74,9 @@ define dso_local void @g() {
         24: Address("g", code=True),
     }
     assert block_text(t.globals["table"]) == (
-        "Block.ofParts 8 [.bytes [5, 0, 0, 0, 0, 0, 0, 0], "
-        f'.ptr (.loc (.glob "{word}") 0), .ptr (.loc (.glob "inner@0.cpp") 4), .ptr (.loc (.code "g") 0)]'
+        "{ Block.ofParts 8 [.bytes [5, 0, 0, 0, 0, 0, 0, 0], "
+        f'.ptr (.loc (.glob "{word}") 0), .ptr (.loc (.glob "inner@0.cpp") 4), .ptr (.loc (.code "g") 0)] '
+        "with named := true }"
     )
 
 
@@ -147,7 +162,8 @@ def test_contents_without_an_exact_form_are_refused(contents: str, construct: st
 
 def test_a_stored_nan_keeps_its_exact_bits() -> None:
     text = "@k = dso_local constant double 0x7FF8000000000001, align 8\n" + read("k")
-    assert block_text(translated(project(text)).globals["k"]) == "Block.ofNats 8 [1, 0, 0, 0, 0, 0, 248, 127]"
+    assert block_text(translated(project(text)).globals["k"]) == (
+        "{ Block.ofNats 8 [1, 0, 0, 0, 0, 0, 248, 127] with named := true }")
 
 
 def test_a_format_with_a_byte_that_is_not_text_is_read_when_it_is_used() -> None:

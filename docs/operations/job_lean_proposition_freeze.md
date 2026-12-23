@@ -332,6 +332,10 @@ that the four findings without a statement needed:
   memory. An output buffer is no longer a reason to choose `postcondition`. If the function can hand memory to
   its caller, a run can confirm the finding, but a proof can't dismiss it (`unset_data_not_covered`).
 
+They also say what a statement can state about a `double`: nothing about one that the function receives, and of
+a returned one only whether it is finite or a NaN and what its whole part is. The question lists those facts
+only if one of the offered functions returns a `double`.
+
 `tests/unit/lean_determination/member_findings.json` has six new findings for them: four about members and two
 about data that was never set. What is expected of each was written down before any model was asked, and
 `test_member_findings.py` runs these expected answers through the job.

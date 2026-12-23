@@ -8,7 +8,8 @@ another contract is used again where it would give the same result.
 
 A comparison also shows whether the descriptions of functions outside the model fit what those functions
 did. When that is not known for a kept record, its function is compared again. The record stays, unless
-the model and the code now disagree, or the function could not be compared before.
+the model and the code now disagree, or the function could not be compared before. A record is not kept
+if answers in its comparison were chosen from a description that may say something else now.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Dis
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.lean.extract.library import Key
 
-from .described import LATER, Described, descriptions, from_comparison, not_run, still_stands
+from .described import LATER, Described, descriptions, from_comparison, not_run, outdated_answers, still_stands
 from .shared import ContractComparisons, Origin
 
 _GONE = {UpkeepAction.REMOVED: Disposition.RETIRED, UpkeepAction.UNTRACEABLE: Disposition.UNTRACEABLE}
@@ -276,8 +277,16 @@ class ComponentUpdate:
             items, kept = plan_correspondences(records, previous.inventory, state)
             self.planned = {item.subject: item for item in items}
             saved = {row.tests_id: row for row in previous.description_tests}
+        rows = descriptions(state)
+        for name, record in list(kept.items()):
+            if outdated := outdated_answers(record, rows, saved):
+                del kept[name]
+                self.planned[name] = replace(
+                    self.planned[name], action=UpkeepAction.REDO,
+                    reason=f"answers in the comparison were chosen from a description that may say something else now: "
+                           f"{', '.join(outdated)}")
         self.out = ComponentRound(records=dict(kept), kept=tuple(sorted(kept)))
-        self.results = _Results(state, harness, self.out, descriptions(state), keep)
+        self.results = _Results(state, harness, self.out, rows, keep)
         unknown = _carry_over(self.results, saved)
         #: Functions without a result so far.
         self.left = {row.function_id: row for row in state.manifest.functions
@@ -474,7 +483,7 @@ def round_gaps(contract_id: str, out: ComponentRound, unit_id: str) -> list[dict
         gaps.append(gap(GapCode.PRODUCER_REPORTED_GAP, f"modeled functions that could not be compared: {refused}; "
                         "each record says why", contract_id))
     about = {row.assumption.id for row in out.described.values()}
-    if untested := about - {row.assumption.id for row in out.described.values() if row.not_run is None}:
+    if untested := about - {row.assumption.id for row in out.described.values() if row.checked}:
         gaps.append(gap(GapCode.PRODUCER_REPORTED_GAP, "descriptions of functions outside the model that no comparison "
                         f"could test: {len(untested)} of {len(about)}; each record of these tests says why", contract_id))
     return gaps

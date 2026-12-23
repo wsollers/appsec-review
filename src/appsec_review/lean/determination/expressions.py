@@ -1931,7 +1931,7 @@ def lean(term: Term) -> str:
         return f"(total' {term.value} fun {term.name}'' => {number})"
     if term.op == "family":
         inside = args[1] if len(args) == 2 else f"if {args[2]} then {args[1]} else []"
-        return f"((List.range ({_times(term)})).flatMap fun {term.name}'' => ({inside} : List CxxObjects.Thing))"
+        return f"((List.range ({_times(term)})).flatMap fun ({term.name}'' : Nat) => ({inside} : List CxxObjects.Thing))"
     if term.op == "chained":
         when = f"decide {args[2]}" if len(args) == 3 else "true"
         return f"(chained' {_entries(term)} ({_function(term, term.args[2:], when)}) = true)"

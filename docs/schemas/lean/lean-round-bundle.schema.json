@@ -138,6 +138,20 @@
       "items": {
         "$ref": "#/$defs/reference"
       }
+    },
+    "disagreements": {
+      "type": "array",
+      "description": "Inputs found in this round on which the compiled code did something that its model does not do. Without the key there are none.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "kept_disagreements": {
+      "type": "array",
+      "description": "Those of earlier rounds whose code is still the same. Without the key there are none.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
     }
   },
   "$defs": {

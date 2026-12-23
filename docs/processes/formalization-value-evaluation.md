@@ -1020,6 +1020,22 @@ version, query version and build differences are recorded with the results. The 
 `compression`, `huffman`, `snapshot`, `protocol`, `uuid_manager` or `ringbuffer`. Alerts elsewhere
 under `src/engine` are reported as a second, wider group and do not affect the verdict.
 
+**What the scan found.** The coordinator reported on 2026-12-23 that the default suite gives no alert at all on
+DDNet 20.2.1. So question B has nothing to judge there, and under the rules below the
+[verdict on added value over GitHub](#verdict-on-added-value-over-github) is "not enough evidence", whatever the
+pipeline does. The rules stay as they are, and alerts of the wider suite don't fill the gap. They are labelled and
+reported for question C only.
+
+The zero is not caused by files the scan missed: the evaluator found every UDP file in the source archive of the
+scan's database. The coordinator also reported that the same image and options found six of seven known flaws in a
+small test program.
+
+The wider suite gives 15 alerts. None lies in UDP code, and none in a function that a contract of 20.2.1 names, so
+the pipeline can only answer "no contract" for them. Question C therefore has nothing to judge in UDP code either.
+Five of the alerts belong to the wider group under `src/engine`. The labels of all 15 were hashed under
+`scanner_alerts` in the registry before the pipeline read the scan. A second agent labels them without seeing the
+first labels, and the hash of its answers is added there. There will be no scan with a third suite.
+
 **Question A: does GitHub's scan find the known issues?** Each known DDNet issue is checked in a
 snapshot that has it and a later one that does not.
 
@@ -1256,6 +1272,7 @@ for each finding.
   | `df1ba8e2469e19ed068c3c30dcb31b8e7aaef8cc` | Matters only from the second round on. A round that didn't use a description forgot that a real call had contradicted it, so the next round could refute a finding from it. It is required of every run, so that nobody has to decide which runs need it |
   | `957f7d37eb2c6f7e1893be51185cacbd28f38b2f` | A finding could be refuted because a function is said never to return, although its compiled code can return or nothing shows that it ends the program |
   | `5096e72707875a72413c0be673493021dcd936d5` | A comparison that passed later could end a contradiction without ever making the call that contradicted the description |
+  | `cdf4ea5acb22c20c1ba8cb47fd2823e5f6a373bd` | When the search for one finding saw a model and its compiled code disagree, only that finding was stopped. Others that rest on the same model could still be refuted, also in later rounds. A native result that no tried run of the model shows left a refutation standing with a remark. Now both stop every refutation that rests on the function, with `model_contradicted` or `native_result_not_modeled`. If no input could be compared, the finding is undecided with `inputs_not_compared` |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
   | `db63c7f02d603738b8d62b98717d5f9d41d9c9ad`, `5c5a38d862d752fa6f022038add821dd588aaa8f` | Only for DDNet: the analysis of its compiled C++ never got past one file, and reported neither an error nor a gap. Now it reads that file, and any file that takes too long ends as a gap of its own |
@@ -1267,21 +1284,26 @@ for each finding.
     for the build image's libraries are published and have unit tests, but nobody knows yet how many of the limits it
     can show to be met. It may need another commit. A
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
-  - **Every run:** the coordinator's check of `957f7d37e` and `5096e7270` (both in the table). They finish the fix for
-    descriptions that a real call or the compiled code contradicts, also for files that were not compiled.
   - **Every run:** the fix so that a `yes` of a model that stepped in for the checking agent
     [supports no refutation](#testing-the-checking-agent).
-  - **Every run:** the fixes for comparing functions that call outside code, also where the answers of that code are
-    chosen instead of real. A review found five defects by which a wrong model could pass as tested.
-  - **Every run:** the fix so that a difference between the model and the compiled code that the search finds counts
-    for everything that rests on the function, and is kept for later rounds.
-  - **Every run:** the fix so that a search result that the model never produced (`unmatched`) ends undecided.
+  - **Every run:** one more fix for comparing functions that call outside code. If such a function reads a value that
+    nobody set, the comparison doesn't notice a call that the model left out before that read. So a wrong model can
+    still pass as tested. The five defects found earlier are fixed. The entry closes when the review's test has been
+    repeated on the new fix.
+  - **Every run:** the fix so that a contradicted description of outside code is recognized again when its ID differs.
+    A function called with several types gets a different ID for each type after the first, so the same description can
+    have different IDs in two contracts or two rounds. The contradiction is then missed, and a wrong refutation can
+    stand. This also affects a run with one round if more than one contract takes part.
   - **Every run:** the fix so that a refutation needs at least one conclusively compared input that reached the
     claimed place. Without it, a finding could be refuted from a model that was never tested there.
   - **DDNet:** the comparison of the models that the two builds give, one with the header that CMake precompiled and
     one with its text included (`f7f21112f`). The fix itself is contained in the commits that DDNet needs.
   - **DDNet:** the contract conditions for memory that lines of the log change.
   - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
+- **A contradicted model stops what rests on it, not the functions it calls.** Each of those has its own comparison
+  with the compiled code. A refutation that rests on a function called by a contradicted one keeps its outcome, gets a
+  remark and is counted. The remark isn't built yet, and a scored run doesn't need it. Without it, the report says that
+  this count is missing.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1388,7 +1410,9 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
   counts in the run's folder.
 - **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
   the outcome, the check answers, where the native failure started, and the cost. The outcome `not_tested` needs the
-  reason `blocked` or `not_started`. Only CBMC, ESBMC and sanitizers can have it.
+  reason `blocked` or `not_started`. Only CBMC, ESBMC and sanitizers can have it. `harness_by` names the model that
+  wrote the harness or test, or that gave the reason for leaving it out. `refused_cost` holds what sessions used up
+  that a model refused to finish. The report shows it apart from the cost.
 - **Planted sets with a mark** (`descriptions` and `ruled_out_inputs`) are scored only if the final set is registered
   and the file has an answer for every item in it. The report says how many items were replaced and how many have a
   native run.
@@ -1540,3 +1564,6 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | The fix for descriptions that a real call contradicted is published and now required by commit. Its entry stays open until the coordinator has checked it. The report counts the two new reasons for an undecided finding by name, like all others. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the fix for a `yes` that was given while source was missing is published and now required by commit, and so are the check that a SARIF scan belongs to the reviewed source and two fixes for the analysis of DDNet's compiled code. The fix for contradicted descriptions stays required, but one part of it is still missing. Three more points are open for DDNet. Labels, lists, outcomes and thresholds are unchanged | The coordinator's check found that a contradiction could be cleared without repeating the call, which the evaluator had not noticed. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The user decided: if a model refuses, `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen` and `claude-opus-5.5` are tried in this order, with the same instructions. This replaces the rule that no other model is used after a block. It holds for the sessions that write harnesses and tests, for the preparation of DDNet and for the pipeline. A `yes` of a model that no planted test covers can't support a refutation, so the planted tests no longer count as not run only because another model answered something. Three fixes are now required by commit: contradictions are kept through every round, nothing that passes later ends one, and "never returns" needs the compiled code to confirm it. One more fix is open: the pipeline has to follow the rule about such a `yes`. Labels, lists, outcomes and thresholds are unchanged | The user's words: "If an agent is denying try Neon, Helium, hydrogen and opus 5.5 as fallbacks in that order". Without it, 63 findings of Smoke C++ and all 37 of DDNet would have had no non-Lean check. Nothing had been scored, and no pipeline or tool result on any finding existed |
+| 2026-12-23 | The coordinator has checked `957f7d37e` and `5096e7270`, so that entry is closed. GitHub's default suite reports no alert on DDNet 20.2.1, so the verdict on added value over GitHub will be "not enough evidence". Alerts of the wider suite don't replace the missing ones. Labels, lists, outcomes and thresholds are unchanged | Without this note, someone could later widen the group of alerts until the question has an answer. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix for a model that the compiled code contradicts is published, checked and now required by commit. It closes two entries. Decided with it: functions called by a contradicted function are not stopped, because each has its own comparison, and refutations resting on one are counted. The report now shows the non-Lean results by the model that wrote the harness or test, and what refused sessions cost. Labels, lists, outcomes and thresholds are unchanged | Without the fix, a model already known to be wrong could refute other findings. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The wider CodeQL suite gives 15 alerts on DDNet 20.2.1. The evaluator labelled them and published the hash of the labels before the pipeline read the scan. None lies in UDP code or in a function with a contract. The evaluator also checked that the scan with no alerts had read the UDP files. At the coordinator's request, one missing fix was added: a contradicted description must be recognized under another ID. The entry for functions that call outside code now names the one gap that is left. Labels of the registered lists, outcomes and thresholds are unchanged | The labels had to be fixed before the pipeline sees the alerts. Both gaps could let a wrong refutation stand. No pipeline or tool result on any finding existed |

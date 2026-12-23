@@ -11,6 +11,7 @@ import hashlib
 import os
 import re
 import subprocess
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -37,6 +38,8 @@ SPARE_BYTES = 6 * 1024**3
 CONTAINER_GROUP = Path("/sys/fs/cgroup/appsecreview.slice/appsecreview-actions.slice")
 POLL_SECONDS = 1.0
 COMMAND_SECONDS = 180
+#: How long commands that share a turn may keep it. A group of native runs has the same limit.
+TURN_SECONDS = 540
 IMPORT = re.compile(r"^import (\S+)$", re.M)
 
 Key = tuple[str, str]
@@ -148,6 +151,7 @@ class Library:
     tables: dict[Key, Table | None] = field(default_factory=dict)
     closed: dict[Key, LeanModule] = field(default_factory=dict)
     _cycles: dict[Key, tuple[Key, ...]] = field(default_factory=dict)
+    _names: dict[str, Key] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.targets = Targets(self)
@@ -156,10 +160,15 @@ class Library:
         return self.project.translate(*key)
 
     def name(self, key: Key) -> str:
-        unit, symbol = self.canonical(key)
-        t = self.project.done[(unit, symbol)]
+        """The module's name. A function that many units have is named after its file, not after one of them."""
+        key = self.canonical(key)
+        t = self.project.done[key]
         assert isinstance(t, Translated)
-        return f"Model.{unit_name(unit)}.{function_name(short_name(t, self.project), symbol)}"
+        home = unit_name(self.project.written_in.get(key, key[0]))
+        name = f"Model.{home}.{function_name(short_name(t, self.project), key[1])}"
+        if (other := self._names.setdefault(name, key)) != key:
+            raise ValueError(f"{key[1]} in {key[0]} and {other[1]} in {other[0]} would both be named {name}")
+        return name
 
     def module(self, key: Key) -> LeanModule:
         key = self.canonical(key)
@@ -373,6 +382,8 @@ class LeanBuild:
         self.texts: dict[str, str] = {}
         self.stamps: dict[str, str] = {}
         self.checked: dict[str, list[str]] = {}
+        self._turn: ExitStack | None = None
+        self._turn_ends: float | None = None
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "target").mkdir(exist_ok=True)
         self.add(support_modules())
@@ -422,9 +433,37 @@ class LeanBuild:
             self.checked[name] = said
         return True
 
+    @contextmanager
+    def one_turn(self) -> Iterator[None]:
+        """Let the commands inside share the right to run a container, instead of waiting for it each.
+
+        The first command waits for it, so nothing is held before. A command that could still run after
+        `TURN_SECONDS` gives the turn back and waits for the next one. It does not fail for that.
+        """
+        with ExitStack() as turn:
+            self._turn, self._turn_ends = turn, None
+            try:
+                yield
+            finally:
+                self._turn = None
+
+    @contextmanager
+    def _allowed(self) -> Iterator[None]:
+        if self._turn is None:
+            with lean_lock():
+                yield
+            return
+        if self._turn_ends is not None and time.monotonic() + COMMAND_SECONDS > self._turn_ends:
+            self._turn_ends = None
+            self._turn.close()
+        if self._turn_ends is None:
+            self._turn.enter_context(lean_lock())
+            self._turn_ends = time.monotonic() + TURN_SECONDS
+        yield
+
     def run(self, argv: Sequence[str]) -> LeanCommandOutcome:
         """One command in the Lean image, limited to `COMMAND_SECONDS`, with this folder as /scratch."""
-        with lean_lock():
+        with self._allowed():
             out = self.runner.execute(
                 ["/usr/bin/timeout", str(COMMAND_SECONDS), *argv],
                 target_mount_dir=self.folder / "target",

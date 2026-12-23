@@ -128,6 +128,14 @@ theorem wp_getMem {Q : Mem → Mem → Prop} (q : Q m m) : wp M.getMem Q E m := 
 theorem wp_guardUB {c : Bool} (hc : c = false) (q : Q () m) : wp (guardUB c k s) Q E m := by
   subst hc; exact q
 
+/- A library call that requires `pre`: show that `pre` holds, and then the call itself. -/
+theorem wp_requiring {pre : M Unit} {x : M α} {Q : α → Mem → Prop}
+    (h : wp pre (fun _ _ => True) {} m) (q : wp x Q E m) :
+    wp (Libc.requiring pre x s) Q E m := by
+  unfold wp at h
+  cases e : pre m <;> simp only [e] at h
+  unfold wp; rw [Libc.requiring_of_ok e]; exact q
+
 /-! ## Loops -/
 
 /-- A loop. `I k s m` holds before a round with the loop variables `s`, and `k` gets smaller with each round.

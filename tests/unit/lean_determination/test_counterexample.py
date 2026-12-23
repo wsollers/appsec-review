@@ -38,6 +38,7 @@ from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.determination.render import fact_question, render_statement
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
+    DisagreementKind,
     FactPart,
     FailureClass,
     FunctionRole,
@@ -612,6 +613,26 @@ def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_res
     assert len(found["wrong"].unmatched) == found["wrong"].allowed
     assert "native matches none of 2 tried runs" in found["wrong"].unmatched[0]
     assert not found["right"].unmatched and not found["unanswered"].unmatched
+    assert [row.kind for row in found["wrong"].differences][:1] == [DisagreementKind.NO_MATCHING_RUN]
+    assert not found["right"].differences and found["right"].compared == found["right"].allowed
+    assert not found["unanswered"].compared
+    assert not found["unanswered"].not_compared, "these inputs are already counted as unanswered"
+
+
+def test_inputs_that_could_not_be_compared_are_counted_with_their_cause(tmp_path: Path) -> None:
+    found = search(question(tmp_path, lean=lambda *_: (True, True, "ok i 0"), native=lambda *_: Run(
+        "report", report={"tool": "broken", "kind": "", "summary": "", "frames": []})), FEW)
+    assert found.compared == 0 and sum(found.not_compared.values()) == found.allowed
+    assert not found.differences and not found.disagreements
+
+
+def test_a_wrong_answer_of_the_model_is_kept_with_its_input(tmp_path: Path) -> None:
+    found = search(question(tmp_path, lean=lambda *_: (True, True, "ok i 0"),
+                            native=lambda *_: Run("ok", values=[("i", 7)])), FEW)
+    assert len(found.disagreements) == found.compared == found.allowed
+    assert 0 < len(found.differences) <= C.KEPT_DIFFERENCES
+    for row in found.differences:
+        assert (row.kind, row.function_id) == (DisagreementKind.DIFFERS, "item") and row.line and row.log_sha256
 
 
 @pytest.mark.parametrize("allowed, holds, counts", ((True, True, False), (False, False, False), (True, False, True)),
@@ -1203,7 +1224,7 @@ def test_a_variant_leaves_the_same_calls_outside_the_model(tmp_path: Path, compi
         project.boundary = frozenset({"peer"})
     elif rule == "local":
         project.boundary = frozenset({"peer@src/peer.c"})
-        project.know(project.ambiguous, {("src/peer.c", "peer"): "peer@src/peer.c"})
+        project.know(project.ambiguous, {("src/peer.c", "peer"): "peer@src/peer.c"}, {})
     else:
         project.ambiguous = lambda _, symbol: symbol == "peer"
     result = sensitivity(asked, replace(FEW, edits=1))

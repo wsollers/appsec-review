@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,24 @@ def test_what_a_model_stored_in_a_local_variable_is_compared_at_a_call(
 ) -> None:
     verdict = at_call(f"p 1 0{BUFFER} R 1 s 4 1 {native} ]", f"p 2 0{BUFFER} R 2 b 4 1 {model} ]", answer)
     assert verdict.result == result, verdict
+
+
+@pytest.mark.parametrize(
+    ("model", "calls", "result"),
+    [
+        ("ok i 5", 0, "mismatch"),
+        ("ub oobRead a.c 7", 0, "mismatch"),
+        # Native may have made its call before the read or after it.
+        ("ub uninitRead a.c 7", 0, "inconclusive"),
+        ("ok i 5", 1, "inconclusive"),
+    ],
+)
+def test_a_model_that_leaves_out_a_call_that_ends_the_native_run_does_not_agree(model: str, calls: int, result: str) -> None:
+    here = parse(f"0 {model}")[1]
+    here.calls = [parse("0 call half x>x")[1] for _ in range(calls)]
+    memory = report("use-of-uninitialized-value", 7, "msan")
+    there = replace(parse("0 refused half")[1], memory=memory)
+    assert judge(there, here, None, CASE).result == result
 
 
 def test_a_zero_that_the_model_never_set_is_a_difference_outside_local_variables() -> None:
