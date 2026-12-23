@@ -306,6 +306,9 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 }
 ```
 
+- Role: [lean_failure_reader](../generated/guidance.md#roles-lean_failure_reader).
+- Task prompt: `name_reported_failures`.
+- Runtime skill: [lean-failure-classes](../generated/guidance.md#runtime_skills-lean-failure-classes).
 - Role: [lean_statement_checker](../generated/guidance.md#roles-lean_statement_checker).
 - Task prompt: `check_lean_statement`.
 - Runtime skill: [lean-statement-check](../generated/guidance.md#runtime_skills-lean-statement-check).
