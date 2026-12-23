@@ -42,7 +42,7 @@ new string can be empty, and one that is altered can stay as it is.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 import re
 from typing import TYPE_CHECKING
@@ -268,8 +268,9 @@ class LibraryCall:
             _NO_OBJECT if row.meaning is not None else BROKEN.get(row.name, ())
             for row in self.covered.walk() if row.op == "fact"))
 
-    def definitions(self, number: int, long: bool = False, symbols: tuple[str, ...] = ()) -> tuple[str, ...]:
-        """The Lean definitions, of which ``Outside<number>`` is the assumption.
+    def definitions(self, number: int, long: bool = False, write: Callable[[Term], str] = lean_condition,
+                    symbols: tuple[str, ...] = ()) -> tuple[str, ...]:
+        """The Lean definitions, of which ``Outside<number>`` is the assumption. ``write`` puts a condition in Lean.
 
         With ``symbols`` it is about all of these functions, which must be compiled alike and not end the program.
         """
@@ -298,15 +299,15 @@ class LibraryCall:
                          if word in self.says) if possible else ""
         thrown = () if self.thrown is None else (
             f"/-- What is true once such a call has thrown an exception. -/\n"
-            f"def Raised{number}{binders} ({AFTER} : {MEM}) : Prop :=\n  {lean_condition(self.thrown)}",
+            f"def Raised{number}{binders} ({AFTER} : {MEM}) : Prop :=\n  {write(self.thrown)}",
             decidable(f"Raised{number}", f"{binders} ({AFTER} : {MEM})", f"{on} {AFTER}", long, self.terms))
         return (
             f"/-- The calls to {about} that the description covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
-            + (lean_condition(self.covered) if self.covered is not None else "True"),
+            + (write(self.covered) if self.covered is not None else "True"),
             decidable(f"Covered{number}", binders, on, long, self.terms),
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
-            + (lean_condition(self.ensures) if self.ensures is not None else "True"),
+            + (write(self.ensures) if self.ensures is not None else "True"),
             decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
             *thrown,
             f"/-- How such a call may end, and what it leaves in memory. -/\n"
@@ -443,7 +444,7 @@ class LibraryCall:
 
 
 def read_outside(assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
-                 variables: Iterable[ModelVariable] = (), code: Code | None = Code(),
+                 variables: Iterable[ModelVariable] = (), code: Code = Code(),
                  functions: tuple[str, ...] = ()) -> Outside | LibraryCall:
     """The description of a function whose library has no words of its own. Raises ``ExpressionError``."""
     words = LibraryWords.shared()

@@ -428,8 +428,9 @@ class Outside:
         memory = self.frame.around(memory)
         return f"(grown' {memory} {AFTER})" if self.creates else memory
 
-    def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
-        """The Lean definitions, of which ``Outside<number>`` is the assumption."""
+    def definitions(self, number: int, long: bool = False,
+                    write: Callable[[Term], str] = lean_condition) -> tuple[str, ...]:
+        """The Lean definitions, of which ``Outside<number>`` is the assumption. ``write`` puts a condition in Lean."""
         binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {lean_type(kind)})" for name, kind in
                                                  self.signature.parameters)
         on = f" {BEFORE}" + "".join(f" {name}" for name, _ in self.signature.parameters)
@@ -445,13 +446,13 @@ class Outside:
                     if self.ensures is not None else "")
         returned = (
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
-            + (lean_condition(self.ensures) if self.ensures is not None else "True"),
+            + (write(self.ensures) if self.ensures is not None else "True"),
             decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
         )
         return (
             f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
-            + (lean_condition(self.covered) if self.covered is not None else "True"),
+            + (write(self.covered) if self.covered is not None else "True"),
             decidable(f"Covered{number}", binders, on, long, self.terms),
             *(returned if self.returns else ()),
             f"/-- How such a call may end, and what it leaves in memory. -/\n"

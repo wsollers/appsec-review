@@ -111,6 +111,7 @@ from .library_module import OBJECTS, LibraryModule, described_libraries, lean_mo
 from .library_words import needs_objects, shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, assumption_index
+from .named_reads import with_names
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import LONGEST, FrozenProposition, LeanStatement, Property, StatementModule, used_assumptions
 from .unmodeled import never_ends
@@ -141,6 +142,8 @@ _VARIABLES = f"""\
 def variables' (m : {MEM}) : Bool := m.hasState {{module}}.state"""
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Only longer statements name the reads that a condition repeats. The others are easy enough to read, and keep their text.
+_NAME_READS_FROM = LONGEST // 2
 _FUEL, _EXT, _BY, _ALL = "fuel'", "ext'", "by'", "Outside"
 Called = Outside | LibraryCall
 
@@ -707,10 +710,12 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
         "CxxModel", *(row for row, _ in shared), *(row.module for row in questions),
         *((OBJECTS,) if _only_shared(questions) else ()), *(row.name for item in questions for row in item.libraries))))
     text = _source(questions, "@", imports)
+    if named := len(text) > _NAME_READS_FROM:
+        text = _source(questions, "@", imports, named)
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
-        statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports), (
+        statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports, named), (
             *(StatementModule(*row) for row in shared),
             *lean_modules(_libraries(questions), shared=_only_shared(questions))))
         if len(with_definitions(statement)) > LONGEST:
@@ -742,22 +747,22 @@ def _conditions(question: Question) -> tuple[Term, ...]:
             *(term for row in question.outside for term in row.terms))
 
 
-def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str]) -> str:
+def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str], named: bool = False) -> str:
     return "\n\n".join((
         "\n".join(f"import {row}" for row in imports),
         "/-! Written by code from a chosen property and the component contract. Do not edit. -/",
         "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option maxRecDepth 10000\n"
         "set_option synthInstance.maxSize 10000\nset_option synthInstance.maxHeartbeats 200000",
-        f"namespace {name}", *_blocks(questions, name), f"end {name}")) + "\n"
+        f"namespace {name}", *_blocks(questions, name, named), f"end {name}")) + "\n"
 
 
-def _blocks(questions: tuple[Question, ...], name: str) -> tuple[str, ...]:
+def _blocks(questions: tuple[Question, ...], name: str, named: bool = False) -> tuple[str, ...]:
     """Everything between the start and the end of the namespace."""
     if len(questions) == 1:
-        return (_constants(questions[0]), *_definitions(questions[0], name))
+        return (_constants(questions[0]), *_definitions(questions[0], name, named))
     parts = [f"Version{number}" for number, _ in enumerate(questions)]
     return (*(block for part, row in zip(parts, questions) for block in (
-        f"namespace {part}", _constants(row), *_definitions(row, f"{name}.{part}"), f"end {part}")),
+        f"namespace {part}", _constants(row), *_definitions(row, f"{name}.{part}", named), f"end {part}")),
         "/-- The statement to decide, for every compiled version. -/\ndef statement : Prop :=\n  "
         + " ∧ ".join(f"{part}.statement" for part in parts))
 
@@ -767,8 +772,17 @@ def _constants(question: Question) -> str:
     return "\n\n".join(text.format(module=question.module) for text in texts)
 
 
-def _definitions(question: Question, name: str) -> tuple[str, ...]:
-    """Everything about one compiled version, for the namespace ``name``."""
+def _definitions(question: Question, name: str, named: bool = False) -> tuple[str, ...]:
+    """Everything about one compiled version, for the namespace ``name``.
+
+    ``named`` gives names to the reads that a condition repeats, if Lean is led through its parts anyway.
+    """
+    limits, terms = [term for _, term in question.limits], _terms(question)
+    long = is_long(terms)
+
+    def write(term: Term) -> str:
+        return with_names(lean_condition(term)) if named and long else lean_condition(term)
+
     names = [row for row, _ in question.variables]
     args = "".join(f" {row}" for row in names)
     values = "".join(f" ({row} : {_ptr(kind)})" for row, kind in question.variables)
@@ -784,8 +798,8 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
     claimed, cases = question.claimed, question.situations
     after, by, which = f" ({AFTER} : {MEM})", f" ({_BY} : String)", " which'"
     throws, stops = question.may_throw, bool(question.stops)
-    left = "True" if question.only_returns or question.unreturned is None else lean_condition(question.unreturned)
-    situations = [*map(lean_condition, cases), *([] if question.only_returns else ["True"])]
+    left = "True" if question.only_returns or question.unreturned is None else write(question.unreturned)
+    situations = [*map(write, cases), *([] if question.only_returns else ["True"])]
     rejected = [(number, row) for number, row in enumerate(cases) if row == question.rejects]
 
     def use(what: str) -> str:
@@ -809,10 +823,8 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
 
     excused = f"usedGone' ({use('outcome')}{ext} {_FUEL} {BEFORE}{args}) = true ∨\n  " if question.keeps else ""
     counts = f"(which' : Nat){given_world} ({_FUEL} : Nat){inputs}" if world else f"(which' {_FUEL} : Nat){inputs}"
-    limits, terms = [term for _, term in question.limits], _terms(question)
     variables = question.function.variables
-    long = is_long(terms)
-    needs = list(map(lean_condition, question.allowed))
+    needs = list(map(write, question.allowed))
     allowed = [_STRICT, f"constants' {BEFORE} = true", *([f"variables' {BEFORE} = true"] if variables else []),
                *([f"hasErrno' {BEFORE} = true"] if question.errno else []),
                *([f"{use(f'Allowed{number}')}{on}" for number, _ in enumerate(needs)] if long else needs)]
@@ -829,15 +841,15 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
         f"/-- The inputs the contract allows. -/\ndef Allowed{given} : Prop :=\n  " + " ∧\n  ".join(allowed),
         decidable("Allowed", given, on),
         *((f"/-- What else the contract says about calls that can happen. The statement does not assume it. -/\n"
-           f"def Limits{given} : Prop :=\n  " + " ∧\n  ".join(map(lean_condition, limits)),
+           f"def Limits{given} : Prop :=\n  " + " ∧\n  ".join(map(write, limits)),
            decidable("Limits", given, on)) if limits else ()),
-        *(block for number, row in enumerate(question.outside) for block in row.definitions(number, long)),
+        *(block for number, row in enumerate(question.outside) for block in row.definitions(number, long, write)),
         *((f"/-- Everything assumed about {about}. -/\ndef Outside{given_world} : Prop :=\n"
            f"  {assumed}",) if world else ()),
         f"/-- What the model does on an input. -/\ndef outcome{given_ext} ({_FUEL} : Nat){inputs} : "
         f"{_OUTCOME} {result} :=\n  {run}",
         f"/-- What has to hold after a normal return. -/\ndef Claimed{given}{returned} : Prop :=\n  "
-        + (lean_condition(claimed) if claimed is not None else "True"),
+        + (write(claimed) if claimed is not None else "True"),
         decidable("Claimed", given + returned, f"{on} {RESULT} {AFTER}"),
         *((f"/-- What has to hold when an exception leaves the function. -/\ndef Thrown{given}{after} : Prop :=\n  "
            + left, decidable("Thrown", given + after, f"{on} {AFTER}")) if throws else ()),
@@ -855,11 +867,11 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
         f"def Situation (which' : Nat){given}{returned} : Prop :=\n  {chosen(enumerate(situations))}",
         decidable("Situation", f" (which' : Nat){given}{returned}", f" which'{on} {RESULT} {AFTER}"),
         *((f"/-- The situations that an exception can show too. -/\ndef ThrownSituation (which' : Nat){given}{after} "
-           f": Prop :=\n  {chosen((number, lean_condition(row)) for number, row in rejected)}",
+           f": Prop :=\n  {chosen((number, write(row)) for number, row in rejected)}",
            decidable("ThrownSituation", f" (which' : Nat){given}{after}", f" which'{on} {AFTER}"))
           if throws else ()),
         *((f"/-- The situations that a stop can show too. -/\ndef StoppedSituation (which' : Nat){given}{by}{after} "
-           f": Prop :=\n  {use('Place')} {_BY} ∧ ({chosen((number, lean_condition(row)) for number, row in rejected)})",
+           f": Prop :=\n  {use('Place')} {_BY} ∧ ({chosen((number, write(row)) for number, row in rejected)})",
            decidable("StoppedSituation", f" (which' : Nat){given}{by}{after}", f" which'{on} {_BY} {AFTER}"))
           if stops else ()),
         f"def Occurs {counts} : Prop :=\n"

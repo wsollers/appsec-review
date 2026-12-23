@@ -130,7 +130,7 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
     parts = [f"open {NAMESPACE}"]
     met = [f"Outside{number} {words.variable} ext'" for number in range(len(calls))]
     for number, (call, symbols) in enumerate(calls):
-        parts.extend(call.definitions(number, is_long(call.terms), symbols))
+        parts.extend(call.definitions(number, is_long(call.terms), symbols=symbols))
         for name, text in call.possible(number):
             parts.append(text)
             met.append(f"{name} {words.variable}")

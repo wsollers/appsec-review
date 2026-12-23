@@ -11,10 +11,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from unittest.mock import patch
 
 import pytest
 
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination import render
 from appsec_review.lean.determination.component import FactWording, Precondition
 from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.determination.render import fact_question, render_statement
@@ -214,6 +216,19 @@ def long(start: int) -> str:
     return " ∧ ".join(f"i32(p + {4 * number}) ≤ {number}" for number in range(start, start + 27))
 
 
+def listed() -> Scene:
+    """An object with a pointer to a table of numbers, each condition of which reads that pointer again."""
+    return reader("writable(r, 8)", *(" ∧ ".join(
+        f"(ptr(r) = null ∨ u32(ptr(r) + {4 * number}) ≤ 99)" for number in range(start, start + 12)) for start in (0, 12)),
+        "ptr(r) = null ∨ writable(ptr(r), 96)", "ptr(r) ≠ null", model="Model.t.marked")
+
+
+def named(scene: Scene) -> LeanStatement:
+    """The statement as it is written when it is too long to be read easily."""
+    with patch.object(render, "_NAME_READS_FROM", 0):
+        return scene.statement(NO_UB)
+
+
 def row(start: int, more: int) -> str:
     """A long condition on row i of a table of bytes with 20 in a row."""
     return " ∧ ".join(f"u8(r + 20 * i + {column}) ≤ {column * more} + i" for column in range(start, start + 10))
@@ -309,6 +324,8 @@ STATEMENTS = {
     "OVERLOOKED": reader(*BUFFER, "allocations_succeed", model="Model.t.regrown").statement(ensures(" ∧ ".join(BUFFER))),
     "NESTED": NESTS.statement(ensures(" ∧ ".join(APART).replace("(r", "(result"))),
     "NESTEDTOO": NESTS.statement(ensures(" ∧ ".join(BUFFER).replace("(r", "(result"))),
+    "LISTED": listed().statement(NO_UB),
+    "NAMED": named(listed()),
     "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
@@ -338,6 +355,20 @@ example : ¬ SAFE.Allowed (mem [bytes [2, 0, 7, 8, 9]] tab) (P 0) 4#64 (P 0 3) 2
 example : LONG.Allowed (mem [bytes (List.replicate 132 0)] tab) (P 0) 4#64 (P 0) 3#64 := by decide
 example : ¬ LONG.Allowed (mem [bytes (List.replicate 128 0 ++ [33, 0, 0, 0])] tab) (P 0) 4#64 (P 0) 3#64 := by decide
 example : ¬ LONG.Allowed (mem [bytes (List.replicate 128 0)] tab) (P 0) 4#64 (P 0) 3#64 := by decide
+
+-- Names for repeated reads change how a condition is written, not what it says, and a proof takes it apart as before.
+example : @NAMED.Allowed = @LISTED.Allowed := rfl
+example : @NAMED.statement = @LISTED.statement := rfl
+def table (x : Nat) : Mem :=
+  mem [{ kind := .new, data := (ptrBytes (P 1)).toArray }, bytes ((List.range 24).flatMap fun i => [if i = 23 then x else i, 0, 0, 0])]
+example : NAMED.Allowed (table 99) (P 0) := by decide
+example : ¬ NAMED.Allowed (table 100) (P 0) := by decide
+example (m : Mem) (r : Ptr) (h : NAMED.Allowed m r) : (pointer' m r).isSome = true := by
+  obtain ⟨_, _, _, ⟨⟨h, _⟩, _⟩, _⟩ := h
+  exact h
+example (m : Mem) (r : Ptr) (h : NAMED.Allowed1 m r) : (pointer' m r).isSome = true := by
+  simp only [NAMED.Allowed1] at h
+  exact h.1.1.1
 
 -- A copy that is both out of bounds and overlapping is reported as out of bounds. One only overlaps.
 example : ¬ FAULTY.Holds 0 (mem [bytes [1, 2, 3, 4]]) (P 0) 4#64 (P 0 1) 4#64 := by decide
