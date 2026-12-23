@@ -15,7 +15,9 @@ from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckS
 from appsec_review.jobs.job_lean_statement_check.sources import Code, SourceFiles
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import SourceLocation, lines_sha256
-from tests.unit.lean_determination.examples import PATH, ROOT, Target, buffered, claim, function
+from appsec_review.lean.determination.inventory import FunctionFingerprint
+from tests.unit.lean_determination.examples import PATH, ROOT, Target, buffered, claim, function, shared
+from tests.unit.lean_determination.scenes import Scene
 
 SOURCE = """\
 #include <cstdint>
@@ -49,9 +51,9 @@ BUFFER_PLACES = {"buffer_new": (16, "net::Buffer::Buffer", ()), "buffer_add": (1
                  "fill": (21, "fill", ("buffer_add",))}
 
 
-def target(called: tuple[str, ...] = ()) -> Target:
+def target(called: tuple[str, ...] = (), text: str | None = None) -> Target:
     """``called`` names what the network calls. Without it nothing is known to call ``parse``."""
-    content = SOURCE.encode()
+    content = (text or SOURCE).encode()
     return Target(called=called, functions=tuple(
         function(name, first, name, callees, end_line=last, source_text_sha256=lines_sha256(content, first, last))
         for name, (first, last, callees) in PLACES.items()))
@@ -59,11 +61,20 @@ def target(called: tuple[str, ...] = ()) -> Target:
 
 def buffer_target(**settings: Any) -> Target:
     """``parse`` relies on what the class ``net::Buffer`` keeps true. ``drop`` is a member nobody listed."""
+    return buffered(*_with_buffer(), **{"called": (), **settings})
+
+
+def shared_target() -> Target:
+    """The same with the class in a second contract, ``buffers``, which is ``beside[0]``."""
+    return shared(*_with_buffer(), packet={"called": ()})
+
+
+def _with_buffer() -> tuple[FunctionFingerprint, ...]:
     content = BUFFER_SOURCE.encode()
-    return buffered(*target().functions, *(
+    return (*target().functions, *(
         function(name, line, name, callees, end_line=line, qualified_name=qualified,
                  source_text_sha256=lines_sha256(content, line, line))
-        for name, (line, qualified, callees) in BUFFER_PLACES.items()), **{"called": (), **settings})
+        for name, (line, qualified, callees) in BUFFER_PLACES.items()))
 
 
 def write_source(root: Path, text: str = SOURCE) -> Path:
@@ -76,7 +87,7 @@ def code(root: Path, *, text: str = SOURCE, limit: int = 60_000, called: tuple[s
     return code_of(target(called), root, text, limit)
 
 
-def code_of(scene: Target, root: Path, text: str = BUFFER_SOURCE, limit: int = 60_000) -> Code:
+def code_of(scene: Target | Scene, root: Path, text: str = BUFFER_SOURCE, limit: int = 60_000) -> Code:
     return Code(scene.contract, scene.manifest, scene.graph, SourceFiles(write_source(root, text)), limit)
 
 

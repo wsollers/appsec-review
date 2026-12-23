@@ -6,13 +6,14 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from appsec_review.inference.errors import ExecutionContractError
+from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DependencyChange
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.mapping import Choice, freeze, templates_for
-from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.determination.model import ModelFunction, assumption_index
 from appsec_review.lean.determination.proposition import (
     FrozenProposition,
     Property,
@@ -37,7 +38,7 @@ from appsec_review.lean.determination.vocabulary import (
 from .author import Answer, Author, Reply, describe_question
 from .compiler import Compiled, Compiler
 from .inputs import Component, EarlierRound, Inputs
-from .records import ClaimRow, Route, StatementTry, TryResult, printable
+from .records import ClaimRow, Route, StatementTry, TryResult
 from .settings import PropositionFreezeSettings
 from .source import Shown
 
@@ -306,11 +307,11 @@ class Freezer:
         while True:
             asked = {**base, **({"fixed": dict(session.fixed)} if session.fixed else {}),
                      **({"rejected_answers": list(session.rejected)} if session.rejected else {})}
-            replies = author.answer(asked, work.claim, retry.max_attempts - unusable)
+            replies = author.choose(asked, work.claim, retry.max_attempts - unusable)
             for reply in replies:
                 if reply.answer is None:
                     unusable += 1
-                    self._note(claim, session, reply, _Verdict(reply.fault or TryResult.MODEL_FAILED,
+                    self._note(claim, session, reply, _Verdict(TryResult(reply.fault or TryResult.MODEL_FAILED),
                                                                reply.explanation))
             answer = replies[-1].answer
             if answer is None:
@@ -369,8 +370,10 @@ class Freezer:
             refused = found.explanation.partition(":")[0]
             if refused in ("may_throw", "may_abort"):
                 session.fixed[refused] = False
-            another = found.undecided_reason in _ANOTHER_CHOICE and (
-                found.undecided_reason is not R.FUNCTION_NOT_IN_SCOPE or len(usable) > 1)
+            # An assumption as the subject means that the contract says too little about an outside function.
+            of_the_function = (found.undecided_reason is R.FUNCTION_NOT_IN_SCOPE
+                               or found.undecided_subject in assumption_index(component.contract, component.manifest))
+            another = found.undecided_reason in _ANOTHER_CHOICE and (not of_the_function or len(usable) > 1)
             return _Verdict(TryResult.REFUSED, found.explanation, found.undecided_reason, found.undecided_subject,
                             another)
         compiled = self.compiler(component).check(found.statement)

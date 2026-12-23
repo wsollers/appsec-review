@@ -16,9 +16,10 @@ import shutil
 from typing import Any
 
 from appsec_review.jobs.bound_artifacts import artifact_ref
+from appsec_review.jobs.compiler_options import split_code_loading_options
 from appsec_review.storage import atomic_bytes
 
-from .buildcheck import DROP_FLAGS, DROP_PREFIXES, DROP_WITH_VALUE, PLUGIN_XCLANG, Names
+from .buildcheck import DROP_FLAGS, DROP_PREFIXES, DROP_WITH_VALUE, Names, dropped_options
 from .buildctx import CONTAINER_ROOT, BuildUnit, WorkspaceSourceFile, workspace_bytes
 from .package import render_slim_reproducer, source_file_name
 from .poc_execution_gate import (
@@ -167,15 +168,12 @@ def _base_compiler_flags(
 ) -> list[str]:
     container_source = f"{CONTAINER_ROOT}/{unit_source}"
     kept: list[str] = [argv[0]]
-    index = 1
-    while index < len(argv):
-        item = argv[index]
-        following = argv[index + 1] if index + 1 < len(argv) else None
+    captured, _ = split_code_loading_options(argv[1:])
+    index = 0
+    while index < len(captured):
+        item = captured[index]
         if item in DROP_WITH_VALUE:
             index += 2
-            continue
-        if item == "-Xclang" and following in PLUGIN_XCLANG:
-            index += 4 if following in {"-load", "-plugin", "-add-plugin"} else 2
             continue
         if item in DROP_FLAGS or item.startswith(DROP_PREFIXES):
             index += 1
@@ -307,6 +305,7 @@ def run_native_poc_sandbox(
     }
     scratch_prefix = f"{CONTAINER_ROOT}/{scratch_directory}/"
     base_flags = _base_compiler_flags(unit.command.argv, unit.command.source, names)
+    not_repeated = dropped_options(unit.command.argv)
     synth_inc = ["-include", names.container(synth_name)] if synth_name else []
 
     target_obj = f"{scratch_prefix}target_san.o"
@@ -369,6 +368,8 @@ def run_native_poc_sandbox(
             "stderr_excerpt": _excerpt(outcome.stderr),
             "execution_receipt": _receipt_ref(run_root, outcome),
         }
+        if not_repeated:
+            step_rec["dropped_compiler_options"] = not_repeated
         compile_steps.append(step_rec)
         if outcome.timed_out or outcome.exit_code != 0:
             return {
