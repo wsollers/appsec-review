@@ -106,6 +106,14 @@
     },
     "refutations": {
       "$ref": "#/$defs/refutation_count"
+    },
+    "moves": {
+      "type": "array",
+      "maxItems": 100000,
+      "description": "The claims that came from another part of the previous run or went to another part of this one. Without the key there are none.",
+      "items": {
+        "$ref": "#/$defs/claim_move"
+      }
     }
   },
   "$defs": {
@@ -247,6 +255,7 @@
             "statement_check",
             "fact_proof",
             "caller_coverage",
+            "shared_facts",
             "checker",
             "settings"
           ]
@@ -505,6 +514,103 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854775807
+        }
+      }
+    },
+    "earlier_decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "outcome",
+        "round_id"
+      ],
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/reference"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "confirmed",
+            "refuted",
+            "undecided",
+            "code_removed"
+          ]
+        },
+        "snapshot": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/snapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "round_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        }
+      }
+    },
+    "claim_move": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A claim that another part of the previous or of this run has.",
+      "required": [
+        "claim_id",
+        "previous",
+        "from_contract",
+        "to_contract",
+        "reason",
+        "explanation"
+      ],
+      "properties": {
+        "claim_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "previous": {
+          "$ref": "#/$defs/earlier_decision"
+        },
+        "from_contract": {
+          "description": "The contract that had the claim; null when no saved round covered it.",
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to_contract": {
+          "description": "The contract that has it now; null when no saved round covers it.",
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "contract_added",
+            "contract_removed",
+            "no_model",
+            "coverage_changed"
+          ]
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10000
         }
       }
     }

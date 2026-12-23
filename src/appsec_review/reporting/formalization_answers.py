@@ -87,8 +87,9 @@ class Answer:
     required evidence that is missing, checks left aside. ``judged_callers`` says that a refutation rests
     on facts about the target's own callers that an agent judged and nothing proved, and ``judged_threads``
     the same about other threads. ``described`` names the functions of the target whose behavior a
-    refutation takes from a description instead of their code. ``modelled`` says that the finding got a Lean
-    statement, or that a tool could compile the code its harness needs.
+    refutation takes from a description instead of their code. ``stops_only`` names those of them where it
+    only uses that the function never returns, and a check of the compiled code says the same. ``modelled``
+    says that the finding got a Lean statement, or that a tool could compile the code its harness needs.
     """
 
     finding_id: str
@@ -107,6 +108,7 @@ class Answer:
     judged_callers: bool = False
     judged_threads: bool = False
     described: tuple[str, ...] = ()
+    stops_only: tuple[str, ...] = ()
     cost: Cost = Cost()
 
     @classmethod
@@ -128,7 +130,10 @@ class Answer:
             basis=DecisionBasis(raw["basis"]) if raw.get("basis") else None,
             stale_check=raw.get("stale_check", False), judged_callers=raw.get("judged_callers", False),
             judged_threads=raw.get("judged_threads", False), described=tuple(raw.get("described", ())),
+            stops_only=tuple(raw.get("stops_only", ())),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
+        if extra := sorted(set(result.stops_only) - set(result.described)):
+            raise ValueError(f"stops_only names {extra[0]}, which is not in described")
         if method == "sanitizers" and result.outcome == REFUTED:
             return replace(result, problems=(*result.problems, "sanitizers cannot show that a failure is impossible"))
         return result
