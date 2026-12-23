@@ -5,7 +5,7 @@ The manifest lists each of them as an assumption ``external:<symbol>`` that says
 the function does. A contract describes the function by restating that assumption, with the same ID,
 as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 
-    returns; requires C; format P; changes P, N; releases P; creates; ensures C
+    returns; requires C; format P; scan F, S; changes P, N; releases P; creates; ensures C
 
 ``returns``            comes first. A covered call comes back, without undefined behaviour. Write
                        ``returns or throws`` if an exception may leave it instead, and ``returns or
@@ -26,6 +26,15 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
                        nothing it reads is in a range the call changes. A function with a variable number
                        of arguments cannot be described without this clause, because the statement would
                        call a wrong format harmless. ``open`` and the like have no format and need none.
+``scan F, S``          for ``sscanf``: F is the argument with its format and S the one with the text it reads.
+                       The arguments after them are where the conversions store. The call is covered only if
+                       they fit the text at F, which has to be a constant of the compiled code, if every
+                       place it stores to can be written, and if no two of them share a byte, or one of them
+                       and the text at S. The call then returns a number n from -1 to the number of
+                       conversions. It changes the first n places, each to some number, and none after them.
+                       So the use of a place that was never set stays an error unless n says that it is
+                       set now. The only conversion that can be described is ``%lg``. The clause says all that
+                       the call changes, so none that says more can stand next to it.
 ``changes P, N``       the call may overwrite the N bytes at P with anything. May be repeated. Every
                        such range also has to be writable for the call to be covered. With ``changes
                        P, N if C``, for a pointer that may be null as in ``strtol``, both only count
@@ -96,8 +105,11 @@ from .expressions import (
     region,
     required,
     say,
+    scan_of,
+    scanned_places,
     show,
     truth,
+    two_places,
     variables_of,
     writable,
 )
@@ -126,6 +138,8 @@ _FORMAT_AT = {"printf": 1, "warn": 1, "warnx": 1, **dict.fromkeys(
     ("fprintf", "sprintf", "dprintf", "asprintf", "obstack_printf", "syslog", "err", "errx", "__printf_chk"), 2),
     **dict.fromkeys(("snprintf", "error", "__fprintf_chk", "__dprintf_chk", "__asprintf_chk", "__obstack_printf_chk",
                      "__syslog_chk"), 3), "__sprintf_chk": 4, "__snprintf_chk": 5, "error_at_line": 5}
+# The functions that the clause ``scan F, S`` can describe, and where they take the format and the text.
+_SCANS = dict.fromkeys(("sscanf", "__isoc99_sscanf"), ("arg2", "arg1"))
 _NO_FORMAT = re.compile(r"open(?:at)?(?:64)?|(?:mq|sem)_open|fcntl(?:64)?|ioctl|prctl|ptrace|syscall|semctl|mremap|execl[ep]?")
 # Their arguments say what is written, are behind a pointer, or are wide characters. No clause covers that.
 _NOT_DESCRIBED = re.compile(r"(?:__isoc\d+_)?v?[fs]?w?scanf|v(?:f|s|sn|d|as)?printf|__v\w*printf_chk|(?:__)?vsyslog(?:_chk)?"
@@ -148,9 +162,11 @@ BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_
                            _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ}),
            # A %n that does not fit writes.
            "format": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.OUT_OF_BOUNDS_WRITE, _K.UNINITIALIZED_READ},
+           "scan": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.OUT_OF_BOUNDS_WRITE, _K.UNINITIALIZED_READ,
+                                   _K.MISALIGNED_ACCESS},
            **dict.fromkeys(_ORIGINS, _BAD_POINTER), "from_heap": _BAD_POINTER}
 # The facts that are false, or have no value, where memory was never set.
-READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr", "format",
+READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr", "format", "scan",
                         *(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))})
 
 
@@ -204,7 +220,7 @@ class Signature:
                                   "memory, and as a result also two of them")
         result, *parameters = map(str, kinds)
         return cls(symbol, compiled, tuple((f"arg{number}", kind) for number, kind in enumerate(parameters, 1)), result,
-                   _FORMAT_AT.get(symbol) if fixed is None else fixed,
+                   _FORMAT_AT.get(symbol, 2 if symbol in _SCANS else None) if fixed is None else fixed,
                    tuple(f"arg{number}" for number, row in enumerate(rows, 1) if _COPY.fullmatch(row)))
 
     @property
@@ -226,6 +242,20 @@ class Signature:
             raise ExpressionError(f"format: {' and '.join(whole)} is a whole structure, and no format prints one")
         return printed
 
+    def scanned(self, start: Term, text: Term) -> Term:
+        """What a call needs whose format is at ``start`` and whose input is at ``text``."""
+        if (expected := _SCANS.get(self.symbol)) is None:
+            raise ExpressionError(f"scan: only {' and '.join(_SCANS)} can be described with it, not {self.symbol}")
+        if (start.name, text.name) != expected or {start.op, text.op} != {"parameter"}:
+            raise ExpressionError(f"scan: {self.symbol} takes its format in {expected[0]} and the text it reads in "
+                                  f"{expected[1]}, so the clause has to be 'scan {', '.join(expected)}'")
+        if self.fixed != len(expected) or self.result != "BitVec 32":
+            raise ExpressionError(f"scan: {self.symbol} is compiled as {self.compiled} with {self.fixed} fixed arguments, "
+                                  "and it should return 32 bits and have 2 of them")
+        if self.copies:
+            raise ExpressionError(f"scan: {' and '.join(self.copies)} is a whole structure, and no format stores to one")
+        return scan_of(start, text, self.parameters[len(expected):])
+
 
 @dataclass(frozen=True, slots=True)
 class Outside:
@@ -242,6 +272,8 @@ class Outside:
     releases: Term | None
     creates: bool
     ensures: Term | None
+    scan: Term | None = None
+    """What ``scan F, S`` requires. It also tells what such a call changes."""
     frame: Frame = field(default_factory=Frame)
     unknown: tuple[str, ...] = ()
     """Variables that the text names and the model does not have."""
@@ -269,10 +301,11 @@ class Outside:
         found: dict[str, str] = {}
         for row in rows:
             word, _, rest = row.partition(" ")
-            if word not in ("requires", "format", "changes", "releases", "creates", "ensures") or (
+            if word not in ("requires", "format", "scan", "changes", "releases", "creates", "ensures") or (
                     bool(rest) == (word == "creates")):
-                raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'format P', 'changes P, N', "
-                                      "'changes P, N if C', 'changes variables', 'releases P', 'creates' and 'ensures C'")
+                raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'format P', 'scan F, S', "
+                                      "'changes P, N', 'changes P, N if C', 'changes variables', 'releases P', 'creates' "
+                                      "and 'ensures C'")
             if row == "changes variables":
                 calls_back = True
             elif word == "changes":
@@ -286,7 +319,7 @@ class Outside:
             elif word in found:
                 raise ExpressionError(f"{word} is given twice; " + (
                     "two pointers could name the same object, which the call would then release twice"
-                    if word == "releases" else "a call has one format" if word == "format" else
+                    if word == "releases" else "a call has one format" if word in ("format", "scan") else
                     "join the conditions with ∧"))
             else:
                 found[word] = rest
@@ -296,8 +329,13 @@ class Outside:
             raise ExpressionError(f"throws: the compiled code of {signature.symbol} can return. {code.returns}")
         releases = clause("releases", place, found["releases"], before) if "releases" in found else None
         start = clause("format", place, found["format"], before) if "format" in found else None
+        scan = signature.scanned(*clause("scan", two_places, found["scan"], before)) if "scan" in found else None
+        if scan is not None and (first != "returns" or calls_back or changes or found.keys() - {"scan", "requires", "ensures"}):
+            raise ExpressionError(f"scan: it says that {signature.symbol} returns and all that it changes, so besides it the "
+                                  "text can only have 'returns', 'requires C' and 'ensures C'")
         needed = [*(required(clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
                   *(() if start is None else (format_of(start, signature.printed(start), changes),)),
+                  *(() if scan is None else (scan,)),
                   *(writable(start, size) if when is None else implies(when, writable(start, size))
                     for start, size, when in changes), *(() if releases is None else (from_heap(releases),))]
         covered = both(*dict.fromkeys(needed)) if needed else None
@@ -334,7 +372,7 @@ class Outside:
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
         frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back)
         return cls(assumption_id, signature, callers, first != "throws", first in ("returns or throws", "throws"),
-                   first == "returns or ends", covered, tuple(changes), releases, "creates" in found, ensures, frame,
+                   first == "returns or ends", covered, tuple(changes), releases, "creates" in found, ensures, scan, frame,
                    tuple(sorted(unknown)), code.returns if first == "throws" else None)
 
     def with_errno(self) -> Outside:
@@ -366,7 +404,7 @@ class Outside:
     @property
     def helpers(self) -> tuple[str, ...]:
         return (*dict.fromkeys("taken'" if when is None else "takenIf'" for _, _, when in self.changes), *(("released'",) if self.releases is not None else ()),
-                *self.frame.helpers, *(("grown'",) if self.creates else ()))
+                *(("takenFirst'", "places'", "assigned'") if self.scan is not None else ()), *self.frame.helpers, *(("grown'",) if self.creates else ()))
 
     @property
     def unclear(self) -> tuple[str, ...]:
@@ -393,9 +431,10 @@ class Outside:
     def kept(self, returned: bool = True) -> str:
         """The memory after a covered call as a Lean expression, without the change to the list of calls.
 
-        A call that ends the program has not released anything.
+        A call that ends the program has not released anything. With ``scan`` the result says what has changed.
         """
-        memory = BEFORE
+        memory = BEFORE if self.scan is None else (
+            f"(takenFirst' {BEFORE} {AFTER} {_SCANNED} {scanned_places(self.scan)})")
         for start, size, when in self.changes:
             what = "taken'" if when is None else "takenIf'"
             may = "" if when is None else f" (decide ({lean_condition(when)}))"
@@ -414,15 +453,19 @@ class Outside:
         returns = self.signature.result != "Unit"
         left = f"{f' ({RESULT} : {lean_type(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
         kept, stopped = (f"{AFTER} = {{ {self.kept(returned)} with calls := {AFTER}.calls }}" for returned in (True, False))
-        ends = f"{kept} ∧ " + (f"∃ {RESULT} : {lean_type(self.signature.result)}, value' = "
-                               f"{encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
-                               if returns else f"Returned{number}{on} {AFTER}")
+        some = f"∃ {RESULT} : {lean_type(self.signature.result)}, value' = {encoded(self.signature.result, RESULT)} ∧ "
+        ends = (f"{kept} ∧ Returned{number}{on} {AFTER}" if not returns else
+                f"{kept} ∧ {some}Returned{number}{on} {RESULT} {AFTER}" if self.scan is None else
+                f"{some}{kept} ∧ Returned{number}{on} {RESULT} {AFTER}")
         value = "value'" if returns else ".unit"
         possible = (f"(∃ {f'{value} ' if returns else ''}{AFTER}, Answer{number}{on} (.ok {value} {AFTER})) →\n    "
                     if self.ensures is not None else "")
+        true = [*(() if self.scan is None else (
+            f"(assigned' {AFTER} {_SCANNED} {scanned_places(self.scan)} = true)",)),
+                *(() if self.ensures is None else (lean_condition(self.ensures),))]
         returned = (
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
-            + (lean_condition(self.ensures) if self.ensures is not None else "True"),
+            + (" ∧ ".join(true) or "True"),
             decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
         )
         return (
@@ -459,7 +502,10 @@ class Outside:
         yield (f"The assumption covers every call to {name}." if self.covered is None else
                f"The assumption covers a call to {name} only if this is true when it is made: {say(self.covered)}. "
                f"In the exact notation: {show(self.covered)}")
-        ranges = " and ".join(filter(None, (_ranges(self.changes), self.frame.words)))
+        stored = None if self.scan is None else (
+            f"the first n places that the conversions of the text at {say(self.scan.args[0])} store to (n is the "
+            "returned value)")
+        ranges = " and ".join(filter(None, (_ranges(self.changes), stored, self.frame.words)))
         way = ("never returns: it always throws an exception" if not self.returns else
                "returns or throws an exception" if self.throws else
                "returns or ends the program there" if self.ends else "returns")
@@ -471,7 +517,7 @@ class Outside:
                   f"{say(self.releases)}, and no other. Any later use "
                   "or release of that object makes the statement false, and so does this call if the pointer is null, "
                   "was already released or is not the start of a heap object."))
-        if (spared := self.frame.spared(name, bool(self.changes))) is not None:
+        if (spared := self.frame.spared(name, bool(self.changes) or self.scan is not None)) is not None:
             yield spared
         if self.unknown:
             yield (f"What the text says about {' and '.join(self.unknown)} is left out, because the code in question does not "
@@ -484,9 +530,13 @@ class Outside:
             yield (f"No code after a covered call to {name} runs, except what handles the exception. Whatever is said here "
                    "about memory is true when the exception leaves. Nothing is assumed about which exception it is"
                    f"{f', or about what {name} writes' if ranges else ''}.")
+        elif self.scan is not None:
+            yield ("The returned n is a number from -1 to the number of conversions. With -1 nothing was stored. Each of the "
+                   "first n places holds some number, and nothing is assumed about which. Every later place keeps what it "
+                   "held before the call. If one of those was never set, a use of it makes the statement false.")
         elif self.ensures is None:
             yield f"Nothing is assumed about what {name} returns{' or writes' if ranges else ''}."
-        else:
+        if self.returns and self.ensures is not None:
             yield (f"Once {name} has returned, this is true: {say(self.ensures, False)}. In the exact notation: "
                    f"{show(self.ensures, False)}")
         yield (f"{name} may do anything these limits allow, and equal calls may get different answers wherever they "
@@ -518,6 +568,10 @@ class Outside:
             yield (f"The assumption about {name} ties its answer to exact values: {show(row, False)}. Where that "
                    "leaves one value, the same call with the same memory always gets the same answer. Check that it "
                    "really does.")
+
+
+# What a function with the clause ``scan`` returned, as a number.
+_SCANNED = f"(BitVec.toInt {RESULT})"
 
 
 def _variable(place: Term) -> str | None:
@@ -612,9 +666,15 @@ def _check_copies(signature: Signature, places: dict[str, list[Term | None]], en
 def _check_arguments(signature: Signature, needed: list[Term]) -> None:
     """Whether the description says all it has to about arguments whose number and types vary."""
     name = signature.symbol
+    if name in _SCANS:
+        if any(row.op == "fact" and row.name == "scan" for row in needed):
+            return
+        raise ExpressionError(f"{name} stores where its format says. Add the clause 'scan {', '.join(_SCANS[name])}'. Without "
+                              "it, the statement would call a format harmless that does not fit the arguments")
     if _NOT_DESCRIBED.fullmatch(name):
         raise ExpressionError(f"no clause can describe {name}: what it reads or writes follows from a format, and that is "
-                              "for scanf, for wide characters or for arguments that the call does not show")
+                              f"for scanf (only {' and '.join(_SCANS)} can be described), for wide characters or for "
+                              "arguments that the call does not show")
     if not signature.variable or _NO_FORMAT.fullmatch(name) or any(
             row.op == "fact" and (row.name == "format" or row.name == "lacks" and row.args[1].value == ord("%")
                                   and row.args[0].name == f"arg{_FORMAT_AT.get(name)}") for row in needed):
