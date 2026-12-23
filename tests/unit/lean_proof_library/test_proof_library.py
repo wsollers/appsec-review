@@ -6,11 +6,13 @@ import re
 import pytest
 
 from appsec_review.lean.contracts import FORBIDDEN_SAFETY_PROOF_TACTICS
+from appsec_review.lean.map_lemmas import MAP_LEMMAS, map_lemma_statements, map_lemmas
 from appsec_review.lean.proof_library import (
     PROOF_LIBRARY_ROOT, PROOF_LIBRARY_STATEMENTS_LIMIT, proof_library_digest, proof_library_modules,
     proof_library_statements,
 )
 
+MAP_TEXTS = {row.name: row.text for row in map_lemmas()}
 ROOT_TEXT = "import CxxProof.Made\n"
 MADE = '''import CxxProof.Exec
 
@@ -87,16 +89,27 @@ def test_every_module_is_listed_within_the_limit_and_every_name_once() -> None:
     assert len(names) == len(set(names))
 
 
-@pytest.mark.parametrize("name", sorted(proof_library_modules()))
+def test_the_lemmas_about_maps_are_listed_and_come_in_the_order_of_their_imports() -> None:
+    text = map_lemma_statements()
+
+    assert len(text) <= PROOF_LIBRARY_STATEMENTS_LIMIT and "\nwp_first (h : nodes m size p = some ns)" in text
+    names = list(MAP_TEXTS)
+    assert names[-1] == MAP_LEMMAS
+    for place, name in enumerate(names):
+        assert {row for row in re.findall(r"^import (\S+)", MAP_TEXTS[name], re.MULTILINE) if row in names} <= set(names[:place])
+
+
+@pytest.mark.parametrize("name", [*sorted(proof_library_modules()), *sorted(MAP_TEXTS)])
 def test_a_module_adds_nothing_to_a_proof_but_its_lemmas(name: str) -> None:
-    text = proof_library_modules()[name]
+    text = (proof_library_modules() | MAP_TEXTS)[name]
     code = re.sub(r"/-.*?-/|--[^\n]*", "", text, flags=re.DOTALL)
 
     imports = re.findall(r"^import (\S+)", code, re.MULTILINE)
-    assert [row for row in imports if not re.fullmatch(r"Cxx(Model|Proof)(\.\w+)*", row)] == []
+    own = "|CxxMaps|AppsecReviewProof.Maps.*" if name in MAP_TEXTS else ""
+    assert [row for row in imports if not re.fullmatch(rf"Cxx(Model|Proof)(\.\w+)*{own}", row)] == []
     assert [word for word in FORBIDDEN_SAFETY_PROOF_TACTICS if re.search(rf"\b{word.strip()}\b", code)] == []
-    # Each of these would act on every proof that imports the library.
-    assert re.findall(r"^\s*(?:@\[(?!inherit_doc |reducible\])|(?:attribute|instance|(?:builtin_)?initialize|set_option|"
+    # Each of these would act on every proof that imports the library. A scoped one waits for its namespace to be opened.
+    assert re.findall(r"^\s*(?:@\[(?!inherit_doc |reducible\]|scoped )|(?:attribute|instance|(?:builtin_)?initialize|set_option|"
                       r"notation|infix\w*|prefix|postfix|syntax|macro|elab\w*|declare_\w+)\b).*", code, re.MULTILINE) == []
     # Names of analyzed programs: mangled names, and modules and suffixes that the generator writes.
     assert re.findall(r"_Z\w+|\bModel\.\w+|\b\w+_[0-9a-f]{8,}\b", text) == []
