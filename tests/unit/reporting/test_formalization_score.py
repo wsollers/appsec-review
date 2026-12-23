@@ -118,7 +118,8 @@ def test_statistics_match_the_figures_in_the_plan() -> None:
     (says_confirmed(input_limits=None), True, "confirmed"),
     (says_confirmed(setup=NO), True, "undecided"),
     (says_confirmed(started_at="internal"), True, "undecided"),
-    (says_confirmed(started_at="program", input_limits=None, setup=None), False, "confirmed"),
+    (says_confirmed(started_at="program", input_limits=None), False, "confirmed"),
+    (says_confirmed(started_at="program", input_limits=None, setup=NO), True, "undecided"),
     (None, True, "undecided"),
 ])
 def test_an_outcome_counts_only_with_its_evidence_and_checks(answer: Answer | None, unasked: bool,
@@ -334,6 +335,27 @@ def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:
     assert found.started_at == "internal"
     assert ["calling a function of the target directly" in item for item in found.problems] == [True]
     assert settle(found, unasked=True) == "undecided"
+
+
+@pytest.mark.parametrize(("limits", "assumption", "setup", "read", "counts_as"), [
+    (YES, YES, (), (YES, YES), "confirmed"),
+    (NO, YES, (), (NO, YES), "undecided"),
+    (YES, NO, (), (YES, YES), "confirmed"),
+    (YES, NO, ("caller-length",), (YES, NO), "undecided"),
+])
+def test_bundle_confirmation_needs_the_input_limits_and_what_the_run_set_up(
+        limits: Any, assumption: Any, setup: tuple[str, ...], read: tuple[Any, Any], counts_as: str) -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    answers = {"assumption": assumption, "limits": limits}
+    made = confirmed(target, row, proposition, run=native(setup=setup), state=target.checked(row, proposition, **answers))
+    bundle = replace(finished(target, (row,), (proposition,), (confirmed(target, row, proposition),)),
+                     results=(made,), statement_checks=target.checks(row, proposition, **answers))
+    found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+    assert (found.started_at, found.problems, found.stale_check) == ("entry", (), False)
+    assert (found.input_limits, found.setup) == read
+    assert settle(found, unasked=False) == counts_as
 
 
 def test_bundle_shares_the_cost_of_an_assumption_between_its_findings() -> None:
