@@ -18,7 +18,8 @@ import hashlib
 from pathlib import Path
 import re
 
-from .expressions import BLOCK, ExpressionError, Scope, helpers
+from .expressions import ExpressionError, Scope
+from .helper_module import NAMESPACE, helper_module
 from .libraries import LibraryDescriptions, LibraryQuestion, LibraryUse
 from .library_calls import LibraryCall
 from .library_words import LibraryWords
@@ -116,9 +117,8 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
             calls.extend([(call, tuple(symbols))] if not call.ends else [
                 (LibraryCall.read(row.entry_id, Signature.of(symbol, kind), (), row.lean_expr, module.words), (symbol,))
                 for symbol in symbols])
-    words, imports = module.words, ("CxxModel", module.name)
-    parts = [f"deriving instance DecidableEq for {BLOCK}",
-             *helpers((term for call, _ in calls for term in call.terms), (row for call, _ in calls for row in call.helpers))]
+    words, shared = module.words, helper_module()
+    imports, parts = ("CxxModel", shared[0], module.name), [f"open {NAMESPACE}"]
     for number, (call, symbols) in enumerate(calls):
         parts.extend(call.definitions(number, sum(1 for term in call.terms for _ in term.walk()) > LONG, symbols))
     met = " ∧\n    ".join(f"Outside{number} {words.variable} ext'" for number in range(len(calls)))
@@ -127,11 +127,12 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
                  f"    {module.name}.Lawful {words.variable} ∧ {module.name}.Rich {words.variable} ∧\n    {met}")
     body = "\n\n".join(parts)
     head = "".join(f"import {row}\n" for row in imports)
-    name = f"StandIn.{module.name.partition('.')[2]}_{hashlib.sha256(body.encode()).hexdigest()[:16]}"
+    name = f"StandIn.{module.name.partition('.')[2]}_{hashlib.sha256((head + body).encode()).hexdigest()[:16]}"
     return LeanStatement(name, f"{name}.statement", imports,
                          f"{head}\nset_option autoImplicit false\nset_option linter.unusedVariables false\n"
                          "set_option maxRecDepth 10000\nset_option synthInstance.maxSize 10000\n"
-                         f"set_option synthInstance.maxHeartbeats 200000\n\nnamespace {name}\n\n{body}\n\nend {name}\n", lean_modules((module,)))
+                         f"set_option synthInstance.maxHeartbeats 200000\n\nnamespace {name}\n\n{body}\n\nend {name}\n",
+                         (StatementModule(*shared), *lean_modules((module,))))
 
 
 def _source(words: LibraryWords) -> str:

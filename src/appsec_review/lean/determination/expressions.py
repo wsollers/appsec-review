@@ -124,8 +124,8 @@ class Fact:
     implies: tuple[str, ...] = ()
 
 
-# Lean definitions a statement may need, in the order they are printed. Each is copied into the
-# statements that use it, so a statement can be read without any other file of this project.
+# Lean definitions a statement may need, in the order in which ``helper_module.py`` prints them. Every
+# statement imports that one module.
 HELPERS = MappingProxyType({
     "moved'": (f"""\
 /-- The pointer `n` bytes after `p`. -/

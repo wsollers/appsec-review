@@ -10,6 +10,7 @@ import pytest
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import uncovered_locations
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.helper_module import helper_module
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.result import DeterminationResult
@@ -33,7 +34,7 @@ def test_one_statement_asks_the_same_of_every_version_under_its_own_precondition
     found = scene.frozen(WRONG_RESULT, SHORT)
     assert found.stated_functions == ("parse", "parse_b")
     assert (found.precondition_ids, set(found.model_functions)) == (("p0", "q0"), {"parse", "parse_b", "read_u16"})
-    assert found.statement.imports == ("CxxModel", "Model.t.parse", "Model.t.parse_b")
+    assert found.statement.imports == ("CxxModel", helper_module()[0], "Model.t.parse", "Model.t.parse_b")
 
     source, space = found.statement.source, found.statement.constant.removesuffix(".statement")
     head, first, second = re.split(r"\nnamespace Version\d\n", source.partition("\nend Version1\n")[0])

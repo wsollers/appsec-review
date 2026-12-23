@@ -9,6 +9,7 @@ import pytest
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.expressions import Scope, condition, situations, truth
+from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.render import NotRendered
@@ -139,7 +140,7 @@ def test_only_a_normal_return_can_meet_a_statement(asked: Property) -> None:
     So no statement may ask for the absence of one kind of fault. Every outcome that the support
     library has, apart from a normal return, makes ``Holds`` false.
     """
-    source = Scene.of(*NEEDS).statement(asked).source
+    source = with_definitions(Scene.of(*NEEDS).statement(asked))
     assert "| .ok r a => q r a\n  | _ => False" in definition(source, "returned'")
     assert definition(source, "Holds").endswith("returned' (outcome fuel' mem' p n out cap) (Claimed mem' p n out cap)")
     assert definition(source, "statement").endswith(
@@ -318,10 +319,13 @@ def test_reading_records_callers_whose_limits_the_contract_does_not_list() -> No
 def test_reading_is_refused_for_a_changed_statement() -> None:
     row, scene = claim(Target()), Scene.of(*NEEDS)
     frozen = scene.frozen(row)
-    weaker = replace(frozen.statement, source=frozen.statement.source.replace("| _ => False", "| _ => True"))
-    assert weaker != frozen.statement
-    with pytest.raises(ValueError, match="not what"):
-        scene.reading(row, replace(frozen, statement=weaker))
+    (shared,) = frozen.statement.modules
+    weaker = replace(shared, source=shared.source.replace("| _ => False", "| _ => True"))
+    source = frozen.statement.source.replace("plain'", "strict'")
+    assert weaker != shared and source != frozen.statement.source
+    for changed in (replace(frozen.statement, modules=(weaker,)), replace(frozen.statement, source=source)):
+        with pytest.raises(ValueError, match="not what"):
+            scene.reading(row, replace(frozen, statement=changed))
 
 
 THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
@@ -342,7 +346,7 @@ def body(source: str, name: str) -> str:
 ], ids=["no-undefined-behaviour", "postcondition", "bounded-output", "guarded-effect", "effect-in-the-result"])
 def test_exception_is_accepted_only_when_chosen(asked: Property, after_a_throw: str) -> None:
     scene = Scene.of(*NEEDS)
-    chosen, plain = scene.statement(asked).source, scene.statement(replace(asked, may_throw=False)).source
+    chosen, plain = (with_definitions(scene.statement(replace(asked, may_throw=on))) for on in (True, False))
     assert "| .threw .. => isFalse" in plain and "Thrown" not in plain
     assert after_a_throw in body(chosen, "Thrown") and "result'" not in body(chosen, "Thrown")
     assert body(chosen, "Claimed") == body(plain, "Claimed")
@@ -408,10 +412,10 @@ STOPPING = Scene.of(*NEEDS).ending("assert_failed", "_ZSt9terminatev", "abort")
     Property(T.BOUNDED_OUTPUT, measure="result.toNat", bound="100", may_abort=True)],
     ids=lambda row: row.template.value)
 def test_stop_is_accepted_only_when_chosen_and_only_in_functions_that_end_the_program(asked: Property) -> None:
-    plain = STOPPING.statement(replace(asked, may_abort=False)).source
-    assert plain == Scene.of(*NEEDS).statement(replace(asked, may_abort=False)).source
+    plain = with_definitions(STOPPING.statement(replace(asked, may_abort=False)))
+    assert plain == with_definitions(Scene.of(*NEEDS).statement(replace(asked, may_abort=False)))
     assert "| .aborted .. => isFalse" in plain and "Stopped" not in plain
-    chosen = STOPPING.statement(asked).source
+    chosen = with_definitions(STOPPING.statement(asked))
     assert body(chosen, "Place") == " ∨ ".join(
         f'by\' = "{name}"' for name in ("abort", "assert_failed", "std::terminate"))
     assert "(Stopped mem' p n out cap)" in body(chosen, "Holds")
@@ -422,11 +426,12 @@ def test_stop_is_accepted_only_when_chosen_and_only_in_functions_that_end_the_pr
 
 
 def test_stop_and_exception_are_separate_choices() -> None:
-    both = STOPPING.statement(replace(THROWS, may_abort=True)).source
+    both, throws, stops = (with_definitions(STOPPING.statement(row)) for row in (
+        replace(THROWS, may_abort=True), THROWS, STOPS))
     assert body(both, "Holds").endswith("(Thrown mem' p n out cap) (Stopped mem' p n out cap)")
     assert "| .threw _ a => t a" in both and "| .aborted w a => s w a" in both
-    assert "| .aborted .. => isFalse" in STOPPING.statement(THROWS).source
-    assert "| .threw .. => isFalse" in STOPPING.statement(STOPS).source
+    assert "| .aborted .. => isFalse" in throws
+    assert "| .threw .. => isFalse" in stops
 
 
 @pytest.mark.parametrize("scene", [

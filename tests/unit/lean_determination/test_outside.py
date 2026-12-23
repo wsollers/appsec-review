@@ -8,6 +8,7 @@ import pytest
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.expressions import ExpressionError
+from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered, fact_question
@@ -280,7 +281,7 @@ def test_function_that_ends_the_program_needs_no_assumption() -> None:
 
 def test_accepted_stop_is_no_answer_of_a_function_outside_the_model() -> None:
     scene = calling(RECV).ending("assert_failed")
-    source = scene.statement(replace(NO_UB, may_abort=True)).source
+    source = with_definitions(scene.statement(replace(NO_UB, may_abort=True)))
     assert "| .aborted w a => s w a" in source and "by' = \"assert_failed\"" in source
     answers = source.split("Answer")[1].split("instance")[0]
     assert ".aborted" not in answers and "| _ => False" in answers
@@ -297,7 +298,7 @@ def starting(**others: tuple[str, str | None]) -> Scene:
 def test_program_may_only_end_in_a_call_that_is_said_to_end_it() -> None:
     source = starting(clock=("i64 ()", "returns")).statement(MAY_STOP).source
     assert "by' = \"execv\"" in source and "by' = \"clock\"" not in source
-    assert "| .aborted w a => s w a" not in starting().statement(NO_UB).source
+    assert "| .aborted w a => s w a" not in with_definitions(starting().statement(NO_UB))
     both = starting().ending("assert_failed").statement(MAY_STOP).source
     assert "by' = \"assert_failed\"" in both and "by' = \"execv\"" in both
     with pytest.raises(NotRendered, match="may_abort: nothing that .* can reach ends the program"):

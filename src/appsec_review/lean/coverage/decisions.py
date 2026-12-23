@@ -15,6 +15,7 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_lean_determination.records import ClaimRow, DeterminationRoundItems, FactRow, Step
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.facts import FactProof, FactStatement
+from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.identity import DocumentRef
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import ClaimMove, MaintenanceRound, RoundItem
@@ -142,7 +143,7 @@ class Round:
             "function_key": key_of(component, written.function_id) if written else None,
             "part": written.part.value if written else None, "state": PROVED if row.problem is None else NOT_PROVED,
             "not_proved_because": row.problem, "statement": plain(row.statement),
-            "lean_statement": written.statement.source if written else None,
+            "lean_statement": with_definitions(written.statement) if written else None,
             "in_words": list(written.reading) if written else [],
             "assumption_ids": list(written.assumption_ids) if written else [],
             "proof": plain(row.proof), "proof_evidence": plain(proof.value.proof) if proof else None,

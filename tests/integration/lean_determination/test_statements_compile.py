@@ -242,7 +242,7 @@ STATEMENTS = {
 }
 VERDICTS = """
 set_option maxRecDepth 10000
-open CxxModel
+open CxxModel Determination
 def bytes (l : List Nat) (k : Kind := .malloc) : Block :=
   { kind := k, data := (l.map fun b => Byte.val (BitVec.ofNat 8 b)).toArray }
 def mem (bs : List Block) (g : List (String × Block) := []) : Mem := { dyn := bs.toArray, glob := g }
@@ -351,10 +351,10 @@ example : LACKSHIGH.Allowed (mem [bytes [127, 0]]) (P 0) := by decide
 example : ¬ LACKSHIGH.Allowed (mem [bytes [255, 0]]) (P 0) := by decide
 
 -- An object is new if the memory before the call does not have it.
-example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1) = true := by decide
-example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1 1) = false := by decide
-example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], { bytes [2] .malloc with live := false }]) (P 1) = false := by decide
-example : ∀ p ∈ [P 0, P 2, .null, .loc (.glob "c") 0], NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2]]) p = false := by
+example : created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1) = true := by decide
+example : created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1 1) = false := by decide
+example : created' (mem [bytes [1]]) (mem [bytes [1], { bytes [2] .malloc with live := false }]) (P 1) = false := by decide
+example : ∀ p ∈ [P 0, P 2, .null, .loc (.glob "c") 0], created' (mem [bytes [1]]) (mem [bytes [1], bytes [2]]) p = false := by
   decide
 
 -- Any live object from the heap counts, but only its first byte does.
@@ -371,8 +371,8 @@ example : TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0, 8]]) (P 0) := by decide
 example : ¬ TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0]]) (P 0) := by decide
 example : ¬ TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0, 9]]) (P 0) := by decide
 example : ¬ TABLE.Allowed (mem [bytes [3, 9, 0, 8, 0, 8]]) (P 0) := by decide
-example (m : Mem) (r : Ptr) (h : TABLE.Allowed m r) (two : (TABLE.number' m r 1).getD 0 = 2) :
-    ((TABLE.number' m (TABLE.moved' (TABLE.moved' r 1) 2) 1).getD 0 : Int) < 9 := h.2.2.2 1 (by decide) (by omega)
+example (m : Mem) (r : Ptr) (h : TABLE.Allowed m r) (two : (number' m r 1).getD 0 = 2) :
+    ((number' m (moved' (moved' r 1) 2) 1).getD 0 : Int) < 9 := h.2.2.2 1 (by decide) (by omega)
 example : EACH.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
 example : EACH.Occurs 0 0 real (P 0) 4#64 (P 1) 3#64 := by decide
 example : ¬ EACH.Occurs 0 0 (mem [bytes [0, 0], bytes [0]] tab) (P 0) 2#64 (P 1) 1#64 := by decide
@@ -384,7 +384,7 @@ example : GRID.Allowed (mem [bytes [0, 1, 1, 2, 2, 3]]) (P 0) := by decide
 example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2, 4]]) (P 0) := by decide
 example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2]]) (P 0) := by decide
 example (m : Mem) (r : Ptr) (h : HUGE.Allowed m r) :
-    ((HUGE.number' m (HUGE.moved' (HUGE.moved' r (16 * (127 : Nat))) (15 : Nat)) 1).getD 0 : Int) = 1 :=
+    ((number' m (moved' (moved' r (16 * (127 : Nat))) (15 : Nat)) 1).getD 0 : Int) = 1 :=
   h.2.2.2 127 (by decide) 15 (by decide)
 
 -- A sum is exact, counts only what its condition selects, and needs only those numbers.
@@ -402,11 +402,11 @@ example : ¬ SUMSUM.Allowed (mem [bytes [200, 200, 111, 2, 255, 255]]) (P 0) := 
 example : SUMLONG.Allowed (mem [bytes (List.replicate 60 0 ++ [1] ++ List.replicate 19 0)]) (P 0) := by decide
 example : ¬ SUMLONG.Allowed (mem [bytes (List.replicate 60 0 ++ [1, 1] ++ List.replicate 18 0)]) (P 0) := by decide
 example : SUMMED.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
-example (m : Mem) (r : Ptr) (h : SUMIF.Allowed m r) (one : (SUMIF.number' m r 1).getD 0 = 1) :
-    ((SUMIF.number' m (SUMIF.moved' (SUMIF.moved' r 1) 0) 1).getD 0 : Int) ≤ 300 := by
-  simpa [SUMIF.total', one] using h.2.2.2
+example (m : Mem) (r : Ptr) (h : SUMIF.Allowed m r) (one : (number' m r 1).getD 0 = 1) :
+    ((number' m (moved' (moved' r 1) 0) 1).getD 0 : Int) ≤ 300 := by
+  simpa [total', one] using h.2.2.2
 example (m : Mem) (r : Ptr) (h : SUMMANY.Allowed m r) :
-    SUMMANY.total' 256 (fun i => ((SUMMANY.number' m (SUMMANY.moved' r i) 1).getD 0 : Int)) ≤ 256 := h.2.2.2
+    total' 256 (fun i => ((number' m (moved' r i) 1).getD 0 : Int)) ≤ 256 := h.2.2.2
 
 -- Its negation needs one index, and each of them can be the one that matters.
 example : ANY.Holds 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
@@ -520,7 +520,7 @@ def compiled(tmp_path: Path, models: Mapping[str, tuple[str, str]], statements: 
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
     build.add({f"Model.t.{name}": HEAD.replace("NAME", name).replace("GLOBALS", constants)
                + body.replace("(site ", f"(Model.t.{name}.site ") for name, (body, constants) in models.items()})
-    build.add({row.module: row.source for row in statements.values()})
+    build.add({name: source for row in statements.values() for name, source in row.sources.items()})
     for name, row in statements.items():
         verdicts = verdicts.replace(f"{name}.", f"{row.module}.")
     build.add({"Verdicts": "".join(f"import {row.module}\n" for row in statements.values()) + verdicts})

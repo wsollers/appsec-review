@@ -60,7 +60,6 @@ from .component import ComponentContract, ExternalAssumption, Precondition
 from .expressions import (
     AFTER,
     BEFORE,
-    BLOCK,
     KEYWORDS,
     MEM,
     POINTER,
@@ -78,7 +77,6 @@ from .expressions import (
     glossary,
     has_input,
     has_output,
-    helpers,
     implies,
     indices,
     lean_condition,
@@ -93,6 +91,7 @@ from .expressions import (
     value_types,
     without_result,
 )
+from .helper_module import ending, helper_module, with_definitions
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .library_calls import LibraryCall
@@ -101,7 +100,7 @@ from .library_words import shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
-from .proposition import FrozenProposition, LeanStatement, Property, used_assumptions
+from .proposition import LONGEST, FrozenProposition, LeanStatement, Property, StatementModule, used_assumptions
 from .unmodeled import never_ends
 from .vocabulary import (
     AssumptionKind,
@@ -118,9 +117,6 @@ ALLOCATIONS_SUCCEED = "allocations_succeed"
 
 # What this file relies on in the Lean support library, apart from the facts in ``expressions.py``.
 _OUTCOME = "CxxModel.Outcome"
-_NORMAL, _THREW, _ABORTED = ".ok", ".threw", ".aborted"
-_ABORT = f"{_ABORTED} .."
-_OTHERS = (".ub ..", _ABORT, ".stuck ..", ".outOfFuel")
 _STRICT = f"{BEFORE}.strict = true"
 _NO_FAILED_ALLOCATION = f"{{ {BEFORE} with oom := fun _ _ => false }}"
 _CONSTANTS = f"""\
@@ -130,52 +126,6 @@ def constants' (m : {MEM}) : Bool :=
 _VARIABLES = f"""\
 /-- Every variable the code uses is in memory with its size and alignment, whatever it holds. -/
 def variables' (m : {MEM}) : Bool := m.hasState {{module}}.state"""
-
-_RETURNED = (f"""\
-/-- The model returned normally and `q` holds of the result and the memory it left. -/
-def returned' {{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop) : Prop :=
-  match o with
-  | {_NORMAL} r a => q r a
-  | _ => False""", f"""\
-instance {{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop) [∀ r a, Decidable (q r a)] :
-    Decidable (returned' o q) :=
-  match o with
-  | {_NORMAL} r a => inferInstanceAs (Decidable (q r a))
-""" + "\n".join(f"  | {row} => isFalse fun h => h" for row in (f"{_THREW} ..", *_OTHERS)))
-_ENDED = (f"""\
-/-- The model returned normally and `q` holds of the result and the memory it left, or an exception
-left the function and `t` holds of the memory it left. -/
-def ended' {{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop) (t : {MEM} → Prop) : Prop :=
-  match o with
-  | {_NORMAL} r a => q r a
-  | {_THREW} _ a => t a
-  | _ => False""", f"""\
-instance {{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop) (t : {MEM} → Prop)
-    [∀ r a, Decidable (q r a)] [∀ a, Decidable (t a)] : Decidable (ended' o q t) :=
-  match o with
-  | {_NORMAL} r a => inferInstanceAs (Decidable (q r a))
-  | {_THREW} _ a => inferInstanceAs (Decidable (t a))
-""" + "\n".join(f"  | {row} => isFalse fun h => h" for row in _OTHERS))
-
-
-def _stoppable(throws: bool) -> tuple[str, str]:
-    """``ended'`` for a property with ``may_abort``."""
-    says = ", or an exception\nleft the function and `t` holds of the memory it left" if throws else ""
-    where = f"(s : String → {MEM} → Prop)"
-    taken, given = (f" (t : {MEM} → Prop)", " [∀ a, Decidable (t a)]") if throws else ("", "")
-    rows = [(f"{_NORMAL} r a", "q r a"), *([(f"{_THREW} _ a", "t a")] if throws else []), (f"{_ABORTED} w a", "s w a")]
-    binders = f"{{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop){taken} {where}"
-    others = [row for row in (*(() if throws else (f"{_THREW} ..",)), *_OTHERS) if row != _ABORT]
-    return ("\n".join((
-        f"/-- The model returned normally and `q` holds of the result and the memory it left{says}, or the\n"
-        "program ended and `s` holds of the place and the memory it left. -/",
-        f"def ended' {binders} : Prop :=\n  match o with",
-        *(f"  | {end} => {what}" for end, what in rows), "  | _ => False")), "\n".join((
-            f"instance {binders}\n    [∀ r a, Decidable (q r a)]{given} [∀ w a, Decidable (s w a)] :\n"
-            f"    Decidable (ended' o q{' t' if throws else ''} s) :=\n  match o with",
-            *(f"  | {end} => inferInstanceAs (Decidable ({what}))" for end, what in rows),
-            *(f"  | {row} => isFalse fun h => h" for row in others))))
-
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _FUEL, _EXT, _BY, _ALL = "fuel'", "ext'", "by'", "Outside"
@@ -683,8 +633,11 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
-        return LeanStatement(name, f"{name}.statement", _imports(questions), _source(questions, name),
-                             lean_modules(_libraries(questions)))
+        statement = LeanStatement(name, f"{name}.statement", _imports(questions), _source(questions, name),
+                                  (StatementModule(*helper_module()), *lean_modules(_libraries(questions))))
+        if len(with_definitions(statement)) > LONGEST:
+            raise ValueError("it is too long to be read by the independent check")
+        return statement
     except ValueError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"the statement cannot be written down; use a shorter property ({error})") from error
@@ -696,7 +649,7 @@ def _libraries(questions: Iterable[Question]) -> tuple[LibraryModule, ...]:
 
 def _imports(questions: tuple[Question, ...]) -> tuple[str, ...]:
     libraries = [row.name for question in questions for row in question.libraries]
-    return tuple(dict.fromkeys(("CxxModel", *(row.module for row in questions), *libraries)))
+    return tuple(dict.fromkeys(("CxxModel", helper_module()[0], *(row.module for row in questions), *libraries)))
 
 
 def _terms(question: Question) -> tuple[Term, ...]:
@@ -713,15 +666,12 @@ def _source(questions: tuple[Question, ...], name: str) -> str:
         "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option maxRecDepth 10000\n"
         "set_option synthInstance.maxSize 10000\nset_option synthInstance.maxHeartbeats 200000",
         f"namespace {name}",
-        f"deriving instance DecidableEq for {BLOCK}",
     ]
-    shared = helpers((term for row in questions for term in _terms(row)),
-                     (item for row in questions for outside in row.outside for item in outside.helpers))
     if len(questions) == 1:
-        blocks = [*head, _constants(questions[0]), *shared, *_definitions(questions[0], name)]
+        blocks = [*head, _constants(questions[0]), *_definitions(questions[0], name)]
     else:
         parts = [f"Version{number}" for number, _ in enumerate(questions)]
-        blocks = [*head, *shared, *(block for part, row in zip(parts, questions) for block in (
+        blocks = [*head, *(block for part, row in zip(parts, questions) for block in (
             f"namespace {part}", _constants(row), *_definitions(row, f"{name}.{part}"), f"end {part}")),
             "/-- The statement to decide, for every compiled version. -/\ndef statement : Prop :=\n  "
             + " ∧ ".join(f"{part}.statement" for part in parts)]
@@ -765,7 +715,7 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
     def ends(what: str, first: str = "") -> str:
         """That the model ends as ``what`` says, or in another accepted way as its counterpart says."""
         applied, rest = first + on, what.removeprefix("Claimed")
-        return (f"{'returned' if question.only_returns else 'ended'}' ({use('outcome')}{ext} {_FUEL} {BEFORE}{args}) "
+        return (f"{ending(throws, stops)} ({use('outcome')}{ext} {_FUEL} {BEFORE}{args}) "
                 f"({use(what)}{applied})"
                 + (f" ({use(f'Thrown{rest}')}{applied})" if throws else "")
                 + (f" ({use(f'Stopped{rest}')}{applied})" if stops else ""))
@@ -787,7 +737,6 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
     about = "functions outside the model" if not libs else (
         "objects of the described libraries" + " and functions outside the model" * bool(ext))
     return (
-        *(_stoppable(throws) if stops else _ENDED if throws else _RETURNED),
         *(block for number, need in enumerate(needs if long else ()) for block in (
             f"/-- Precondition {number + 1}. -/\ndef Allowed{number}{given} : Prop :=\n  {need}",
             decidable(f"Allowed{number}", given, on))),
