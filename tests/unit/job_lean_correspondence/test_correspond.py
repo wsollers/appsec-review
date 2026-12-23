@@ -127,6 +127,16 @@ def test_removed_and_no_longer_modeled_functions_are_listed_without_a_record() -
         "parse": Disposition.INVALIDATED, "read_u16": Disposition.REUSED, "serve": Disposition.RETIRED}
 
 
+def test_an_unfinished_comparison_is_tried_again_although_nothing_changed() -> None:
+    first = run(WHOLE, Fake({"parse": BOOM}))
+    assert [name for name, row in first.records.items() if row.unfinished] == ["parse"]
+    fake = Fake()
+    again = run(WHOLE.changed("two"), fake, saved(WHOLE, first))
+
+    assert fake.calls == [("parse",)] and again.kept == ("read_u16", "serve")
+    assert levels(again)["parse"] == "tested" and not again.records["parse"].unfinished
+
+
 def test_when_no_comparison_can_start_kept_records_survive_and_one_gap_says_why() -> None:
     first = run(WHOLE, Fake())
     changed = WHOLE.changed("two", function("parse", 11, "parse differently", ("read_u16",)))

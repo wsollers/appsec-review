@@ -34,7 +34,10 @@
         "lean_statement",
         "assumption",
         "harness",
-        "harness_condition"
+        "harness_condition",
+        "input_limits",
+        "harness_limits",
+        "harness_setup"
       ]
     },
     "subject_id": {

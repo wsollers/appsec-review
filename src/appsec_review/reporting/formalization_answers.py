@@ -211,7 +211,8 @@ def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: Froze
         state = _state(bundle, result) if proposition else None
         problems = tuple(row for row in check_determination(result, claim, proposition, state)
                          if not row.startswith(_NOT_YES))
-        stale = proposition is not None and state is not None and result.checks != check_uses(proposition, state)
+        stale = proposition is not None and state is not None and (
+            result.checks != check_uses(proposition, state, result.run_use))
     said = {subject: [row.answer for row in result.checks if row.subject is subject] for subject in (
         CheckSubject.LEAN_STATEMENT, CheckSubject.ASSUMPTION)}
     tries = [row.attempt for row in bundle.statement_checks for use in result.checks

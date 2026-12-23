@@ -15,6 +15,7 @@
     "checked_property",
     "input_limits",
     "assumptions",
+    "setup",
     "source",
     "options",
     "code_sha256"
@@ -31,7 +32,8 @@
       "type": "string",
       "enum": [
         "cbmc",
-        "esbmc"
+        "esbmc",
+        "native"
       ]
     },
     "author": {
@@ -64,6 +66,17 @@
       "uniqueItems": true
     },
     "assumptions": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "pattern": "\\S"
+      },
+      "uniqueItems": true
+    },
+    "setup": {
       "type": "array",
       "maxItems": 256,
       "items": {

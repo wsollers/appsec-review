@@ -92,8 +92,9 @@ class ClaimUpkeep:
     """What happens to one earlier claim.
 
     ``followed`` is the claim restated for the new snapshot, and ``inventory`` the last one that had
-    its code. ``reopened`` names the assumptions of the earlier decision that no longer stand.
-    ``evidence`` is the decision whose proof or counterexample is run again for a recheck.
+    its code. ``reopened`` names the assumptions of the earlier decision that have to be asked about
+    again. ``evidence`` is the decision whose proof or counterexample is run again for a recheck,
+    once every reopened assumption has the answer yes. Until then the claim is waiting.
     ``result`` is set when the plan already settles the claim for this round.
     """
 
@@ -223,6 +224,9 @@ def _plan_correspondence(record: FunctionCorrespondence, code: _Code, current: D
         return UpkeepItem(kind, subject, UpkeepAction.REDO, "the function has no model now", (), record.ref)
     changes = code.changes(compare_dependencies(record.depends_on, correspondence_dependencies(subject, current)),
                            (key,))
+    if record.unfinished:
+        return UpkeepItem(kind, subject, UpkeepAction.REDO, "its comparison did not run to the end", changes,
+                          record.ref)
     if not changes:
         return UpkeepItem(kind, subject, UpkeepAction.KEEP, "the code, the model and the tools are unchanged", (),
                           record.ref)
@@ -360,10 +364,15 @@ def _plan_statement(proposition: FrozenProposition, followed: FollowedClaim, key
 
 @dataclass(frozen=True, slots=True)
 class _Comparison:
-    """An earlier decision measured again. ``reason`` is empty when nothing it used differs."""
+    """An earlier decision measured again. ``reason`` is empty when nothing it used differs.
+
+    ``reopened`` names every assumption that does not stand as it is. For those in ``lost`` asking
+    again cannot save the old evidence, because they say something else or cannot be asked about.
+    """
 
     changes: tuple[DependencyChange, ...]
     reopened: tuple[str, ...]
+    lost: tuple[str, ...]
     statement: UpkeepItem
     reason: str
 
@@ -375,19 +384,25 @@ def _compare(base: DeterminationResult, proposition: FrozenProposition, followed
     It is None for an older decision. Its assumptions may have changed and come back since, so for
     that one only their digests count.
     """
-    function = state.manifest.function(proposition.function_id)
-    keys = {*followed.functions, *((function.key,) if function else ())}
+    used = base.run_use
+    starts = [state.manifest.function(item) for item in (proposition.function_id, used.entry) if item]
+    keys = {*followed.functions, *(row.key for row in starts if row)}
     changes = code.changes(
-        compare_dependencies(base.depends_on, decision_dependencies(followed.claim, proposition, state)), keys)
+        compare_dependencies(base.depends_on, decision_dependencies(followed.claim, proposition, state, used)), keys)
+    relied = tuple(dict.fromkeys((*proposition.assumption_ids, *used.setup)))
     changed = {item.subject for item in changes if item.kind in (K.ASSUMPTION, K.ASSUMPTION_TEXT)}
     if assumptions is not None:
-        changed |= {item for item in proposition.assumption_ids
-                    if item not in assumptions or not assumptions[item].kept}
-    reopened = tuple(item for item in proposition.assumption_ids if item in changed)
+        changed |= {item for item in relied if item not in assumptions or not assumptions[item].kept}
+    reopened = tuple(item for item in relied if item in changed)
+    known = assumption_index(state.contract, state.manifest)
+    lost = tuple(item for item in reopened
+                 if assumptions is None or item not in assumptions
+                 or assumptions[item].action not in (UpkeepAction.KEEP, UpkeepAction.RECHECK)
+                 or item not in known or not known[item].pinned)
     reason = "; ".join(filter(None, (
         "" if followed.status is TraceStatus.PRESENT else "the claimed code moved", _describe(changes),
         f"assumption {reopened[0]} has to be checked again" if reopened and not changes else "")))
-    return _Comparison(changes, reopened, _plan_statement(proposition, followed, keys, code, state), reason)
+    return _Comparison(changes, reopened, lost, _plan_statement(proposition, followed, keys, code, state), reason)
 
 
 def _plan_claim(case: _Case, previous: RoundBundle, state: DecisionState, assumptions: Mapping[str, UpkeepItem],
@@ -432,13 +447,16 @@ def _plan_claim(case: _Case, previous: RoundBundle, state: DecisionState, assump
                 return plan(UpkeepAction.KEEP, carried.reason, statement=found.statement, result=carried.result)
             found = replace(found, reason=carried.reason)
         compared.append(found)
-        # Another contract or assumption means another statement, which the old evidence is not about.
+        # Another contract, assumption or function at the place means another statement, which the old
+        # evidence is not about. An assumption that only has to be asked about again does not.
         # Evidence older than the previous decision counts only if nothing at all differs from it.
-        if (followed.status is TraceStatus.PRESENT and not found.reopened
+        if (followed.status is TraceStatus.PRESENT and not found.lost
                 and _can_run_again(base, previous.sources) and (base is row or not found.changes)
-                and not any(item.kind is K.CONTRACT_FUNCTION for item in found.changes)):
+                and not any(item.kind in (K.CONTRACT_FUNCTION, K.ASSUMPTION_TEXT, K.CLAIMED_CODE)
+                            for item in found.changes)):
             reason = found.reason or f"nothing it used differs from {link.round_id}, but it has to be run again"
-            return plan(UpkeepAction.RECHECK, reason, found.changes, statement=found.statement, evidence=link)
+            return plan(UpkeepAction.RECHECK, reason, found.changes, statement=found.statement, evidence=link,
+                        reopened=found.reopened)
     first = compared[0]
     return plan(UpkeepAction.REDO, first.reason, first.changes, statement=first.statement, reopened=first.reopened)
 
@@ -478,16 +496,17 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
     """Say what happens to every record and claim of the previous round.
 
     ``current`` holds the new contract, already moved to the new code, the new model and inventory,
-    and no correspondence records. ``measured`` is what ``rebind_contract`` takes. If part of either
-    snapshot did not compile, nothing that rests on code is kept. Earlier statement checks stand,
-    unless ``statement_checker`` is given and another agent made them.
+    and no correspondence records. ``measured`` is what ``rebind_contract`` takes. The digests in
+    generated assumptions need no entry there, because they were measured with the new model. If part
+    of either snapshot did not compile, nothing that rests on code is kept. Earlier statement checks
+    stand, unless ``statement_checker`` is given and another agent made them.
     """
     _require_current(previous, current)
     code = _Code(CallGraph(previous.inventory), current.graph)
     before = assumption_index(previous.contract, previous.manifest)
     now = assumption_index(current.contract, current.manifest)
     rebound = {row.assumption_id: row.changes for row in rebind_contract(
-        replace(previous.contract, assumptions=tuple(before.values())), current.graph, measured).changed_assumptions}
+        previous.contract, current.graph, measured).changed_assumptions}
     assumptions = {key: _plan_assumption(row, now.get(key), code, rebound.get(key, ()))
                    for key, row in sorted(before.items())}
     records, kept = _plan_correspondences(

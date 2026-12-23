@@ -37,7 +37,7 @@ import hashlib
 import re
 
 from .claims import Claim
-from .component import ComponentContract, Precondition
+from .component import ComponentContract, ExternalAssumption, Precondition
 from .expressions import (
     AFTER,
     BEFORE,
@@ -321,15 +321,37 @@ def _outside(function: ModelFunction, contract: ComponentContract, manifest: Mod
             f"{'that function does' if len(names) == 1 else 'these functions do'}. Restate {', '.join(silent)} in the "
             f"contract as a hypothesis, with formal text such as '{EXAMPLE}'", silent[0])
     for item in reached:
-        callers = tuple(sorted({row.qualified_name for row in covered if item in row.assumption_ids}))
         try:
-            rows.append(Outside.read(item, Signature.read(generated[item].statement), callers,
-                                     str(known[item].lean_expr)))
+            rows.append(_outside_function(known[item], generated[item], covered))
         except ExpressionError as error:
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"assumption {item}: {error}", item) from error
     if len({row.symbol for row in rows}) != len(rows):
         raise NotRendered(UndecidedReason.TOOL_FAILURE, "two assumptions of the model are about the same function")
     return tuple(rows)
+
+
+def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumption,
+                      functions: Iterable[ModelFunction]) -> Outside:
+    callers = tuple(sorted({row.qualified_name for row in functions if generated.assumption_id in row.assumption_ids}))
+    return Outside.read(assumption.assumption_id, Signature.read(generated.statement), callers,
+                        str(assumption.lean_expr))
+
+
+def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest) -> tuple[str, ...]:
+    """What a statement takes from this assumption about a function outside the model, in words.
+
+    Empty for every other assumption. Raises ``NotRendered`` if its formal text has no exact meaning.
+    """
+    generated = next((row for row in manifest.generated_assumptions if row.assumption_id == assumption.assumption_id
+                      and row.assumption_id.startswith(PREFIX) and not ends_program(row.statement)), None)
+    if generated is None or assumption.lean_expr is None:
+        return ()
+    try:
+        found = _outside_function(assumption, generated, manifest.functions)
+    except ExpressionError as error:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"assumption {assumption.assumption_id}: {error}", assumption.assumption_id) from error
+    return (*found.reading(), *found.warnings())
 
 
 def _precondition(row: Precondition, scope: Scope) -> Term | None:
@@ -630,13 +652,7 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
     known, disputed = assumption_index(contract, manifest), proposition.disputed_assumption_ids
     calls = {row.assumption_id: f"enters the statement only as what is assumed about calls to {row.symbol}"
              for row in question.outside}
-    relevant = {item for row in manifest.closure(question.function.function_id) for item in row.assumption_ids}
-    relevant |= {item for row, _ in question.preconditions for item in row.assumption_ids} | set(disputed)
-    unreached = {row.assumption_id for row in manifest.generated_assumptions
-                 if row.kind is AssumptionKind.LIBRARY_BEHAVIOR} - relevant
     for item, name in names.items():
-        if item in unreached:
-            continue
         assumption = known[item]
         users = [str(number) for number, (need, _) in enumerate(question.preconditions, 1)
                  if item in need.assumption_ids]
@@ -647,9 +663,6 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
         dispute = " THE FINDING DISPUTES IT." if item in disputed else ""
         yield (f"{name.capitalize()} ({assumption.kind.value.replace('_', ' ')}, guaranteed by "
                f"{assumption.guarantor_detail}): {assumption.statement} It {role}.{text}{dispute}")
-    if skipped := len(unreached & set(names)):
-        yield (f"The proposition also records {skipped} assumption{'s' * (skipped > 1)} about library functions that "
-               "this code cannot call. The statement does not depend on them.")
     yield f"The model {question.module} does what the compiled code does. That is checked separately."
 
 

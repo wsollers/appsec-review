@@ -52,7 +52,7 @@ Models are always generated again and then compared, so a kept record is never o
 source, build and tools give a manifest with the same digest. For that reason the time each component
 took is in `summary.json` and not in the manifest.
 
-An assumption about the whole program, such as `model:one-thread`, is invalidated by any code change.
+An assumption about the whole program, such as `model:one-thread:<function>`, is invalidated by any code change.
 So is one about the callers of a function that can be reached through a function pointer, because any
 code could be such a caller.
 A file that does not compile has the same effect on everything that rests on code, because the unread
@@ -97,8 +97,9 @@ folder name.
 
 `capture/` has the IR and the exact command of every file. `lean/` has the compiled modules.
 `job_lean_correspondence` uses both, so that it tests the published model and not a new one.
-`summary.json` has one row for each component. Its `lines_not_updated` names contract functions whose
-line numbers may be old, because the function is gone or the build has several versions of it.
+`summary.json` has one row for each component. Its `lines_not_updated` names contract functions that
+are gone, or that have no lines in the target any more. Its `several_versions` names those that the
+build contains more than once. The contract then has to say which `unit` it means.
 
 ## When something fails
 
@@ -125,7 +126,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L396) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L397) |
 
 ### Accepted input declarations
 

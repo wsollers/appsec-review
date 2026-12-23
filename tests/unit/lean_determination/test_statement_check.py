@@ -12,15 +12,17 @@ from appsec_review.lean.determination.acceptance import check_determination, che
 from appsec_review.lean.determination.claims import Alert, FlowStep
 from appsec_review.lean.determination.identity import Agent, Cost, Dependency
 from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.result import NativeReproduction
 from appsec_review.lean.determination.statement_check import (
-    _FAULTS,
     CheckTask,
     StatementCheck,
     assumption_task,
-    harness_accepted,
+    harness_can_confirm,
+    harness_can_refute,
     harness_tasks,
     in_random_order,
     index_checks,
+    input_limits_task,
     statement_task,
 )
 from tests.unit.lean_determination.examples import (
@@ -36,10 +38,12 @@ from tests.unit.lean_determination.examples import (
     function,
     harness,
     lead,
+    native,
     refuted,
     sha,
 )
 
+S = V.CheckSubject
 YES, NO, CANNOT_TELL = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 
 
@@ -48,21 +52,23 @@ def ask(task: CheckTask, answer: V.CheckAnswer = YES, checker: Agent = CHECKER, 
                                 cost=Cost(wall_ms=20, model_calls=1), attempt=attempt))
 
 
-@pytest.mark.parametrize("make, statement, assumption, refused", [
-    (refuted, YES, YES, None),
-    (refuted, NO, YES, "check of lean_statement statement answered no"),
-    (refuted, CANNOT_TELL, YES, "check of lean_statement statement answered cannot_tell"),
-    (refuted, YES, NO, "check of assumption caller-length answered no"),
-    (refuted, YES, CANNOT_TELL, "check of assumption caller-length answered cannot_tell"),
-    (confirmed, YES, NO, None),
-    (confirmed, NO, YES, "check of lean_statement statement answered no"),
+@pytest.mark.parametrize("make, answers, refused", [
+    (refuted, (YES, YES, NO), None),
+    (refuted, (NO, YES, YES), "check of lean_statement statement answered no"),
+    (refuted, (CANNOT_TELL, YES, YES), "check of lean_statement statement answered cannot_tell"),
+    (refuted, (YES, NO, YES), "check of assumption caller-length answered no"),
+    (refuted, (YES, CANNOT_TELL, YES), "check of assumption caller-length answered cannot_tell"),
+    (confirmed, (YES, NO, YES), None),
+    (confirmed, (NO, YES, YES), "check of lean_statement statement answered no"),
+    (confirmed, (YES, YES, NO), "check of input_limits parse answered no"),
+    (confirmed, (YES, YES, CANNOT_TELL), "check of input_limits parse answered cannot_tell"),
 ])
-def test_a_decision_stands_only_on_the_answers_it_needs(make: Any, statement: V.CheckAnswer,
-                                                        assumption: V.CheckAnswer, refused: str | None) -> None:
+def test_a_decision_stands_only_on_the_answers_it_needs(make: Any, answers: tuple[V.CheckAnswer, ...],
+                                                        refused: str | None) -> None:
     target = Target()
     row = claim(target)
     proposition = freeze(target, row)
-    state = target.checked(row, proposition, statement, assumption)
+    state = target.checked(row, proposition, *answers)
     problems = check_determination(closed(make(target, row, proposition, state=state)), row, proposition, state)
     assert [refused in item for item in problems] == ([True] if refused else [])
 
@@ -155,16 +161,18 @@ def test_a_request_shows_the_finding_and_nothing_about_its_source_author_or_outc
     statements = [statement_task(row, freeze(target, row), target.contract, target.manifest, (EXCERPT,))
                   for row in rows]
     tasks = (*statements, assumption_task(target.assumption, (EXCERPT,), ("src/huge.cpp",)),
+             input_limits_task("parse", target.contract, target.manifest, target.graph, (EXCERPT,)),
              *harness_tasks(rows[0], harness(rows[0], harness_id="secret-harness"), (EXCERPT,)))
     shown = json.dumps([closed(task.request).to_dict() for task in tasks])
     for hidden in ("secret", "refuted", "confirmed", "undecided", "suppressed", "a" * 40, "vulnerability_list",
                    "sarif", "-author", "model-a", "claude", "The claim is a read out of bounds", "attempt"):
         assert hidden not in shown, hidden
     for needed in ("parse reads one byte past a short packet.", "the length comes from here", "cpp/overflow",
-                   "A length check here was changed three times.", "length = buffer.size", "length is at most 64",
-                   "for every allowed input, parse and the one modeled function it calls finishes",
-                   "reading outside an object", "names no specific failure", "def statement : Prop := True",
-                   "parse(buffer, length)", EXCERPT.text, "src/huge.cpp"):
+                   "A length check here was changed three times.", "length is at most 64",
+                   "For every allowed input, parse (src/packet.cpp:11-20) returns normally",
+                   "the n (unsigned) bytes at p all hold ordinary data", "a read outside an object",
+                   "The finding names no failure.", "def statement : Prop :=", "parse(buffer, length)",
+                   "Called from outside the source: A packet from any host", EXCERPT.text, "src/huge.cpp"):
         assert needed in shown, needed
 
 
@@ -184,7 +192,7 @@ def test_answers_hold_through_a_change_and_back_only_for_unchanged_content() -> 
     restored = callee.changed("five", first.functions[0])
     assert [unanswered(target) for target in (unrelated, caller, callee, restored)] == [
         [], ["caller-length"], ["statement"], []]
-    weaker = LeanStatement("Frozen.V1", "Frozen.V1.statement", ("Model.Packet",), "def statement : Prop := 1 = 1")
+    weaker = LeanStatement("Frozen.V1", "Frozen.V1.statement", ("Model.t.parse",), "def statement : Prop := 1 = 1")
     assert unanswered(first, statement=weaker) == ["statement"]
 
 
@@ -227,30 +235,55 @@ def test_an_assumption_that_names_no_code_cannot_be_checked_or_relied_on() -> No
     assert ["check of assumption caller-length was not made" in item for item in problems] == [True]
 
 
-def test_a_library_condition_must_only_not_be_contradicted_by_the_source() -> None:
+def test_the_question_about_a_condition_fits_what_has_to_make_it_true() -> None:
     row = Target().assumption
     library = replace(row, kind=V.AssumptionKind.LIBRARY_BEHAVIOR,
-                      describes=(Dependency(V.DependencyKind.LIBRARY, "libstdc++", sha("libstdc++")),))
-    assert "make this condition true" in assumption_task(row, ()).request.question
-    assert "contradict it" in assumption_task(library, ()).request.question
+                      describes=(Dependency(V.DependencyKind.LIBRARY, "recvfrom", sha("libc")),))
+    wrapper = replace(library, describes=(*library.describes, Dependency(
+        V.DependencyKind.FUNCTION_CLOSURE, "net_udp_recv", sha("wrapper"))))
+    source, outside, through = (assumption_task(item, ()).request.question for item in (row, library, wrapper))
+    assert "source shown make this condition true" in source
+    assert "contradict it" in outside
+    assert "together with the documented behaviour of what it calls" in through
 
 
-def test_a_harness_meets_the_same_standard() -> None:
+@pytest.mark.parametrize("engine, refutes", [(V.HarnessEngine.ESBMC, True), (V.HarnessEngine.NATIVE, False)])
+def test_a_harness_needs_the_same_answers_as_a_proof_or_a_counterexample(engine: V.HarnessEngine,
+                                                                         refutes: bool) -> None:
+    target = Target()
+    row = claim(target)
+    reading = closed(harness(row, engine=engine, setup=("the connection is open",)))
+    tasks = harness_tasks(row, reading, (EXCERPT,), contract=target.contract)
+    assert [task.request.formal_text for task in tasks] == [reading.source, *[None] * (len(tasks) - 1)]
+
+    def decides(answers: list[StatementCheck], run: NativeReproduction = native()) -> tuple[bool, bool]:
+        checks = index_checks(answers)
+        return harness_can_refute(reading, checks), harness_can_confirm(
+            reading, checks, run, target.contract, target.manifest, target.graph)
+
+    everything = [ask(task) for task in tasks]
+    assert decides(everything) == (refutes, True)
+    needed = {S.HARNESS: (False, False), S.HARNESS_CONDITION: (False, True), S.HARNESS_LIMITS: (refutes, False),
+              S.HARNESS_SETUP: (refutes, False)}
+    for index, task in enumerate(tasks):
+        refused = [ask(item, NO) if item is task else row for item, row in zip(tasks, everything, strict=True)]
+        assert decides(refused) == decides(everything[:index] + everything[index + 1:]) == needed[task.subject]
+    # A run of the program itself meets every limit there is, and a direct call to a function none.
+    limits = [row for row in everything if row.subject is not S.HARNESS_LIMITS]
+    assert decides(limits, native("network", V.ReproductionLevel.PROGRAM)) == (refutes, True)
+    for run in (native(level=V.ReproductionLevel.FUNCTION_HARNESS), native("read_u16"), native(reproduced=False)):
+        assert decides(everything, run) == (refutes, False)
+
+
+def test_an_answer_about_a_harness_holds_only_for_that_harness() -> None:
     row = claim(Target())
-    reading = closed(harness(row))
-    tasks = harness_tasks(row, reading, (EXCERPT,))
-    assert [task.request.formal_text for task in tasks] == [reading.source, None, None]
-    assert harness_accepted(reading, index_checks(map(ask, tasks)))
-    for index in range(len(tasks)):
-        answers = [ask(task, NO if place == index else YES) for place, task in enumerate(tasks)]
-        assert not harness_accepted(reading, index_checks(answers))
-        assert not harness_accepted(reading, index_checks(answers[:index] + answers[index + 1:]))
-    accepted = index_checks(map(ask, tasks))
-    assert harness_accepted(replace(reading, author=agent("another-author")), accepted)
+    reading = harness(row)
+    accepted = index_checks(map(ask, harness_tasks(row, reading, (EXCERPT,))))
+    assert harness_can_refute(replace(reading, author=agent("another-author")), accepted)
     for changes in ({"input_limits": ("length is at most 8",)}, {"options": ("--unwind", "2")},
                     {"source": "void harness(void) {}"}, {"code_sha256": sha("new code")},
                     {"engine": V.HarnessEngine.ESBMC}):
-        assert not harness_accepted(replace(reading, **changes), accepted), changes
+        assert not harness_can_refute(replace(reading, **changes), accepted), changes
 
 
 def test_a_question_is_refused_for_records_that_do_not_belong_together() -> None:
@@ -267,5 +300,21 @@ def test_a_question_is_refused_for_records_that_do_not_belong_together() -> None
         statement_task(row, replace(proposition, depends_on=moved), target.contract, target.manifest, ())
 
 
-def test_every_fault_has_plain_words() -> None:
-    assert _FAULTS.keys() == set(V.ModelErrorKind)
+def test_input_limits_are_not_asked_of_a_function_that_nothing_is_known_to_call() -> None:
+    """Otherwise dead code would pass, because nothing in the source limits it."""
+    dead = Target(called=())
+    with pytest.raises(ValueError, match="nothing is known to call parse"):
+        input_limits_task("parse", dead.contract, dead.manifest, dead.graph, ())
+    started = dead.changed("two", function("main", 31, "main", ("serve",)))
+    assert "Called from outside" not in " ".join(input_limits_task(
+        "parse", started.contract, started.manifest, started.graph, ()).request.reading)
+    with pytest.raises(ValueError, match="not an entry function"):
+        input_limits_task("read_u16", started.contract, started.manifest, started.graph, ())
+
+
+def test_a_reading_its_parts_do_not_produce_is_never_shown() -> None:
+    target = Target()
+    row = claim(target)
+    softened = replace(freeze(target, row), reading=("Every length is allowed.",))
+    with pytest.raises(ValueError, match="reading that its parts do not produce"):
+        statement_task(row, softened, target.contract, target.manifest, ())

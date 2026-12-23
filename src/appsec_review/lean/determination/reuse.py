@@ -23,6 +23,7 @@ from .dependencies import (
     decision_dependencies,
 )
 from .identity import Cost
+from .inventory import CallGraph
 from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision, decision_basis
 from .vocabulary import DecisionBasis, DependencyKind, Outcome, UndecidedReason
@@ -94,6 +95,23 @@ def check_basis(result: DeterminationResult, previous: DeterminationResult | Non
     return tuple(problems)
 
 
+_CODE_AND_CALLERS = (DependencyKind.FUNCTION_CLOSURE, DependencyKind.DIRECT_CALLERS,
+                     DependencyKind.TRANSITIVE_CALLERS)
+
+
+def check_reversal(confirmed: DeterminationResult, result: DeterminationResult,
+                   graph: CallGraph) -> tuple[str, ...]:
+    """A confirmed issue may be refuted later only when its code, or what calls it, was seen to change."""
+    if (confirmed.outcome, result.outcome) != (Outcome.CONFIRMED, Outcome.REFUTED):
+        return ()
+    for row in confirmed.depends_on:
+        if row.kind in _CODE_AND_CALLERS and row.sha256 is not None and (
+                row.subject not in graph.rows
+                or graph.digest(row.kind, row.subject) not in (None, row.sha256)):
+            return ()
+    return ("an earlier round confirmed this in the same code, so it stays undecided with conflicting_evidence",)
+
+
 @dataclass(frozen=True, slots=True)
 class CarryDecision:
     """A repeated decision, or why the claim has to be decided again."""
@@ -120,7 +138,7 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         return CarryDecision(None, "the claim is still waiting to be checked again")
     if claim.content_sha256 in repeated:
         return CarryDecision(None, "several claims are identical, so the earlier one cannot be identified")
-    current = decision_dependencies(claim, proposition, state)
+    current = decision_dependencies(claim, proposition, state, previous.run_use)
     changes = compare_dependencies(previous.depends_on, current)
     if changes:
         return CarryDecision(None, "something the decision depended on changed or is unknown", changes)
@@ -133,7 +151,7 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         contract=state.contract.ref, model=state.manifest.ref,
         assumptions=assumption_uses(proposition, state),
         correspondence=tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions)),
-        checks=check_uses(proposition, state), depends_on=current,
+        checks=check_uses(proposition, state, previous.run_use), depends_on=current,
         basis=DecisionBasis.CARRIED_OVER, basis_reason=reason, previous=earlier, evidence_from=earlier,
         cost=Cost())
     problems = check_determination(carried, claim, proposition, state)

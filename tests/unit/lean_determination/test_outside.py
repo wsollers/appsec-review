@@ -10,6 +10,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered
 from appsec_review.lean.determination.result import DeterminationResult
+from appsec_review.lean.determination.statement_check import assumption_task
 from tests.unit.lean_determination.examples import FUNCTIONS, Target, claim
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures, left_open
 
@@ -163,11 +164,21 @@ def test_reading_says_what_is_assumed_about_each_function() -> None:
 
 
 def test_reading_does_not_list_functions_that_cannot_be_called() -> None:
-    scene = Scene.of(outside={"recv": (RECV_TYPE, RECV), "getpid": ("i32 ()", None)},
-                     assumption_ids=("external:recv",))
-    row = claim(Target())
-    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
-    assert "getpid" not in text and "records 1 assumption about library functions that this code cannot call" in text
+    scene = Scene.of(target=Target(scope=("parse", "read_u16", "serve")), assumption_ids=("external:recv",),
+                     outside={"recv": (RECV_TYPE, RECV), "getpid": ("i32 ()", None)})
+    other = tuple(replace(row, assumption_ids=("external:getpid",)) if row.function_id == "serve" else row
+                  for row in scene.manifest.functions)
+    scene, row = replace(scene, manifest=replace(scene.manifest, functions=other)), claim(Target())
+    frozen = scene.frozen(row)
+    assert "external:recv" in frozen.assumption_ids and "getpid" not in "\n".join(frozen.reading)
+
+
+def test_checker_of_the_assumption_sees_what_the_statement_takes_from_it() -> None:
+    scene = calling(RECV)
+    recv, stated = scene.contract.assumptions[-1], "\n".join(scene.frozen(claim(Target())).reading)
+    reading = assumption_task(recv, (), manifest=scene.manifest).request.reading
+    assert "-1 is at most the returned value" in "\n".join(reading)
+    assert all(row in stated for row in reading)
 
 
 @pytest.mark.parametrize(("text", "warned"), [
