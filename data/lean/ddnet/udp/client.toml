@@ -1053,7 +1053,7 @@ guarantor = "caller"
 statement = """Recv gets a CNetChunk to fill and a token of four bytes to set. They are separate, live and aligned, and no part of the
 client, its socket, its CStun or the memory of its token cache's lists. They may have no values yet."""
 why = "Both callers pass two local variables: CClient::PumpNetwork (client.cpp:2734-2738) and twping (twping.cpp:51, 68-69)."
-refs = ["src/engine/client/client.cpp:2672-2790", "src/tools/twping.cpp:47-90"]
+refs = ["src/engine/client/client.cpp:2672-2790", "src/tools/twping.cpp:47-88"]
 pins = ["direct_callers"]
 
 [[assumption]]

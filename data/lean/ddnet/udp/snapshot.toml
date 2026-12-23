@@ -404,7 +404,7 @@ kind = "caller_obligation"
 guarantor = "caller"
 statement = "The CSnapshotDelta that the copy constructor makes does not overlap the one that it copies."
 why = "The only caller, CDemoEdit::CDemoEdit, makes two members of its own from two objects that belong to CClient (demoedit.cpp:8-10)."
-refs = ["src/engine/client/demoedit.cpp:8-21", "src/engine/client/demoedit.h:1-40", "src/engine/client/client.cpp:4054-4059"]
+refs = ["src/engine/client/demoedit.cpp:8-21", "src/engine/client/demoedit.h:1-32", "src/engine/client/client.cpp:4054-4059"]
 pins = ["direct_callers"]
 
 [[assumption]]
@@ -1059,6 +1059,14 @@ of = 'CSnapshotBuilder::GetTypeFromIndex'
 text = "`Index` is 0 to 63."
 lean = "0 ≤ Index.toInt ∧ Index.toInt < 64"
 assumption = "EXTENDED-TYPE-NUMBER"
+
+# ------------------------------------------------------------------------------- What happens after a log line
+
+[[outside_use]]
+symbol = "_Z7dbg_msgPKcS0_z"
+statement = """The functions of this contract read none of that memory after a log line. Only the two functions for debug output log.
+They go on with the snapshot or the delta that they print and with the known item sizes, which a log line does not change."""
+refs = ["src/engine/shared/snapshot.cpp:125-132", "src/engine/shared/snapshot.cpp:387-508"]
 
 # ------------------------------------------------------------------------------------------------ Exclusions
 

@@ -30,9 +30,10 @@ from appsec_review.runtime import DispatchClass, Job, JobContext, TargetAccess, 
 
 from . import inputs as shared
 from .decide import Decider
-from .inputs import Inputs, published_documents, with_facts
+from .inputs import Inputs, with_facts
 from .lemmas import FactLemmas
 from .outcome import Case
+from .reading import Lost, Reader
 from .records import ClaimRow, DeterminationRoundItems, FactRoundItems, LeanUse, ObstacleRow, Route
 from .settings import JOB_ID, DeterminationSettings
 from .stage import (
@@ -90,8 +91,7 @@ def _needs_facts(inputs: Inputs) -> bool:
 def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> list[Any]:
     """What this run could not examine because something was missing or broke."""
     inputs = stage.inputs
-    rows = [(GapCode.INPUT_UNAVAILABLE, row.contract_id, f"no model of {row.contract_id} was published")
-            for row in inputs.unmodeled]
+    rows = stage.lost()
     rows += [(GapCode.INPUT_UNAVAILABLE, row.round_id,
               f"this run has no model of {row.contract_id}, so its earlier decisions were not reused")
              for row in inputs.rounds if row.plan is None and row.contract_id is not None]
@@ -99,10 +99,8 @@ def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> 
     lost = Counter(contract_id for row in recorded.values() for contract_id, _ in row.missing)
     rows += [(GapCode.INPUT_UNAVAILABLE, contract_id,
               f"{contract_id}: {count} record(s) of whether real calls fit the description of an outside function are "
-              "missing or can't be read, so no claim that rests on one of these descriptions can be refuted") for contract_id, count in sorted(lost.items())]
-    if facts is None and _needs_facts(inputs):
-        rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
-                     "no facts about objects were published, so no claim that rests on one can be refuted"))
+              "missing or can't be read, so no claim that rests on one of these descriptions can be refuted")
+             for contract_id, count in sorted(lost.items())]
     if (facts is not None and facts.settings_sha256 != stage.settings_sha256
             and any(row.problem is not None for row in facts.facts)):
         rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
@@ -114,9 +112,17 @@ def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> 
 
 
 def _decide(stage: Stage) -> tuple[Mapping[str, Any], Sequence[Any], Mapping[str, Any]]:
-    inputs, facts = with_facts(stage.job, stage.inputs)
+    reader, helpful = Reader(stage.job), Reader(stage.job)
+    inputs, facts = with_facts(reader, stage.inputs)
+    known = helpful.records(LEAN_FACT_LEMMAS, FactLemmas.from_mapping,
+                            "The proof search starts without them.")[0] if facts else ()
+    if facts is None and not reader.lost:
+        reader.lost.append(Lost(LEAN_FACT_ROUND_ITEMS.name, "no facts about objects were published, so no claim that rests "
+                                "on one can be refuted"))
+    needed = reader.lost if _needs_facts(inputs) else ()
+    inputs = replace(inputs, lost=(*inputs.lost, *needed, *helpful.lost))
     stage = replace(stage, inputs=inputs)
-    for lemmas in map(FactLemmas.from_mapping, published_documents(stage.job, LEAN_FACT_LEMMAS) if facts else ()):
+    for _, lemmas in known:
         if lemmas.contract_id in inputs.grounds:
             lemmas.put_on(stage.search.shelf(lemmas.contract_id), inputs.grounds[lemmas.contract_id])
     decider = Decider(inputs, stage.tools, stage.search, stage.store, stage.meter, stage.preparation,

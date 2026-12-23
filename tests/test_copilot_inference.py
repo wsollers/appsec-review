@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
+from dataclasses import fields, replace
 import json
 from pathlib import Path
 import sys
@@ -13,7 +13,7 @@ from appsec_review.config import load_config
 from appsec_review.inference import PROVIDERS, MODEL_CHECKS, _copilot_worker, worker_scope
 from appsec_review.inference import copilot_sdk
 from appsec_review.inference.claude_cli import ModelOutputError
-from appsec_review.inference.request import ModelRequest, ReviewModelRequest
+from appsec_review.inference.request import FixedTextRequest, ModelRequest, ReviewModelRequest
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
     ModelTimeout, ProviderError, failure_category,
@@ -246,6 +246,18 @@ def test_transport_is_tool_free_and_records_usage(sdk):
     assert options["model_capabilities"].limits.max_output_tokens == 200
     assert sdk.prompt["task"] == "registered guidance"
     assert sdk.closed
+
+
+def test_fixed_text_is_appended_to_the_system_text_and_only_when_a_request_has_it(sdk):
+    copilot_sdk.send(request(), timeout_seconds=5)
+    assert "system_message" not in sdk.options
+    plain = sdk.raw_prompt
+    values = {item.name: getattr(request(), item.name) for item in fields(ModelRequest) if item.init}
+    fixed = FixedTextRequest(**values | {"role": "lean_proof_writer"}, fixed_text_name="lean-proof-writer")
+    copilot_sdk.send(fixed, timeout_seconds=5)
+    assert sdk.options["system_message"] == {"mode": "append", "content": fixed.fixed_text.text}
+    assert json.loads(sdk.raw_prompt).keys() == json.loads(plain).keys()
+    assert fixed.fixed_text.text[:200] not in sdk.raw_prompt
 
 
 def _limits(**known):

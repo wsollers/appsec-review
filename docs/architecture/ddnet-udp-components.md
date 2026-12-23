@@ -155,7 +155,7 @@ starts at an entry or at the whole program.
 | Component | Outside data | It arrives at |
 |---|---|---|
 | `codec` | Message bytes from datagrams, demo and ghost files | `CUnpacker::Reset` and the `Get` functions, `CVariableInt::Decompress`. Received values are packed again by the `Add` functions |
-| `packet` | Datagrams, demo and ghost files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CPacketChunkUnpacker`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress`. Received data that is sent on passes through the sending functions, `CNetChunkHeader::Pack` and `CNetBase::Compress` |
+| `packet` | Datagrams, demo and ghost files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CPacketChunkUnpacker`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress`. Received data that is sent on passes through the sending functions, the client's token cache, `CNetChunkHeader::Pack` and `CNetBase::Compress`. The client also converts received pickups and player flags |
 | `message-id` | Message numbers from datagrams; UUIDs from datagrams, map and demo files and the score database | `UnpackMessageId`, `CUuidManager::LookupUuid`, `ParseUuid` |
 | `snapshot` | Demo files, snapshots and acknowledged ticks from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotDelta::CreateDelta`, `CSnapshotStorage::Get`, `CSnapshotStorage::PurgeUntil` |
 | `connection` | Unpacked packets, and received data that is kept for later or sent on | `CNetConnection::Feed`. Kept or forwarded data passes through `QueueChunk`, `Flush`, `Update`, `Disconnect` and `ResumeConnection` |
@@ -177,20 +177,42 @@ comes from this project's own rows.
 | Outside | What is assumed | Same call, different result |
 |---|---|---|
 | `net_udp_recv` | Returns 0, or the size of one datagram from 1 to 1,400 bytes. Content and sender are arbitrary. The bytes stay valid until the next call for that socket | yes |
-| `net_udp_send` | Reads the given bytes. It can mark the socket as broken and changes nothing else in the UDP code. Datagrams can be lost, repeated or reordered | yes |
+| `net_udp_send` | Reads the given bytes. It can mark the socket as broken. Datagrams can be lost, repeated or reordered. It logs a line in two cases only, see below | yes |
 | Creating, closing and checking sockets | Changes only the socket and the error number | yes |
 | TCP functions | Received bytes are arbitrary and never more than asked for | yes |
-| `time_get` | Never negative, never smaller than before. It can stay the same within one tick | yes |
+| `time_get` | From 0 to 2^62 nanoseconds, which is 146 years. It can stay the same within one tick | yes |
 | `secure_random_fill` | Fills exactly the requested bytes with unpredictable values, or stops the process | yes |
 | `dbg_assert`, libstdc++ checks | A failed check stops the process and never returns | – |
-| Logging | Changes nothing in the UDP code, apart from two loggers of the client that store lines in their own ring buffers | – |
-| `str_format`, `net_addr_str`, `strncat` | Stay within the given size and end the text with a zero byte | no |
+| Logging | Changes memory of the UDP code only through the installed logger, see below | yes |
+| `str_format`, `net_addr_str` | Stay within the given size and end the text with a zero byte | no |
+| `fflush` for the two files of the network log | Needs an open stream and changes only its `FILE` object. A failed write can end the program | yes |
 | SHA-256 (OpenSSL) | Computes the hash and does not fail | no |
 | MD5 (OpenSSL), used to derive a UUID from a name | Computes the hash and does not fail | no |
 
-One case is left out: the server's own logger can send log lines to remote administrators, and so call the UDP
-code while a UDP function is logging. Sending a datagram can log as well. What the contracts say about logging
-and sending holds only while no administrator is logged in and no console client is connected.
+A call of `str_format` or a logging function is covered only if its arguments fit the format string.
+
+The server's logger sends each line to remote administrators, to a client whose command is running, and to console
+clients. So it calls the UDP code while a UDP function is logging. This can change:
+
+- in a client's connection: the packet being built (`m_Construct`), `m_Sequence`, `m_LastSendTime`, and the resend
+  buffer `m_Buffer` with its blocks
+- in a console connection: `m_State` and `m_aErrorString`
+- the socket's flag that marks it as broken
+- what the open files of the network log hold, but not which files are open
+
+A formal text can only name memory that an argument or a global variable leads to. In most calls neither leads to any
+of this, so the shared text of a logging function treats this memory as unchanged, and no statement may claim that it is.
+Each contract that reaches a logging or sending function says which of this memory its own functions read afterwards, and
+whether their results or their memory use depend on it. In the inputs that is an `[[outside_use]]` row. The tool stops
+if one is missing.
+
+`net_udp_send` logs only in two cases. Each contract that sends has a named assumption for both:
+
+- The operating system reports a broken pipe. POSIX allows this only for a socket that was shut down for writing or is
+  connection-mode. Neither is true of the UDP sockets here.
+- The socket object has no open socket for the kind of the address, IPv4 or IPv6. The server sends only to addresses
+  that it received through the same socket object. In the client and in `twping` a socket can be missing, but their
+  loggers do not call the UDP code.
 
 Facts that a class guarantees through its own code, such as a read position that stays inside its buffer, are
 separate assumptions with `component_owner` as guarantor. Each lists every function that writes the state it
@@ -225,12 +247,26 @@ counterexample has to respect it, but a proof cannot use it.
 
 ## What cannot be modeled yet
 
-Every function in the table has a model. Two things can still leave a finding undecided:
+Every function in the table has a model. Some things can still leave a finding undecided:
 
 - **Calls through a stored function pointer:** The ring buffer and the server call functions whose addresses were
-  stored earlier. No contract field can name these functions yet, so the model stops at such a call.
+  stored earlier. A condition can name them with `is_function`, but no published contract does so yet. Without it,
+  the model stops at such a call.
 - **Contents of global variables:** A condition can name a variable, but the contracts do not say yet what the
-  configuration holds or whether the files of the network log are open.
+  configuration and the Huffman coder hold or whether the files of the network log are open.
+- **What a connection holds after a log line:** On the server, a line can change a connection that the calling function
+  uses afterwards. No argument of the call leads there, so no condition can say what it holds then.
+- **One statement that is too long:** The statement that `CNetClient::Recv` has no undefined behavior is longer than the
+  200,000 characters that the independent check reads.
+
+## Using the contracts in a run
+
+The contracts call their target `ddnet`. A run names its target after the checkout folder, for example
+`ddnet-20.2.1`. So the settings of [`job_lean_model_generation`](../operations/job_lean_model_generation.md) need
+`target = "ddnet"`. Without it the job finds no contract for the target and ends as `NOT_APPLICABLE`.
+
+The job takes every contract in `contracts_dir` that names this target, whatever its commit. So keep the contracts
+of another DDNet version in a folder of their own.
 
 ## Regenerating
 

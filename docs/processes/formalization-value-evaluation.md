@@ -893,7 +893,8 @@ This also applies to the [harder Smoke C++ cases](../../data/lean/evaluation/smo
 were registered earlier and are not edited, so the addition is made here.
 
 Which findings were not tested stays private until the results are published, like the baseline answers. The SHA-256
-of that list is in `registry.json` as `not_tested_sha256`, and the scorer refuses any other list.
+of that list is in `registry.json` as `not_tested_sha256`, and the scorer refuses any other list. A finding list
+without this entry has no finding that was not tested.
 
 #### If a model refuses
 
@@ -918,8 +919,8 @@ model is used.
 Every one of these sessions sees only what the first ones saw: the published findings, the source and the names of
 the entry functions.
 
-**Smoke C++:** the eight sessions that were blocked or not started run under this rule. The hash of the findings that
-were not tested is replaced once, when they have ended.
+**Smoke C++:** the eight sessions that were blocked or not started ran under this rule and have ended. No finding was
+refused by every model, so the hash of the findings that were not tested is removed from the registry.
 
 **DDNet:** the evaluator was blocked too, while preparing the first of these sessions. An agent on the next model
 prepares them from the published list and the instructions for Smoke C++. It doesn't know the labels.
@@ -997,10 +998,14 @@ On Smoke C++, the model, CBMC, ESBMC and sanitizer baselines cover in-scope find
 
 **Smoke C++ harnesses:** ten sessions were planned for the 75 findings in scope. Two finished, with 12 findings. The
 provider's content filter stopped three, with 25 findings, before they had finished any. The other five, with 38
-findings, had not been started when that happened. These eight run
-[on other models if a model refuses](#if-a-model-refuses).
+findings, had not been started when that happened. These eight ran
+[on other models where a model refused](#if-a-model-refuses). `claude-opus-5.6` refused all eight, one of them after it
+had finished one finding, and `gemini-4-neon` finished them. All 75 findings now have an answer whose form was checked: 13
+from `claude-opus-5.6` and 62 from `gemini-4-neon`. The tools haven't run on them yet.
 
-**On DDNet**, one session starts first. The others start when it has finished or every model has refused it.
+**On DDNet**, there is one session for each of the four versions. One starts first. The others start when it has
+finished or every model has refused it. The programs of these old versions aren't built, so every native test calls an
+entry function and none starts a whole program.
 
 ## GitHub's code scanning
 
@@ -1033,8 +1038,11 @@ small test program.
 The wider suite gives 15 alerts. None lies in UDP code, and none in a function that a contract of 20.2.1 names, so
 the pipeline can only answer "no contract" for them. Question C therefore has nothing to judge in UDP code either.
 Five of the alerts belong to the wider group under `src/engine`. The labels of all 15 were hashed under
-`scanner_alerts` in the registry before the pipeline read the scan. A second agent labels them without seeing the
-first labels, and the hash of its answers is added there. There will be no scan with a third suite.
+`scanner_alerts` in the registry before the pipeline read the scan. A second agent labelled them
+without seeing the first labels and disagreed on one. The evaluator's reason for that label turned out to be
+incomplete, so the label was corrected and is now a judgment call. The first file, the second agent's answers and the
+corrected file each have their hash in the registry. Results use the corrected file. There will be no scan with a
+third suite.
 
 **Question A: does GitHub's scan find the known issues?** Each known DDNet issue is checked in a
 snapshot that has it and a later one that does not.
@@ -1273,6 +1281,7 @@ for each finding.
   | `957f7d37eb2c6f7e1893be51185cacbd28f38b2f` | A finding could be refuted because a function is said never to return, although its compiled code can return or nothing shows that it ends the program |
   | `5096e72707875a72413c0be673493021dcd936d5` | A comparison that passed later could end a contradiction without ever making the call that contradicted the description |
   | `cdf4ea5acb22c20c1ba8cb47fd2823e5f6a373bd` | When the search for one finding saw a model and its compiled code disagree, only that finding was stopped. Others that rest on the same model could still be refuted, also in later rounds. A native result that no tried run of the model shows left a refutation standing with a remark. Now both stop every refutation that rests on the function, with `model_contradicted` or `native_result_not_modeled`. If no input could be compared, the finding is undecided with `inputs_not_compared` |
+  | `91ac1b6969f0ac99c5d703f6a4a92363b27bd432` | A finding about data that was never set could be tied to a statement that doesn't cover the use of such data. A statement could also leave out that code outside the function changes variables that it doesn't name |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
   | `db63c7f02d603738b8d62b98717d5f9d41d9c9ad`, `5c5a38d862d752fa6f022038add821dd588aaa8f` | Only for DDNet: the analysis of its compiled C++ never got past one file, and reported neither an error nor a gap. Now it reads that file, and any file that takes too long ends as a gap of its own |
@@ -1286,10 +1295,19 @@ for each finding.
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Every run:** the fix so that a `yes` of a model that stepped in for the checking agent
     [supports no refutation](#testing-the-checking-agent).
-  - **Every run:** one more fix for comparing functions that call outside code. If such a function reads a value that
-    nobody set, the comparison doesn't notice a call that the model left out before that read. So a wrong model can
-    still pass as tested. The five defects found earlier are fixed. The entry closes when the review's test has been
-    repeated on the new fix.
+  - **Every run:** the fix so that a recorded difference between a model and its compiled code is not forgotten.
+    `cdf4ea5ac` drops it in a later round if the code of the function or of one it calls has changed, or if a static
+    function got another ID although its code is the same. A finding can then be refuted wrongly. The entry closes
+    when three things hold and the failing cases have been repeated, templates and overloads included:
+    - A difference ends only after its saved input ran again with the new model and both agreed.
+    - It counts for every modeled function that ran for that input.
+    - Functions are matched by symbol and code too, not only by ID.
+  - **Every run:** one more fix for comparing functions that call outside code. It has to close two gaps. The five
+    defects found earlier are fixed. The entry closes when the review's test has been repeated on the new fix.
+    - If such a function reads a value that nobody set, the comparison doesn't notice a call that the model left out
+      before that read. So a wrong model can still pass as tested.
+    - If two descriptions are about the same outside function, the record doesn't say which one was tested. So a
+      changed description may not lead to a new comparison.
   - **Every run:** the fix so that a contradicted description of outside code is recognized again when its ID differs.
     A function called with several types gets a different ID for each type after the first, so the same description can
     have different IDs in two contracts or two rounds. The contradiction is then missed, and a wrong refutation can
@@ -1300,10 +1318,11 @@ for each finding.
     one with its text included (`f7f21112f`). The fix itself is contained in the commits that DDNet needs.
   - **DDNet:** the contract conditions for memory that lines of the log change.
   - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
-- **A contradicted model stops what rests on it, not the functions it calls.** Each of those has its own comparison
-  with the compiled code. A refutation that rests on a function called by a contradicted one keeps its outcome, gets a
-  remark and is counted. The remark isn't built yet, and a scored run doesn't need it. Without it, the report says that
-  this count is missing.
+- **A contradicted model stops what rests on it, and on what ran with it.** If a model and its compiled code disagree
+  on an input, no refutation may rest on any modeled function that ran for that input. This is part of the fix above
+  that is still to come. A function that the contradicted one can call, but that didn't run for that input, has its own
+  comparison and is not stopped. A refutation that rests on it keeps its outcome, gets a remark and is counted. The
+  remark isn't built yet, and a scored run doesn't need it. Without it, the report says that this count is missing.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1567,3 +1586,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | The coordinator has checked `957f7d37e` and `5096e7270`, so that entry is closed. GitHub's default suite reports no alert on DDNet 20.2.1, so the verdict on added value over GitHub will be "not enough evidence". Alerts of the wider suite don't replace the missing ones. Labels, lists, outcomes and thresholds are unchanged | Without this note, someone could later widen the group of alerts until the question has an answer. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the fix for a model that the compiled code contradicts is published, checked and now required by commit. It closes two entries. Decided with it: functions called by a contradicted function are not stopped, because each has its own comparison, and refutations resting on one are counted. The report now shows the non-Lean results by the model that wrote the harness or test, and what refused sessions cost. Labels, lists, outcomes and thresholds are unchanged | Without the fix, a model already known to be wrong could refute other findings. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The wider CodeQL suite gives 15 alerts on DDNet 20.2.1. The evaluator labelled them and published the hash of the labels before the pipeline read the scan. None lies in UDP code or in a function with a contract. The evaluator also checked that the scan with no alerts had read the UDP files. At the coordinator's request, one missing fix was added: a contradicted description must be recognized under another ID. The entry for functions that call outside code now names the one gap that is left. Labels of the registered lists, outcomes and thresholds are unchanged | The labels had to be fixed before the pipeline sees the alerts. Both gaps could let a wrong refutation stand. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The harnesses and tests for Smoke C++ are written: all 75 findings in scope have an answer, 62 of them from `gemini-4-neon` after `claude-opus-5.6` refused. The hash of the findings that were not tested is removed, because there are none. DDNet gets no tests that start a whole program. The second agent's answers for the 15 alerts of the wider suite are in. One of the evaluator's labels was corrected and is now a judgment call. Labels of the registered lists, outcomes and thresholds are unchanged | The second agent named a path that the evaluator's reason didn't cover. The pipeline had not judged the alerts yet. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: one more commit is required for every run, about never-set data and about variables that a statement doesn't name. One more fix is still to come: a recorded difference between a model and its compiled code must last until its input ran again and both agreed. It then counts for every modeled function that ran for that input. Before, functions called by a contradicted function were never stopped. The entry for functions that call outside code names a second gap. Labels, lists, outcomes and thresholds are unchanged | A review showed with failing cases that a known difference was forgotten in a later round, so a finding could be refuted wrongly. No pipeline or tool result on any finding existed |
