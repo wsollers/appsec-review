@@ -37,8 +37,15 @@
 
 #include "native_case.h"
 
-// The library's own class, without <stdexcept>, which brings in the templates of `std::string`.
+// The library's own classes, without <stdexcept>, which brings in the templates of `std::string`.
 namespace std {
+class logic_error : public exception {
+  const char *text;
+
+ public:
+  virtual ~logic_error() noexcept;
+  virtual const char *what() const noexcept;
+};
 class runtime_error : public exception {
   const char *text;
 
@@ -540,13 +547,14 @@ RAW static void dump_left() {
 }
 
 /// Write down the exception that the target threw: the symbol of its type information, as the model names
-/// a class, and its message if it is derived from `std::runtime_error`.
-RAW static void dump_thrown(const std::runtime_error *e) {
+/// a class, and its message if its class has one.
+template <class E>
+RAW static void dump_thrown(const E *e) {
   const std::type_info *t = abi::__cxa_current_exception_type();
   put("threw %s%s", t ? "_ZTI" : "unknown", t ? t->name() : "");
 #if !LX_MEMORY
   if (!e) return;
-  const char *what = e->std::runtime_error::what();
+  const char *what = e->E::what();
   size_t n = 0;
   while (what[n]) n++;
   put(" w %s", n ? "" : "-");
@@ -701,9 +709,12 @@ static void run_case() {
   } catch (const std::runtime_error &e) {
     g_active = false;
     dump_thrown(&e);
+  } catch (const std::logic_error &e) {
+    g_active = false;
+    dump_thrown(&e);
   } catch (...) {
     g_active = false;
-    dump_thrown(nullptr);
+    dump_thrown<std::runtime_error>(nullptr);
   }
   if (LX_MEMORY) finish();
   // The exception is destroyed by now, so its own storage is not left behind.

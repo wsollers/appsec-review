@@ -128,7 +128,7 @@ class Run:
     #: Whether an exception still counts as being handled.
     handling: bool = False
     #: The message of the exception that left the function, as hexadecimal bytes. None if it is not known,
-    #: as for a class that is not derived from ``std::runtime_error``.
+    #: as for a class that is derived from neither ``std::runtime_error`` nor ``std::logic_error``.
     message: str | None = None
 
 
