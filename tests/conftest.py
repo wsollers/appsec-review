@@ -283,9 +283,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     """Fail an integration or live test that overruns its declared time budget."""
     report = yield
-    clock = item.stash.get(_PHASE_CLOCK, None)
+    clock, waited = item.stash.get(_PHASE_CLOCK, None), time_budgets.take_waited()
     if clock is not None:
-        clock.observe(report)
+        clock.observe(report, waited)
     return report
 
 
