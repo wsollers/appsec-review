@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
+import re
 from typing import Any
 
 import pytest
@@ -9,6 +11,7 @@ import pytest
 from appsec_review.lean.determination.expressions import ExpressionError
 from appsec_review.lean.determination.libraries import TypeSize
 from appsec_review.lean.determination.library_module import library_module, stand_in_statement
+from appsec_review.lean.determination.stand_in import stand_in_proof
 
 from .boxes import SIZES, box, described, symbols
 
@@ -36,6 +39,34 @@ def test_every_function_is_in_the_statement_for_the_stand_in() -> None:
     needed = source[source.index("def statement : Prop"):]
     assert [row for row in ("Returns0", "Throws0", "Returns1", "Returns7", "Throws7") if f"{row} library'" in needed] == [
         "Returns0", "Returns7", "Throws7"]
+
+
+def _rows(text: str) -> list[str]:
+    source = stand_in_statement(*box(described("several", text))).source
+    return re.findall(r"^    ((?:Some)?(?:Returns|Throws)8) library'", source, re.M)
+
+
+def test_condition_on_the_call_itself_has_to_be_met_by_some_call() -> None:
+    """Otherwise a condition that is never true would make every other promise about the return empty."""
+    assert _rows("returns or throws; requires box(arg1); ensures count(arg1) = 3") == ["SomeReturns8", "Returns8"]
+    assert _rows("returns or throws; requires box(arg1); thrown count(arg1) = 3") == ["SomeThrows8", "Throws8"]
+    # After a change it says something about the new state, and Returns8 alone requires that this is possible.
+    assert _rows("returns or throws; alters box(arg1); ensures count(arg1) = 3") == ["Returns8"]
+
+
+def test_proof_of_the_stand_in_names_the_current_statement(tmp_path: Path) -> None:
+    folder = "data/lean/stand_ins"
+    (tmp_path / folder / "Boxes").mkdir(parents=True)
+    (tmp_path / folder / "Boxes/Base.lean").write_text("import LIBRARY\nopen LIBRARY\n-- LIBRARY\n", "utf-8")
+    (tmp_path / folder / "Box.lean").write_text("import STATEMENT\nimport AppsecReviewProof.Boxes.Base\n", "utf-8")
+    library, use = box(lambda raw: raw["terms"].update(
+        stand_in={"files": [f"{folder}/Boxes/Base.lean", f"{folder}/Box.lean"], "theorem": "Box.possible"}))
+    name = library_module(use).name
+    assert [(row.name, row.text) for row in stand_in_proof(library, use, tmp_path)] == [
+        ("AppsecReviewProof.Boxes.Base", f"import {name}\nopen {name}\n-- LIBRARY\n"),
+        ("AppsecReviewProof.Box", f"import {stand_in_statement(library, use).module}\nimport AppsecReviewProof.Boxes.Base\n")]
+    with pytest.raises(ExpressionError, match="has no stand-in"):
+        stand_in_proof(*box(), tmp_path)
 
 
 def _several(text: str = "returns; requires box(arg1)", ends: bool = False, **compiled: str) -> Callable[[dict[str, Any]], object]:

@@ -46,7 +46,7 @@ REPLACEABLE = re.compile(
 )
 #: Assembly outside functions that only names a symbol. ``<iostream>`` has one such line.
 _NAMES_ONLY = re.compile(r"\s*\.(?:globl|global|weak|hidden|symver)\s[^;\\]*")
-_ASSEMBLY = re.compile(r'\basm [^"]*"([^"]*)"')
+ASSEMBLY = re.compile(r'\basm [^"]*"([^"]*)"')
 SET_TERMINATE = "_ZSt13set_terminatePFvvE"
 
 
@@ -151,12 +151,12 @@ class Exceptions:
                 elif m.defines_global(here[1]):
                     pending += [(here[0], unquote(t[0])) for t in TOKEN.finditer(m.globals_text[here[1]]) if t[0][0] == "@"]
                 else:
-                    pending += [(other, here[1]) for other in self._variables.get(here[1], ())]
+                    pending += [(other, here[1]) for other in self.variables.get(here[1], ())]
             self._held[unit, name] = tuple(sorted(out))
         return self._held[unit, name]
 
     @cached_property
-    def _variables(self) -> dict[str, list[str]]:
+    def variables(self) -> dict[str, list[str]]:
         """The units that define each variable other units can use."""
         out: dict[str, list[str]] = {}
         for unit, digests in self.program.digests.items():
@@ -171,13 +171,13 @@ class Exceptions:
                 self._code[key] = self._read(key)
             except (KeyError, ValueError):
                 found = self.program.bodies[key].definition
-                sites = [_Site(key, symbol, self._bodies(key[0], symbol), False, UncaughtKind.UNREAD, False, None)
+                sites = [_Site(key, symbol, self.bodies(key[0], symbol), False, UncaughtKind.UNREAD, False, None)
                          for symbol in sorted(found.calls)]
                 used = [(body, None) for name in sorted(found.addresses) for body in self.held(key[0], name)]
                 self._code[key] = _Code(tuple(sites), tuple(used), ())
         return self._code[key]
 
-    def _bodies(self, unit: str, symbol: str) -> tuple[Key, ...]:
+    def bodies(self, unit: str, symbol: str) -> tuple[Key, ...]:
         return tuple(sorted({self.program.stands_for[body] for body in self.program.resolve(unit, symbol)}))
 
     def _read(self, key: Key) -> _Code:
@@ -197,13 +197,13 @@ class Exceptions:
             if ins.op in ("call", "invoke") and not symbol.startswith("llvm."):
                 if ins.args is not None:
                     sites.append(self._site(key, ins, symbol or None, pads, cxx))
-                elif ins.info.get("syntax") != "inline assembly" or (code := _ASSEMBLY.search(ins.text)) is None:
+                elif ins.info.get("syntax") != "inline assembly" or (code := ASSEMBLY.search(ins.text)) is None:
                     raise ValueError(f"unreadable {ins.op}")
                 else:
                     for word in re.findall(r"[\w$.]+", re.sub(r"\\[0-9A-F]{2}", " ", code[1])):
-                        used.update({body: ins.dbg for body in self._bodies(unit, word) if body not in used})
+                        used.update({body: ins.dbg for body in self.bodies(unit, word) if body not in used})
             start = None
-            if symbol == "pthread_create" and ins.args and len(ins.args) == 4 and not self._bodies(unit, symbol):
+            if symbol == "pthread_create" and ins.args and len(ins.args) == 4 and not self.bodies(unit, symbol):
                 start = ins.args[2].data if ins.args[2].kind == "global" else None
             for t in TOKEN.finditer(ins.text):
                 if t[0][0] != "@" or ins.text[t.end():t.end() + 1] == "(":
@@ -226,7 +226,7 @@ class Exceptions:
         bodies: tuple[Key, ...] = ()
         if symbol is not None:
             words |= module.function_attributes(symbol)
-            bodies = self._bodies(key[0], symbol)
+            bodies = self.bodies(key[0], symbol)
         silent = "nounwind" in words
         stops = pads[ins.info["unwind"]] if ins.op == "invoke" else UncaughtKind.ENDS_LATE if silent and cxx else None
         return _Site(key, symbol, bodies, silent and not bodies, stops, ins.op == "call" and stops is not None, ins.dbg)
@@ -269,21 +269,25 @@ class Exceptions:
             stack.general = tuple(self._of_program(stack))
         return self._stacks[main_path]
 
+    def reached(self, main_path: str) -> tuple[Key, ...]:
+        """Every function that a program can run, as far as its code shows."""
+        return tuple(self._stack(main_path).sites)
+
     def _of_program(self, stack: _Stack) -> Iterator[UncaughtReason]:
         """What makes every answer for a program a no."""
         for unit in sorted(self.program.incomplete):
             yield UncaughtReason(UncaughtKind.UNREAD, f"{unit} did not compile, so the calls in it are not known.", unit, None)
         for unit in sorted({unit for unit, _ in stack.sites}):
-            if self.program.digests[unit].m.module_asm and self._has_assembly(unit):
+            if self.program.digests[unit].m.module_asm and self.has_assembly(unit):
                 yield UncaughtReason(UncaughtKind.UNREAD, f"{unit} has assembly outside its functions, which could call any "
                                      "function.", unit, None)
         for body, sites in stack.sites.items():
             for site in sites:
                 if site.symbol == SET_TERMINATE:
-                    yield self._reason(UncaughtKind.TERMINATE_HANDLER, f"{self._name(body)} sets a function that runs "
+                    yield self._reason(UncaughtKind.TERMINATE_HANDLER, f"{self.name(body)} sets a function that runs "
                                        "before an uncaught exception ends the program.", body, site.dbg)
 
-    def _has_assembly(self, unit: str) -> bool:
+    def has_assembly(self, unit: str) -> bool:
         lines = re.findall(r'^module asm "(.*)"', self.program.capture.units[unit].text(), re.MULTILINE)
         return not lines or any(not _NAMES_ONLY.fullmatch(line) for line in lines)
 
@@ -314,8 +318,8 @@ class Exceptions:
 
     def _stopped(self, site: _Site) -> UncaughtReason:
         assert site.stops is not None
-        caller = self._name(site.caller)
-        callee = self._name(site.bodies[0]) if site.bodies else brief_name(site.symbol or "a function pointer")
+        caller = self.name(site.caller)
+        callee = self.name(site.bodies[0]) if site.bodies else brief_name(site.symbol or "a function pointer")
         if site.stops is UncaughtKind.HANDLER:
             text = f"{caller} has a handler for exceptions from its call of {callee}."
         elif site.stops is UncaughtKind.UNREAD:
@@ -327,11 +331,11 @@ class Exceptions:
         return self._reason(site.stops, text, site.caller, site.dbg)
 
     def _called_unseen(self, stack: _Stack, body: Key) -> Iterator[UncaughtReason]:
-        name, use = self._name(body), stack.uses.get(body)
+        name, use = self.name(body), stack.uses.get(body)
         if use is not None and use.user is None:
             yield self._reason(UncaughtKind.UNKNOWN_CALLER, f"{name} runs at the end of the program, wherever that is.", body, None)
         elif use is not None and use.user is not None:
-            yield self._reason(UncaughtKind.UNKNOWN_CALLER, f"{self._name(use.user)} uses the address of {name}, so "
+            yield self._reason(UncaughtKind.UNKNOWN_CALLER, f"{self.name(use.user)} uses the address of {name}, so "
                                "nothing shows who calls it.", use.user, use.dbg)
         if REPLACEABLE.fullmatch(body[1]):
             yield self._reason(UncaughtKind.UNKNOWN_CALLER, f"Library code can call {name} too.", body, None)
@@ -339,7 +343,7 @@ class Exceptions:
     def _reason(self, kind: UncaughtKind, detail: str, body: Key, dbg: int | None) -> UncaughtReason:
         return UncaughtReason(kind, detail, *place_of(self.program, self.graph, self.origins, body, dbg))
 
-    def _name(self, body: Key) -> str:
+    def name(self, body: Key) -> str:
         return brief_name(self.graph.rows[self.program.keys[body]].qualified_name)
 
 

@@ -48,7 +48,7 @@ certificate package. TLS checks and APT signature verification remain enabled. S
 is inherited by the native toolchain's family images; package versions and asset hashes are
 unchanged. Updating this archive date requires rebuilding and checking all affected families.
 
-Build them in dependency order (the builder resolves `dependencies`):
+Build them in dependency order (the builder orders them by `dependencies` and builds a missing dependency first):
 
 ```sh
 python3 containers/build.py build buildenv-native-toolchain audit-buildenv-cpp audit-buildenv-go \

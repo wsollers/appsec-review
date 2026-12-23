@@ -18,9 +18,10 @@ from appsec_review.lean.determination.facts import (
     index_facts,
     misfiled_state,
 )
+from appsec_review.lean.determination.helper_module import used_definitions
 from appsec_review.lean.determination.inventory import IncompleteUnit
 from tests.unit.lean_determination.examples import BUFFER, FACT, PATH, Target, buffered, function, sha, tool
-from tests.unit.lean_determination.scenes import left_open
+from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures, left_open
 
 ESTABLISHED, KEPT = V.FactPart.ESTABLISHED, V.FactPart.KEPT
 
@@ -66,6 +67,19 @@ def test_a_fact_has_to_hold_after_an_exception_and_not_after_a_stop() -> None:
     stops = stated(buffered(generated=(("buffer_add", abort),)))["buffer_add"]
     assert stops.reading[-1] == "The program may also stop in abort. No object is left then."
     assert stops.statement_sha256 != plain.statement_sha256
+
+
+def test_a_use_of_an_object_that_is_gone_breaks_no_fact_and_still_breaks_every_other_statement() -> None:
+    row = stated(buffered())["buffer_add"]
+    ending = row.statement.source.split("def Holds ")[1].split("\n\n")[0]
+    assert ending.split(":=\n")[1].startswith("  usedGone' (outcome fuel' mem' ") and "= true ∨\n" in ending
+    occurs = row.statement.source.split("def Occurs ")[1].split("\n\n")[0]
+    assert "usedGone'" not in occurs
+    assert any("does not count against this" in line and "no memory error happened earlier" in line for line in row.reading)
+    assert any("def usedGone' " in text for text in used_definitions(row.statement))
+    for chosen in (NO_UB, replace(NO_UB, may_throw=True), ensures("result.toNat = 0")):
+        other = Scene.of("dangling(p) ∨ readable(p, 1)").statement(chosen)
+        assert not any("usedGone'" in text for text in other.sources.values())
 
 
 def test_a_function_that_returns_the_object_is_asked_about_its_result() -> None:

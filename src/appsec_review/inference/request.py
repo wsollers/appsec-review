@@ -83,6 +83,8 @@ class ModelResult:
     client_reused: bool | None = None
     client_cold_start_ms: int | None = None
     peak_input_tokens: int | None = None
+    model_limits: Mapping[str, Any] | None = None
+    model_answer: Mapping[str, Any] | None = None
 
 
 class Infer(Protocol):

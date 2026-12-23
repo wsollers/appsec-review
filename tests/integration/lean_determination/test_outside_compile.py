@@ -71,6 +71,23 @@ def Model.t.note.run (ext : Ext) (mode : BitVec 32) (text name : Ptr) : M Unit :
     "passes": ("""
 def Model.t.passes.run (ext : Ext) (p : Ptr) : M Unit := ext.unit "drop" [.ptr p] (site 0)
 """, "[]"),
+    # Rejects a number with a function that never returns. The compiler puts `unreachable` after that call.
+    "limit": ("""
+def Model.t.limit.run (ext : Ext) (n : BitVec 32) : M (BitVec 32) := do
+  if BitVec.ult n 4#32 then pure n else do
+    ext.unit "_ZSt20__throw_system_errori" [.int 32 22#32] (site 0)
+    M.ub .unreachable (site 1)
+""", "[]"),
+    # The same with a destructor in the way, which frees an object if a flag in it says that this is its task.
+    "undo": ("""
+def Model.t.undo.run (ext : Ext) (p : Ptr) : M Unit :=
+  M.invoke (ext.unit "_Z4failPh" [.ptr p] (site 0) : M Unit)
+    (fun _ => M.ub .unreachable (site 1))
+    (fun exn => do
+      let own ← loadInt 1 p 1 (site 2)
+      if own == 1#8 then Libc.free p (site 3)
+      M.throwPtr exn)
+""", "[]"),
 }
 BUFFER = (("out", "uint8_t *", "Ptr"), ("cap", "size_t", "BitVec 64"))
 CLOCK = "i64 ()"
@@ -95,6 +112,16 @@ def noting(*needs: str, **outside: tuple[str, str]) -> Scene:
     return Scene.of(*needs, parameters=(("mode", "int", "BitVec 32"), ("text", "char *", "Ptr"), ("name", "char *", "Ptr")),
                     result="Unit", model="Model.t.note",
                     outside=outside or {"_Z3logPKcz": ("void (ptr, i32, ptr)", "returns; format arg1")})
+
+
+def limiting(text: str) -> Scene:
+    return Scene.of(parameters=(("n", "int", "BitVec 32"),), result="BitVec 32", model="Model.t.limit",
+                    outside={"_ZSt20__throw_system_errori": ("void (i32)", text)})
+
+
+def undoing(text: str) -> Scene:
+    return Scene.of("from_malloc(p)", "initialized(p, 1)", parameters=(("p", "uint8_t *", "Ptr"),), result="Unit",
+                    model="Model.t.undo", outside={"_Z4failPh": ("void (ptr)", text)})
 
 
 LAUNCHING = Scene.of(parameters=(("p", "char *", "Ptr"),), result="BitVec 32", model="Model.t.launch", outside={
@@ -133,6 +160,11 @@ STATEMENTS = {
         "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
         "ask": ("i1 ()", "returns"),
     }).statement(THROWS),
+    "LIMITED": limiting("throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
+    "DOUBTED": limiting("returns or throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
+    "UNDONE": undoing("throws").statement(THROWS),
+    "MARRED": undoing("throws; changes arg1, 1").statement(THROWS),
+    "DROPPED": undoing("throws; releases arg1").statement(THROWS),
 }
 # A format, the number and the bytes it is given, and whether it fits. The last four write into the object `P`.
 FORMATS = (
@@ -148,7 +180,7 @@ FORMATS = (
     ("%c%s", "1#32 [] (.loc (.dyn 0) 1) 2#64", False), ("%c", "1#32 [] P 1#64", True))
 
 VERDICTS = """
-open CxxModel
+open CxxModel Determination
 def block (k : Kind) (l : List Byte) : Block := { kind := k, data := l.toArray }
 def room : Mem := { dyn := #[block .malloc [.undef, .undef]] }
 def P : Ptr := .loc (.dyn 0) 0
@@ -176,28 +208,28 @@ example : ¬ SCANNED.Covered0 room .null P 10#32 := by decide
 example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p .null b (.ok v a)) :
     a = { m with calls := a.calls } := h.1
 example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p P b (.ok v a)) :
-    a = { SCANNED.taken' m a P 8 with calls := a.calls } := h.1
+    a = { taken' m a P 8 with calls := a.calls } := h.1
 
 -- What `printf` prints has to fit its format.
 def texts (l : List (List Nat)) : Mem :=
   { dyn := (l.map fun t => block .malloc (t.map fun n => .val (BitVec.ofNat 8 n))).toArray, glob := Model.t.note.globals }
 def second : Ptr := .loc (.dyn 1) 0
-theorem fits (m : Mem) (name : Ptr) (hc : NOTED.constants' m = true) (hn : (NOTED.length' m name).isSome = true) :
+theorem fits (m : Mem) (name : Ptr) (hc : NOTED.constants' m = true) (hn : (length' m name).isSome = true) :
     NOTED.Covered0 m (.loc (.glob "right") 0) 7#32 name := by
   have hc := List.all_eq_true.mp hc _ (List.mem_cons_self ..)
-  have ho : NOTED.object' m (.loc (.glob "right") 0) = some (Block.ofNats 1 [37, 100, 58, 32, 37, 115, 0], 0) := by
-    simp only [NOTED.object', Mem.block?, eq_of_beq hc]; rfl
-  have hl : NOTED.length' m (.loc (.glob "right") 0) = some 6 := by simp only [NOTED.length', ho]; rfl
-  have hb : NOTED.bytes' m (.loc (.glob "right") 0) (6 : Nat) = [37#8, 100#8, 58#8, 32#8, 37#8, 115#8].map .val := by
-    simp only [NOTED.bytes', ho]; rfl
+  have ho : object' m (.loc (.glob "right") 0) = some (Block.ofNats 1 [37, 100, 58, 32, 37, 115, 0], 0) := by
+    simp only [object', Mem.block?, eq_of_beq hc]; rfl
+  have hl : length' m (.loc (.glob "right") 0) = some 6 := by simp only [length', ho]; rfl
+  have hb : bytes' m (.loc (.glob "right") 0) (6 : Nat) = [37#8, 100#8, 58#8, 32#8, 37#8, 115#8].map .val := by
+    simp only [bytes', ho]; rfl
   obtain ⟨n, hn⟩ := Option.isSome_iff_exists.mp hn
-  unfold NOTED.Covered0 NOTED.format'
+  unfold NOTED.Covered0 format'
   rw [hl]; dsimp only; rw [hb]
   split
   · next h => cases (show some [(name, (none : Option Nat))] = none from h)
   · next reads h =>
     cases (show some [(name, (none : Option Nat))] = some reads from h)
-    simp [NOTED.extent', hl, hn]
+    simp [extent', hl, hn]
 example : NOTED.statement := by
   intro e he m mode text name ha
   refine ⟨0, ?_⟩
@@ -345,13 +377,13 @@ theorem block_write (m : Mem) (b : BlockId) (i : Nat) (xs : List Byte) :
         show (g == k) = false by simp [Ne.symm h]]
         exact ih
 
-theorem taken_filled {m : Mem} {p : Ptr} {n : Int} (x : Byte) (h : TAKEN.writable' m p n = true) :
-    TAKEN.taken' m (filled m p n x) p n = filled m p n x := by
+theorem taken_filled {m : Mem} {p : Ptr} {n : Int} (x : Byte) (h : writable' m p n = true) :
+    taken' m (filled m p n x) p n = filled m p n x := by
   cases p with
   | null => rfl
   | loc b i =>
-    simp only [TAKEN.writable', TAKEN.readable', TAKEN.object', Bool.and_eq_true] at h
-    simp only [TAKEN.taken', filled, TAKEN.bytes', TAKEN.object', block_write]
+    simp only [writable', readable', object', Bool.and_eq_true] at h
+    simp only [taken', filled, bytes', object', block_write]
     cases hb : m.block? b with
     | none => simp [hb] at h
     | some o =>
@@ -372,12 +404,12 @@ theorem answered (m : Mem) (a b : BitVec 32) (p : Ptr) (n : BitVec 64) (h : TAKE
   · rw [taken_filled _ h]
   · show (0 : Int) ≤ n.toNat; omega
 
-theorem first_byte {m : Mem} {p : Ptr} {n : Int} (s : Site) (h : TAKEN.plain' m p n = true) (hn : 0 < n) :
+theorem first_byte {m : Mem} {p : Ptr} {n : Int} (s : Site) (h : plain' m p n = true) (hn : 0 < n) :
     ∃ v, loadInt 1 p 1 s m = .ok v m := by
   cases p with
-  | null => simp [TAKEN.plain', TAKEN.readable', TAKEN.object'] at h
+  | null => simp [plain', readable', object'] at h
   | loc b i =>
-    simp only [TAKEN.plain', TAKEN.readable', TAKEN.bytes', TAKEN.object', Bool.and_eq_true] at h
+    simp only [plain', readable', bytes', object', Bool.and_eq_true] at h
     cases hb : m.block? b with
     | none => simp [hb] at h
     | some o =>
@@ -443,19 +475,19 @@ example : ¬ BLANK.statement := by
   obtain ⟨_, h⟩ := h (fun _ args m => match args with
       | [_, .ptr p, .int 64 n, _] => .ok (.int 64 1#64) (filled m p n.toNat .undef)
       | _ => .outOfFuel)
-    (fun m _ p n _ hc => ⟨by rw [show BLANK.taken' = TAKEN.taken' from rfl, taken_filled _ hc], 1#64, rfl, trivial⟩)
+    (fun m _ p n _ hc => ⟨by rw [taken_filled _ hc], 1#64, rfl, trivial⟩)
     room P 1#64 (by decide)
   revert h
   simp only [BLANK.Holds, BLANK.outcome]
   decide
 
 -- Three functions: one makes an object, one may throw and returns nothing, one answers yes or no.
-theorem stored {m : Mem} {p : Ptr} {n : Int} (v : BitVec 8) (s : Site) (h : MIXED.writable' m p n = true)
+theorem stored {m : Mem} {p : Ptr} {n : Int} (v : BitVec 8) (s : Site) (h : writable' m p n = true)
     (hn : 0 < n) : ∃ t, storeInt 1 p v 1 s m = .ok () t := by
   cases p with
-  | null => simp [MIXED.writable', MIXED.readable', MIXED.object'] at h
+  | null => simp [writable', readable', object'] at h
   | loc b i =>
-    simp only [MIXED.writable', MIXED.readable', MIXED.object', Bool.and_eq_true] at h
+    simp only [writable', readable', object', Bool.and_eq_true] at h
     cases hb : m.block? b with
     | none => simp [hb] at h
     | some o =>
@@ -468,7 +500,7 @@ theorem stored {m : Mem} {p : Ptr} {n : Int} (v : BitVec 8) (s : Site) (h : MIXE
 example : MIXED.statement := by
   intro e ⟨ask, make, note⟩ m loud _
   refine ⟨0, ?_⟩
-  have h := make m 4#64 trivial ⟨.ptr .null, m, by simp [MIXED.grown'], _, rfl, .inl rfl⟩
+  have h := make m 4#64 trivial ⟨.ptr .null, m, by simp [grown'], _, rfl, .inl rfl⟩
   simp only [MIXED.Holds, MIXED.outcome, Model.t.mixed.run, Ext.ptr, Ext.unit, Ext.bool, Ext.int, M.bind_apply,
     Ext.call]
   revert h
@@ -488,7 +520,7 @@ example : MIXED.statement := by
       try first | exact h.elim | trivial
     rename_i c
     obtain ⟨hc, _⟩ := h
-    have hp : MIXED.writable' { c with calls := m.calls + 1 + 1 } (.loc b i) 4 = true := by rw [hc]; exact hp
+    have hp : writable' { c with calls := m.calls + 1 + 1 } (.loc b i) 4 = true := by rw [hc]; exact hp
     obtain ⟨d, hd⟩ := stored 1#8 (Model.t.mixed.site 2) hp (by decide)
     simp only [M.pure_apply, hd]
     have h := ask d trivial
@@ -500,7 +532,7 @@ example : MIXED.statement := by
 def silent : Ext := fun f _ m =>
   if f = "make" then .ok (.ptr .null) m else if f = "note" then .ok .unit m else .ok (.int 1 (b2i 1 true)) m
 theorem silent_outside : MIXED.Outside silent :=
-  ⟨fun _ _ => ⟨rfl, true, rfl, trivial⟩, fun m _ _ _ => ⟨by simp [MIXED.grown'], _, rfl, .inl rfl⟩, fun _ _ _ _ => ⟨rfl, trivial⟩⟩
+  ⟨fun _ _ => ⟨rfl, true, rfl, trivial⟩, fun m _ _ _ => ⟨by simp [grown'], _, rfl, .inl rfl⟩, fun _ _ _ _ => ⟨rfl, trivial⟩⟩
 example : MIXED.exercised := by
   intro which hw
   exact ⟨silent, 0, room, true, silent_outside, by decide, Nat.lt_one_iff.mp hw, trivial⟩
@@ -511,12 +543,12 @@ def opening (closes : Mem → Ptr → Mem) (k : Kind) : Ext := fun f args m =>
   else match args with
   | [.ptr p] => if SHUT.Covered0 m p then .ok .unit (closes m p) else .ub .libPrecondition ⟨f, 0⟩
   | _ => .outOfFuel
-def opens : Kind → Ext := opening SHUT.released'
+def opens : Kind → Ext := opening released'
 
 theorem pushed (m : Mem) (b : Block) :
-    (m.push b).2 = { SHUT.grown' m (m.push b).2 with calls := (m.push b).2.calls } := by
+    (m.push b).2 = { grown' m (m.push b).2 with calls := (m.push b).2.calls } := by
   have h (a : Array Block) : a ++ (a.push b).extract a.size (a.size + 1) = a.push b := by grind
-  simp [SHUT.grown', Mem.push, h]
+  simp [grown', Mem.push, h]
 
 theorem opens_outside {k : Kind} (hk : k = .malloc ∨ k = .new ∨ k = .newArray) : SHUT.Outside (opens k) := by
   constructor
@@ -526,9 +558,9 @@ theorem opens_outside {k : Kind} (hk : k = .malloc ∨ k = .new ∨ k = .newArra
   · intro m _ _
     refine ⟨pushed m _, _, rfl, .inr ?_⟩
     rcases hk with rfl | rfl | rfl <;>
-      exact ⟨⟨by simp [SHUT.heap', SHUT.owned', SHUT.object', Mem.block?, block],
-        by simp [SHUT.created', SHUT.object', Mem.block?, block]⟩,
-        by simp [SHUT.writable', SHUT.readable', SHUT.object', Mem.block?, block, Kind.writable]⟩
+      exact ⟨⟨by simp [heap', owned', object', Mem.block?, block],
+        by simp [created', object', Mem.block?, block]⟩,
+        by simp [writable', readable', object', Mem.block?, block, Kind.writable]⟩
 
 example : SHUT.Holds (opens .malloc) 0 {} 0#32 := by decide
 example : SHUT.Holds (opens .new) 0 {} 0#32 := by decide
@@ -611,14 +643,63 @@ example : ¬ PASSED.Covered0 gone P := by decide
 example : ¬ PASSED.Covered0 room (.loc (.dyn 0) 1) := by decide
 
 -- An object is released only if the call returns. If the program ends there, it is still in use.
-def tidy : Ext := fun _ _ m => .ok .unit (CLOSED.released' m P)
+def tidy : Ext := fun _ _ m => .ok .unit (released' m P)
 theorem closing : CLOSED.Covered0 room P := by decide
 example : CLOSED.Answer0 room P (tidy "drop" [.ptr P] room) := ⟨rfl, True.intro⟩
 example : CLOSED.Answer0 room P (ending "drop" id "drop" [.ptr P] room) := ⟨rfl, rfl⟩
-example : ¬ CLOSED.Answer0 room P (ending "drop" (CLOSED.released' · P) "drop" [.ptr P] room) := fun h =>
+example : ¬ CLOSED.Answer0 room P (ending "drop" (released' · P) "drop" [.ptr P] room) := fun h =>
   absurd (congrArg (fun m => m.dyn[0]!.live) h.2) (by decide)
 example : ¬ CLOSED.Outside fun _ _ m => .ok .unit m := fun h =>
   absurd (congrArg (fun m => m.dyn[0]!.live) (h room P closing).1) (by decide)
+
+-- What follows a call that always throws is never reached. If the call may also return, it is.
+def leaves (a : Mem → Ptr → Mem) : Ext := fun _ args m => match args with
+  | [.ptr p] => .threw .null (a m p)
+  | _ => .threw .null m
+def comes_back : Ext := fun _ _ m => .ok .unit m
+example : LIMITED.statement := by
+  intro e he m n _
+  refine ⟨0, ?_⟩
+  have h := he m 22#32 trivial
+  simp only [LIMITED.Holds, LIMITED.outcome, Model.t.limit.run]
+  split
+  · rename_i hn
+    show (n.toNat : Int) < 4
+    have : n.toNat < 4 := by simpa [BitVec.ult] using hn
+    omega
+  · simp only [Ext.unit, M.bind_apply, Ext.call]
+    revert h
+    cases e "_ZSt20__throw_system_errori" [.int 32 22#32] m <;> intro h <;> first | exact h.elim | trivial
+example : LIMITED.exercised := by
+  intro which hw
+  exact ⟨leaves fun m _ => m, 0, {}, 1#32, fun _ _ _ => rfl, by decide, Nat.lt_one_iff.mp hw, by decide⟩
+example : ¬ LIMITED.Outside comes_back := fun h => h {} 22#32 trivial
+example : ¬ LIMITED.Outside halt := fun h => h {} 22#32 trivial
+example : ¬ DOUBTED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h comes_back (fun _ _ _ => ⟨rfl, trivial⟩) {} 9#32 (by decide)
+  exact h
+
+-- The exception leaves the object as the assumption says, and the destructor on the way out can break on that.
+def owned : Mem := { dyn := #[block .malloc [.val 1#8]] }
+example : UNDONE.Outside (leaves fun m _ => m) := fun _ _ _ => rfl
+example : UNDONE.Holds (leaves fun m _ => m) 0 owned P := by decide
+example : ¬ MARRED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (leaves fun m p => filled m p 1 .undef)
+    (fun m p hc => by
+      show filled m p 1 .undef = { taken' m (filled m p 1 .undef) p 1 with
+        calls := (filled m p 1 .undef).calls }
+      rw [taken_filled _ hc] <;> rfl) owned P (by decide)
+  revert h
+  simp only [MARRED.Holds, MARRED.outcome]
+  decide
+example : ¬ DROPPED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (leaves released') (fun _ _ _ => rfl) owned P (by decide)
+  revert h
+  simp only [DROPPED.Holds, DROPPED.outcome]
+  decide
 """.replace("FORMATS", "\n".join(
     f"example : printed {list(text.encode())} {given} = {str(fits).lower()} := by decide" for text, given, fits in FORMATS))
 

@@ -139,11 +139,13 @@ _OTHER = _table(
     ("_ZNSt16invalid_argumentD1Ev _ZNSt12domain_errorD1Ev _ZNSt11range_errorD1Ev _ZNSt14overflow_errorD1Ev", _FIRST),
     ("_ZNSt11logic_errorC1EPKc _ZNSt11logic_errorC2EPKc _ZNSt13runtime_errorC1EPKc _ZNSt13runtime_errorC2EPKc", _FIRST),
     ("_ZNSt12out_of_rangeC1EPKc _ZNSt12length_errorC1EPKc _ZNSt16invalid_argumentC1EPKc", _FIRST),
+    ("_ZNSt12out_of_rangeC2EPKc _ZNSt12out_of_rangeD2Ev", _FIRST),
     ("_ZNSt11logic_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt11logic_errorC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt13runtime_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt13runtime_errorC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt12out_of_rangeC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
+    ("_ZNSt12out_of_rangeC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt12length_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt16invalid_argumentC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     # These do not come back: a failed check of the library itself, and what it throws.

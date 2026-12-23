@@ -42,14 +42,11 @@ the network; the Docker build itself is offline (`--network none`).
 SVF is compiled in its own cached layer, so a driver change rebuilds only the driver.
 Both CMake build steps use two workers (`-j2`), not the host's detected CPU count.
 
-The catalog builder (`python containers/build.py build tool-svf`) rebuilds `tool-native-cpp`
-first, which needs that image's own download cache. When `tool-native-cpp:1.0.0` is already present
-locally and this image's locked inputs are acquired and verified, build directly with the same
-offline settings:
+The catalog builder uses an existing `tool-native-cpp:1.0.0` as it is, and builds it first when it is
+missing:
 
 ```bash
-docker build --network none --pull=false --provenance=false --sbom=false \
-  --build-arg TOOL_VERSION=3.3.0 -t appsec-review/tool-svf:3.3.0 containers/tools/svf
+python containers/build.py build tool-svf
 ```
 
 Then refresh the tag's host binding, not `containers/catalog.toml`; see

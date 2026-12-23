@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -89,6 +90,20 @@ def test_without_a_yes_there_is_no_proof_search(tmp_path: Path, answers: dict[st
     assert done.decided == {"V-1": ("undecided", reason)}
     assert (done.used("search"), done.writer.requests) == (["V-1"] if searched else [], [])
     assert done.row().obstacles
+
+
+@pytest.mark.parametrize("classes, decided", [
+    (None, ("undecided", "failure_class_not_confirmed")),
+    ((), ("undecided", "failure_class_not_confirmed")),
+    ((V.FailureClass.OUT_OF_BOUNDS,), ("confirmed", None)),
+], ids=["nobody-asked", "names-nothing", "named"])
+def test_a_failing_input_counts_only_once_a_second_agent_has_read_the_finding(
+        tmp_path: Path, classes: tuple[V.FailureClass, ...] | None, decided: tuple[str, str | None]) -> None:
+    given = Given.unnamed(target())
+    done = run(tmp_path, given if classes is None else given.read_as(*classes),
+               searched=lambda _, statement: fails(statement))
+    assert done.decided == {"V-1": decided}
+    assert bool(done.used("search")) is (decided[0] == "confirmed") and not done.writer.requests
 
 
 def test_a_failure_on_inputs_that_may_be_impossible_confirms_nothing(tmp_path: Path) -> None:
@@ -206,6 +221,23 @@ def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None
     cost = done.row("V-1").cost
     assert sum(row["input_tokens"] for row in calls) == cost.input_tokens
     assert sum(row["output_tokens"] for row in calls) == cost.output_tokens
+
+
+@pytest.mark.parametrize(("change", "calls"), [
+    (lambda text: text, 1),
+    (lambda text: text[:-9], 2),
+    (lambda text: text.replace('"lemmas"', '"gave_up"', 1), 2),
+], ids=["whole", "end_missing", "no_lemmas"])
+def test_lemmas_put_together_from_two_parts_are_left_to_lean(
+        tmp_path: Path, change: Callable[[str], str], calls: int) -> None:
+    cut_off = ModelOutputError("its parts cannot be joined with certainty", failure_class="truncated_output",
+                               raw_response=change(json.dumps(proves().proposal)),
+                               usage={"input_tokens": 70, "output_tokens": 9})
+    done = run(tmp_path, one(), Writer.in_turn(cut_off, proves()))
+    assert done.decided == {"V-1": ("refuted", None)} and len(done.writer.requests) == calls
+    first = done.row("V-1").steps[-1].tries[0]
+    assert (first.result, first.cost.output_tokens, first.usage_reported) == (
+        "accepted" if calls == 1 else "bad_answer", 9, True)
 
 
 def test_tries_run_out(tmp_path: Path) -> None:

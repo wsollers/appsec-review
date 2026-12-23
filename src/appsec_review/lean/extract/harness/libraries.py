@@ -1,23 +1,37 @@
-"""Which library files of the image export a function. Runs inside the native tool image."""
+"""Which library files of the image export a function, and what they import.
+
+Runs inside the native tool image, or alone inside the image that a project was built in.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
+import shutil
 import struct
 import subprocess
+from collections import deque
 from pathlib import Path
 from urllib.parse import quote
 
-COMPILER = "/usr/bin/clang++-18"
+COMPILERS = ("clang++-18", "clang++", "g++", "c++")
 SHARED_OBJECT = 3
 FUNCTIONS = frozenset("TWi")
+IMPORTED = frozenset("Uwv")
+NEEDED = re.compile(r"\(NEEDED\).*\[(.+)\]")
 
 
 def run(*argv: str) -> str:
     """What a command prints, or nothing when it fails."""
     done = subprocess.run(argv, capture_output=True, text=True, errors="replace", env={**os.environ, "TMPDIR": os.getcwd()})
     return "" if done.returncode else done.stdout
+
+
+def read(*argv: str) -> str:
+    """What a command prints. A failure stops everything, because an empty answer would look like an answer."""
+    return subprocess.run(argv, capture_output=True, text=True, errors="replace", check=True).stdout
 
 
 def machine(path: str) -> tuple[int, int] | None:
@@ -41,6 +55,21 @@ def functions(path: str, *options: str) -> set[str]:
     return found
 
 
+def compiler_for(triple: str) -> list[str]:
+    """The command of a compiler of this image that links programs for a machine."""
+    def machine_of(name: str) -> tuple[str, list[str]]:
+        parts = name.strip().split("-")
+        return parts[0], parts[-2:]
+
+    for name in COMPILERS:
+        path = shutil.which(name)
+        if path and "clang" in name:
+            return [path, f"--target={triple}"]
+        if path and machine_of(run(path, "-dumpmachine")) == machine_of(triple):
+            return [path]
+    raise ValueError(f"no compiler of the image links programs for {triple}")
+
+
 def linked(compiler: list[str]) -> list[str]:
     """The files that the compiler links into every program, without being asked to."""
     Path("empty.cpp").write_text("int main() { return 0; }\n")
@@ -48,11 +77,16 @@ def linked(compiler: list[str]) -> list[str]:
     return list(dict.fromkeys(os.path.realpath(line) for line in trace.splitlines() if os.path.isfile(line)))
 
 
+def folders(compiler: list[str]) -> list[str]:
+    """Where the compiler looks for libraries."""
+    _, _, listed = run(*compiler, "-print-search-dirs").partition("libraries: =")
+    return list(dict.fromkeys(os.path.realpath(row) for row in listed.strip().split(":") if row))
+
+
 def nameable(compiler: list[str]) -> list[str]:
     """The files that an option ``-l`` can name."""
-    _, _, folders = run(*compiler, "-print-search-dirs").partition("libraries: =")
     found = {}
-    for folder in dict.fromkeys(os.path.realpath(row) for row in folders.strip().split(":") if row):
+    for folder in folders(compiler):
         for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
             path = os.path.realpath(os.path.join(folder, name))
             if name.startswith("lib") and name.endswith(".so") and os.path.isfile(path):
@@ -95,7 +129,7 @@ def choose(wanted: set[str], standard: dict[str, set[str]], archived: set[str], 
 
 
 def libraries(request: dict) -> dict:
-    compiler = [COMPILER, f"--target={request['triple']}"]
+    compiler = compiler_for(request["triple"])
     always = linked(compiler)
     standard = {path: functions(path, "-D") for path in always if machine(path)}
     kinds = {machine(path) for path in standard}
@@ -107,3 +141,94 @@ def libraries(request: dict) -> dict:
     return {"libraries": [
         {"file": path, "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest(), "package": package(path), "symbols": names}
         for path, names in sorted(found.items())]}
+
+
+def objects(path: str) -> dict[str, tuple[set[str], set[str]]]:
+    """The names that each object in a file defines, and those it imports. An archive has one object per member."""
+    found = {} if path.endswith(".a") else {path: (set(), set())}
+    here = path
+    for line in read("/usr/bin/nm", "--format=posix", "-D" if machine(path) else "-g", path).splitlines():
+        if line.startswith(f"{path}[") and line.endswith("]:"):
+            here = f"{path}({line[len(path) + 1:-2]})"
+            found[here] = (set(), set())
+            continue
+        name, kind, *_ = [*line.split(), "", ""]
+        name, version, _ = name.partition("@")
+        if kind in IMPORTED:
+            found[here][1].add(name)
+        elif not version or line.startswith(f"{name}@@"):
+            found[here][0].add(name)
+    return found
+
+
+def needed(path: str, places: list[str]) -> dict[str, str | None]:
+    """The libraries that a shared library asks for, each with its file if the image has it."""
+    found = {}
+    for name in NEEDED.findall(read("/usr/bin/readelf", "--wide", "-d", path)):
+        files = (os.path.join(folder, name) for folder in (os.path.dirname(path), *places))
+        found[name] = next((os.path.realpath(file) for file in files if os.path.isfile(file)), None)
+    return found
+
+
+def imports(request: dict) -> dict:
+    """The files that become part of a program, what each of them needs, and which of ``names`` it imports.
+
+    ``always`` are those of every program, and ``homes`` are those that define a given symbol. An object in an
+    archive, written ``archive(member)``, only becomes part of a program that needs one of its symbols.
+    """
+    compiler = compiler_for(request["triple"])
+    always, places, names = linked(compiler), folders(compiler), set(request["names"])
+    kinds = {machine(path) for path in always} - {None}
+    if len(kinds) != 1:
+        raise ValueError(f"the compiler links no libraries of one kind for {request['triple']}")
+    whole = [path for path in always if machine(path) or path.endswith(".o")]
+    file_of: dict[str, str] = {}
+    known: dict[str, tuple[set[str], set[str]]] = {}
+
+    def add(path: str) -> dict[str, list[str]]:
+        found = objects(path)
+        file_of.update(dict.fromkeys(found, path))
+        known.update(found)
+        homes: dict[str, list[str]] = {}
+        for name, (defined, _) in found.items():
+            for symbol in defined:
+                homes.setdefault(symbol, []).append(name)
+        return homes
+
+    standard: dict[str, list[str]] = {}
+    others: dict[str, list[str]] = {}
+    for group, paths in ((standard, [path for path in always if path in whole or path.endswith(".a")]),
+                         (others, [path for path in nameable(compiler) if path not in always and machine(path) in kinds])):
+        for path in paths:
+            for symbol, found in add(path).items():
+                group.setdefault(symbol, []).extend(found)
+    homes = {symbol: standard.get(symbol) or others[symbol] for symbol in request["symbols"]
+             if symbol in standard or symbol in others}
+    files, digests = {}, {}
+    pending = deque([*whole, *(name for found in homes.values() for name in found)])
+    while pending:
+        name = pending.popleft()
+        if name in files:
+            continue
+        if name not in known:
+            add(name)
+        path, wanted = file_of[name], known[name][1]
+        needs = needed(path, places) if machine(path) else {
+            home: home for symbol in sorted(wanted) for home in standard.get(symbol, ())}
+        if path not in digests:
+            digests[path] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        files[name] = {"sha256": digests[path], "imports": sorted(wanted & names),
+                       "needs": sorted({file for file in needs.values() if file} - {name}),
+                       "missing": sorted(soname for soname, file in needs.items() if file is None)}
+        pending += files[name]["needs"]
+    return {"always": whole, "homes": homes, "files": files}
+
+
+def main() -> None:
+    request = json.loads(Path("request.json").read_text())
+    result = {"libraries": libraries, "imports": imports}[request["operation"]](request)
+    Path("result.json").write_text(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

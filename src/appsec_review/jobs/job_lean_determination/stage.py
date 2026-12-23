@@ -18,6 +18,7 @@ from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import Artifact
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import load_claims, load_contracts
 from appsec_review.jobs.job_lean_statement_check.asking import Checker
+from appsec_review.jobs.job_lean_statement_check.failure_classes import configured as failure_reader
 from appsec_review.jobs.job_lean_statement_check.settings import JOB_ID as CHECK_JOB_ID, StatementCheckSettings
 from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import ClaimSet
@@ -25,6 +26,7 @@ from appsec_review.lean.determination.counterexample import Budget
 from appsec_review.lean.determination.facts import FactProof
 from appsec_review.lean.determination.identity import Tool
 from appsec_review.lean.determination.result import DeterminationResult
+from appsec_review.lean.determination.statement_check import checking_agents
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.storage.atomic import canonical_json_sha256
@@ -122,10 +124,11 @@ def _prepare(unit: UnitContext, own: Limited, resolved: Mapping[str, Any], claim
     writer = ProofWriter(repository_root, Path(job.run_root), settings, recorded(infer, unit), job.config.job_id)
     settings_sha256 = settings.search_sha256(writer.guidance_sha256)
     preparation = Preparation(meter)
-    statement_checker = Checker.configured(StatementCheckSettings.from_mapping(
-        resolved["jobs"][CHECK_JOB_ID]["settings"]), repository_root).agent
+    checking = StatementCheckSettings.from_mapping(resolved["jobs"][CHECK_JOB_ID]["settings"])
+    statement_checkers = checking_agents(Checker.configured(checking, repository_root).agent,
+                                         failure_reader(checking, repository_root).agent)
     inputs = load_inputs(job, claims, proof_checker=lambda: preparation(toolbox.proof_checker),
-                         statement_checker=statement_checker, settings_sha256=settings_sha256)
+                         statement_checkers=statement_checkers, settings_sha256=settings_sha256)
     tools = {name: toolbox.tools(ground) for name, ground in inputs.grounds.items()}
     store = RunStore(job)
     search = ProofSearch(tools, writer, store, meter, Limits(settings.tries_per_function, settings.proof_seconds))

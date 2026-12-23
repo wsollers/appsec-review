@@ -3,6 +3,7 @@
 Each line of a source file is one function of one argument: ``low and 1``, ``next call low``,
 ``print call puts``, or ``wait asm``. ``both call low puts`` calls one after the other, ``near alias low``
 is a second name for ``low``. ``stop ir unreachable`` has the IR of its body, with ``;`` between instructions.
+``low from inc/a.h 3`` runs code that is written in that line of a header.
 ``table top constant ptr null`` is a variable, and ``text assembly .globl low`` is assembly outside functions.
 In front of a line, ``local`` keeps a function to its own file, ``image`` says it comes from a header of the
 compiler image and ``never`` declares that it does not return. ``fast`` in front of everything else keeps the
@@ -12,9 +13,10 @@ not compile.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 from pathlib import Path
+import posixpath
 import re
 from typing import Any
 
@@ -29,7 +31,9 @@ from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.extract.build_difference import Invocation
 from appsec_review.lean.extract.capture import Capture, CapturedUnit, CaptureError, base_arguments
 from appsec_review.lean.extract.inventory import Program, build_inventory
+from appsec_review.lean.extract.linked import undefined_symbols
 from appsec_review.lean.extract.manifest import draft_contract
+from appsec_review.lean.extract.names_used import LibraryImports, LinkedFile
 from appsec_review.lean.extract.regions import SourceRegions
 from appsec_review.lean.runner import LeanCommandOutcome
 from tests.unit.job_lean_model_generation.harness import scope_of
@@ -38,6 +42,7 @@ COMMIT, TARGET, PROFILE = "a" * 40, "example/packets", "debug"
 WORDS = ("local", "image", "never")
 NEVER = {"abort", "_exit", "exit", "other_end", "longjmp", "__cxa_throw", "llvm.trap", "llvm.ubsantrap", "_ZSt9terminatev"}
 IMAGE = OutsideSource("build-image:1", hashlib.sha256(b"image").hexdigest())
+LIBC = "/usr/lib/libc.so.6"
 LEAN = Tool("lean", "Lean (version 4.37.1)", hashlib.sha256(b"lean").hexdigest())
 HEAD = """target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-pc-linux-gnu"
@@ -99,6 +104,7 @@ def compiled_form(path: str, text: str) -> str:
             "and": lambda: f"  %r = and i32 %x, {rest[0]}, !dbg !{place}\n",
             "call": lambda: calls(rest[0].split(), place),
             "read": lambda: f"  %r = load i32, ptr @{rest[0]}, align 4, !dbg !{place}\n",
+            "from": lambda: f"  %r = and i32 %x, 9, !dbg !{1001 + 3 * line}\n",
             "asm": lambda: f'  %r = call i32 asm "nop", "=r,r"(i32 %x), !dbg !{place}\n',
         }
         code = body_of(rest[0], place) if kind == "ir" else f"{steps[kind]()}  ret i32 %r, !dbg !{place}\n"
@@ -109,6 +115,12 @@ def compiled_form(path: str, text: str) -> str:
         debug.append(f'!{scope} = distinct !DISubprogram(name: "{name}", scope: {file}, file: {file}, line: {line}, type: !3, '
                      f"scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)\n"
                      f"!{place} = !DILocation(line: {line}, column: 1, scope: !{scope})\n")
+        if kind == "from":
+            header, number = rest[0].split()
+            block = 1000 + 3 * line
+            debug.append(f"!{block} = !DILexicalBlockFile(scope: !{scope}, file: !{block + 2}, discriminator: 0)\n"
+                         f"!{block + 1} = !DILocation(line: {number}, column: 1, scope: !{block})\n"
+                         f'!{block + 2} = !DIFile(filename: "/target/{header}", directory: "/target")\n')
     outside = sorted({called for _, _, kind, *rest in rows if kind == "call" for called in rest[0].split()} - here)
     body.extend(f"declare i32 @{name}(i32 noundef)\n" for name in outside)
     body.extend(declared("\n".join(rest[0] for _, _, kind, *rest in rows if kind == "ir"), {*here, *outside}))
@@ -131,18 +143,35 @@ def preprocessed(text: str, argv: Sequence[str]) -> str:
     return "".join(f"{row}\n" for row in rows)
 
 
+def one_library(program: Program, names: Collection[str], imported: Collection[str] = ()) -> LibraryImports:
+    """A C library that defines everything the program takes from outside, and imports ``imported``."""
+    return LibraryImports(frozenset(names), (LIBC,), dict.fromkeys(undefined_symbols(program), (LIBC,)),
+                          {LIBC: LinkedFile("c" * 64, frozenset(names) & frozenset(imported), (), ())})
+
+
 @dataclass
 class FakeNative:
-    """``files`` are the libraries of the image, or why they can't be read.
+    """``files`` are the libraries of the image, or why they can't be read. ``imported`` are the names that the C
+    library of the image imports, for the search of the programs.
 
     ``comparisons`` has the commands of each compiler run for the comparison with the build. These runs fail
-    with ``broken``, if it is given.
+    with ``broken``, if it is given. ``configured`` has what CMake says about the project in each folder, as
+    ``cmake`` makes it, and ``images`` has the tools of other images.
     """
 
     image: OutsideSource = IMAGE
     files: tuple[LinkedLibrary, ...] | CaptureError = ()
+    imported: Collection[str] = ()
     broken: Exception | None = None
     comparisons: list[list[tuple[str, ...]]] = field(default_factory=list)
+    configured: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    images: Mapping[str, FakeNative] = field(default_factory=dict)
+
+    def configure(self, source_root: Path, root: str, case: Path) -> Mapping[str, Any]:
+        return self.configured[root]
+
+    def in_image(self, tool_id: str) -> FakeNative:
+        return replace(self.images[tool_id], configured=self.images[tool_id].configured or self.configured)
 
     def capture(self, project: Project, work: Path) -> Capture:
         work.mkdir(parents=True, exist_ok=True)
@@ -168,10 +197,15 @@ class FakeNative:
     def regions(self, captured: Capture, work: Path) -> SourceRegions:
         return SourceRegions({}, tuple(sorted(path for path, unit in captured.units.items() if unit.error)))
 
-    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+    def libraries(self, project: Project, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
         if isinstance(self.files, CaptureError):
             raise self.files
         return self.files
+
+    def imports(self, project: Project, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
+        if isinstance(self.files, CaptureError):
+            raise self.files
+        return one_library(program, names, self.imported)
 
     def front_end(self, project: Project, commands: Sequence[Invocation], work: Path) -> Sequence[str | CaptureError]:
         self.comparisons.append([argv for argv, _ in commands])
@@ -183,6 +217,21 @@ class FakeNative:
             text = preprocessed((project.source_root / path).read_text("utf-8"), argv)
             found.append(CaptureError(text.strip()) if text.startswith("error") else compiled_form(path, text))
         return found
+
+
+def cmake(root: str, programs: Mapping[str, Mapping[str, Sequence[str]]], tests: Collection[str] = ()) -> dict[str, Any]:
+    """What CMake says about the project in ``root``. ``programs`` has the files of each program, each with its options.
+
+    CTest runs the programs ``tests``.
+    """
+    commands = [{"directory": "/scratch/build", "file": f"/target/{path}", "output": f"CMakeFiles/{name}.dir/{path}.o",
+                 "command": " ".join(["/usr/bin/clang++-18", *options, "-o", f"CMakeFiles/{name}.dir/{path}.o", "-c",
+                                      f"/target/{path}"])} for name, files in programs.items() for path, options in files.items()]
+    targets = [{"id": f"{name}::@", "name": name, "type": "EXECUTABLE", "installed": False, "artifacts": [name],
+                "sources": [posixpath.relpath(path, root) for path in files], "dependencies": []}
+               for name, files in programs.items()]
+    return {"exit_code": 0, "output": "", "commands": commands, "targets": targets,
+            "tests": [f'add_test([=[{name}]=] "/scratch/build/{name}")\n' for name in tests]}
 
 
 @dataclass
@@ -212,7 +261,8 @@ class FakeLean:
                     out.with_name(out.name + ".failed").touch()
                     out.with_name(out.name + ".log").write_text("type mismatch")
                     continue
-                out.with_name(out.name + ".olean").write_text(text)
+                for suffix in (".olean", ".ilean", ".log"):
+                    out.with_name(out.name + suffix).write_text(text)
                 want = out.with_name(out.name + ".want").read_text()
                 out.with_name(out.name + ".stamp").write_text(f"{want}\n{hashlib.sha256(text.encode()).hexdigest()}\n")
         return LeanCommandOutcome(True, "succeeded", 0, "", "", None)

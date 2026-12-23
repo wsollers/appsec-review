@@ -61,6 +61,12 @@ empty when no condition left the input out, and a refutation without it is refus
 or not `yes`, the claim is undecided with `input_not_ruled_out`. Conditions about threads, the environment,
 the toolchain or the model can't be excused this way (`disputed_assumption`).
 
+**A finding whose rule and CWE say nothing about the failure:** The author of the statement names the kinds of
+failure that the finding reports. A second agent has to name them too, from the finding's text alone. If its
+answer is missing or names nothing, the claim is undecided with `failure_class_not_confirmed`. Neither search
+runs then, because a failing input would not confirm the claim either. The result lists the answer under
+`checks` with the subject `failure_class`.
+
 **A refutation that rests on a fact about an object** holds only if no memory error happened earlier in
 the same run of the program. A write that leaves another object, or goes through a dead pointer, could
 change the object without any of the functions that the fact covers. The result says so with
@@ -138,7 +144,7 @@ stated, the claim stays undecided and the result says what was missing.
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
 | `total_seconds` | When this time is over, claims that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. The profiles for real runs give each of the two jobs 12 hours. See [How long it takes](#how-long-it-takes). |
-| `models.default` | The model that writes proofs, with its limits. An answer longer than `max_output_tokens` is usually lost and counts as a try. |
+| `models.default` | The model that writes proofs, with its limits. Through Copilot, Claude Opus gets at most 32,000 tokens for one answer, its reasoning included, also if more is set here. |
 | `retry` | Attempts when a model call fails or its answer cannot be read. |
 
 [`job_lean_fact_proof`](job_lean_fact_proof.md) searches with the same model, tries and limits. Earlier
@@ -173,6 +179,11 @@ rounds, the Lean image and its limits come from the settings of
 - `preparation` is work for the whole run, such as compiling the models.
 
 Every model call is also in the run's telemetry as `MODEL_CALL_COMPLETED`, with its tokens.
+
+When the writer reaches the output limit, it continues in a second part. If the first part ended inside
+a string, the transport refuses the answer, because a character may be missing there. Lemmas that still
+form one complete answer are checked by Lean anyway. The telemetry then shows a failed call, and the entry
+in `tries` shows what Lean said.
 
 ## How long it takes
 
@@ -256,7 +267,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L143) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L146) |
 
 ### Accepted input declarations
 

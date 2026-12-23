@@ -12,7 +12,17 @@ from appsec_review.lean.determination import failures
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import Precondition
-from appsec_review.lean.determination.expressions import EVERY, FACTS, TOTAL, Sort
+from appsec_review.lean.determination.expressions import (
+    CHAINED,
+    EVERY,
+    FACTS,
+    IS_SET,
+    MEMBER,
+    MEMBERS_SET,
+    TOTAL,
+    Sort,
+    called,
+)
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import Property, used_assumptions
 from appsec_review.lean.determination.render import read_question
@@ -89,6 +99,10 @@ def _function(function_id: str, others: Iterable[str], component: Component) -> 
         "parameters": [{"name": row.name, "source_type": row.source_type, "lean_type": row.lean_type}
                        for row in question.inputs],
         "result_lean_type": modeled.result_type,
+        **({"structures_in_registers": [{"of": row.parameter or "result", "members": [
+            {"name": called(item, row), "source_type": item.source_type, "size": item.size,
+             **({"part_of_a_union": True} if item.variant else {})} for item in row.members]} for row in modeled.registers]}
+           if modeled.registers else {}),
         "preconditions": _written(_conditions(scoped.preconditions)),
         "answer_for": asked, "also_assumes": [item for item in used if item not in asked],
         **({"unit": scoped.unit or "an unnamed unit", "other_compiled_versions": [
@@ -114,7 +128,14 @@ def memory_facts(functions: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         rows.append({"write": f"{name}({', '.join(names)})", "gives": fact.gives.value, "means": fact.means,
                      **({"only_after_the_call": True} if fact.after_only else {})})
     return [*rows, {"write": "every(i, n, C)", "gives": Sort.CONDITION.value, "means": EVERY},
-            {"write": "total(i, n, E) or total(i, n, E if C)", "gives": Sort.NUMBER.value, "means": TOTAL}]
+            {"write": "total(i, n, E) or total(i, n, E if C)", "gives": Sort.NUMBER.value, "means": TOTAL},
+            {"write": "chained(i, n, k, E) or chained(i, n, k, E, C)", "gives": Sort.CONDITION.value, "means": CHAINED}]
+
+
+def _member_facts() -> list[dict[str, Any]]:
+    """What an expression may say about ``structures_in_registers``, which are values and not in memory."""
+    return [{"write": "x.m.toNat or x.m.toInt", "gives": Sort.NUMBER.value, "means": MEMBER},
+            {"write": f"{IS_SET}(x.m) or {IS_SET}(x)", "gives": Sort.CONDITION.value, "means": MEMBERS_SET}]
 
 
 def describe_question(claim: Claim, component: Component, functions: Mapping[str, tuple[str, ...]],
@@ -132,6 +153,7 @@ def describe_question(claim: Claim, component: Component, functions: Mapping[str
                    for item in used_assumptions(first, contract, manifest, tuple(others))})
     symbols = {row.model_symbol.removesuffix(".run") for versions in functions.values() for item in versions
                for row in manifest.closure(item) if row.model_symbol}
+    members = any(row.registers for row in map(manifest.function, functions) if row is not None)
     return {
         "finding": finding,
         "claimed_failure_needed": claim.statement is None,
@@ -146,7 +168,7 @@ def describe_question(claim: Claim, component: Component, functions: Mapping[str
         "assumptions": [{"assumption_id": item, "kind": named[item].kind.value, "statement": named[item].statement,
                          **({"formal_text": named[item].lean_expr} if named[item].lean_expr else {})}
                         for item in used if item in named],
-        "memory_facts": memory_facts(manifest.function_names),
+        "memory_facts": [*memory_facts(manifest.function_names), *(_member_facts() if members else ())],
         "source": [plain(row) for row in shown.excerpts],
         "source_not_shown": list(shown.omitted),
         **({} if shown.excerpts else {"generated_lean": {

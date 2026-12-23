@@ -13,7 +13,8 @@ from appsec_review.lean.determination.answering import ContractChoice
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DependencyChange
-from appsec_review.lean.determination.identity import Cost, DocumentRef
+from appsec_review.lean.determination.helper_module import with_definitions
+from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.mapping import Choice, compiled_code, freeze, templates_for
 from appsec_review.lean.determination.model import ModelFunction, assumption_index
 from appsec_review.lean.determination.proposition import (
@@ -228,6 +229,11 @@ def left_out(statement: FrozenProposition, component: Component) -> str:
         for row in sorted(lacking, key=lambda row: (row.unit or "", row.key)))
 
 
+def _lacks_classes(claim: Claim, statement: FrozenProposition) -> bool:
+    """An older statement whose author did not say what the finding reports. Nothing could decide it now."""
+    return failure_classes.needs_classes(claim) and not statement.mapping.failure_classes
+
+
 class Freezer:
     """``record`` stores a try's documents and ``shown`` reads source. Both are given by the job."""
 
@@ -248,7 +254,8 @@ class Freezer:
             planned = row.upkeep(claim)
             statement = row.statement(claim)
             if (planned is None or planned.statement is None or not planned.statement.kept or statement is None
-                    or statement.claim != claim.ref or statement.ref != planned.statement.previous):
+                    or statement.claim != claim.ref or statement.ref != planned.statement.previous
+                    or _lacks_classes(claim, statement)):
                 continue
             component = next(item for item in self.inputs.components if item.contract.contract_id == row.contract_id)
             assert isinstance(row.bundle, RoundBundle)
@@ -455,7 +462,7 @@ class Freezer:
             return _Verdict(TryResult.TOOL_FAILED, printable(f"{type(error).__name__}: {error}"), R.TOOL_FAILURE)
         if verdict.again:
             session.rejected.append({"answer": reply.answered, "why": verdict.explanation, **(
-                {"lean": verdict.proposition.statement.source} if verdict.proposition else {})})
+                {"lean": with_definitions(verdict.proposition.statement)} if verdict.proposition else {})})
         return replace(verdict, proposition=None) if verdict.result is not TryResult.FROZEN else verdict
 
     def _check(self, work: Open, usable: Mapping[str, tuple[str, ...]], answer: Answer, reply: Reply,
@@ -519,28 +526,29 @@ class Freezer:
                          contract=work.component.contract.ref, model=work.component.manifest.ref)
 
     def _before(self, claim: Claim, contract_id: str | None,
-                ) -> tuple[EarlierDecision | None, DocumentRef | None, tuple[DependencyChange, ...]]:
+                ) -> tuple[EarlierDecision | None, FrozenProposition | None, tuple[DependencyChange, ...]]:
         """The earlier decision and statement of the claim, and what changed for the statement."""
         row = self._earlier(claim, contract_id)
         if row is None:
             return None, None, ()
         planned, statement = row.upkeep(claim), row.statement(claim)
         changes = planned.statement.changes if planned and planned.statement else ()
-        return row.decision(claim), statement.ref if statement else None, changes
+        return row.decision(claim), statement, changes
 
     def _frozen(self, claim: Claim, component: Component, found: FrozenProposition, session: _Session) -> Done:
         contract_id = component.contract.contract_id
         cost = total_cost(session.tries)  # type: ignore[arg-type]
         _, previous, changes = self._before(claim, contract_id)
         reason = ("the claim had no statement" if previous is None else
-                  "the earlier statement does not hold for this version")
+                  "the earlier statement does not hold for this version" if changes or not _lacks_classes(claim, previous)
+                  else "the author of the earlier statement did not say which kinds of failure the finding reports")
         return Done(
             ClaimRow(claim.ref, contract_id, Route.WRITTEN, found.ref, None,
                      printable("the statement was frozen" + left_out(found, component)), cost, tuple(session.tries)),
             found,
             RoundItem(ItemKind.PROPOSITION, found.proposition_id,
                       Disposition.GENERATED if previous is None else Disposition.REGENERATED, reason, changes, None,
-                      None, previous, found.ref, cost))
+                      None, previous.ref if previous else None, found.ref, cost))
 
     def _undecided(self, claim: Claim, result: DeterminationResult, session: _Session) -> Done:
         contract_id = result.contract.id if result.contract else None
@@ -557,7 +565,7 @@ class Freezer:
             None if statement is None else RoundItem(
                 ItemKind.PROPOSITION, f"proposition:{claim.claim_id}",
                 Disposition.UNTRACEABLE if lost else Disposition.INVALIDATED, result.explanation, changes, None,
-                None, statement, None, _FREE))
+                None, statement.ref, None, _FREE))
 
     def ended(self, claims: Iterable[Claim]) -> tuple[RoundItem, ...]:
         """Earlier statements whose claim is no longer in the claim set."""

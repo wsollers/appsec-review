@@ -12,7 +12,14 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
                        ends`` if the program may end there instead, as with ``execv``: it comes back
                        only if it failed. Without ``may_abort``, a statement about code that can reach
                        such a call is false.
-``requires C``         the calls the assumption covers, as a condition on arguments and memory.
+``throws``             comes first instead of ``returns`` for a function such as ``std::__throw_system_error``
+                       that never comes back: every covered call throws an exception, without undefined behaviour.
+                       The compiled code after such a call counts as never reached, so with ``returns or throws``
+                       the model would report it as an error. The other clauses then say what is true when the
+                       exception leaves. ``ensures`` has no meaning, and neither has a result.
+``requires C``         the calls the assumption covers, as a condition on arguments and memory. For a structure
+                       passed by value in memory, ``argN`` is the address of the copy that only this call has.
+                       It ends with the call, so no other clause can name it, except inside ``old(...)``.
 ``format P``           for a function like ``printf``: P, one of the arguments, is its format, and the
                        arguments after the fixed ones are printed. The call is covered only if they fit
                        the text that P leads to when the call is made, everything it reads is there, and
@@ -110,6 +117,7 @@ _TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", "double": DOUBLE, **{f"i{b
 # A function that only its own file can call is named with its file, as in ``name@src/file.c``.
 _COMPILED = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
 _PAIR = re.compile(r"\{ ?(\w+), (\w+) ?\}")
+_COPY = re.compile(r"ptr to a copy of %.+")
 # The generator adds this sentence for a function declared with ``...``.
 _FIXED = re.compile(r"\bIt takes (\d+) fixed arguments? and then a variable number of others\.")
 # A C++ name says the same with a ``z`` at its end. A C name does not, so the usual ones are listed.
@@ -124,7 +132,7 @@ _NOT_DESCRIBED = re.compile(r"(?:__isoc\d+_)?v?[fs]?w?scanf|v(?:f|s|sn|d|as)?pri
                             r"|v(?:err|warn)x?|_*v?[fs]?wprintf(?:_chk)?|_Z\w*__va_list_tag\w*")
 # What a C library calls the function behind the macro ``errno``.
 _ERRNO_PLACE = frozenset({"__errno_location", "__errno", "___errno", "_errno", "__error"})
-_FIRST = ("returns", "returns or throws", "returns or ends")
+_FIRST = ("returns", "returns or throws", "returns or ends", "throws")
 _ENDS = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as .*, ends the program\.")
 # The library functions with a rule in the model that stops, and the name it gives.
 _STOPS = {"library:abort": "abort", "library:_ZSt9terminatev": TERMINATE, "library:__clang_call_terminate": TERMINATE}
@@ -138,7 +146,8 @@ _ORIGINS = ("from_malloc", "from_new", "from_new_array")
 BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
            **dict.fromkeys(("initialized", "plain", "terminated", "lacks"),
                            _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ}),
-           "format": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ},
+           # A %n that does not fit writes.
+           "format": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.OUT_OF_BOUNDS_WRITE, _K.UNINITIALIZED_READ},
            **dict.fromkeys(_ORIGINS, _BAD_POINTER), "from_heap": _BAD_POINTER}
 # The facts that are false, or have no value, where memory was never set.
 READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr", "format",
@@ -160,13 +169,18 @@ def stop_name(assumption_id: str, statement: str) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class Signature:
-    """A function outside the model as the compiled code calls it. ``fixed`` counts the arguments before ``...``."""
+    """A function outside the model as the compiled code calls it. ``fixed`` counts the arguments before ``...``.
+
+    ``copies`` are the arguments that pass a structure by value in memory. Each is the address of a copy that
+    only this call has. The model ends the copy when the call returns.
+    """
 
     symbol: str
     compiled: str
     parameters: tuple[tuple[str, str], ...]
     result: str
     fixed: int | None = None
+    copies: tuple[str, ...] = ()
 
     @classmethod
     def read(cls, statement: str) -> Signature:
@@ -182,13 +196,16 @@ class Signature:
     def of(cls, symbol: str, compiled: str, fixed: int | None = None) -> Signature:
         """From a compiled type such as ``{ptr, i8} (ptr, ptr)``."""
         returned, _, taken = compiled.removesuffix(")").partition(" (")
-        kinds = [_pair(returned), *(_TYPES.get(row) for row in (taken.split(", ") if taken else ()))]
+        rows = _listed(taken)
+        kinds = [_pair(returned), *("Ptr" if _COPY.fullmatch(row) else _TYPES.get(row) for row in rows)]
         if None in kinds or "Unit" in kinds[1:]:
             raise ExpressionError(f"{symbol} is compiled as {compiled}, and only pointers, doubles and integers of 1, 8, "
-                                  "16, 32 or 64 bits can be described, and as a result also two of them")
+                                  "16, 32 or 64 bits can be described, as an argument also a structure passed by value in "
+                                  "memory, and as a result also two of them")
         result, *parameters = map(str, kinds)
         return cls(symbol, compiled, tuple((f"arg{number}", kind) for number, kind in enumerate(parameters, 1)), result,
-                   _FORMAT_AT.get(symbol) if fixed is None else fixed)
+                   _FORMAT_AT.get(symbol) if fixed is None else fixed,
+                   tuple(f"arg{number}" for number, row in enumerate(rows, 1) if _COPY.fullmatch(row)))
 
     @property
     def variable(self) -> bool:
@@ -204,7 +221,10 @@ class Signature:
             raise ExpressionError(f"format: {show(start)} is not " + (
                 f"arg{expected}, which is where {self.symbol} takes its format" if expected else
                 "one of the arguments that every call has"))
-        return self.parameters[self.fixed or at:]
+        printed = self.parameters[self.fixed or at:]
+        if whole := [name for name, _ in printed if name in self.copies]:
+            raise ExpressionError(f"format: {' and '.join(whole)} is a whole structure, and no format prints one")
+        return printed
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +234,7 @@ class Outside:
     assumption_id: str
     signature: Signature
     callers: tuple[str, ...]
+    returns: bool
     throws: bool
     ends: bool
     covered: Term | None
@@ -224,6 +245,8 @@ class Outside:
     frame: Frame = field(default_factory=Frame)
     unknown: tuple[str, ...] = ()
     """Variables that the text names and the model does not have."""
+    doubt: str | None = None
+    """Why the compiled code can return although the text says that it never does."""
 
     @classmethod
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
@@ -267,7 +290,10 @@ class Outside:
                     "join the conditions with ∧"))
             else:
                 found[word] = rest
-        ends = first == "returns or ends"
+        if first == "throws" and "ensures" in found:
+            raise ExpressionError("ensures: it says what is true once the call has returned, and with 'throws' it never does")
+        if first == "throws" and code.returns is not None and "requires" not in found:
+            raise ExpressionError(f"throws: the compiled code of {signature.symbol} can return. {code.returns}")
         releases = clause("releases", place, found["releases"], before) if "releases" in found else None
         start = clause("format", place, found["format"], before) if "format" in found else None
         needed = [*(required(clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
@@ -281,6 +307,8 @@ class Outside:
             raise ExpressionError(f"{' and '.join(sorted(strange))} is not a variable of this model, so nothing tells which "
                                   "calls the assumption covers or how much they change")
         ensures = clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
+        _check_copies(signature, {"changes": [start for start, _, _ in changes], "releases": [releases], "format": [start]},
+                      ensures)
         if ensures is not None and (missing := variables_of(ensures) - known):
             unknown |= missing
             left = [row for row in required(ensures) if variables_of(row) <= known]
@@ -305,8 +333,9 @@ class Outside:
         if ensures is not None and True not in truth(ensures, () if covered is None else (covered,)):
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
         frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back)
-        return cls(assumption_id, signature, callers, first == "returns or throws", ends, covered, tuple(changes), releases,
-                   "creates" in found, ensures, frame, tuple(sorted(unknown)))
+        return cls(assumption_id, signature, callers, first != "throws", first in ("returns or throws", "throws"),
+                   first == "returns or ends", covered, tuple(changes), releases, "creates" in found, ensures, frame,
+                   tuple(sorted(unknown)), code.returns if first == "throws" else None)
 
     def with_errno(self) -> Outside:
         """The same for a statement that needs to know what may happen to ``errno``."""
@@ -391,17 +420,20 @@ class Outside:
         value = "value'" if returns else ".unit"
         possible = (f"(∃ {f'{value} ' if returns else ''}{AFTER}, Answer{number}{on} (.ok {value} {AFTER})) →\n    "
                     if self.ensures is not None else "")
+        returned = (
+            f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
+            + (lean_condition(self.ensures) if self.ensures is not None else "True"),
+            decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
+        )
         return (
             f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
             + (lean_condition(self.covered) if self.covered is not None else "True"),
             decidable(f"Covered{number}", binders, on, long, self.terms),
-            f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
-            + (lean_condition(self.ensures) if self.ensures is not None else "True"),
-            decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
+            *(returned if self.returns else ()),
             f"/-- How such a call may end, and what it leaves in memory. -/\n"
             f"def Answer{number}{binders} (answer' : {_OUTCOME} {_VALUE}) : Prop :=\n  match answer' with\n"
-            f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n"
+            + (f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n" if self.returns else "")
             + (f"  | .threw _ {AFTER} => {kept}\n" if self.throws else "")
             + (f"  | .aborted place' {AFTER} => place' = \"{self.symbol}\" ∧ {stopped}\n" if self.ends else "")
             + "  | _ => False",
@@ -419,12 +451,19 @@ class Outside:
         yield (f"{name} is outside the model. It is called by {', '.join(self.callers)}, compiled as "
                f"{self.signature.compiled}{', with arguments ' + ', '.join(taken) if taken else ''}. A compiled type does "
                "not tell which integers are signed.")
+        if copies := self.signature.copies:
+            one = len(copies) == 1
+            yield (f"{' and '.join(copies)} {'is the address of a structure' if one else 'are the addresses of structures'} "
+                   f"passed by value: a copy that only this call has. {'It ends' if one else 'They end'} with the call, so "
+                   "any later use of that address makes the statement false.")
         yield (f"The assumption covers every call to {name}." if self.covered is None else
                f"The assumption covers a call to {name} only if this is true when it is made: {say(self.covered)}. "
                f"In the exact notation: {show(self.covered)}")
         ranges = " and ".join(filter(None, (_ranges(self.changes), self.frame.words)))
-        way = " or throws an exception" if self.throws else " or ends the program there" if self.ends else ""
-        yield (f"A covered call to {name} returns{way}, without undefined "
+        way = ("never returns: it always throws an exception" if not self.returns else
+               "returns or throws an exception" if self.throws else
+               "returns or ends the program there" if self.ends else "returns")
+        yield (f"A covered call to {name} {way}, without undefined "
                f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
                f"It {'may create' if self.creates else 'creates no'} new objects and "
                + ("releases none." if self.releases is None else
@@ -441,7 +480,11 @@ class Outside:
             yield (f"If {name} ends the program, or another program takes its place, no code after the call runs. A "
                    "statement accepts that only if it says that the program may stop. Otherwise such an end makes it "
                    "false.")
-        if self.ensures is None:
+        if not self.returns:
+            yield (f"No code after a covered call to {name} runs, except what handles the exception. Whatever is said here "
+                   "about memory is true when the exception leaves. Nothing is assumed about which exception it is"
+                   f"{f', or about what {name} writes' if ranges else ''}.")
+        elif self.ensures is None:
             yield f"Nothing is assumed about what {name} returns{' or writes' if ranges else ''}."
         else:
             yield (f"Once {name} has returned, this is true: {say(self.ensures, False)}. In the exact notation: "
@@ -458,6 +501,10 @@ class Outside:
         if loose:
             yield (f"Nothing is required of {' and '.join(loose)} of {name}. A call that passes a null, released or "
                    "wrong pointer, or too little memory, there is assumed to be harmless.")
+        if not self.returns:
+            yield (f"The assumption says that {name} never returns, so a fault in the code after a call does not count. Check "
+                   "in the documentation that every call the assumption covers throws."
+                   + (f" Its compiled code can return: {self.doubt}" if self.doubt is not None else ""))
         if unset and (open_ranges := self.unstated):
             yield only_written(name, open_ranges)
         if self.releases is not None and not any(
@@ -523,6 +570,43 @@ def kind_words(kind: str) -> str:
     """What an argument of the type is, in words."""
     return {"Ptr": "a pointer", "Bool": "a truth value", DOUBLE: "a double"}.get(
         kind, f"{kind.removeprefix('BitVec ')} bits")
+
+
+def _listed(taken: str) -> list[str]:
+    """The types between ``, ``. The name of a C++ template can have commas of its own, inside brackets."""
+    rows, depth = [""], 0
+    for part in re.split(r"(, |[<>(){}\[\]])", taken):
+        depth += (part in {*"<({["}) - (part in {*">)}]"})
+        if depth < 0:
+            break
+        if part == ", " and depth == 0:
+            rows.append("")
+        else:
+            rows[-1] += part
+    if depth != 0:
+        raise ExpressionError(f"the types ({taken}) cannot be told apart")
+    return rows if taken else []
+
+
+def _check_copies(signature: Signature, places: dict[str, list[Term | None]], ensures: Term | None) -> None:
+    """Refuses a text by which the copy of a structure passed by value could outlive the call."""
+    def root(term: Term) -> Term:
+        return root(term.args[0]) if term.op.startswith("move") else term
+
+    def named(term: Term) -> Iterator[str]:
+        if term.op == "parameter":
+            yield term.name
+        # What memory held before the call can come from the copy.
+        elif term.op != "fact" or not term.before:
+            for row in term.args:
+                yield from named(row)
+
+    found = [(word, root(row).name) for word, rows in places.items() for row in rows if row is not None]
+    found += [("ensures", name) for name in (() if ensures is None else named(ensures))]
+    for word, name in found:
+        if name in signature.copies:
+            raise ExpressionError(f"{word}: {name} is the address of a copy that only this call has, and the copy ends with "
+                                  "the call. Only 'requires' can name it, and 'ensures' inside old(...)")
 
 
 def _check_arguments(signature: Signature, needed: list[Term]) -> None:

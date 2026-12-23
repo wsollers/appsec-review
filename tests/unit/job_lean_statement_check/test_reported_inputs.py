@@ -50,7 +50,7 @@ def test_each_finding_that_disputes_a_condition_is_asked_about_with_what_can_cal
         assert "Called from outside the source: A packet from any host on the network." in request.reading
         assert "int serve(" in shown(task) and "int parse(" in shown(task) and "int unrelated(" not in shown(task)
     awaited = {(kind, name, digest) for row in statements
-               for kind, name, digest in dependencies.questions(row, scene.state) if kind is ASKED}
+               for kind, name, digest in dependencies.questions(claims[row.claim.id], row, scene.state) if kind is ASKED}
     assert {(row.subject, row.subject_id, row.subject_sha256) for row in reported(found)} == awaited
 
 

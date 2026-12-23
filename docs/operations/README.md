@@ -51,6 +51,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Reusable KLEE tooling image](../../containers/tools/klee/README.md) | images and deployment | current |
 | [Reusable Lean 4 formalization and proof-checking image](../../containers/tools/lean/README.md) | images and deployment | current |
 | [mobsfscan tool image](../../containers/tools/mobsfscan/README.md) | images and deployment | current |
+| [native-cpp-packages tool image](../../containers/tools/native-cpp-packages/README.md) | images and deployment | current |
 | [native-cpp tool image](../../containers/tools/native-cpp/README.md) | images and deployment | current |
 | [opengrep tool image](../../containers/tools/opengrep/README.md) | images and deployment | current |
 | [osv-scanner tool image](../../containers/tools/osv-scanner/README.md) | images and deployment | current |
