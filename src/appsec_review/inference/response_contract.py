@@ -1078,7 +1078,25 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
-    # 13. The statement that answers one finding; application code renders the Lean text
+    # 13. Independent check of one Lean statement, harness or assumption
+    if schema == "appsec-review/statement-check-answer/1":
+        enums = _load_schema_enums("lean/statement-check-answer.schema.json")
+        expected_format = {
+            "required": ["schema", "reason", "answer"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "reason": "<what was compared and what was found, with path:line references>",
+                "answer": "yes | no | cannot_tell",
+            },
+        }
+        invariants = (
+            "Exact closed top-level keys `{schema, reason, answer}`, with `reason` a non-empty string of at most 20000 characters.",
+            "`answer` is about `check.question` only. When it is `\"cannot_tell\"`, `reason` names the missing material.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
+    # 14. The statement that answers one finding; application code renders the Lean text
     if schema == "appsec-review/lean-statement-choice/1":
         enums = _load_schema_enums("lean/lean-statement-choice.schema.json")
         expected_format = {
