@@ -93,12 +93,13 @@ def test_the_repository_configuration_still_accepts_every_override(ddnet, monkey
     (["python", "-B", "tools/ddnet/ddnet.py", "facts", "20.2.1"], True),
     (["python", "tools/ddnet/ddnet.py", "github-scan", "20.2.1"], True),
     (["python", "tools/ddnet/ddnet.py", "history", "20.2.1"], True),
+    (["python", "tools/ddnet/ddnet.py", "job", "20.2.1", "job_project_build"], True),
     (["python", "tools/ddnet/ddnet.py", "facts", "20.2.1", "--check"], False),
     (["python", "tools/ddnet/ddnet.py", "github-scan", "20.2.1", "--build-only"], False),
     (["appsec-review", "logs", "r"], False),
     (["bash", "start"], False),
     (["bash", "queue.sh", "python", "tools/ddnet/ddnet.py", "history", "20.2.1"], False),
-], ids=["start", "module-resume", "facts", "scan", "history", "check", "build-only", "logs", "unrelated", "queued"])
+], ids=["start", "module-resume", "facts", "scan", "history", "job", "check", "build-only", "logs", "unrelated", "queued"])
 def test_only_commands_that_start_work_count_as_an_active_run(ddnet, argv, expected):
     assert ddnet.starts_work(argv) is expected
 
@@ -168,8 +169,8 @@ def test_history_runs_only_the_jobs_it_needs_in_order_in_one_run(ready, monkeypa
         launched.append((job.job_id, used is config, target, run_id))
         or {"run_id": "r1", "status": {"status": "SUCCEEDED"}}))
 
-    assert ready.tool.facts(ready.name, ready.document, True, history_only=True) == 0 and launched == []
-    assert ready.tool.facts(ready.name, ready.document, False, history_only=True) == 0
+    assert ready.tool.facts(ready.name, ready.document, True, ready.tool.HISTORY_JOB) == 0 and launched == []
+    assert ready.tool.facts(ready.name, ready.document, False, ready.tool.HISTORY_JOB) == 0
     assert ready.started == []
     target = ready.tool.checkout_path(ready.name)
     assert launched == [(job_id, True, target, None if index == 0 else "r1") for index, job_id in enumerate((

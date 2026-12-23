@@ -11,11 +11,12 @@ checkout and does not use the live Dagster stack. Pins and limits are in `snapsh
 | `config NAME [--codeql-source ID]` | Writes the ignored `ddnet-NAME.local.toml` and the image pins |
 | `facts NAME [--check]` | Starts a collection-only run; `--check` only reports whether it could start |
 | `history NAME [--check]` | Runs only the commit-history job and the five jobs it needs, under the same configuration |
+| `job NAME JOB [--check]` | The same for any other job of a facts run, for example to prove the build alone |
 | `github-scan NAME [--build-only]` | Runs GitHub's default suite and then its extended suite as separate results |
 
 Run `config` again after `appsec-review.toml`, `snapshots.toml` or an image changes, including when
-`audit-buildenv-cpp:local` moves to or from a snapshot's image for a live review. `facts`, `history` and
-`github-scan` refuse to start while another review is active, or if the source, configuration or images are
+`audit-buildenv-cpp:local` moves to or from a snapshot's image for a live review. `facts`, `history`, `job`
+and `github-scan` refuse to start while another review is active, or if the source, configuration or images are
 not the pinned ones. A collection-only run cannot be resumed; after a failure, start a new one.
 
 ## Facts run
