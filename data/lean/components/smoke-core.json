@@ -470,27 +470,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
         },
         {
           "kind": "function_closure",
@@ -516,27 +516,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
         },
         {
           "kind": "function_closure",
@@ -583,27 +583,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
         },
         {
           "kind": "function_closure",
@@ -650,27 +650,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
         },
         {
           "kind": "function_closure",
@@ -757,7 +757,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "9126c349898a0d087af3d4be834b68e1694083812ea82916ed9fd4394033540e"
         }
       ]
     },
@@ -789,7 +789,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "9126c349898a0d087af3d4be834b68e1694083812ea82916ed9fd4394033540e"
         }
       ]
     },
@@ -810,7 +810,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19strip_frame_paddingPKhmPhm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "1328e914d184ea1f7bc30b0d4da8833ac1dfd5724eeb8aeb5cb0691fb2ba29da"
         }
       ]
     },
@@ -830,7 +830,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z19strip_frame_paddingPKhmPhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "acdec075919aa8bd1ac5419fdedb81bcd776facfffd032fde1130bc1f9677584"
         }
       ]
     },
@@ -851,7 +851,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19strip_frame_paddingPKhmPhm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "1328e914d184ea1f7bc30b0d4da8833ac1dfd5724eeb8aeb5cb0691fb2ba29da"
         }
       ]
     },
@@ -872,7 +872,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19format_wire_headersPKcPcm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "a5854491dbfc6366e1ad5650e338f65d4d0a3c29f07a39cf6d36e2201657fd8d"
         }
       ]
     },
@@ -892,7 +892,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z19format_wire_headersPKcPcm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "9258d8702b77d36a2ba3e3b0ad6847d5ed506367c35fbbc5e56176d80df12ca3"
         }
       ]
     },
@@ -913,7 +913,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19format_wire_headersPKcPcm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "a5854491dbfc6366e1ad5650e338f65d4d0a3c29f07a39cf6d36e2201657fd8d"
         }
       ]
     },
@@ -934,17 +934,17 @@
         {
           "kind": "direct_callers",
           "subject": "frame_fill",
-          "sha256": "0e0bf4c2b73bf88efa30a1f2624936ab2780f63b4d742c8079f965f88cb56af6"
+          "sha256": "056e53d7d67d8717ac83f50eb215bbee6a990ec8cf3ffb7814c00498f33a4ccd"
         },
         {
           "kind": "direct_callers",
           "subject": "frame_reset",
-          "sha256": "0e0bf4c2b73bf88efa30a1f2624936ab2780f63b4d742c8079f965f88cb56af6"
+          "sha256": "ef5db37ba8e4dd8114473ccff916c273a1dd41fff28f52e13c5848736ec3b0eb"
         },
         {
           "kind": "direct_callers",
           "subject": "frame_tag",
-          "sha256": "0e0bf4c2b73bf88efa30a1f2624936ab2780f63b4d742c8079f965f88cb56af6"
+          "sha256": "94c25217663375a59fd6eee0950f0ba585fa1676a0eef9319c62eaaaacfe13f2"
         },
         {
           "kind": "function_closure",
@@ -979,7 +979,7 @@
         {
           "kind": "direct_callers",
           "subject": "frame_fill",
-          "sha256": "0e0bf4c2b73bf88efa30a1f2624936ab2780f63b4d742c8079f965f88cb56af6"
+          "sha256": "056e53d7d67d8717ac83f50eb215bbee6a990ec8cf3ffb7814c00498f33a4ccd"
         }
       ]
     },
@@ -1042,7 +1042,7 @@
         {
           "kind": "transitive_callers",
           "subject": "valid_flat_name",
-          "sha256": "aabd6f6857064e31d251ae5e4a990d01dfec74ce4c7cec82f8087e1f44a5c09f"
+          "sha256": "0fb3b64eb1861b182ef4ee063e9363a52d50bcd72e7a8044f65a7746d85a2011"
         }
       ]
     },
@@ -1063,7 +1063,7 @@
         {
           "kind": "transitive_callers",
           "subject": "format_kv_header",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "b64c33c4f4d76568725da3e2cbeb4d55b35343642197c922ae73337e9d3774b5"
         }
       ]
     }

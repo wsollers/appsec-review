@@ -349,7 +349,7 @@ per finding.
 
 ### Testing the checking agent
 
-The main risk of having no human reviewer is that the agent accepts a wrong statement. Two tests
+The main risk of having no human reviewer is that the agent accepts something wrong. Three tests
 measure how often that happens.
 
 1. **Planted wrong statements.** The evaluator takes statements the pipeline wrote and changes some so
@@ -363,6 +363,13 @@ measure how often that happens.
    the input that triggers the failure must break the statement. If it does not, and the agent accepted
    that statement, the agent accepted a wrong one. The evaluator tests this after outcomes are recorded,
    wherever the statement can be evaluated on that input.
+
+3. **Planted false facts about callers.** [Labelled refutations](#facts-about-the-targets-own-code)
+   depend on the agent's answers about callers, so those answers are tested too. The evaluator takes
+   facts about callers that the pipeline used and changes some so that a caller in the source breaks
+   them. They are mixed with unchanged facts that the evaluator has confirmed. The aim is 20 of each, and
+   no rate is reported for fewer than 20 false ones. No verdict needs this test, but the report says
+   whether it ran and what it found.
 
 If none of 40 wrong statements is accepted, the true rate could still be as high as 9%.
 
@@ -425,6 +432,38 @@ separately and does not use up a tool's budget.
 **A refutation must be about something that can happen.** The pipeline has to show that an allowed input
 reaches the situation the statement is about. A CBMC or ESBMC refutation has to show the same: the tool
 finds an input, within the listed limits, that reaches the reported place. Without that it is undecided.
+
+### Facts about the target's own code
+
+A refutation may rest on facts about the target's own code. The rule depends on the kind of fact.
+
+| Kind of fact | Example | If it was judged but not proved |
+|---|---|---|
+| An object's own state | The stored size never exceeds the buffer | The finding is undecided |
+| Callers, including which thread calls | Every caller passes at least four bytes | The refutation stands and is labelled |
+
+"Judged" means the checking agent read the source and answered yes. A no or "cannot tell" still leaves
+the finding undecided. Facts about things outside the target, such as the C library, are not affected.
+
+**Labelled refutations count in full**, in both verdicts and in the results on the harder cases. One
+that is correct counts as a false positive removed. One that dismisses a real issue counts as a wrong
+refutation. They are also reported apart:
+
+- their number and how many were wrong, with the exact 95% range, beside the same figures for all other
+  refutations
+- next to each verdict, what the result would be if every labelled refutation were left undecided. This
+  never replaces the verdict. It shows how far the result depends on judged callers instead of proof.
+
+**CBMC and ESBMC follow the same rule.**
+
+- A refutation that relies on an object's state needs that state to be proved by the same tool. The tool
+  either shows it holds when the object is created and after every function that can change it, or covers
+  every way the program can reach the call. Otherwise the finding is undecided, with that reason, and
+  the report says how often this happened to each tool.
+- A refutation that relies on callers stands and is labelled.
+- A harness does not say which kind each of its conditions is. An agent that has not seen the labels
+  sorts them before the tool runs. If it is unclear, the condition counts as being about callers, so
+  that doubt cannot help the pipeline.
 
 ## Baselines
 
@@ -668,7 +707,8 @@ not published in advance.
 2. Record the answer for every new finding, and any label that changed for an existing finding.
 3. For each earlier decision, record whether the change affects it. A decision is affected if the
    change touches a function its model covers, code it calls, its types or constants, its compile
-   options, or a condition its assumptions rely on.
+   options, or a condition its assumptions rely on. For a fact about callers, that includes any new or
+   changed caller.
 4. Commit the SHA-256 of that private round file and the updated published list.
 
 **What the pipeline reports**
@@ -747,6 +787,9 @@ The bundles hold the answers about input limits and test setup described in
 [What a confirmation needs](#what-a-confirmation-needs), and the scorer reads them from there. A run that
 put nothing in place itself counts as having passed the setup check.
 
+The bundles do not yet say which refutations rest on judged callers. Until they do, the scorer labels
+every refutation that uses an assumption about callers or threads.
+
 ## Limits
 
 - The sample can detect large differences only.
@@ -789,3 +832,4 @@ put nothing in place itself counts as having passed the setup check.
 | 2026-12-22 | At the user's request, added a separate set of 36 harder Smoke C++ cases and registered its rules by hash before any case was committed. It has its own result. The first Smoke C++ list, the DDNet lists, both verdicts and every threshold are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | Added the harder Smoke C++ cases to the scorer, following their registered rules, before any case was received. The scores of the first two lists did not change. Rules and thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | Matched the rules to the published contracts. Each CBMC, ESBMC or native test gets the input-limit question about the limits it lists, not the contract's answer, because its author never sees the contract. The contracts now require a refutation to show that an allowed input reaches the situation in question, so CBMC and ESBMC refutations need the same. That makes a refutation harder for both sides. The scorer now reads the pipeline's answers about input limits and test setup. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Added a rule for facts about the target's own code that were judged but not proved. A refutation resting on an object's own state is undecided. One resting on callers stands, counts in full in every verdict, and is also reported apart, with the result each verdict would have without such refutations. CBMC and ESBMC follow the same rule. Added a test of the checking agent with false facts about callers. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |

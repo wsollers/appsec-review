@@ -45,6 +45,9 @@ def _verdict(name: str, row: Mapping[str, Any]) -> list[str]:
     lines = [f"## {_QUESTIONS[name]}", "", f"**{row['verdict']}**" + (f" (rule {row['rule']})" if row["rule"] else ""),
              "", *(f"- {note}" for note in row["notes"]),
              f"- With judgment-call labels included, the result is: {wider}."]
+    if row["without_judged_callers"]:
+        lines.append("- If every refutation that rests on judged callers were left undecided, the result would be: "
+                     f"{row['without_judged_callers']['verdict']}.")
     lines += _table(("Needed for a positive verdict", "Met"), (
         (check["needs"], "yes" if check["met"] else "no") for check in row["checks"])) if row["checks"] else [""]
     return [*lines, *_table(("Figure", "Value"), (
@@ -104,20 +107,29 @@ def render(result: Mapping[str, Any]) -> str:
     for name, row in result["verdicts"].items():
         lines += _verdict(name, row)
     certain, tested = result["safety"]["certain"], result["planted_statements"]
-    harder = result["harder_safety"]
+    harder, facts = result["harder_safety"], tested["caller_facts"]
     lines += ["## Safety, over every list and round" + (" except the harder cases" if harder else ""), "",
               f"- Real issues wrongly refuted: {_share(certain['share_of_real_wrongly_refuted'])}",
               f"- Decisions silently carried over: {certain['silent_carry_overs']}",
               f"- Planted wrong statements: {tested['wrong']} tried"
-              + (f", {tested['wrong_accepted']} accepted by the checking agent" if tested["wrong"] else ""), ""]
+              + (f", {tested['wrong_accepted']} accepted by the checking agent" if tested["wrong"] else ""),
+              f"- Planted false facts about callers: {facts['wrong']} tried"
+              + (f", {facts['wrong_accepted']} accepted by the checking agent" if facts["wrong"] else ""), ""]
     if harder:
         lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "
                       f"{_share(harder['certain']['share_of_real_wrongly_refuted'])}", ""]
     if result["wrong_refutations"]:
-        lines += _table(("List", "Finding", "Label", "Statement check", "Cause"), (
+        lines += _table(("List", "Finding", "Label", "Statement check", "Rests on judged callers", "Cause"), (
             (row["list_id"], row["finding_id"], "certain" if row["certain"] else "judgment call",
-             "accepted it" if row["accepted_by_check"] else "did not accept it", row["cause"].replace("_", " "))
+             "accepted it" if row["accepted_by_check"] else "did not accept it",
+             "yes" if row["judged_callers"] else "no", row["cause"].replace("_", " "))
             for row in result["wrong_refutations"]))
+    if result["refutations"]:
+        lines += ["### Refutations that were wrong, by what they rest on", "", "Certain labels only."]
+        lines += _table(("Method", "Lists", "Facts about callers that were judged", "No such fact"), (
+            (_NAMES[row["method"]], row["lists"], *(_share(part) if part["of"] else "none"
+             for part in (row["certain"]["judged_callers"], row["certain"]["others"])))
+            for row in result["refutations"]))
     for row in result["lists"]:
         lines += _list(row)
     return "\n".join(lines).rstrip() + "\n"
