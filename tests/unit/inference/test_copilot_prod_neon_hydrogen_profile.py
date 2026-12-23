@@ -107,7 +107,11 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     models = configured_models(resolved)
     req_models, not_req_models = required_models(resolved)
 
-    assert not not_req_models
+    # Opt-in jobs. Every other configured model is needed.
+    assert {(m["job_id"], m["reason"]) for m in not_req_models} == {
+        (job_id, "job disabled")
+        for job_id in ("job_lean_proposition_freeze", "job_lean_statement_check", "job_lean_determination")
+    }
     assert {m["provider"] for m in models} == {"copilot-sdk"}
     assert {m["model"] for m in models} == {"gemini-4-neon", "gemini-4-hydrogen"}
     assert {m["model"] for m in req_models} == {"gemini-4-neon", "gemini-4-hydrogen"}
@@ -117,6 +121,7 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     ) == [
         ("job_inference_security_review", "settings.models.fallback"),
         ("job_inference_security_review", "settings.models.verifier"),
+        ("job_lean_statement_check", "settings.models.default"),
         ("job_owasp_control_assessment", "settings.models.reviewer"),
     ]
 

@@ -123,6 +123,9 @@ _CONSTANTS = f"""\
 /-- Every constant the code uses is in memory with its compiled value. -/
 def constants' (m : {MEM}) : Bool :=
   {{module}}.globals.all fun (name, block) => m.glob.lookup name == some block"""
+_VARIABLES = f"""\
+/-- Every variable the code uses is in memory with its size and alignment, whatever it holds. -/
+def variables' (m : {MEM}) : Bool := m.hasState {{module}}.state"""
 
 _RETURNED = (f"""\
 /-- The model returned normally and `q` holds of the result and the memory it left. -/
@@ -697,7 +700,8 @@ def _source(questions: tuple[Question, ...], name: str) -> str:
 
 
 def _constants(question: Question) -> str:
-    return _CONSTANTS.format(module=question.module)
+    texts = (_CONSTANTS, *((_VARIABLES,) if question.function.variables else ()))
+    return "\n\n".join(text.format(module=question.module) for text in texts)
 
 
 def _definitions(question: Question, name: str) -> tuple[str, ...]:
@@ -741,9 +745,10 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
 
     counts = f"(which' : Nat){given_world} ({_FUEL} : Nat){inputs}" if world else f"(which' {_FUEL} : Nat){inputs}"
     limits, terms = [term for _, term in question.limits], _terms(question)
+    variables = question.function.variables
     long = sum(1 for term in terms for _ in term.walk()) > _LONG
     needs = list(map(lean_condition, question.allowed))
-    allowed = [_STRICT, f"constants' {BEFORE} = true",
+    allowed = [_STRICT, f"constants' {BEFORE} = true", *([f"variables' {BEFORE} = true"] if variables else []),
                *([f"{use(f'Allowed{number}')}{on}" for number, _ in enumerate(needs)] if long else needs)]
     assumed = " ∧ ".join((
         *(f"{row.name}.Lawful {row.words.variable}" for row in question.libraries),
@@ -1084,6 +1089,11 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
     yield ("Nothing else about memory: pointers may be null, invalid, released, or overlap, and memory may be "
            f"uninitialized, wherever no precondition rules it out.{failing}")
     yield "Constants the code uses have their compiled values, and the model applies all of its checks."
+    if question.function.variables:
+        shown = ", ".join(f"{row.qualified_name} ({row.source_type}{', constant' if row.constant else ''})"
+                          for row in question.function.variables)
+        yield ("The code uses storage that exists for the whole run. It may hold anything, also undefined bytes, "
+               f"wherever no precondition rules it out: {shown}.")
     for library in question.libraries:
         yield library.reading()
     for outside in question.outside:

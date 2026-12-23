@@ -1,7 +1,11 @@
-"""tools/ddnet/udp_model.py states outside functions under every ID, and lists who writes the state of a class."""
+"""tools/ddnet/udp_model.py states outside functions under every ID, and lists who writes the state of a class.
+
+saved_build.py gives it the same view of a build as the generator, but reads each file only when it has to.
+"""
 from __future__ import annotations
 
 from dataclasses import replace
+from hashlib import sha256
 import importlib.util
 from pathlib import Path
 import sys
@@ -10,7 +14,10 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.lean.determination.component import ExternalAssumption
+from appsec_review.lean.extract.capture import Capture, CapturedUnit
+from appsec_review.lean.extract.inventory import Program
 from appsec_review.lean.extract.llir import Module
+from appsec_review.lean.extract.translate import Project
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -23,6 +30,11 @@ def udp_model(monkeypatch):
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture
+def saved_build(udp_model):
+    return sys.modules["saved_build"]
 
 
 def assumption(name: str, statement: str, formal: str | None = None) -> ExternalAssumption:
@@ -197,13 +209,15 @@ NESTED = """
 
 
 @pytest.fixture
-def nested():
+def nested(saved_build):
     module = Module(NESTED)
-    return SimpleNamespace(units={"unit": SimpleNamespace(module=module)})
+    classes = {name: [(module, ref) for other, ref in saved_build.new_classes(module, set()) if other == name]
+               for name in ("COuter", "CPart", "COther")}
+    return SimpleNamespace(project=SimpleNamespace(units={"unit": SimpleNamespace(module=module)}), classes=classes)
 
 
 def test_a_class_name_used_twice_needs_the_class_around_it(udp_model, nested):
-    members = udp_model.Members(SimpleNamespace(program=SimpleNamespace(project=nested)))
+    members = udp_model.Members(SimpleNamespace(program=nested))
 
     assert udp_model.expand("{COuter::CPart.m_pNext} {COther::CPart.m_pNext} {COuter::CPart}", {}, members) == "8 0 32"
     with pytest.raises(SystemExit, match="2 classes are named CPart"):
@@ -225,7 +239,7 @@ def test_a_structure_passed_by_value_is_a_live_copy_apart_from_the_object(
                                code=SimpleNamespace(params=[row[2] for row in parameters]))
     writer = udp_model.ContractWriter(
         SimpleNamespace(functions=[function], members=SimpleNamespace(value=str),
-                        program=SimpleNamespace(by_key={"f": ("unit", "f")}, project=nested)),
+                        program=SimpleNamespace(by_key={"f": ("unit", "f")}, project=nested.project)),
         {"id": "part", "macros": {}})
 
     monkeypatch.setattr(udp_model, "points_to_const", lambda *_: False)
@@ -244,7 +258,7 @@ def test_the_part_of_others_in_a_fact_that_a_class_keeps_has_no_expression_of_it
     unused = {"id": "UNUSED", "kind": "caller_obligation", "ambient": True}
     writer = udp_model.ContractWriter(
         SimpleNamespace(functions=[function], members=SimpleNamespace(value=str),
-                        program=SimpleNamespace(by_key={"f": ("unit", "f")}, project=nested)),
+                        program=SimpleNamespace(by_key={"f": ("unit", "f")}, project=nested.project)),
         {"id": "part", "macros": {}, "assumption": [kept, duty, order, unused], "require": [
             {"id": "socket", "of": "CPart::Send", "text": "The socket is open.", "lean": "writable(ptr(this_), 1)",
              "assumption": ["SOCKET", "SOCKET-OPEN"]},
@@ -326,13 +340,68 @@ define void @assign(ptr %o, ptr %from) !dbg !36 {
 """
 
 
+USER = """
+declare void @fill(ptr, ptr)
+
+define internal void @helper(ptr %h) {
+  call void @fill(ptr %h, ptr null)
+  ret void
+}
+
+define void @use(ptr %h) {
+  call void @helper(ptr %h)
+  ret void
+}
+"""
+
+
 @pytest.fixture
-def writers(udp_model):
-    module = Module(STORE)
+def build(tmp_path):
+    """The capture of two files, one of which calls the other."""
+    units = {}
+    for name, text in (("store.cpp", STORE), ("user.cpp", USER)):
+        path = tmp_path / f"{name}.ll"
+        path.write_text(text)
+        units[name] = CapturedUnit(name, ("clang", "-c", name), "/src", sha256(text.encode()).hexdigest(), path)
+    (tmp_path / "capture.json").write_text("first")
+    return Capture(tmp_path, {"clang": "18"}, units)
+
+
+def test_a_saved_build_says_the_same_as_the_generator_without_reading_the_files_again(saved_build, build, tmp_path, monkeypatch):
+    plain = Program(build, Project(boundary=["fill"]))
+
+    def view(program):
+        return ({key: (body.internal, body.start, body.build, body.definition, sorted(body.targets))
+                 for key, body in program.bodies.items()}, program.keys, program.by_key)
+
+    first = saved_build.load_build(tmp_path, build, ["fill"])
+    assert view(first) == view(plain)
+    monkeypatch.setattr(saved_build, "whole", lambda path, digest: pytest.fail(f"read {path}"))
+    monkeypatch.setattr(saved_build, "measure", lambda capture: pytest.fail("measured again"))
+    again = saved_build.load_build(tmp_path, build, ["fill"])
+    assert view(again) == view(plain)
+    assert again.touched == first.touched
+
+
+def test_what_was_saved_is_used_only_for_the_capture_it_belongs_to(saved_build, build, tmp_path):
+    saved_build.load_build(tmp_path, build, [])
+    unit, text = build.units["user.cpp"], USER.replace("@use", "@renamed")
+    unit.ir_path.write_text(text)
+    saved_build.whole.cache_clear()
+
+    with pytest.raises(SystemExit, match="user.cpp.ll is not the file that was captured"):
+        list(saved_build.load_build(tmp_path, build, []).project.units["user.cpp"].module.meta)
+
+    build.units["user.cpp"] = replace(unit, ir_sha256=sha256(text.encode()).hexdigest())
+    (tmp_path / "capture.json").write_text("second")
+    assert "renamed" in saved_build.load_build(tmp_path, build, []).by_key
+
+
+@pytest.fixture
+def writers(udp_model, build, tmp_path, saved_build):
+    program = saved_build.load_build(tmp_path, build, [])
     rows = {name: SimpleNamespace(key=name, qualified_name=name, source_path="store.cpp", start_line=line)
             for name, line in (("setSize", 20), ("fill", 25), ("assign", 30))}
-    program = SimpleNamespace(project=SimpleNamespace(units={"store": SimpleNamespace(module=module)}),
-                              by_key={name: ("store", name) for name in rows})
     d = SimpleNamespace(program=program, graph=SimpleNamespace(rows=rows))
     d.members = udp_model.Members(d)
     return udp_model.Writers(d)
