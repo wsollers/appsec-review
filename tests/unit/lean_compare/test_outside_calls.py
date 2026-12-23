@@ -17,6 +17,7 @@ from appsec_review.lean.compare.outside_calls import (
     native_outside,
     outside_calls,
     refused,
+    unanswered,
     wrappers,
 )
 from appsec_review.lean.compare.run import both_reasons, read_answers, read_runs, recorded
@@ -155,6 +156,41 @@ def test_a_call_that_no_run_may_make_ends_the_case_first() -> None:
     assert "lx_refuse" not in recorded and "lx_before" in recorded
     assert last.index('lx_refuse("system")') < last.index("lx_bad") < last.index("return lx_real_2(")
     assert '{2, "system"' not in text
+
+
+HALF = "  %f = select i1 true, ptr @atof, ptr null\n  %r = call double %f(ptr %p)\n  ret i32 0"
+
+
+@pytest.mark.parametrize(
+    ("body", "recorded", "found"),
+    [
+        (THROUGH.format("@system"), ["atol"], {"system"}),
+        (THROUGH.format("@own"), ["atol"], set()),
+        # An answer holds no floating point number.
+        (HALF, [], {"atof"}),
+    ],
+    ids=["never-run", "modeled", "no-answer-holds-it"],
+)
+def test_a_function_that_only_a_pointer_leads_to_and_that_gets_no_answer_is_named(
+    body: str, recorded: list[str], found: set[str]
+) -> None:
+    lib = library(body, BEHIND + "define i32 @own(ptr %p) {\n  ret i32 3\n}")
+    calls = outside_calls(lib, ("a.c", "start"))
+    assert [c.name for c in calls] == recorded
+    assert unanswered(lib, ("a.c", "start"), calls) == found
+
+
+def test_a_call_without_an_answer_ends_the_case_only_in_code_that_the_model_covers() -> None:
+    calls = [(Outside("atol", "atol", "p", "i"),), ()]
+    ends = [{"atof"}, {"atol", "atof"}]
+    assert wrappers(calls, {"system"}, ends) == {"atol": 0, "system": 1, "atof": 2}
+    text = native_outside(calls, [["start"], ["other"]], {"system"}, ends)
+    assert 'static const LxEnd lx_ends0[] = {{2, "atof"}, {-1, nullptr}};' in text
+    assert 'static const LxEnd lx_ends1[] = {{2, "atof"}, {0, "atol"}, {-1, nullptr}};' in text
+    assert 'lx_scope1[] = {"other", nullptr};' in text
+    handed_on = text.split("lx_out_2", 1)[1].split("extern const", 1)[0]
+    assert handed_on.index("call lx_ends") < handed_on.index("jmp *atof@GOTPCREL(%rip)")
+    assert "lx_refuse" not in handed_on
 
 
 def test_a_wrapper_takes_the_answer_from_the_case_before_it_needs_the_real_function() -> None:
@@ -332,8 +368,8 @@ def test_what_a_wrong_model_shows_includes_its_calls(tmp_path: Path) -> None:
     """One model stops at a pointer that no native run reports, and the other doesn't form it."""
     call = f"0@0 {CALL.format('00')}"
     here = write(tmp_path, call, f"0 {END}")["0"]
-    other = write(tmp_path, call, "0 ub ptrArith m 4")["0"]
-    assert same_outcome(visible(here, None), visible(other, parse(f"0~ {END}")[1]), CASE.locate)
+    other = write(tmp_path, call, "0 ub ptrArith m 4 1", f"0~ {END}")
+    assert same_outcome(visible(here, None), visible(other["0"], other["0~"]), CASE.locate)
 
 
 @pytest.mark.parametrize(("argument", "result"), [("2", "inconclusive"), ("1", "mismatch"), ("3", "mismatch")])

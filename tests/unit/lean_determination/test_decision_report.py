@@ -12,6 +12,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.claims import ExcludedRecord
 from appsec_review.lean.determination.result import ProofPart
+from appsec_review.lean.determination.source_lists import SourceList
 from appsec_review.reporting.lean_marks import LeanMarks, LeanReportError, marked_view, notice_lines
 from appsec_review.reporting.linked_page import render_html, render_markdown
 from appsec_review.reporting.suite import lean_determination as data
@@ -19,7 +20,7 @@ from appsec_review.reporting.suite.lean_determination import Ground, LeanDecisio
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
 from tests.unit.job_lean_round_record.bench import Upstream, record
 
-from .examples import Target, claim, confirmed, freeze, refuted, searching, sha
+from .examples import Target, claim, confirmed, describing, freeze, refuted, searching, sha
 from .published import full_run, run_before, small_run
 from .runs import Decided, Run, make_run, no_contract
 
@@ -112,6 +113,19 @@ def test_what_a_search_of_the_programs_confirmed_is_shown_apart_from_what_an_age
     assert "`limit:libc/no-hook`" not in basis.split("**Judged by an agent and not proved:**")[1].split("\n- ")[0]
 
 
+@pytest.mark.parametrize("changes, expected", [
+    ({}, "40 recorded real calls agreed with it."),
+    ({"undecided": 3}, "40 recorded real calls agreed with it, and 3 could not be decided."),
+], ids=["all fit", "some unclear"])
+def test_a_refutation_shows_what_real_calls_said_about_a_description(changes: dict[str, int], expected: str) -> None:
+    target = Target(**describing("parse"), recorded=(("parse", changes),))
+    row = claim(target)
+    frozen = freeze(target, row)
+    run = make_run(target, (row,), (Decided(target, (refuted(target, row, frozen),), (frozen,)),), ())
+    line, = (line for line in page(decisions(run)).splitlines() if "real call" in line)
+    assert f"`external:recv`: recv returns. {expected} |" in line
+
+
 @pytest.mark.parametrize("names", [("AppsecReviewProof",), ("AppsecReviewProof.Decode", "AppsecReviewProof.Main")])
 def test_a_refutation_links_every_module_of_its_proof(names: tuple[str, ...]) -> None:
     target = Target()
@@ -159,6 +173,39 @@ def test_a_refutation_with_a_proof_about_an_object_says_what_that_takes_for_gran
     assert (text.count(ERROR), count(text, TAKEN_FOR_GRANTED)) == (1, "1")
     limits = section(text, "Refuted").split("**What it rests on**")[0]
     assert "memory error" not in limits and "V-2" not in limits
+
+
+def test_an_answer_is_shown_with_the_source_it_did_not_get_to_see() -> None:
+    found = decisions(full_run())
+    row = found.findings[0]
+    first, second, *others = row.checks
+    assert first.record is not None
+    strict = SourceList.of(V.SourceListKind.CAN_CALL, ["outer (src/a.c:9)"])
+    helper = SourceList.of(V.SourceListKind.IS_CALLED, ["helper (src/a.c:20)"])
+    open_one = replace(first, use=replace(first.use, answer=V.CheckAnswer.CANNOT_TELL, missing=(strict,)), record=replace(
+        first.record, answer=V.CheckAnswer.CANNOT_TELL, said=V.CheckAnswer.YES, lists=(strict,)))
+    yes = replace(second, use=replace(second.use, missing=(helper,)))
+    text = page(replace(found, findings=(replace(row, checks=(open_one, yes, *others)), *found.findings[1:])))
+    assert text.count("It said yes, which does not count") == 1
+    assert text.count("Not shown to it: code that can call the function: outer (src/a.c:9).") == 1
+    assert text.count("Not shown to it: functions that shown code calls: helper (src/a.c:20).") == 1
+    assert "Not shown to it" not in page(found)
+
+
+@pytest.mark.parametrize(("passes_on", "why"), [
+    (V.CheckAnswer.YES, "it also said that a direct caller hands on something"),
+    (None, "it did not rule out that a direct caller hands on something")])
+def test_a_yes_lost_because_of_the_direct_callers_says_so(passes_on: V.CheckAnswer | None, why: str) -> None:
+    found = decisions(full_run())
+    row = found.findings[0]
+    item = next(item for item in row.checks if item.use.subject is V.CheckSubject.ASSUMPTION)
+    assert item.record is not None
+    further_up = SourceList.of(V.SourceListKind.CALLS_CALLER, ["outer (src/a.c:9)"])
+    changes: dict[str, Any] = {"answer": V.CheckAnswer.CANNOT_TELL, "passes_on": passes_on}
+    lost = replace(item, use=replace(item.use, missing=(further_up,), **changes), record=replace(
+        item.record, said=V.CheckAnswer.YES, lists=(further_up,), **changes))
+    text = page(replace(found, findings=(replace(row, checks=(lost,)), *found.findings[1:])))
+    assert text.count(f"which does not count, because {why}") == 1
 
 
 def test_a_refutation_without_a_proof_about_an_object_takes_nothing_for_granted() -> None:
@@ -232,6 +279,19 @@ def test_undecided_findings_are_grouped_by_reason_and_the_reason_is_said_once() 
     assert "does not make the finding less likely to be real" in text
 
 
+def test_every_outcome_says_when_the_source_version_was_not_confirmed() -> None:
+    run = full_run()
+    remark = "**Source version not confirmed:**"
+    text = page(decisions(run))
+    assert remark not in text and count(text, "another version of the source") == "0"
+    unsure = tuple(row.with_gaps(V.ClaimGap.SOURCE_VERSION_NOT_CONFIRMED) if row.claim_id != "V-7" else row
+                   for row in run.saved.claims.claims)
+    text = page(LeanDecisions.of(replace(run.saved, claims=replace(run.saved.claims, claims=unsure)), run.bundles))
+    assert [section(text, rf"{title} \(").count(remark) for title in (
+        "Refuted", "Confirmed", "Code removed", "Undecided")] == [1, 1, 1, 3]
+    assert count(text, "another version of the source") == "6"
+
+
 def test_removed_code_is_not_called_a_false_positive() -> None:
     text = page(decisions(full_run()))
     assert "That does not make them false positives" in section(text, "Code removed")
@@ -246,6 +306,19 @@ def test_an_incomplete_run_says_so_before_anything_else() -> None:
     assert "This run is incomplete" in top
     assert "`job_lean_correspondence` ended as COMPLETED WITH GAPS with 1 gap" in top
     assert "1 finding undecided for the reason [A tool failed]" in top
+
+
+def test_a_job_without_a_status_may_never_have_run_unless_it_left_gaps() -> None:
+    run = full_run()
+    correspondence, _ = run.saved.record.jobs
+    off = replace(correspondence, job_id="job_lean_fact_proof", status=None, gaps=())
+    jobs = (replace(correspondence, status=None), off)
+    text = page(LeanDecisions.of(replace(run.saved, record=replace(run.saved.record, jobs=jobs)), run.bundles))
+    top, ended = text.split("\n## ")[0], section(text, "How the run ended")
+    assert "`job_lean_correspondence` did not finish and left 1 gap." in top
+    assert "`job_lean_fact_proof` did not run or did not finish." in top
+    assert "| `job_lean_correspondence` | did not finish |" in ended
+    assert "| `job_lean_fact_proof` | did not run or did not finish |" in ended
 
 
 def test_the_words_never_make_an_agent_a_reviewer() -> None:

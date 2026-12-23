@@ -54,6 +54,18 @@ class CheckSubject(StrEnum):
     FAILURE_CLASS = "failure_class"
 
 
+class SourceListKind(StrEnum):
+    """Which part of the source a question needs to show. The first two have to be complete for a yes."""
+
+    MAY_CHANGE = "may_change"
+    CAN_CALL = "can_call"
+    IS_CALLED = "is_called"
+    CALLS_CALLER = "calls_caller"
+    OTHER_WRITES = "other_writes"
+    OTHER_THREADS = "other_threads"
+    OTHER = "other"
+
+
 class FactPart(StrEnum):
     """What a function does for a fact about an object: makes it true, or leaves it true."""
 
@@ -380,6 +392,11 @@ class UndecidedReason(StrEnum):
     STATEMENT_NOT_ACCEPTED = "statement_not_accepted"
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
     ASSUMPTION_UNCONFIRMED = "assumption_unconfirmed"
+    DESCRIPTION_CONTRADICTED = "description_contradicted"
+    DESCRIPTION_TESTS_MISSING = "description_tests_missing"
+    MODEL_CONTRADICTED = "model_contradicted"
+    NATIVE_RESULT_NOT_MODELED = "native_result_not_modeled"
+    INPUTS_NOT_COMPARED = "inputs_not_compared"
     OBJECT_STATE_ASSUMED = "object_state_assumed"
     INTERNAL_FACT_NOT_PROVED = "internal_fact_not_proved"
     CALLERS_NOT_COVERED = "callers_not_covered"
@@ -404,6 +421,17 @@ class BuildComparisonResult(StrEnum):
     SAME = "same"
     DIFFERENT = "different"
     NOT_COMPARED = "not_compared"
+
+
+class DisagreementKind(StrEnum):
+    """How the compiled code did something that the model of a function does not do on the same input.
+
+    ``differs``: the model has one run for the input, and the code did something else.
+    ``no_matching_run``: the language leaves the result open, and the code did what no tried run of the model did.
+    """
+
+    DIFFERS = "differs"
+    NO_MATCHING_RUN = "no_matching_run"
 
 
 class DependencyKind(StrEnum):
@@ -431,6 +459,8 @@ class DependencyKind(StrEnum):
     CALLER_COVERAGE = "caller_coverage"
     UNCAUGHT_EXCEPTIONS = "uncaught_exceptions"
     OTHER_BUILDS = "other_builds"
+    DESCRIPTION_TESTS = "description_tests"
+    MODEL_DISAGREEMENT = "model_disagreement"
     SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
     SETTINGS = "settings"
@@ -525,6 +555,7 @@ class ClaimGap(StrEnum):
     NO_STATEMENT = "no_statement"
     LOCATION_NOT_IN_SNAPSHOT = "location_not_in_snapshot"
     RULE_NOT_MAPPED = "rule_not_mapped"
+    SOURCE_VERSION_NOT_CONFIRMED = "source_version_not_confirmed"  # only a remark: it stops no decision
 
 
 class ExclusionReason(StrEnum):

@@ -17,6 +17,7 @@ metadata:
 - `conditions`: what the statement relies on. For an assumption, a state or a reported input, the one condition you are asked about. For limits, every limit that is listed. For an assumption's kind, first the condition you are asked about, then facts that you take as true.
 - `excerpts`: source lines with their real line numbers.
 - `omitted`: source that belongs here and was left out.
+- Some checks also have `caller_question`, a second question about the callers. You answer it in `passes_on`.
 
 ## The Three Answers
 
@@ -33,8 +34,9 @@ Only `yes` lets the text be used, so give it only when you could defend each par
 - "NOT SHOWN, BUT THEY MAY CHANGE IT": each of these could get hold of what the condition speaks of, or it is not known that it cannot. One such function rules out `yes`.
 - "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION": each of these calls the function in question, or leads to a call. One such function rules out `yes`.
 - "NOT SHOWN, BUT SHOWN CODE CALLS THEM": find the shown calls of these functions. One of them rules out `yes` if its result, or something it writes, is used to make the value or the memory that the question is about, or if you cannot tell. The list also has functions that shown code, or a caller, hands over by name, such as a callback. Such a function is called wherever the shown code calls what it was handed, under another name, and counts there in the same way.
+- "NOT SHOWN, BUT THEY CALL ONE OF THE CALLERS": the condition is only about the functions that call the function in question directly, and these stand one step above them. They rule out `yes` only if a direct caller hands on a value that it was given itself, does not check it, and the condition depends on that value. If the direct callers make the condition true whatever they are given, this list is no obstacle. When the check has a `caller_question`, that is what it asks.
 
-When a list rules out `yes`, the answer is `cannot_tell`, unless the shown code already proves a `no`. A list that ends in "and N more" was cut off, and the functions without a name count just as much. A sentence that only gives a number of functions further down is no reason for `cannot_tell`.
+When a list rules out `yes`, the answer is `cannot_tell`, unless the shown code already proves a `no`. For the first two lists this is also enforced: a `yes` is stored as `cannot_tell`. The same happens to a `yes` when there is a `caller_question` and `passes_on` is not `no`. A list that ends in "and N more" was cut off, and the functions without a name count just as much. A sentence that only gives a number of functions further down is no reason for `cannot_tell`.
 
 For a fact about an object, `omitted` can also have two lists that a program worked out by following every pointer in the compiled code. Take them as complete: code that is on neither list, and that is not shown, is no reason for `cannot_tell`.
 
@@ -61,11 +63,21 @@ The build can contain several compiled versions of one function, for example whe
 
 When a finding is vague about one part, use the plainest meaning of its words and say which meaning you used.
 
+## When There Is a `caller_question`
+
+Then the condition is about the functions that call the function in question directly, and the code that calls those is not shown. Go through every call of the function in question in every direct caller, and ask where each value comes from that the condition depends on. A caller did not decide such a value itself if it is one of its parameters, something a parameter points to, a member or global that no shown code settles, the result of a function that is not shown, or computed from any of these.
+
+- `passes_on` is `yes` when a call uses such a value and no shown line on the way to it makes sure that the condition holds. One such call is enough. That the value looks harmless, or that a caller further up will surely have checked it, does not change this.
+- `passes_on` is `no` when at every call the shown code makes the condition true whatever the direct caller was given: with a fixed value, with an object of its own and its real size, or with a check that every path to the call goes through. A value that is only handed on, but that the condition does not speak of, does not matter.
+- `passes_on` is `cannot_tell` when you cannot see where such a value comes from.
+
+Name the direct caller and the line in `reason`. When `passes_on` is not `no`, `answer` cannot be `yes`. When there is no `caller_question`, leave `passes_on` out.
+
 ## When the Subject Is `assumption`
 
 The question takes one of four forms.
 
-- Does the source make the condition true? Go through every place the condition covers. For a condition on callers, check each caller shown. One caller that can break it is a `no`. If `omitted` names a caller, or other source that could break the condition, the answer is `cannot_tell`.
+- Does the source make the condition true? Go through every place the condition covers. For a condition on callers, check each caller shown. One caller that can break it is a `no`. If `omitted` names functions that can call the function in question, or other source that could break the condition, the answer is `cannot_tell`.
   Conditions about memory, such as `readable(p, n)` and `writable(p, n)`, need care. In `lean_expr` they ask only that the bytes lie in the same allocation. You judge more strictly: the bytes have to lie in the array or object that the caller passes. A caller that passes `s->name` with a length above `sizeof s->name` breaks the condition, even if the bytes after it belong to the next member of the same struct. The same goes for one row of a table and for one element of an array. A caller that passes the address of a whole struct with the size of that struct keeps it.
 - Is the condition about something outside the source? Library behavior, compiler behavior, the operating system and callers outside this code are outside. If the condition describes what this code itself does, it is a `no`. If something shown contradicts it, it is a `no`. You are not asked to prove that the outside party keeps its promise.
 - Do the source and what it calls outside together make the condition true? This is asked about a function of this code that wraps an outside call. Read the function's body line by line. Take the documented behavior of the outside call as given, and check that everything the function adds before and after the call fits the condition. What the function returns or changes when the outside call fails has to fit too.
@@ -172,6 +184,10 @@ Write `reason` before you settle on `answer`. Say what you compared and what you
 
 ```json
 {"schema":"appsec-review/statement-check-answer/1","reason":"The condition says every caller passes a non-null pointer. The two callers shown, src/server.cpp:88 and src/server.cpp:131, both pass the address of a local object. A third caller is listed as left out, and it could pass null.","answer":"cannot_tell"}
+```
+
+```json
+{"schema":"appsec-review/statement-check-answer/1","reason":"The condition says size is at most the number of bytes at data. The only direct caller, src/server.cpp:140, passes both of its own parameters on unchanged, and no line before that compares them with anything. What calls it is not shown.","passes_on":"yes","answer":"cannot_tell"}
 ```
 
 ```json

@@ -164,7 +164,7 @@ def test_calls_further_down_are_shown_a_step_at_a_time_and_counted_when_they_do_
     about = replace(target().assumption, assumption_id="external:serve", kind=AssumptionKind.LIBRARY_BEHAVIOR,
                     guarantor=Guarantor.LIBRARY,
                     describes=(Dependency(DependencyKind.LIBRARY, "serve", "0" * 64),))
-    excerpts, omitted = for_assumption(code(tmp_path, limit=240), about)
+    excerpts, omitted, _ = for_assumption(code(tmp_path, limit=240), about)
     shown = "\n".join(row.text for row in excerpts)
     assert "int serve(" in shown and "int parse(" in shown and "int read_u16(" not in shown
     assert "1 of the functions that are called only further down did not fit." in omitted
@@ -174,7 +174,7 @@ def test_a_library_function_that_the_build_compiles_is_shown_with_what_it_calls(
     about = replace(target().assumption, assumption_id="external:serve", kind=AssumptionKind.LIBRARY_BEHAVIOR,
                     guarantor=Guarantor.LIBRARY,
                     describes=(Dependency(DependencyKind.LIBRARY, "serve", "0" * 64),))
-    excerpts, _ = for_assumption(code(tmp_path), about)
+    excerpts, _, _ = for_assumption(code(tmp_path), about)
     shown = "\n".join(row.text for row in excerpts)
     assert "int serve(" in shown and "int parse(" in shown and "int read_u16(" in shown
     assert "int unrelated(" not in shown

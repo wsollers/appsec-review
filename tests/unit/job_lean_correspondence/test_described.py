@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from appsec_review.jobs.job_lean_correspondence.correspond import ComponentRound, _Results, round_gaps
-from appsec_review.jobs.job_lean_correspondence.described import LATER, descriptions, readable
+from appsec_review.jobs.job_lean_correspondence.described import LATER, NEVER_CALLED, descriptions, readable
 from appsec_review.lean.compare.descriptions import CallChecks, Contradiction
 from appsec_review.lean.determination.bundle import CorrespondencePart
 from appsec_review.lean.determination import vocabulary as V
@@ -55,7 +55,7 @@ ALL_GOOD = {"parse": GOOD, "serve": GOOD}
 
 def by_function(done: ComponentRound) -> dict[str, DescriptionTests]:
     """The documents by the function whose record they belong to."""
-    from appsec_review.jobs.job_lean_correspondence.described import tests_id
+    from appsec_review.lean.determination.description_tests import tests_id
 
     names = {tests_id(RECV.assumption_id, row): name for name, row in done.records.items()}
     return {names[name]: row for name, row in done.described.items()}
@@ -127,6 +127,14 @@ def test_a_comparison_without_a_generator_and_one_that_does_not_report_are_not_p
     assert "1 of 1" in gaps(done)[-1]
 
 
+def test_a_description_that_no_call_checked_is_not_tested() -> None:
+    done = run(target(), Fake({"parse": checks(), "serve": checks()}))
+
+    assert {row.not_run for row in done.described.values()} == {NEVER_CALLED}
+    assert not any(row.passed for row in done.described.values())
+    assert "1 of 1" in gaps(done)[-1]
+
+
 def test_a_description_that_cannot_be_read_is_not_handed_to_the_comparison() -> None:
     odd = target("returns; ensures nonsense(arg7)")
 
@@ -159,10 +167,18 @@ def dispositions(done: ComponentRound) -> dict[str, Disposition]:
     return {row.subject: row.disposition for row in done.items}
 
 
-def test_a_missing_document_is_made_again_and_the_record_stays() -> None:
+def older_format(done: ComponentRound) -> CorrespondencePart:
+    """The documents as they were before they said which description and code they are about."""
+    part = saved(target(), done)
+    return replace(part, description_tests=tuple(replace(row, basis=None) for row in part.description_tests))
+
+
+@pytest.mark.parametrize("before", [without_documents, older_format])
+def test_a_missing_or_older_document_is_made_again_and_the_record_stays(
+        before: Callable[[ComponentRound], CorrespondencePart]) -> None:
     first = run(target(), Fake(ALL_GOOD))
     fake = Fake({**ALL_GOOD, "parse": {**WRONG, "seconds": 7.0}})
-    second = run(target(), fake, without_documents(first))
+    second = run(target(), fake, before(first))
 
     assert fake.calls == [("serve", "parse")] or fake.calls == [("parse", "serve")]
     assert {name: row.ref for name, row in second.records.items()} == {n: r.ref for n, r in first.records.items()}
@@ -238,6 +254,34 @@ def test_a_repeat_that_shows_a_disagreement_replaces_the_record() -> None:
     assert dispositions(second)["parse"] is Disposition.REGENERATED
     assert "disagreement" in next(row.reason for row in second.items if row.subject == "parse")
     assert "parse" not in second.kept and "serve" in second.kept
+
+
+CHOSEN = {"chosen": Counter({"recv": 100}), **checks(not_run="calls recv, which no run may call")}
+
+
+@pytest.mark.parametrize("fault", [UNNOTICED, BOOM, {"reason": "no input generator for a callback"}],
+                         ids=["unnoticed", "crash", "no-generator"])
+@pytest.mark.parametrize("answers, stays", [(CHOSEN, False), (GOOD, True)], ids=["chosen", "recorded"])
+def test_a_record_gives_way_if_its_answers_were_chosen_from_an_older_text(
+        answers: Mapping[str, Any], stays: bool, fault: Any) -> None:
+    first = run(target(), Fake({"parse": answers, "serve": answers}))
+    assert first.records["parse"].level.value == "tested"
+    result = {**answers, **fault} if isinstance(fault, dict) else fault
+    second = run(target("returns"), Fake({"parse": result, "serve": answers}), saved(target(), first))
+
+    assert (second.records["parse"].ref == first.records["parse"].ref) is stays
+    assert second.records["parse"].level.value == ("tested" if stays else "none")
+    reason = next(row.reason for row in second.items if row.subject == "parse")
+    assert ("chosen from a description that may say something else now: external:recv" in reason) is not stays
+
+
+def test_a_record_with_chosen_answers_stays_while_the_description_says_the_same() -> None:
+    first = run(target(), Fake({"parse": CHOSEN, "serve": CHOSEN}))
+    fake = Fake()
+    assert run(target(), fake, saved(target(), first)).records == first.records and not fake.calls
+    reworded = target(facts=(replace(RECV, statement="The same in other words."),))
+    second = run(reworded, Fake({"parse": UNNOTICED, "serve": BOOM}), saved(target(), first))
+    assert second.records == first.records
 
 
 UNDESCRIBED = {"reason": "calls recv, and no assumption says in Lean what it may answer"}

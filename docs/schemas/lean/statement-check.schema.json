@@ -131,6 +131,27 @@
           "other"
         ]
       }
+    },
+    "lists": {
+      "type": "array",
+      "description": "Which lists of source the question had and what of each was missing. An answer without it does not count, except for subject failure_class.",
+      "maxItems": 6,
+      "items": {
+        "$ref": "#/$defs/source_list"
+      }
+    },
+    "said": {
+      "const": "yes",
+      "description": "What the agent answered. Only when that was yes and answer is cannot_tell, because source that decides it was missing, or because passes_on is needed and is not no."
+    },
+    "passes_on": {
+      "type": "string",
+      "enum": [
+        "yes",
+        "no",
+        "cannot_tell"
+      ],
+      "description": "Whether a direct caller hands on something that the condition depends on and that code not shown decides. Only for a condition where code above the direct callers was missing, and only if the agent answered it. A yes counts only with no."
     }
   },
   "$defs": {
@@ -243,6 +264,50 @@
           ],
           "minimum": 0,
           "maximum": 9223372036854775807
+        }
+      }
+    },
+    "source_list": {
+      "type": "object",
+      "description": "One list of source that a question had. missing names the parts that were not shown, nearest first, and count is their number. settled: code worked the whole list out by following every pointer.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "settled",
+        "count",
+        "missing"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "may_change",
+            "can_call",
+            "is_called",
+            "calls_caller",
+            "other_writes",
+            "other_threads",
+            "other"
+          ]
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
         }
       }
     }

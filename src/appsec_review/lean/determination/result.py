@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
@@ -23,6 +23,7 @@ from .identity import (
     read_ref,
     read_tool,
 )
+from .source_lists import SourceList, asks_about_callers, left_out, read_source_lists, rules_out_yes
 from .vocabulary import (
     SHOWN_BY_SOURCE,
     AssumptionKind,
@@ -343,23 +344,50 @@ class VersionEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class RecordedCalls:
+    """What recorded calls of the real function say about a description, in every contract of the run.
+
+    ``checked`` counts the calls that fit or contradict it, and ``undecided`` those that could not be
+    judged. ``contradictions`` and ``not_run`` keep at most 20 texts each. ``missing`` counts the
+    compared functions whose tests of it are gone. All of it empty means that no compared function calls it.
+    """
+
+    checked: int
+    undecided: int
+    contradictions: tuple[str, ...]
+    not_run: tuple[str, ...]
+    missing: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RecordedCalls:
+        read = Fields(raw, where)
+        result = cls(read.integer("checked"), read.integer("undecided"), read.scalars("contradictions", "text", limit=20),
+                     read.scalars("not_run", "text", limit=20), read.integer("missing"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class AssumptionUse:
     """An assumption by ID and content, and what stands behind it besides its text.
 
     ``callers`` are the functions of the target that call what the assumption is about. Any of them
-    could break a ``judged`` one, and only the independent check in ``checks`` read them.
+    could break a ``judged`` one, and only the independent check in ``checks`` read them. ``calls`` is
+    null for an assumption that no recorded call can contradict, and while nobody looked at the calls.
     """
 
     assumption_id: str
     content_sha256: str
     support: AssumptionSupport
     callers: tuple[str, ...]
+    calls: RecordedCalls | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
         read = Fields(raw, where)
         result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
-                     read.enum("support", AssumptionSupport), read.keys("callers"))
+                     read.enum("support", AssumptionSupport), read.keys("callers"),
+                     read.optional("calls", lambda name: RecordedCalls.from_mapping(read.take(name), f"{where}.{name}")))
         read.done()
         if result.callers and result.support is not AssumptionSupport.JUDGED:
             raise ValueError(f"{where} names callers, so it is judged")
@@ -426,23 +454,39 @@ class CheckUse:
 
     It is the judgement of the model named in ``record``, never a person's approval. Input limits
     have the answer ``cannot_tell`` without a record when nothing is known to call the function.
+
+    ``missing`` has the source that the model was not shown, with only the lists that lacked something.
+    ``passes_on`` is its answer whether a direct caller hands on something the condition depends on. It is
+    there only when code above the direct callers was missing, and a yes needs a no there.
     """
 
     subject: CheckSubject
     subject_id: str
     answer: CheckAnswer | None
     record: DocumentRef | None
+    missing: tuple[SourceList, ...] = optional_field(())
+    passes_on: CheckAnswer | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> CheckUse:
         read = Fields(raw, where)
         result = cls(read.enum("subject", CheckSubject), read.text("subject_id"),
                      read.optional("answer", lambda name: read.enum(name, CheckAnswer)),
-                     read.optional("record", lambda name: read_ref(read, name)))
+                     read.optional("record", lambda name: read_ref(read, name)),
+                     read.optional("missing", lambda name: read_source_lists(read, name)) or (),
+                     read.optional("passes_on", lambda name: read.enum(name, CheckAnswer)))
         read.done()
         by_rule = result.subject is CheckSubject.INPUT_LIMITS and result.answer is CheckAnswer.CANNOT_TELL
         if (result.answer is None) != (result.record is None) and not by_rule:
             raise ValueError(f"{where} requires answer and record together")
+        if result.missing != left_out(result.missing) or result.missing and result.record is None:
+            raise ValueError(f"{where}.missing is only for lists of an answer that lacked something")
+        if result.answer is CheckAnswer.YES and rules_out_yes(result.missing):
+            raise ValueError(f"{where}.answer cannot be yes when source that decides it was missing")
+        if result.passes_on is not None and not asks_about_callers(result.subject, result.missing):
+            raise ValueError(f"{where}.passes_on is only for a condition whose callers' callers were not shown")
+        if result.answer is CheckAnswer.YES and result.passes_on not in (None, CheckAnswer.NO):
+            raise ValueError(f"{where}.answer cannot be yes when a direct caller may hand on what it was given")
         return result
 
 
@@ -472,7 +516,7 @@ class RuledOutInput:
 
     @property
     def answers(self) -> tuple[CheckUse, CheckUse]:
-        """How ``checks`` lists the two answers."""
+        """How ``checks`` lists the two answers, apart from the source that was missing."""
         yes = CheckAnswer.YES
         return (CheckUse(CheckSubject.ASSUMPTION, self.assumption_id, yes, self.assumption_check),
                 CheckUse(CheckSubject.REPORTED_INPUT, self.assumption_id, yes, self.input_check))
@@ -588,8 +632,9 @@ def _check_uses(row: SharedPart | DeterminationResult, where: str) -> None:
 def _check_ruled_out(row: DeterminationResult, inputs: tuple[RuledOutInput, ...]) -> None:
     unique_by(inputs, lambda item: item.assumption_id, "result.ruled_out_inputs")
     allowed = {answer for item in inputs for answer in item.answers}
-    asked = {check for check in row.checks if check.subject is CheckSubject.REPORTED_INPUT}
-    if not allowed <= set(row.checks) or row.outcome is Outcome.REFUTED and not asked <= allowed:
+    given = {replace(check, missing=()) for check in row.checks}
+    asked = {check for check in given if check.subject is CheckSubject.REPORTED_INPUT}
+    if not allowed <= given or row.outcome is Outcome.REFUTED and not asked <= allowed:
         raise ValueError("a refutation names every condition that leaves out the reported input, with the yes to that "
                          "condition and the yes that the input never arrives")
     if unknown := {item.assumption_id for item in inputs} - {item.assumption_id for item in row.assumptions}:

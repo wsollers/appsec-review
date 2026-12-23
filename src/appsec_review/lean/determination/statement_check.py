@@ -33,6 +33,7 @@ from .model import ModelManifest, assumption_index
 from .proposition import LONGEST, FrozenProposition
 from .render import ALLOCATIONS_SUCCEED, describe, describe_outside
 from .result import NativeReproduction, ScriptedAnswer
+from .source_lists import SourceList, asks_about_callers, read_source_lists, rules_out_yes, shortfall, yes_counts
 from .vocabulary import (
     SHOWN_BY_SOURCE,
     AssumptionKind,
@@ -58,6 +59,9 @@ _MATCHES_VERSIONS = (f"{_MATCHES[:-1]}, in each compiled version of the function
                      "well if the finding can only be about a version that the statement does not cover.")
 _SHOWS = "If this test fails, is that the reported failure, at the reported place?"
 _ESTABLISHED = "Does the source shown make this condition true in every case it covers?"
+_HANDS_ON = ("The code that calls the direct callers is not shown. Does one of the direct callers hand on something that its "
+             "own caller gave it, or that code not shown sets, and that this condition depends on, without first making sure "
+             "that the condition holds?")
 _OUTSIDE = ("Is this condition really about something outside the source shown, and does nothing in "
             "the source shown contradict it?")
 _THROUGH_WRAPPER = ("Does the source shown, together with the documented behaviour of what it calls outside "
@@ -283,7 +287,9 @@ class StatementCheckRequest(Document):
     function outside the model, worked out by code from the records. ``formal_text`` is what counts: the
     statement in Lean and every definition it uses that is not part of the models or their support library.
     ``conditions`` are what the statement relies on, the one that is asked about, or for input limits
-    all that are listed. ``omitted`` names source that was too large to show.
+    all that are listed. ``omitted`` names source that was too large to show. ``lists`` says the same for
+    code, which list each missing part belongs to, and is not shown to the agent. ``caller_question`` is
+    asked as well when the code that calls the direct callers is missing.
     """
 
     SCHEMA: ClassVar[str] = STATEMENT_CHECK_REQUEST_SCHEMA
@@ -297,8 +303,12 @@ class StatementCheckRequest(Document):
     conditions: tuple[ConditionText, ...]
     excerpts: tuple[Excerpt, ...]
     omitted: tuple[str, ...]
+    lists: tuple[SourceList, ...] | None = optional_field(None)
+    caller_question: str | None = optional_field(None)
 
     def __post_init__(self) -> None:
+        if self.caller_question is not None and not asks_about_callers(self.subject, self.lists):
+            raise ValueError("request.caller_question is only for a condition whose callers' callers are not shown")
         for line in self.reading:
             start, _, named = line.partition(": ")
             by_code = self.subject is CheckSubject.ASSUMPTION and start.startswith(_GRANTED) and "\n" not in line
@@ -318,6 +328,8 @@ class StatementCheckRequest(Document):
             read.items("conditions", ConditionText.from_mapping, limit=MODEL_LIST_LIMIT),
             read.items("excerpts", Excerpt.from_mapping),
             read.scalars("omitted", "text"),
+            read.optional("lists", lambda name: read_source_lists(read, name)),
+            read.optional("caller_question", read.text),
         )
         read.done()
         return result
@@ -334,6 +346,13 @@ class StatementCheck(Document):
 
     ``failure_classes`` are the kinds of failure that the words of a finding report. Only that question
     has them, and it has no other answer: ``answer`` says whether any was named.
+
+    ``lists`` says which lists of source the question had and what of each was missing. A yes does not
+    count when a function was missing that may change what is asked about, or that can call the
+    function. When only code above the direct callers was missing, ``passes_on`` is the agent's answer
+    whether a direct caller hands on something the condition depends on, and a yes counts only if that
+    is ``no``. When a yes does not count, ``answer`` is ``cannot_tell`` and ``said`` keeps what the
+    agent answered.
     """
 
     SCHEMA: ClassVar[str] = STATEMENT_CHECK_SCHEMA
@@ -352,6 +371,9 @@ class StatementCheck(Document):
     reason: str
     cost: Cost
     failure_classes: tuple[FailureClass, ...] = optional_field(())
+    lists: tuple[SourceList, ...] | None = optional_field(None)
+    said: CheckAnswer | None = optional_field(None)
+    passes_on: CheckAnswer | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> StatementCheck:
@@ -364,6 +386,9 @@ class StatementCheck(Document):
             Agent.from_mapping(read.take("checker"), "check.checker"), read.sha256("request_sha256"),
             read.sha256("response_sha256"), read.enum("answer", CheckAnswer), read.text("reason", 20_000),
             read_cost(read), read.optional("failure_classes", lambda name: read.enums(name, FailureClass)) or (),
+            read.optional("lists", lambda name: read_source_lists(read, name)),
+            read.optional("said", lambda name: read.enum(name, CheckAnswer)),
+            read.optional("passes_on", lambda name: read.enum(name, CheckAnswer)),
         )
         read.done()
         shared = result.subject in _SHARED
@@ -377,6 +402,20 @@ class StatementCheck(Document):
             raise ValueError("check.failure_classes must be sorted")
         elif result.answer is not _named_any(result.failure_classes):
             raise ValueError("check.answer must be yes when failures are named, and no when none is")
+        elif result.lists is not None:
+            raise ValueError("check.lists is about shown source, and the question which failures a finding "
+                             "reports shows none")
+        if result.passes_on is not None and not asks_about_callers(result.subject, result.lists):
+            raise ValueError("check.passes_on is only for a condition whose callers' callers were not shown")
+        if result.answer is CheckAnswer.YES:
+            if result.lists is not None and rules_out_yes(result.lists):
+                raise ValueError("check.answer cannot be yes when source that decides it was missing")
+            if result.passes_on not in (None, CheckAnswer.NO):
+                raise ValueError("check.answer cannot be yes when a direct caller may hand on what it was given")
+        if result.said is not None and (
+                result.said is not CheckAnswer.YES or result.answer is not CheckAnswer.CANNOT_TELL
+                or result.lists is None or result.counts(result.said)):
+            raise ValueError("check.said is only for a yes that does not count because source was missing")
         if result.checker.kind is not AuthorKind.MODEL or not result.checker.known:
             raise ValueError("check.checker must be a named model; this record is never a person's approval")
         if result.author.name == result.checker.name:
@@ -392,6 +431,14 @@ class StatementCheck(Document):
         """Whether one model wrote and checked this, so both may share a mistake."""
         return self.author.model is not None and (self.author.provider, self.author.model) == (
             self.checker.provider, self.checker.model)
+
+    def counts(self, answer: CheckAnswer) -> bool:
+        """Whether ``answer`` counts with the source that was shown. Only a yes needs all of it."""
+        return answer is not CheckAnswer.YES or yes_counts(self.subject, self.lists, self.passes_on)
+
+    @property
+    def shortfall(self) -> int:
+        return shortfall(self.subject, self.lists)
 
     @property
     def ref(self) -> DocumentRef:
@@ -410,12 +457,21 @@ class CheckTask:
     request: StatementCheckRequest
 
     def answered(self, checker: Agent, answer: CheckAnswer, reason: str, *, response_sha256: str, cost: Cost,
-                 attempt: int = 1) -> StatementCheck:
+                 attempt: int = 1, passes_on: CheckAnswer | None = None) -> StatementCheck:
+        """The record of an answer. A yes is recorded as ``cannot_tell`` when source that decides it was missing.
+
+        ``passes_on`` is the answer to ``caller_question``, and is left out of the record when that was not asked.
+        """
+        lists = self.request.lists
+        about_callers = passes_on if self.request.caller_question is not None else None
+        lowered = answer is CheckAnswer.YES and lists is not None and not yes_counts(self.subject, lists, about_callers)
         identity = canonical_json_sha256([self.subject.value, self.subject_sha256, plain(checker), attempt,
                                           self.request.identity_sha256, response_sha256])
         return StatementCheck.from_mapping(StatementCheck(
             f"check:{identity[:32]}", self.subject, self.subject_id, self.subject_sha256, self.claim, attempt,
-            self.author, checker, self.request.identity_sha256, response_sha256, answer, reason, cost).to_dict())
+            self.author, checker, self.request.identity_sha256, response_sha256,
+            CheckAnswer.CANNOT_TELL if lowered else answer, reason, cost, lists=lists,
+            said=answer if lowered else None, passes_on=about_callers).to_dict())
 
 
 def _named_any(classes: tuple[FailureClass, ...]) -> CheckAnswer:
@@ -438,7 +494,8 @@ def _same_claim(claim: Claim, item: FrozenProposition | HarnessReading, name: st
 
 
 def statement_task(claim: Claim, proposition: FrozenProposition, contract: ComponentContract,
-                   manifest: ModelManifest, excerpts: Iterable[Excerpt], omitted: Iterable[str] = ()) -> CheckTask:
+                   manifest: ModelManifest, excerpts: Iterable[Excerpt], omitted: Iterable[str] = (),
+                   lists: Iterable[SourceList] = ()) -> CheckTask:
     """Ask whether a frozen statement matches its finding, whatever came of it."""
     name = proposition.proposition_id
     _same_claim(claim, proposition, name)
@@ -462,7 +519,7 @@ def statement_task(claim: Claim, proposition: FrozenProposition, contract: Compo
             CheckSubject.LEAN_STATEMENT, question, FindingText.of(claim), with_definitions(proposition.statement),
             proposition.statement.imports, proposition.reading,
             tuple(ConditionText.of(known[item]) for item in sorted(proposition.assumption_ids)),
-            tuple(excerpts), tuple(omitted)))
+            tuple(excerpts), tuple(omitted), tuple(lists)))
 
 
 def _duties(fact: ExternalAssumption, contract: ComponentContract) -> dict[str, ExternalAssumption]:
@@ -529,7 +586,7 @@ def _question(assumption: ExternalAssumption) -> str:
 
 
 def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt], omitted: Iterable[str] = (),
-                    author: Agent | None = None, *, manifest: ModelManifest | None = None,
+                    lists: Iterable[SourceList] = (), author: Agent | None = None, *, manifest: ModelManifest | None = None,
                     contract: ComponentContract | None = None, others: Mapping[str, Modeled] = {}) -> CheckTask:
     """Ask about one assumption, once for every finding that relies on it.
 
@@ -542,6 +599,9 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
     formal text, because its author's words may promise less than a statement takes from it. A fact that
     names a caller's duty or other contracts needs its own ``contract``, and ``others`` with the rest. So
     does a description that takes something for granted, which its reader must know is decided apart from it.
+
+    When the code that calls the direct callers is missing, the agent is also asked whether one of them
+    hands on what it was given. If one does, this source does not show that the condition holds.
     """
     if not assumption.pinned:
         raise ValueError(f"assumption {assumption.assumption_id} does not name the code it is about")
@@ -555,12 +615,14 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
             *(describe_outside(assumption, manifest, contract) if manifest is not None else ()))
     if any(map(_claims_granted, said)):
         raise ValueError(f"a text about {assumption.assumption_id} contains {_GRANTED!r}, which only code may write there")
+    lists = tuple(lists)
     return CheckTask(
         CheckSubject.ASSUMPTION, assumption.assumption_id,
         assumption.content_sha256 if contract is None else assumption_sha256(assumption, contract, others, manifest), None,
         author or Agent(assumption.origin, "assumption-author"), StatementCheckRequest(
             CheckSubject.ASSUMPTION, _question(assumption), None, None, (), (*granted, *said),
-            (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
+            (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted), lists,
+            _HANDS_ON if asks_about_callers(CheckSubject.ASSUMPTION, lists) else None))
 
 
 def _granted(limit: ExternalAssumption) -> str:
@@ -644,7 +706,7 @@ def kind_sha256(assumption: ExternalAssumption, contract: ComponentContract) -> 
 
 
 def kind_task(assumption: ExternalAssumption, contract: ComponentContract, excerpts: Iterable[Excerpt],
-              omitted: Iterable[str] = (), author: Agent | None = None) -> CheckTask:
+              omitted: Iterable[str] = (), lists: Iterable[SourceList] = (), author: Agent | None = None) -> CheckTask:
     """Ask whether an assumption is really a fact about what an object holds between calls.
 
     Such a fact has to be proved, so one that is filed as somebody's duty would get a refutation
@@ -658,7 +720,7 @@ def kind_task(assumption: ExternalAssumption, contract: ComponentContract, excer
             ("The first condition is the one that is asked about.",
              "The other conditions are facts about objects, which are proved separately." if given
              else "No facts about objects are given."),
-            tuple(map(ConditionText.of, (assumption, *given))), tuple(excerpts), tuple(omitted)))
+            tuple(map(ConditionText.of, (assumption, *given))), tuple(excerpts), tuple(omitted), tuple(lists)))
 
 
 def _reported_input_reading(proposition: FrozenProposition, assumption: ExternalAssumption, contract: ComponentContract,
@@ -683,8 +745,8 @@ def _reported_input_reading(proposition: FrozenProposition, assumption: External
 
 def reported_input_task(claim: Claim, proposition: FrozenProposition, assumption: ExternalAssumption,
                         contract: ComponentContract, manifest: ModelManifest, graph: CallGraph,
-                        excerpts: Iterable[Excerpt], omitted: Iterable[str] = (), *,
-                        others: Mapping[str, Modeled] = {}) -> CheckTask:
+                        excerpts: Iterable[Excerpt], omitted: Iterable[str] = (),
+                        lists: Iterable[SourceList] = (), *, others: Mapping[str, Modeled] = {}) -> CheckTask:
     """Ask whether what the finding describes really never happens, as a condition of the contract says.
 
     ``assumption_task`` asks about the condition alone. This one has the finding, so a path that it
@@ -708,11 +770,11 @@ def reported_input_task(claim: Claim, proposition: FrozenProposition, assumption
         proposition.mapping.author, StatementCheckRequest(
             CheckSubject.REPORTED_INPUT, _DOCUMENTED if documented else _NEVER_ARRIVES, FindingText.of(claim), None, (),
             tuple(_reported_input_reading(proposition, assumption, contract, manifest, graph)),
-            (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
+            (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted), tuple(lists)))
 
 
 def outside_answer_task(answer: ScriptedAnswer, author: Agent, excerpts: Iterable[Excerpt] = (),
-                        omitted: Iterable[str] = ()) -> CheckTask:
+                        omitted: Iterable[str] = (), lists: Iterable[SourceList] = ()) -> CheckTask:
     """Ask whether an outside function can really give the answer that a stand-in gave in a native run.
 
     The contract's assumption is not shown, because the answer is known to agree with it.
@@ -723,7 +785,7 @@ def outside_answer_task(answer: ScriptedAnswer, author: Agent, excerpts: Iterabl
             (f"The function: {answer.symbol}",
              *(f"Argument {index}: {text}" for index, text in enumerate(answer.arguments, 1)),
              f"The answer: {answer.result}", *(f"It writes: {text}" for text in answer.writes)),
-            (), tuple(excerpts), tuple(omitted)))
+            (), tuple(excerpts), tuple(omitted), tuple(lists)))
 
 
 def _bare(text: str) -> ConditionText:
@@ -820,7 +882,7 @@ def reported_input_sha256(proposition: FrozenProposition, assumption: ExternalAs
 
 
 def input_limits_task(function_id: str, contract: ComponentContract, manifest: ModelManifest, graph: CallGraph,
-                      excerpts: Iterable[Excerpt], omitted: Iterable[str] = (),
+                      excerpts: Iterable[Excerpt], omitted: Iterable[str] = (), lists: Iterable[SourceList] = (),
                       author: Agent | None = None) -> CheckTask:
     """Ask whether the contract leaves out a limit on an entry function, once for every finding.
 
@@ -841,7 +903,7 @@ def input_limits_task(function_id: str, contract: ComponentContract, manifest: M
             (f"The call: {scoped.qualified_name}",
              *(f"Called from outside the source: {row.description}" for row in _ways_in(function_id, contract)),
              *(() if conditions else ("No conditions are listed.",))),
-            conditions, tuple(excerpts), tuple(omitted)))
+            conditions, tuple(excerpts), tuple(omitted), tuple(lists)))
 
 
 def start_problem(native: NativeReproduction, contract: ComponentContract) -> str | None:
@@ -893,7 +955,7 @@ def _harness_limits_sha256(reading: HarnessReading, contract: ComponentContract 
 
 
 def harness_tasks(claim: Claim, reading: HarnessReading, excerpts: Iterable[Excerpt], omitted: Iterable[str] = (),
-                  contract: ComponentContract | None = None) -> tuple[CheckTask, ...]:
+                  lists: Iterable[SourceList] = (), contract: ComponentContract | None = None) -> tuple[CheckTask, ...]:
     """Every question about a harness: does it match its finding, and what does it take for granted.
 
     A limit, an assumption or one chosen state can hide a failure, so a refutation needs each to be
@@ -902,14 +964,15 @@ def harness_tasks(claim: Claim, reading: HarnessReading, excerpts: Iterable[Exce
     function.
     """
     _same_claim(claim, reading, reading.harness_id)
-    shown, left, native = tuple(excerpts), tuple(omitted), reading.engine is HarnessEngine.NATIVE
+    shown, left, parts = tuple(excerpts), tuple(omitted), tuple(lists)
+    native = reading.engine is HarnessEngine.NATIVE
     listed = tuple(map(_bare, reading.conditions.values()))
 
     def ask(subject: CheckSubject, name: str, digest: str, question: str, conditions: tuple[ConditionText, ...],
             words: tuple[str, ...] = (), whole: bool = False) -> CheckTask:
         return CheckTask(subject, name, digest, reading.claim, reading.author, StatementCheckRequest(
             subject, question, FindingText.of(claim) if whole else None, reading.source if whole else None,
-            reading.options if whole else (), words, conditions, shown, left))
+            reading.options if whole else (), words, conditions, shown, left, parts))
 
     calls = (f"The call: {reading.function}", *(
         f"Called from outside the source: {row.description}" for row in _harness_ways_in(reading, contract)))
@@ -970,18 +1033,28 @@ def _counting(rows: Iterable[StatementCheck], checkers: Mapping[CheckSubject, Ag
     return rows if checkers is None else (row for row in rows if checkers.get(row.subject) == row.checker)
 
 
+def _standing_order(row: StatementCheck) -> tuple[int, int]:
+    """A no comes first, then the answers with the most source, and of those the worst."""
+    sure = row.answer is CheckAnswer.NO or row.subject is CheckSubject.FAILURE_CLASS
+    return 0 if sure else row.shortfall, _WORST_FIRST.index(row.answer)
+
+
 def index_checks(rows: Iterable[StatementCheck],
                  checkers: Mapping[CheckSubject, Agent] | None = None) -> dict[str, StatementCheck]:
     """The answer that stands for each content. Give ``rows`` oldest first.
 
-    The worst answer wins, so asking again until the answer is yes gains nothing. With ``checkers``,
-    answers by any other agent, model or prompt do not count, and neither does an answer to a question
-    that no agent is named for.
+    The worst answer wins, so asking again until the answer is yes gains nothing. Only a ``cannot_tell``
+    that was given while source was missing gives way to an answer with more of it. An answer that does
+    not say what was missing does not count, and neither does a yes without the answer about the direct
+    callers when that is needed. With ``checkers``, answers by any other agent, model or prompt do not
+    count, and neither does an answer to a question that no agent is named for.
     """
     standing: dict[str, StatementCheck] = {}
     for row in _counting(rows, checkers):
+        if row.subject is not CheckSubject.FAILURE_CLASS and (row.lists is None or not row.counts(row.answer)):
+            continue
         known = standing.get(row.subject_sha256)
-        if known is None or _WORST_FIRST.index(row.answer) < _WORST_FIRST.index(known.answer):
+        if known is None or _standing_order(row) < _standing_order(known):
             standing[row.subject_sha256] = row
     return standing
 

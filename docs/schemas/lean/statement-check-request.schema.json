@@ -102,6 +102,21 @@
         "pattern": "\\S"
       },
       "uniqueItems": true
+    },
+    "lists": {
+      "type": "array",
+      "description": "Which lists of source the question had and what of each was missing. Only for the record: the agent reads omitted. A request without it does not say what was missing.",
+      "maxItems": 6,
+      "items": {
+        "$ref": "#/$defs/source_list"
+      }
+    },
+    "caller_question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "\\S",
+      "description": "A second question, about what the direct callers hand on. Only when the code that calls them is not shown."
     }
   },
   "$defs": {
@@ -372,6 +387,50 @@
           "minLength": 1,
           "maxLength": 200000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "source_list": {
+      "type": "object",
+      "description": "One list of source that a question had. missing names the parts that were not shown, nearest first, and count is their number. settled: code worked the whole list out by following every pointer.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "settled",
+        "count",
+        "missing"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "may_change",
+            "can_call",
+            "is_called",
+            "calls_caller",
+            "other_writes",
+            "other_threads",
+            "other"
+          ]
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
         }
       }
     }

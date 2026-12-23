@@ -27,11 +27,13 @@ from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import ProofEvidence
 from appsec_review.lean.determination.rounds import total_cost
 from appsec_review.lean.extract.library import IMPORT, support_modules
+from appsec_review.lean.determination.library_module import MAPS
+from appsec_review.lean.map_lemmas import map_lemma_statements, map_lemmas, with_map_lemmas
 from appsec_review.lean.proof_library import proof_library_statements
 
 from .inputs import Ground
 from .measure import Meter
-from .pieces import THEOREM, Draft, Piece, Shelf, assemble, read_draft
+from .pieces import CONTENTS, THEOREM, Draft, Piece, Shelf, assemble, read_draft
 from .records import LeanUse, ProofTry, Step, StepKind, StepResult, TryResult
 from .settings import DeterminationSettings
 
@@ -258,9 +260,22 @@ class _Work:
         return self.ground.component.modules
 
     @property
+    def contents(self) -> list[str]:
+        """Those of ``CONTENTS`` that the statement brings."""
+        return [name for name in CONTENTS if name in self.texts]
+
+    @property
+    def shared(self) -> tuple[Piece, ...]:
+        """The kept pieces that a lemma about a called function can use."""
+        return tuple(row for row in self.shelf.pieces if set(row.contents) <= set(self.contents))
+
+    @property
     def kept(self) -> tuple[Piece, ...]:
         """Each piece comes after those it uses, because a shared one never uses one about the statement."""
-        return *self.shelf.pieces, *self.pieces
+        return *self.shared, *self.pieces
+
+    def offered(self, function: str) -> int:
+        return sum(row.function == function and row.offers for row in self.shared)
 
 
 @dataclass
@@ -370,9 +385,10 @@ class ProofSearch:
 
     # -- the checker
 
-    def _run(self, work: _Work, modules: Sequence[ProofModule], file: str, theorem: str | None,
-             about_statement: bool = True) -> _Checked:
+    def _run(self, work: _Work, proof: Sequence[ProofModule], file: str, theorem: str | None,
+             needs_statement: bool = True) -> _Checked:
         """Check a proof of ``theorem``, or only compile the last module when there is none yet."""
+        modules = with_map_lemmas(proof)
         self.store.text(f"{file}.lean", modules[-1].text)
         done = problem = None
         with self.meter.measure() as use:
@@ -380,7 +396,7 @@ class ProofSearch:
                 if theorem is not None:
                     done = self._checks(work).check(work.question, theorem, modules)
                 else:
-                    done = self._checks(work).compile_module(work.question if about_statement else None, modules)
+                    done = self._checks(work).compile_module(work.question if needs_statement else None, modules)
             except Exception as error:  # noqa: BLE001 - it affects this statement only
                 problem = f"{type(error).__name__}: {error}"
         if done is not None:
@@ -485,10 +501,10 @@ class ProofSearch:
     def _request(self, work: _Work, group: _Group) -> dict[str, Any]:
         """What the writer sees: this function, the lemmas it can use, and its last attempts."""
         frozen, support = work.statement.statement, set(work.texts) - set(work.model)
-        start = (*group.functions, *(frozen.imports if group.whole else ()))
+        start = (*group.functions, *(frozen.imports if group.whole else work.contents))
         called = dict.fromkeys(name for row in group.functions for name in IMPORT.findall(work.model[row])
                                if name in work.model and name not in group.functions)
-        group.offered = {name: work.shelf.offered(name) for name in called}
+        group.offered = {name: work.offered(name) for name in called}
         lemmas = [row.shown(row.name in group.made) for row in work.kept
                   if row.name in group.made or row.offers and row.function in {*group.functions, *called}]
         if group.whole:
@@ -500,7 +516,8 @@ class ProofSearch:
             **goal, "model": {name: work.model[name] for name in group.functions},
             "called": _called({name: work.model[name] for name in called}),
             "library": {name: work.texts[name] for name in reached(work.texts, start) if name in support},
-            "general_lemmas": self._library, "lemmas": lemmas, "answers": group.answers,
+            "general_lemmas": self._library + (map_lemma_statements() if MAPS in work.contents else ""),
+            "lemmas": lemmas, "answers": group.answers,
             "attempts": _shown(group.attempts), "tries_left": self.limits.tries - group.refused,
             **({"earlier_proof": _earlier(group.known)} if group.known is not None else {}),
         }
@@ -521,7 +538,7 @@ class ProofSearch:
                                             f"on lemmas about {function}")
         try:
             if function not in work.shelf.closed:
-                if work.shelf.offered(function) > offered:
+                if work.offered(function) > offered:
                     return "Other lemmas about this function were proved in the meantime. They are listed in lemmas."
                 part = _Group((function,), wanted)
                 try:
@@ -565,12 +582,14 @@ class ProofSearch:
         return False
 
     def _compile(self, work: _Work, group: _Group, draft: Draft, file: str) -> tuple[Piece, _Checked]:
-        kept = work.kept if group.whole else work.shelf.pieces
+        kept = work.kept if group.whole else work.shared
         piece = assemble(draft, work.shelf.new_name(group.name), group.functions, kept,
                          work.statement.statement if group.whole else None)
         theorem = f"{piece.namespace}.{THEOREM}" if draft.proves_statement else None
-        before = [row.module for row in kept if piece.about_statement or not row.about_statement]
-        return piece, self._run(work, [*before, piece.module], file, theorem, piece.about_statement)
+        needs_statement = piece.about_statement or bool(piece.contents)
+        before = [row.module for row in kept if piece.about_statement or
+                  not row.about_statement and (needs_statement or not row.contents)]
+        return piece, self._run(work, [*before, piece.module], file, theorem, needs_statement)
 
     def _salvage(self, work: _Work, group: _Group, piece: Piece, refused: _Checked,
                  file: str) -> tuple[set[str], _Checked]:
@@ -615,9 +634,10 @@ def _called(texts: Mapping[str, str]) -> list[dict[str, str]]:
 
 
 def _earlier(known: KnownProof) -> dict[str, Any]:
-    """An earlier proof, from its theorem backwards as far as there is room."""
+    """An earlier proof, from its theorem backwards as far as there is room. The lemmas about maps are listed anyway."""
     room, shown = _EARLIER_CHARACTERS, []
-    for row in reversed(known.modules):
+    general = {row.name for row in map_lemmas()}
+    for row in reversed([row for row in known.modules if row.name not in general]):
         room -= len(row.text)
         if room >= 0:
             shown.append({"module": row.name, "lean": row.text})

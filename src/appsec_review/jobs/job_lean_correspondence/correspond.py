@@ -8,7 +8,8 @@ another contract is used again where it would give the same result.
 
 A comparison also shows whether the descriptions of functions outside the model fit what those functions
 did. When that is not known for a kept record, its function is compared again. The record stays, unless
-the model and the code now disagree, or the function could not be compared before.
+the model and the code now disagree, or the function could not be compared before. A record is not kept
+if answers in its comparison were chosen from a description that may say something else now.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from appsec_review.lean.compare.run import Comparison
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import CorrespondencePart
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.description_tests import needed, tests_id
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelFunction
 from appsec_review.lean.determination.rounds import RoundItem
@@ -33,7 +35,7 @@ from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Dis
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.lean.extract.library import Key
 
-from .described import LATER, Described, descriptions, from_comparison, needed, not_run, still_stands, tests_id
+from .described import LATER, Described, descriptions, from_comparison, not_run, outdated_answers, still_stands
 from .shared import ContractComparisons, Origin
 
 _GONE = {UpkeepAction.REMOVED: Disposition.RETIRED, UpkeepAction.UNTRACEABLE: Disposition.UNTRACEABLE}
@@ -128,7 +130,7 @@ class _Results:
             out.kept = tuple(row for row in out.kept if row != name)
             out.overturned = (*out.overturned, name)
             # The new record has the ID of the old one. What its calls showed takes the place of reasons for not knowing.
-            old = {tests_id(item, out.records[name]) for item in needed(self.state, name, self.rows)}
+            old = {tests_id(item, out.records[name]) for item in needed(self.state.manifest, name, self.rows)}
             out.described = {k: row for k, row in out.described.items() if k not in old or row.not_run is None}
         if name in out.kept:
             record, spent = out.records[name], round(result.seconds * 1000) + extra_ms
@@ -160,7 +162,7 @@ class _Results:
 
     def _missing(self, name: str, record: FunctionCorrespondence, spent_ms: int) -> list[tuple[str, Cost]]:
         """The descriptions still without a document, each with its share of time that no record counts."""
-        found = [item for item in needed(self.state, name, self.rows) if tests_id(item, record) not in self.out.described]
+        found = [item for item in needed(self.state.manifest, name, self.rows) if tests_id(item, record) not in self.out.described]
         share = round(spent_ms / max(1, len(found)))
         return [(item, Cost(wall_ms=share, container_ms=share)) for item in found]
 
@@ -275,8 +277,16 @@ class ComponentUpdate:
             items, kept = plan_correspondences(records, previous.inventory, state)
             self.planned = {item.subject: item for item in items}
             saved = {row.tests_id: row for row in previous.description_tests}
+        rows = descriptions(state)
+        for name, record in list(kept.items()):
+            if outdated := outdated_answers(record, rows, saved):
+                del kept[name]
+                self.planned[name] = replace(
+                    self.planned[name], action=UpkeepAction.REDO,
+                    reason=f"answers in the comparison were chosen from a description that may say something else now: "
+                           f"{', '.join(outdated)}")
         self.out = ComponentRound(records=dict(kept), kept=tuple(sorted(kept)))
-        self.results = _Results(state, harness, self.out, descriptions(state), keep)
+        self.results = _Results(state, harness, self.out, rows, keep)
         unknown = _carry_over(self.results, saved)
         #: Functions without a result so far.
         self.left = {row.function_id: row for row in state.manifest.functions
@@ -339,7 +349,6 @@ class ComponentUpdate:
                        *(_Group(unit, {symbol: name}) for (unit, symbol), name in found if name in self.why)])
         while queue and not budget.used_up:
             queue.extend(self._run(comparisons, queue.popleft(), budget.clock))
-        self.out.notes = tuple(dict.fromkeys((*self.out.notes, *comparisons.notes)))
 
     def _run(self, comparisons: Comparisons, group: _Group, clock: Callable[[], float]) -> list[_Group]:
         """Compare one group. Returns what has to be tried again."""
@@ -351,7 +360,12 @@ class ComponentUpdate:
             failure = f"{type(e).__name__}: {e}"
             image = str(e) if isinstance(e, ImageNotUsable) else ""
         share = round((clock() - start) * 1000 / len(group.functions))
-        weaker = len(comparisons.notes) > notes
+        weaker = tuple(comparisons.notes[notes:])
+        if weaker and len(group.functions) > 1:
+            # The part that is missing may be there for a function that is compared alone.
+            results, failure = {}, failure or weaker[-1]
+        elif weaker:
+            self.out.notes = tuple(dict.fromkeys((*self.out.notes, *weaker)))
         again: dict[str, str] = {}
         for symbol, name in group.functions.items():
             self.without_image.pop(name, None)
@@ -429,7 +443,7 @@ def _carry_over(results: _Results, saved: Mapping[str, DescriptionTests]) -> set
     unknown = set()
     for name in results.out.kept:
         record = results.out.records[name]
-        for item in needed(results.state, name, results.rows):
+        for item in needed(results.state.manifest, name, results.rows):
             if (tests := still_stands(results.state, results.rows[item], record, saved)) is None:
                 unknown.add(name)
             else:
@@ -469,7 +483,7 @@ def round_gaps(contract_id: str, out: ComponentRound, unit_id: str) -> list[dict
         gaps.append(gap(GapCode.PRODUCER_REPORTED_GAP, f"modeled functions that could not be compared: {refused}; "
                         "each record says why", contract_id))
     about = {row.assumption.id for row in out.described.values()}
-    if untested := about - {row.assumption.id for row in out.described.values() if row.not_run is None}:
+    if untested := about - {row.assumption.id for row in out.described.values() if row.checked}:
         gaps.append(gap(GapCode.PRODUCER_REPORTED_GAP, "descriptions of functions outside the model that no comparison "
                         f"could test: {len(untested)} of {len(about)}; each record of these tests says why", contract_id))
     return gaps

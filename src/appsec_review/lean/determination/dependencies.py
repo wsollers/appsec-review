@@ -9,6 +9,8 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from ._fields import Fields, plain
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Program
+from .description_tests import DescriptionRecord, checkable_descriptions, description_sha256
+from .disagreements import against
 from .facts import (
     NOT_ATTEMPTED,
     ContractNeeds,
@@ -21,7 +23,7 @@ from .facts import (
 from .finding_words import FindingWords
 from .identity import Dependency, Tool
 from .inventory import CallGraph
-from .model import FunctionCorrespondence, ModelManifest, UncaughtException, assumption_index
+from .model import FunctionCorrespondence, ModelDisagreement, ModelManifest, UncaughtException, assumption_index
 from .other_builds import OtherBuild, other_builds_at
 from .proposition import FrozenProposition, used_assumptions
 from .result import BuildDifference, FactUse, RunUse
@@ -38,7 +40,14 @@ from .statement_check import (
     reported_inputs,
 )
 from .tracing import functions_at, may_be_generated
-from .vocabulary import BuildComparisonResult, CheckSubject, DependencyChangeKind, DependencyKind, FailureClass
+from .vocabulary import (
+    BuildComparisonResult,
+    CheckSubject,
+    DependencyChangeKind,
+    DependencyKind,
+    FailureClass,
+    Outcome,
+)
 
 K = DependencyKind
 NO_KNOWN_CALLER = canonical_json_sha256("no known caller")
@@ -97,6 +106,10 @@ class DecisionState:
     ``proof_library_sha256`` is the current lemma library. While it is None, a proof that used the
     library doesn't count.
     ``failures`` holds what ``index_failures`` found: every standing answer about the words of a finding.
+    ``description_tests`` holds what ``index_tests`` found in the comparisons of all contracts. While it is
+    None, nobody looked whether a real call contradicts a description, and no refutation may rest on one.
+    ``disagreements`` holds the inputs on which a search of this or an earlier round saw the compiled code
+    do what no run of a model did. While it is None, nobody looked, and no refutation may rest on a model.
     """
 
     contract: ComponentContract
@@ -111,6 +124,8 @@ class DecisionState:
     others: Mapping[str, DecisionState] = field(default_factory=dict, repr=False)
     proof_library_sha256: str | None = None
     failures: Mapping[str, tuple[StatementCheck, ...]] = field(default_factory=dict)
+    description_tests: Mapping[str, DescriptionRecord] | None = None
+    disagreements: tuple[ModelDisagreement, ...] | None = None
     _needs: dict[tuple[str, str], tuple[FactNeed, ...]] = field(
         default_factory=dict, init=False, repr=False, compare=False)
 
@@ -164,7 +179,8 @@ class Grounds:
         needed, own = state.facts_needed(proposition.assumption_ids), state.contract.contract_id
         everyone = {**state.others, own: state}
         states = {name: state if name == own else replace(everyone[name], others={
-            other: row for other, row in everyone.items() if other != name}) for name in needed}
+            other: row for other, row in everyone.items() if other != name},
+            description_tests=state.description_tests) for name in needed}
         uses = {name: tuple(_fact_use(row, states[name]) for row in part.needs) for name, part in needed.items()}
         proved = _proved(needed, uses, states)
 
@@ -466,8 +482,9 @@ def _fact_dependencies(ground: Grounds) -> list[Dependency]:
     return [Dependency(K.FACT_PROOF, name, canonical_json_sha256(found)) for name, found in rows.items()]
 
 
-def _ground_dependencies(ground: Grounds, state: DecisionState, asked: tuple[Question, ...]) -> list[Dependency]:
-    rows = []
+def _ground_dependencies(ground: Grounds, state: DecisionState, asked: tuple[Question, ...],
+                         tested: bool) -> list[Dependency]:
+    rows = _tested_dependencies(ground, state) if tested else []
     for subject, name, digest in asked:
         found = [row.identity_sha256 for row in state.answers(subject, digest)]
         rows.append(Dependency(
@@ -486,6 +503,31 @@ def searched_for(ground: Grounds, state: DecisionState) -> tuple[ExternalAssumpt
     """The conditions used here that a search of the programs answers."""
     known = assumption_index(state.contract, state.manifest)
     return tuple(known[name] for name in ground.assumption_ids if name in known and known[name].searched)
+
+
+def recorded_calls(ground: Grounds, state: DecisionState) -> tuple[tuple[str, DescriptionRecord | None], ...]:
+    """The descriptions used here that real calls can contradict, with what they say. None if nobody looked."""
+    described, found = checkable_descriptions(state.contract, state.manifest), state.description_tests
+    return tuple((name, None if found is None else found.get(
+        description_sha256(described[name]), DescriptionRecord(name))) for name in ground.assumption_ids
+        if name in described)
+
+
+def contradicted_models(ground: Grounds,
+                        state: DecisionState) -> tuple[tuple[str, tuple[ModelDisagreement, ...] | None], ...]:
+    """Each modeled function used here, with the inputs that show its model wrong. None if nobody looked."""
+    return tuple((name, None if state.disagreements is None else against(
+        state.manifest.function(name), state.graph, state.disagreements)) for name in ground.functions)
+
+
+def _tested_dependencies(ground: Grounds, state: DecisionState) -> list[Dependency]:
+    """Whether something real contradicts each description and each model. More of the same doesn't make a decision stale."""
+    return [*(Dependency(K.DESCRIPTION_TESTS, name, None if row is None or row.missing and not row.contradictions
+                         else canonical_json_sha256(["contradicted", bool(row.contradictions)]))
+              for name, row in recorded_calls(ground, state)),
+            *(Dependency(K.MODEL_DISAGREEMENT, name, None if found is None else canonical_json_sha256(
+                ["contradicted", *sorted({row.kind.value for row in found})]))
+              for name, found in contradicted_models(ground, state))]
 
 
 def leaves_out_exceptions(ground: Grounds, state: DecisionState) -> tuple[str, ...]:
@@ -513,9 +555,9 @@ def _exception_dependencies(ground: Grounds, state: DecisionState) -> list[Depen
     return rows
 
 
-def _shared_dependency(part: Part) -> Dependency:
+def _shared_dependency(part: Part, tested: bool) -> Dependency:
     """One row for everything a decision rests on in another contract. Unknown when any of it is."""
-    rows = _sorted([*_ground_dependencies(part.ground, part.state, ground_questions(part.ground, part.state)),
+    rows = _sorted([*_ground_dependencies(part.ground, part.state, ground_questions(part.ground, part.state), tested),
                     _other_build_dependency(None, part.ground, part.state)])
     return Dependency(K.SHARED_FACTS, part.state.contract.contract_id, None if any(
         row.sha256 is None for row in rows) else canonical_json_sha256(
@@ -523,19 +565,23 @@ def _shared_dependency(part: Part) -> Dependency:
 
 
 def decision_dependencies(claim: Claim, proposition: FrozenProposition, state: DecisionState,
-                          used: RunUse = RunUse()) -> tuple[Dependency, ...]:
+                          used: RunUse = RunUse(), outcome: Outcome | None = None) -> tuple[Dependency, ...]:
     """Everything a decision rests on. A carried decision needs all of it unchanged.
+
+    A confirmation rests on a failure of the native code, so neither tests of descriptions nor anything
+    that is wrong with a model can change it.
 
     The translator is not listed. What an edit to it can change is here by itself: the models, which
     of the claimed functions have one, and the generated assumptions.
     """
     stated, ground = proposition.stated_functions, Grounds.of(proposition, state)
+    tested = outcome is not Outcome.CONFIRMED
     rows = {row.key: row for row in (
         *proposition_dependencies(claim, stated[0], state.contract, state.manifest, state.graph, stated[1:]),
         *evidence_dependencies(proposition, state))
         } if all(state.manifest.function(item) is not None for item in stated) else {}
-    extra = _ground_dependencies(ground, state, questions(claim, proposition, state, used))
-    extra.extend(map(_shared_dependency, ground.parts))
+    extra = _ground_dependencies(ground, state, questions(claim, proposition, state, used), tested)
+    extra.extend(_shared_dependency(part, tested) for part in ground.parts)
     extra.extend(_caller_coverage(claim, proposition, ground, state))
     extra.extend((
         _claimed_code(claim, state.manifest, state.graph),

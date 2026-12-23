@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tomllib
@@ -257,6 +258,60 @@ def test_the_github_scan_checks_its_source_and_yields_to_another_run(ddnet, tmp_
     with pytest.raises(SystemExit, match="source is not a clean checkout"):
         ddnet.github_scan("20.2.1", document, True)
     assert len(containers) == 1
+
+
+@pytest.mark.parametrize("suite, expected", [
+    (None, ["cpp-code-scanning.qls", "cpp-security-extended.qls"]),
+    ("default", ["cpp-code-scanning.qls"]),
+    ("extended", ["cpp-security-extended.qls"]),
+], ids=["both", "default", "extended"])
+def test_the_github_scan_runs_only_the_named_suite(ddnet, monkeypatch, suite, expected):
+    document, containers = scannable(ddnet, monkeypatch)
+
+    ddnet.github_scan("20.2.1", document, False, suite)
+
+    analyses = [line for line in containers[0][-1].splitlines() if "codeql database analyze" in line]
+    assert [re.search(r"codeql-suites/(\S+)", line)[1] for line in analyses] == expected
+    assert all("--sarif-add-snippets" in line for line in analyses)
+
+
+def test_the_github_scan_queries_a_kept_database_only_if_it_is_complete_and_of_this_commit(ddnet, monkeypatch):
+    document, containers = scannable(ddnet, monkeypatch)
+    commit = document["snapshots"]["20.2.1"]["commit"]
+    database = ddnet.STATE / "20.2.1/github-scan/database"
+    for sha, state in ((None, None), ("0" * 40, "true"), (commit, "false")):
+        if sha:
+            database.mkdir(exist_ok=True)
+            (database / "codeql-database.yml").write_text(
+                f"creationMetadata:\n  sha: {sha}\n  cliVersion: 2.27.0\nfinalised: {state}\n")
+        with pytest.raises(SystemExit, match="not a complete database"):
+            ddnet.github_scan("20.2.1", document, False, "extended", True)
+    assert containers == []
+
+    (database / "codeql-database.yml").write_text(
+        f"creationMetadata:\n  sha: {commit}\n  cliVersion: 2.27.0\nfinalised: true\n")
+    ddnet.github_scan("20.2.1", document, False, "extended", True)
+
+    steps = containers[0][-1]
+    assert "database create" not in steps and "cpp-security-extended.qls" in steps
+    assert 'test "$(codeql version --format=terse)" = 2.27.0' in steps
+
+
+def scannable(ddnet, monkeypatch):
+    """A clean checkout that may be scanned, and the containers that would have been started."""
+    document = ddnet.snapshots()
+    source = ddnet.STATE / "20.2.1/github-scan/source"
+    entry = repository(source)
+    (source / ".git/info/exclude").write_text("ddnet-libs\n")
+    libs = repository(source / "ddnet-libs")
+    document["snapshots"]["20.2.1"] = {
+        **document["snapshots"]["20.2.1"], "commit": entry["commit"], "libs_commit": libs["commit"]}
+    containers, real = [], ddnet.run
+    monkeypatch.setattr(ddnet, "run", lambda *argv, **options: (
+        containers.append(argv) or "" if argv[0] == "docker" else real(*argv, **options)))
+    monkeypatch.setattr(ddnet, "active_reviews", lambda: [])
+    monkeypatch.setattr(ddnet, "codeql_image", lambda name: "sha256:" + "a" * 64)
+    return document, containers
 
 
 def test_only_the_pinned_base_is_built_on_when_the_shared_tag_moves(ddnet, monkeypatch):

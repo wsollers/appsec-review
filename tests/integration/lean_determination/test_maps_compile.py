@@ -1,4 +1,4 @@
-"""What ``map(p, SIZE)`` and ``entry(p, SIZE, i)`` say about a ``std::map`` in memory.
+"""What ``map(p, SIZE)`` and ``entry(p, SIZE, i)`` say about a ``std::map`` in memory, and ``disjoint`` about many objects.
 
 Skips, naming the gap, when Docker or the Lean image is missing.
 """
@@ -23,6 +23,11 @@ STATEMENTS = {name: reader(*needs).statement(NO_UB) for name, needs in {
     "OPTIONS": ("map(r, 64)", ENTRIES.format("string(entry(r, 64, i), 2) ∧ distinct(string(entry(r, 64, i), 2))"),
                 ENTRIES.format("apart(owned(string(entry(r, 64, i), 2)), map(r, 64))"),
                 ENTRIES.format("each(j, u64(r + 40), i ≠ j → apart(string(entry(r, 64, i), 2), string(entry(r, 64, j), 2)))")),
+    # The last two conditions of OPTIONS in one.
+    "PIECES": ("map(r, 64)", "disjoint(map(r, 64), each(i, u64(r + 40), owned(string(entry(r, 64, i), 2))))"),
+    "LISTS": ("disjoint((r, 56), each(i, u64(r), every(k, 2, (ptr(ptr(r + 8 + 8 * i) + 8 * k), 4) if ptr(r + 8 + 8 * i) ≠ null)))",),
+    # With more parts than other conditions may have.
+    "MANY": (f"disjoint((ptr(r + 8), 8), {', '.join(f'every(i, 2, (r + {16 * k} + 8 * i, 8) if i < u64(r))' for k in range(30))})",),
     # As long as what a contract needs for a server with a map of users, each with eleven strings, and one of options.
     "SERVER": (
         f"{USERS} ∧ u64(r + 128) < 0x4000000000 ∧ {OPTIONAL} ∧ apart({USERS}, {OPTIONAL}) ∧ apart(owned({USERS}), r, 1784)",
@@ -38,6 +43,10 @@ STATEMENTS = {name: reader(*needs).statement(NO_UB) for name, needs in {
                          f"apart(string({USER}, 10), string({OTHER} + 448)) ∧ apart(string({USER} + 448), string({OTHER} + 448)))"),
         EACH_USER.format(f"each(j, u64(r + 176), apart(string({USER}, 10), string({OPTION}, 2)) ∧ "
                          f"apart(string({USER} + 448), string({OPTION}, 2)))")),
+    # The last three conditions of SERVER in one, and that nothing is in the server itself.
+    "MEMBERS": (f"{USERS} ∧ {OPTIONAL}", f"disjoint((r, 1784), owned({USERS}), owned({OPTIONAL}), "
+                f"{EACH_USER.format(f'every(k, 11, owned(string({USER} + 32 * k)) if k < 10)')}, "
+                f"{EACH_USER.format(f'owned(string({USER} + 448))')}, each(j, u64(r + 176), owned(string({OPTION}, 2))))"),
 }.items()}
 VERDICTS = """
 set_option maxRecDepth 10000
@@ -105,6 +114,47 @@ example : ¬ OPTIONS.Allowed (options 3) r := by unfold OPTIONS.Allowed; decide 
 example : ¬ OPTIONS.Allowed (options 1) r := by unfold OPTIONS.Allowed; decide +kernel
 example : OPTIONS.Allowed empty r := by unfold OPTIONS.Allowed; decide +kernel
 
+example : PIECES.Allowed (options 4) r := by unfold PIECES.Allowed; decide +kernel
+example : PIECES.Allowed empty r := by unfold PIECES.Allowed; decide +kernel
+example : ¬ PIECES.Allowed (options 3) r := by unfold PIECES.Allowed; decide +kernel
+/-- What is no string owns nothing here. That it is one has to be said as well, as in `OPTIONS`. -/
+example : PIECES.Allowed (options 1) r := by unfold PIECES.Allowed; decide +kernel
+
+def pair (one two : Ptr) : Block := { kind := .new, data := (ptrBytes one ++ ptrBytes two).toArray }
+/-- `n` lists, with two pointers each. -/
+def lists (n : Nat) (a b : Ptr) (one two : Block) : Mem := memory [
+  { kind := .stack, data := (num n 8 ++ ptrBytes a ++ ptrBytes b ++ gap 32).toArray }, one, two, letters 7, letters 3, letters 3]
+def inside (b i : Nat) : Ptr := .loc (.dyn b) i
+
+example : LISTS.Allowed (lists 2 (start 1) (start 2) (pair (start 3) (start 4)) (pair (start 5) (inside 3 4))) r := by
+  unfold LISTS.Allowed; decide +kernel
+/-- Two pieces that have two bytes in common, in different lists and in the same one. -/
+example : ¬ LISTS.Allowed (lists 2 (start 1) (start 2) (pair (start 3) (start 4)) (pair (start 5) (inside 3 2))) r := by
+  unfold LISTS.Allowed; decide +kernel
+example : ¬ LISTS.Allowed (lists 2 (start 1) (start 2) (pair (start 4) (start 5)) (pair (start 3) (inside 3 2))) r := by
+  unfold LISTS.Allowed; decide +kernel
+/-- One that is in the first piece. -/
+example : ¬ LISTS.Allowed (lists 1 (start 1) .null (pair (start 3) (inside 0 52)) (pair .null .null)) r := by
+  unfold LISTS.Allowed; decide +kernel
+/-- Nothing is at null, however often it is there. -/
+example : LISTS.Allowed (lists 2 (start 1) (start 2) (pair .null .null) (pair (start 3) .null)) r := by
+  unfold LISTS.Allowed; decide +kernel
+/-- No memory is asked for where the condition does not hold, or past the end. -/
+example : LISTS.Allowed (lists 2 (start 1) .null (pair (start 3) (start 4)) (pair .null .null)) r := by
+  unfold LISTS.Allowed; decide +kernel
+example : LISTS.Allowed (lists 1 (start 1) (start 4) (pair (start 3) (start 5)) (pair .null .null)) r := by
+  unfold LISTS.Allowed; decide +kernel
+/-- The second list has no pointers. -/
+example : ¬ LISTS.Allowed (lists 2 (start 1) (start 4) (pair (start 3) (start 5)) (pair .null .null)) r := by
+  unfold LISTS.Allowed; decide +kernel
+
+/-- In the first or in both halves of each 16 bytes is something, and one more piece is at `p`. -/
+def many (n : Nat) (p : Ptr) : Mem := memory [
+  { kind := .stack, data := (num n 8 ++ ptrBytes p ++ List.replicate 464 (Byte.val 0#8)).toArray }]
+example : MANY.Allowed (many 2 .null) r := by unfold MANY.Allowed; decide +kernel
+example : ¬ MANY.Allowed (many 2 (inside 0 200)) r := by unfold MANY.Allowed; decide +kernel
+example : MANY.Allowed (many 1 (inside 0 200)) r := by unfold MANY.Allowed; decide +kernel
+
 /-- A user with a key and an ID of 20 letters in blocks `key` and `id`, or without an ID. -/
 def user (b c : Nat) (up right : Ptr) (key : Nat) (id : Option Nat) : Block :=
   { kind := .new, data := (num c 4 ++ gap 4 ++ ptrBytes up ++ ptrBytes .null ++ ptrBytes right ++ long key 20 ++
@@ -127,6 +177,15 @@ example : ¬ SERVER.Allowed (server 5) r := by
   exact absurd h (by decide +kernel)
 example : ¬ SERVER.Allowed (server 8) r := by
   intro ⟨_, _, _, _, _, _, _, _, _, h⟩
+  exact absurd h (by decide +kernel)
+
+example : MEMBERS.Allowed (server 7) r := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> decide +kernel
+example : ¬ MEMBERS.Allowed (server 5) r := by
+  intro ⟨_, _, _, h⟩
+  exact absurd h (by decide +kernel)
+example : ¬ MEMBERS.Allowed (server 8) r := by
+  intro ⟨_, _, _, h⟩
   exact absurd h (by decide +kernel)
 
 /-- A proof gets both strings of any entry from the condition, however many there are. -/

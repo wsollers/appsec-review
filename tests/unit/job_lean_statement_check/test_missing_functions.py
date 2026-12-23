@@ -55,7 +55,7 @@ def test_a_function_that_may_change_the_object_is_named_and_others_are_counted(t
         tmp_path, 2500, fill=("relay",))
     fact = scene.contract.assumption("buffer-count")
     assert fact is not None
-    excerpts, omitted = for_assumption(code, fact)
+    excerpts, omitted, _ = for_assumption(code, fact)
     assert "void hand_on(int *count)" in "\n".join(row.text for row in excerpts)
     named = headed(omitted, "NOT SHOWN, BUT THEY MAY CHANGE IT")
     assert omitted[0] == named and named.index("wipe (src/packet.cpp:") < named.index("set (src/packet.cpp:")
@@ -69,7 +69,7 @@ def test_a_long_list_says_how_many_more_there_are(tmp_path: Path) -> None:
     scene, code = grown(buffer_target(), BUFFER_SOURCE, more, dict.fromkeys(names, ()), tmp_path, 1500)
     fact = scene.contract.assumption("buffer-count")
     assert fact is not None
-    excerpts, omitted = for_assumption(code, fact)
+    excerpts, omitted, _ = for_assumption(code, fact)
     missing = [name for name in names if f"void {name}(" not in "\n".join(row.text for row in excerpts)]
     named = headed(omitted, "NOT SHOWN, BUT THEY MAY CHANGE IT")
     listed = sum(f"{name} (" in named for name in missing)
@@ -99,7 +99,7 @@ def test_a_missing_caller_and_a_missing_function_that_makes_the_passed_value_are
     code, frozen = reported(tmp_path, 1500)
     duty = code.contract.assumption("caller-length")
     assert duty is not None
-    for excerpts, omitted in (for_reported_input(code, finding(), frozen, duty), for_entry(code, "parse")):
+    for excerpts, omitted, _ in (for_reported_input(code, finding(), frozen, duty), for_entry(code, "parse")):
         shown = "\n".join(row.text for row in excerpts)
         assert "int serve(" in shown and "int inner(" in shown and "int outer(" not in shown
         assert "outer (" in headed(omitted, "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION")
@@ -111,7 +111,7 @@ def test_nothing_is_named_when_everything_fits(tmp_path: Path) -> None:
     code, frozen = reported(tmp_path, 60_000)
     duty = code.contract.assumption("caller-length")
     assert duty is not None
-    for _, omitted in (for_reported_input(code, finding(), frozen, duty), for_entry(code, "parse")):
+    for _, omitted, _ in (for_reported_input(code, finding(), frozen, duty), for_entry(code, "parse")):
         assert "NOT SHOWN" not in " ".join(omitted)
 
 
@@ -120,7 +120,7 @@ def test_a_duty_of_callers_shows_what_the_callers_call_and_names_what_that_calls
     scene, code = grown(target(), SOURCE, more, {"measure": ("deep",), "deep": ()}, tmp_path, 60_000, serve=("measure",))
     duty = scene.contract.assumption("caller-length")
     assert duty is not None
-    excerpts, omitted = for_assumption(code, duty)
+    excerpts, omitted, _ = for_assumption(code, duty)
     shown = "\n".join(row.text for row in excerpts)
     assert "size_t measure(" in shown and "size_t deep(" not in shown
     assert "deep (" in headed(omitted, "NOT SHOWN, BUT SHOWN CODE CALLS THEM")
@@ -167,7 +167,7 @@ def test_the_function_around_a_lambda_and_what_it_hands_over_are_shown(tmp_path:
     code, frozen = started(tmp_path, 60_000)
     duty = code.contract.assumption("caller-length")
     assert duty is not None
-    excerpts, omitted = for_reported_input(code, finding(), frozen, duty)
+    excerpts, omitted, _ = for_reported_input(code, finding(), frozen, duty)
     shown = "\n".join(row.text for row in excerpts)
     assert "int start(" in shown and "int sender(" in shown and "bystander" not in shown + " ".join(omitted)
 
@@ -176,7 +176,7 @@ def test_they_are_all_named_before_functions_that_only_might_call_it(tmp_path: P
     code, frozen = started(tmp_path, 1500, others=60)
     duty = code.contract.assumption("caller-length")
     assert duty is not None
-    _, omitted = for_reported_input(code, finding(), frozen, duty)
+    _, omitted, _ = for_reported_input(code, finding(), frozen, duty)
     certain, possible = (row for row in omitted if row.startswith("NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"))
     assert "start (" in certain and "dispatches_" not in certain
     assert "dispatches_" in possible and possible.endswith(" more.") and "start (" not in possible
@@ -187,7 +187,7 @@ def test_every_function_that_calls_it_directly_is_named(tmp_path: Path) -> None:
     names = [f"calls_it_in_way_number_{number}_{'x' * 40}" for number in range(60)]
     more = "".join(f"int {name}(const uint8_t *p) {{ return parse(p, 1); }} // {'x' * 300}\n" for name in names)
     _, code = grown(target(("parse",)), SOURCE, more, dict.fromkeys(names, ("parse",)), tmp_path, 1500)
-    excerpts, omitted = for_entry(code, "parse")
+    excerpts, omitted, _ = for_entry(code, "parse")
     shown = "\n".join(row.text for row in excerpts)
     listed = " ".join(row for row in omitted if row.startswith("NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"))
     assert all(len(row) <= 2000 for row in omitted) and " more." not in listed
@@ -201,7 +201,7 @@ def test_a_reference_can_name_functions_after_their_file(tmp_path: Path) -> None
     assert duty is not None
     for text, expected in ((f"{PATH}: serve and bounds", True), (f"{PATH} bounds: at most 4", True),
                            (f"{PATH}.txt: bounds", False), ("bounds", False)):
-        excerpts, _ = for_assumption(code, replace(duty, source_refs=(text,)))
+        excerpts, _, _ = for_assumption(code, replace(duty, source_refs=(text,)))
         shown = "\n".join(row.text for row in excerpts)
         assert ("int bounds(" in shown) is expected and "int other(" not in shown
 
@@ -214,7 +214,7 @@ def test_code_of_a_function_outside_its_own_lines_is_shown_or_named(tmp_path: Pa
         replace(row, code_elsewhere=(CodeLines(PATH, first, first),)) if row.linkage_name == "parse" else row
         for row in scene.functions))
     for limit, fits in ((60_000, True), (1000, False)):
-        excerpts, omitted = for_entry(code_of(scene, tmp_path, SOURCE + more, limit), "parse")
+        excerpts, omitted, _ = for_entry(code_of(scene, tmp_path, SOURCE + more, limit), "parse")
         assert any(row.start_line <= first <= row.end_line for row in excerpts) == fits
         assert any(row.startswith("Code that parse, ") and f"({PATH}:{first}-{first}) did not fit" in row for row in omitted) != fits
         assert not any("parse (" in row for row in omitted)

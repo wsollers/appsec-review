@@ -14,6 +14,9 @@ from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_lean_determination import proving
 from appsec_review.jobs.job_lean_determination.pieces import Draft, Lemma, Piece, assemble
 from appsec_review.lean.determination.checker import PROOF_MODULE, ProofModule
+from appsec_review.lean.determination.component import Precondition
+from appsec_review.lean.map_lemmas import MAP_LEMMAS, map_lemma_statements, map_lemmas
+from appsec_review.lean.proof_library import proof_library_statements
 from tests.unit.job_lean_determination.run import (
     Calling,
     Given,
@@ -37,9 +40,9 @@ ROOT = Path(__file__).parents[3]
 REFUTED, UNPROVED = ("refuted", None), ("undecided", "no_proof_or_counterexample")
 
 
-def given(*about: str) -> Given:
+def given(*about: str, **changes: Any) -> Given:
     """One claim about each of these functions, with a statement of its own."""
-    place = Calling.of(replace(target(), scope=("serve", "parse", "read_u16")))
+    place = Calling.of(replace(target(), scope=("serve", "parse", "read_u16"), **changes))
     functions = {f"V-{number}": name for number, name in enumerate(about, 1)}
     return Given.of(place, *(finding(place, number) for number in range(1, len(about) + 1)),
                     freezes=lambda where, row: freeze(where, row, function_id=functions[row.claim_id]))
@@ -114,6 +117,27 @@ def test_lemmas_about_a_statement_serve_no_other_one(tmp_path: Path) -> None:
     assert set(done.decided.values()) == {REFUTED} and proof_modules(done) == ["parse_1", "parse_2"]
     assert questions(done) == [("parse", "statement"), ("parse", "statement"), ("serve", "statement")]
     assert done.writer.requests[-1].summary["lemmas"] == []
+
+
+def test_only_a_statement_about_a_map_gets_the_lemmas_about_maps(tmp_path: Path) -> None:
+    """``serve`` gets a map and ``parse`` does not. A lemma about ``parse`` that needs a map helps only ``serve``."""
+    def write(task: Mapping[str, Any]) -> ModelResult:
+        if "wanted" in task:
+            return lemmas(lemma("finds", "by\n  exact wp_first h", "(h : CxxMaps.nodes m 16 p = some ns) : 1 < 2"))
+        if "Model.t.serve" in task["model"]:
+            return proves("by\n  exact parse_1.finds") if task["lemmas"] else needs("parse")
+        return proves()
+
+    table = Precondition("table", "a valid map at p", "map(p, 16)", ("caller-length",))
+    done = run(tmp_path, given("serve", "parse", "serve", on_entry=(table,)), Writer(write), settings={"workers": 1})
+    assert set(done.decided.values()) == {REFUTED} and [len(done.used(tool)) for tool in ("compile", "check")] == [1, 3]
+    about_map, about_called, _, without = (row.summary for row in done.writer.requests)
+    general = proof_library_statements()
+    assert [row["general_lemmas"] for row in (about_map, about_called)] == [general + map_lemma_statements()] * 2
+    assert "CxxMaps" in about_called["library"], "it says what a valid map is"
+    assert (without["general_lemmas"], without["lemmas"]) == (general, []) and "CxxMaps" not in without["library"]
+    assert proof_modules(done) == [*(row.name.removeprefix(f"{PROOF_MODULE}.") for row in map_lemmas()), "parse_1", "serve_1"]
+    assert proof_modules(done, "V-2") == ["parse_2"]
 
 
 def test_a_fact_and_a_claim_use_the_same_lemmas(tmp_path: Path) -> None:
@@ -210,7 +234,10 @@ OTHER = Piece(ProofModule(f"{PROOF_MODULE}.read_u16_1", ""), ("Model.t.read_u16"
     (None, "read_u16_1.returns", ["Model.t.parse", f"{PROOF_MODULE}.read_u16_1"], False),
     (None, "read_u16_10.returns", ["Model.t.parse"], False),
     (f"open {SPACE}", "by omega", [STATEMENT.module], True),
-], ids=["alone", "general", "earlier", "similar-name", "statement"])
+    (None, "CxxObjects.apart_of", ["Model.t.parse", "CxxObjects"], False),
+    ("open CxxMaps", "by omega", ["Model.t.parse", "CxxMaps", MAP_LEMMAS], False),
+    (f"open CxxMaps {SPACE}", "by omega", [STATEMENT.module, MAP_LEMMAS], True),
+], ids=["alone", "general", "earlier", "similar-name", "statement", "objects", "maps", "statement-and-maps"])
 def test_a_module_imports_only_what_it_uses(definitions: str | None, proof: str, expected: list[str],
                                             about_statement: bool) -> None:
     made = piece(simple("a", proof), definitions=definitions, kept=(OTHER,))

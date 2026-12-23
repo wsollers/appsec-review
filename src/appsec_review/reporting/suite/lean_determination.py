@@ -28,6 +28,7 @@ from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
+    ClaimGap,
     DependencyKind,
     Guarantor,
     ModelErrorKind,
@@ -139,6 +140,11 @@ class FindingDecision:
     @property
     def limits(self) -> tuple[str, ...]:
         return limits_of(self.result)
+
+    @property
+    def source_unconfirmed(self) -> bool:
+        """Whether nothing showed that the finding was reported for this version of the source."""
+        return ClaimGap.SOURCE_VERSION_NOT_CONFIRMED in self.claim.gaps
 
     @property
     def programs(self) -> frozenset[str]:
@@ -431,15 +437,35 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.ASSUMPTION_NOT_SUPPORTED: ReasonText(
         "The check did not accept an assumption", "The checking agent did not find support for it in the source."),
     _R.ASSUMPTION_UNCONFIRMED: ReasonText(
-        "An exception may not end the program",
-        "A description leaves out exceptions because they end the program. Nothing shows this for every program that "
-        "has the code."),
+        "Nothing confirms a condition of the proof",
+        "The proof rests on something that is checked in the compiled code, such as that a function never returns or "
+        "that an exception ends the program. The check did not confirm it."),
+    _R.MODEL_CONTRADICTED: ReasonText(
+        "A model that it rests on is wrong",
+        "On one input the compiled code did something that its model does not do. The search for another finding or an "
+        "earlier round showed this. No proof about that model counts until the input was compared again or the code changed."),
+    _R.NATIVE_RESULT_NOT_MODELED: ReasonText(
+        "The code did something that no run of the model did",
+        "The language leaves the result open. None of the runs of the model that were tried had the result of the compiled "
+        "code, so the model may be wrong."),
+    _R.INPUTS_NOT_COMPARED: ReasonText(
+        "No run of the compiled code could be compared",
+        "The search ran the compiled code on some of its inputs, but every such run failed or could not be compared with "
+        "the model."),
     _R.OBJECT_STATE_ASSUMED: ReasonText(
         "The state of an object was assumed", "The component's own code decides it, so it has to be proved."),
     _R.INTERNAL_FACT_NOT_PROVED: ReasonText(
         "A fact about an object is not proved", "A function that has to keep the fact true was not shown to do so."),
     _R.CALLERS_NOT_COVERED: ReasonText(
         "Callers in a program were not looked at", "Another program contains the code, or the list of programs is missing."),
+    _R.DESCRIPTION_CONTRADICTED: ReasonText(
+        "The code contradicts a description",
+        "The proof rests on what a function outside the model is said to do. A recorded call of the real function did "
+        "something else, or its compiled code can return although it is said never to."),
+    _R.DESCRIPTION_TESTS_MISSING: ReasonText(
+        "The records of real calls are missing",
+        "Real calls were checked against a description that the proof rests on, but the result is lost or can't be "
+        "read. It may have contradicted the description."),
     _R.OTHER_BUILD_NOT_COVERED: ReasonText(
         "Another project may compile other code from this file",
         "The proof is about one project of the target. Another one also compiles the file, with other code or in a way "
