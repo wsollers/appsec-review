@@ -60,7 +60,10 @@ def _agents(found: Mapping[str, Any]) -> list[str]:
                      "covers this agent.")
     if found["tested_another"]:
         lines.append(f"- The planted tests asked another version of the checking agent ({found['tested']}) than the one "
-                     "that checked these decisions, so they count as not run.")
+                     "whose yes some refutations rest on, so they count as not run.")
+    elif found["stepped_in"]:
+        lines.append(f"- Some questions were answered by a version of the checking agent that no planted test covers "
+                     f"({', '.join(found['stepped_in'])}). No refutation rests on a yes from it.")
     return lines
 
 
