@@ -99,6 +99,19 @@ class FunctionRole(StrEnum):
     INTERNAL = "internal"
 
 
+class TypeForm(StrEnum):
+    """How a library's type behaves. An object is made and destroyed and can own memory."""
+
+    OBJECT = "object"
+    VALUE = "value"
+
+
+class AnswerKind(StrEnum):
+    TRUTH = "truth"
+    NUMBER = "number"
+    POINTER = "pointer"
+
+
 class BoundarySource(StrEnum):
     """What says that an assumption describes a compiled function instead of a model."""
 
@@ -250,6 +263,8 @@ class UndecidedReason(StrEnum):
     FUNCTION_NOT_MODELED = "function_not_modeled"
     PROPERTY_NOT_EXPRESSIBLE = "property_not_expressible"
     STOP_NOT_ACCEPTED = "stop_not_accepted"
+    UNSET_DATA_NOT_COVERED = "unset_data_not_covered"
+    STACK_USE_NOT_MODELED = "stack_use_not_modeled"
     DISPUTED_ASSUMPTION = "disputed_assumption"
     ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"
     CORRESPONDENCE_MISSING = "correspondence_missing"

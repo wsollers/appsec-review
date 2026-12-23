@@ -8,7 +8,7 @@ from pathlib import Path
 from appsec_review.jobs.job_lean_statement_check.questions import questions_about
 from appsec_review.jobs.job_lean_statement_check.sources import for_assumption
 from appsec_review.lean.determination import dependencies
-from appsec_review.lean.determination.identity import Dependency
+from appsec_review.lean.determination.identity import Dependency, lines_sha256
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind, CheckSubject, DependencyKind, Guarantor, HarnessEngine, PropertyTemplate,
@@ -178,3 +178,21 @@ def test_the_model_is_told_when_the_statement_accepts_that_the_program_stops(tmp
                                                    [frozen]).tasks if row.subject is CheckSubject.LEAN_STATEMENT)
     assert any("THE PROGRAM MAY STOP" in row and "abort (called by read_u16)" in row
                for row in statement.request.reading)
+
+
+def test_a_caller_that_passes_a_member_is_shown_with_the_size_of_that_member(tmp_path: Path) -> None:
+    """``readable`` in Lean asks only about the whole allocation, so the agent has to see where the member ends."""
+    for length in ("sizeof session->name", "sizeof *session"):
+        text = ("struct Session { uint8_t name[8]; uint8_t key[16]; };\nint serve(const Session *session) {\n"
+                f"    return parse(session->name, {length});\n}}\n")
+        own = target()
+        scene = replace(own, functions=tuple(
+            row if row.linkage_name != "serve" else replace(
+                row, source_path="src/session.cpp", start_line=2, end_line=4,
+                source_text_sha256=lines_sha256(text.encode(), 2, 4)) for row in own.functions))
+        code, claim = code_of(scene, tmp_path, SOURCE), finding()
+        (tmp_path / "src/session.cpp").write_text(text)
+        found = questions_about(code, {claim.claim_id: claim}, [freeze(scene, claim)])
+        (duty,) = (row for row in found.tasks if row.subject is CheckSubject.ASSUMPTION)
+        shown = "\n".join(row.text for row in duty.request.excerpts)
+        assert f"parse(session->name, {length})" in shown and "uint8_t name[8]" in shown

@@ -22,6 +22,7 @@ from appsec_review.lean.determination.component import ComponentContract, Contra
 from appsec_review.lean.determination.dependencies import model_dependencies
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
+from appsec_review.lean.determination.libraries import outside_id, without_type
 from appsec_review.lean.determination.model import (
     BoundaryFunction,
     CompiledBody,
@@ -103,7 +104,7 @@ def function_id(row: FunctionFingerprint) -> str:
 def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
-    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "ssa", "statics", "translate")
+    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "recursion", "ssa", "statics", "translate")
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
 
 
@@ -248,7 +249,7 @@ def _zero_length() -> ExternalAssumption:
 def one_thread(name: str, qualified_name: str, graph: CallGraph) -> ExternalAssumption:
     """Asked for each function, because one that shares memory between threads says nothing about the others."""
     return _assumption(
-        _external_id("model:one-thread", name),
+        outside_id("model:one-thread", name),
         AssumptionKind.CONCURRENCY,
         f"While {qualified_name[:1000]} runs, including everything it calls, no other thread or signal handler "
         "changes memory that it uses.",
@@ -259,10 +260,25 @@ def one_thread(name: str, qualified_name: str, graph: CallGraph) -> ExternalAssu
     )
 
 
-def _external_id(prefix: str, symbol: str) -> str:
-    if len(symbol) > 150 or re.search(r"[^A-Za-z0-9._:@/+-]", symbol):
-        symbol = f"{re.sub(r'[^A-Za-z0-9_]+', '-', symbol)[:120]}-{hashlib.sha256(symbol.encode()).hexdigest()[:10]}"
-    return f"{prefix}:{symbol}"
+def nested_calls(name: str, qualified_name: str, nested: list[str], code: Dependency) -> ExternalAssumption:
+    """Asked for each function, because here the stack that is needed can grow with the input."""
+    more = f" and {len(nested) - 5} more" if len(nested) > 5 else ""
+    shown = ", ".join(n[:200] for n in nested[:5])
+    return _assumption(
+        outside_id("model:nested-calls", name),
+        AssumptionKind.MODEL_ABSTRACTION,
+        f"While {qualified_name[:1000]} runs, the thread has enough stack for every nested call of functions that can "
+        f"call themselves: {shown}{more}.",
+        Guarantor.DEPLOYMENT,
+        "How deep these calls nest can depend on the input. The model has no stack limit, so it never reports a stack "
+        "overflow.",
+        [code],
+    )
+
+
+def assumption_name(symbol: str) -> str:
+    """The ID of the assumption that describes a function outside the model. Long names are shortened."""
+    return outside_id("external", symbol)
 
 
 def compiled_bodies(program: Program, graph: CallGraph, bodies: Iterable[Key]) -> tuple[CompiledBody, ...]:
@@ -273,9 +289,13 @@ def compiled_bodies(program: Program, graph: CallGraph, bodies: Iterable[Key]) -
 
 @dataclass(frozen=True)
 class BlockingFunction:
-    """A compiled function outside a contract that alone keeps a function of the contract from a model."""
+    """A compiled function outside a contract that alone keeps a function of the contract from a model.
+
+    An assumption with ``assumption_id`` would leave it out.
+    """
 
     symbol: str
+    assumption_id: str
     name: str
     bodies: tuple[CompiledBody, ...]
 
@@ -295,13 +315,8 @@ class BlockingFunction:
         return name + (f" ({', '.join([*places[:3], *more])})" if places else "")
 
 
-def _stem(assumption_id: str) -> str:
-    """The ID without the ending that tells two types of one symbol apart."""
-    return re.sub(r"/[0-9a-f]{10}$", "", assumption_id)
-
-
 def _described_ids(contract: ComponentContract) -> set[str]:
-    return {_stem(row.assumption_id) for row in contract.assumptions}
+    return {without_type(row.assumption_id) for row in contract.assumptions}
 
 
 def exports(program: Program) -> dict[str, list[tuple[str, str]]]:
@@ -314,10 +329,21 @@ def exports(program: Program) -> dict[str, list[tuple[str, str]]]:
     return result
 
 
+def boundary_names(program: Program) -> dict[str, list[tuple[str, str]]]:
+    """The names of all compiled functions that an assumption can describe, each with its bodies.
+
+    A function that only its own unit can call goes by its key in the inventory.
+    """
+    result = exports(program)
+    for body, name in program.project.local.items():
+        result.setdefault(name, []).append(body)
+    return result
+
+
 def described_functions(contract: ComponentContract, program: Program) -> frozenset[str]:
     """The compiled functions that the contract describes with an assumption ``external:<symbol>``."""
     ids = _described_ids(contract)
-    return frozenset(symbol for symbol in exports(program) if _external_id("external", symbol) in ids)
+    return frozenset(symbol for symbol in boundary_names(program) if assumption_name(symbol) in ids)
 
 
 def boundary_sources(
@@ -327,21 +353,28 @@ def boundary_sources(
 
     Raises ``ManifestError`` if the contract does not allow it.
     """
-    chosen, ids, bodies = program.project.boundary, _described_ids(contract), exports(program)
+    chosen, ids, bodies = program.project.boundary, _described_ids(contract), boundary_names(program)
     for item in contract.functions:
-        own = {item.linkage_name} if item.linkage_name else set()
-        if item.function_id in scoped:
-            own.add(program.by_key[scoped[item.function_id]][1])
-        named = {symbol for symbol in own if symbol in chosen or _external_id("external", symbol) in ids}
-        named |= {symbol for symbol in chosen if own.intersection(name for _, name in bodies.get(symbol, ()))}
+        key = scoped.get(item.function_id)
+        own = {name for name in (item.linkage_name, key, program.by_key[key][1] if key else None) if name}
+
+        def is_own(body: Key) -> bool:
+            # Another unit can have a function of the same name that only it can call.
+            return program.keys[body] == key if key and body in program.project.local else body[1] in own  # noqa: B023
+
+        named = {symbol for symbol in own if symbol in chosen or assumption_name(symbol) in ids}
+        named |= {symbol for symbol in chosen if any(map(is_own, bodies.get(symbol, ())))}
         if named:
             raise ManifestError(
                 f"{item.function_id} is a function of the contract, so no assumption can replace its code; "
-                f"remove {_external_id('external', min(named))} or the boundary function of that name"
+                f"remove {assumption_name(min(named))} or the boundary function of that name"
             )
     if unknown := sorted(chosen - {*bodies, *(s for unit in program.digests.values() for s in unit.m.declares)}):
-        raise ManifestError(f"the build has no such functions that other files can call: {', '.join(unknown[:10])}")
-    described = {symbol for symbol in bodies if _external_id("external", symbol) in ids}
+        raise ManifestError(
+            f"the build has no such functions: {', '.join(unknown[:10])}. The name of a function that only its own "
+            "file can call ends with @ and the file"
+        )
+    described = {symbol for symbol in bodies if assumption_name(symbol) in ids}
     if modeled := sorted(described - chosen):
         raise ManifestError(f"the contract describes these functions, but they are modeled: {', '.join(modeled[:10])}")
     return {
@@ -361,7 +394,8 @@ class _Outside:
     origins: Origins
 
     def pins(self, unit: str, symbol: str) -> tuple[list[Dependency], str]:
-        keys = sorted({self.program.keys[k] for k in self.program.resolve(unit, symbol)})
+        home = self.program.project.homes.get(symbol)
+        keys = sorted({self.program.keys[k] for k in ([home] if home else self.program.resolve(unit, symbol))})
         if keys:
             rows = [Dependency(DependencyKind.LIBRARY, k, self.graph.digest(DependencyKind.FUNCTION_CLOSURE, k)) for k in keys]
             paths = sorted({self.graph.rows[k].source_path or "generated code" for k in keys})
@@ -375,7 +409,7 @@ class _Outside:
     def library(self, unit: str, symbol: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
         return _assumption(
-            _external_id("library", symbol),
+            outside_id("library", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             contracts.statement(symbol),
             Guarantor.LIBRARY,
@@ -386,7 +420,7 @@ class _Outside:
     def external(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
         return _assumption(
-            _external_id("external", symbol),
+            outside_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             f"{symbol}, compiled as {signature}, is not modeled. A result about its callers holds only for the "
             "behavior of this function that the statement spells out.",
@@ -398,9 +432,10 @@ class _Outside:
     def ending(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
         return _assumption(
-            _external_id("external", symbol),
+            outside_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
-            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws.",
+            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws."
+            + contracts.AT_EXIT.get(symbol, ""),
             Guarantor.LIBRARY,
             f"The code declares it as a function that does not return. {detail}",
             rows,
@@ -410,7 +445,7 @@ class _Outside:
         """The model stops at the call, so it cannot notice that an argument is bad."""
         rows, _ = self.pins(unit, symbol)
         return _assumption(
-            _external_id("arguments", symbol),
+            outside_id("arguments", symbol),
             AssumptionKind.MODEL_ABSTRACTION,
             f"Every pointer passed to {symbol} is valid for what that function reads, including the end of each text.",
             Guarantor.TRANSLATOR,
@@ -543,15 +578,16 @@ class _Builder:
         """The functions left to assumptions. ``used`` are the generated assumptions that the manifest has."""
         about: dict[str, set[str]] = {}
         for name in {*used, *(row.assumption_id for row in self.contract.assumptions)}:
-            about.setdefault(_stem(name), set()).add(name)
-        bodies = exports(self.program) if sources else {}
+            about.setdefault(without_type(name), set()).add(name)
+        bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
         rows = []
-        for symbol, source in sources.items():
-            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(_external_id(kind, symbol), ())))
-            never = code.declared(bodies[symbol])
+        for name, source in sources.items():
+            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(outside_id(kind, name), ())))
+            never, first = code.declared(bodies[name]), bodies[name][0]
             ending = (x for x in ids if never or x in self.assumptions and ends_program(self.assumptions[x].statement))
-            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[symbol]), tuple(ending)))
+            symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
+            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit))
         return tuple(rows)
 
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
@@ -564,11 +600,16 @@ class _Builder:
                 used.add(self.note(self.outside.unread(t.unit, s, self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key))))
         if contracts.BLOCK.intersection(t.contracts):
             used.add(self.note(_zero_length()))
+        if nested := self.library.recursive(self.program.by_key[key]):
+            code = self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key)
+            names = sorted({self.called(k) for k in nested})
+            used.add(self.note(nested_calls(name, self.graph.rows[key].qualified_name, names, code)))
         return tuple(sorted(used))
 
-    def parameters(self, t: Translated, needs_ext: bool, needs_fuel: bool) -> tuple[ModelParameter, ...]:
+    def parameters(self, t: Translated, needs_ext: bool, needs_fuel: bool, nested: bool) -> tuple[ModelParameter, ...]:
         rows = [ModelParameter("ext", "behavior of functions that are not modeled", "Ext")] * needs_ext
-        rows += [ModelParameter("fuel", "limit on loop iterations", "Nat")] * needs_fuel
+        limit = "limit on loop iterations and on how deep calls nest" if nested else "limit on loop iterations"
+        rows += [ModelParameter("fuel", limit, "Nat")] * needs_fuel
         unit = self.program.project.units[t.unit]
         shown = parameter_types(unit.module, unit.layout, t.function, self.program.places[t.unit].scope)
         for (name, ty), text in zip(t.program.params, shown, strict=True):
@@ -602,7 +643,8 @@ class _Builder:
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             model_digest(self.library, definition, self.support.sha256),
-            self.parameters(t, module.needs_ext, module.needs_fuel), lean_type(t.program.ret), callees, names,
+            self.parameters(t, module.needs_ext, module.needs_fuel, bool(self.library.recursive(definition))),
+            lean_type(t.program.ret), callees, names,
             error_kinds(errors), None, None, self.depends(key, names),
         )  # fmt: skip
 

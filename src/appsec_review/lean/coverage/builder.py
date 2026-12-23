@@ -57,6 +57,9 @@ FINDING_FUNCTIONS = Table("lean_finding_functions", ("claim_id", "function_key",
 #: Checks of an assumption or an input limit. Findings share them, so they name no claim.
 SHARED_CHECKS = Table("lean_shared_checks", ("check_id", "about", "subject_id", "answer"), ("check_id",),
                       (("subject_id",),))
+#: What had to be proved so that a decision may rely on an assumption about the target's own objects.
+FACTS = Table("lean_facts", ("component", "statement_id", "fact", "function_key", "state"), ("component", "statement_id"),
+              (("fact",), ("function_key",)))
 EARLIER_JOBS = Table("lean_earlier_jobs", ("position", "kind", "name", "state"), ("position",), (("name",),))
 
 #: What each shard holds. Both have their own sources and gaps, so either can be read alone.
@@ -64,7 +67,7 @@ SHARDS: Mapping[str, tuple[Table, ...]] = {
     FUNCTIONS: (SOURCES, COMPONENTS, FUNCTION_ROWS, MODELS, SHIPPED, ASSUMPTIONS, ASSUMPTION_USES, BINARIES,
                 PLACEMENTS, FLAGS, TOTALS, GAPS),
     FINDINGS: (SOURCES, FINDING_ROWS, FINDING_PLACES, FINDING_FUNCTIONS, ASSUMPTION_USES, SHARED_CHECKS,
-               EARLIER_JOBS, GAPS),
+               FACTS, EARLIER_JOBS, GAPS),
 }
 
 

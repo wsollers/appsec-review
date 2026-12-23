@@ -7,7 +7,7 @@ from typing import Any
 
 from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_INTAKE, LEAN_CLAIM_SET, LEAN_FINDING_RESULTS, LEAN_FROZEN_PROPOSITION, LEAN_HISTORY,
-    LEAN_STATEMENT_CHECK, LEAN_UNFROZEN_RESULT,
+    LEAN_STATEMENT_CHECK,
 )
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim, ClaimSet
@@ -20,11 +20,9 @@ from appsec_review.lean.determination.tracing import functions_at
 from appsec_review.retrieval.model import sanitize_producer_data
 
 from . import builder
+from .decisions import Round, read_results, result_row
 from .functions import FunctionPart
 from .records import Component, Inputs, Parsed, Row
-
-#: Every artifact with ``DeterminationResult`` records. A job that decides findings adds its own here.
-RESULT_ARTIFACTS = (LEAN_UNFROZEN_RESULT,)
 
 STATEMENT, NO_STATEMENT, NOT_EXAMINED, EXCLUDED = "statement", "no_statement", "not_examined", "excluded"
 
@@ -75,19 +73,6 @@ def _statement(item: Parsed[FrozenProposition], functions: _Functions, inputs: I
     }
 
 
-def _result(item: Parsed[DeterminationResult], functions: _Functions) -> Row:
-    record = item.value
-    return {
-        "record": plain(record.ref), "component": functions.component(record.contract), "outcome": record.outcome.value,
-        "undecided_reason": plain(record.undecided_reason), "undecided_subject": record.undecided_subject,
-        "explanation": record.explanation, "statement": plain(record.proposition), "assumptions": plain(record.assumptions),
-        "correspondence": plain(record.correspondence), "checks": plain(record.checks), "build": plain(record.build),
-        "remaining_effects": plain(record.remaining_effects), "basis": record.basis.value,
-        "basis_reason": record.basis_reason, "previous_decision": plain(record.previous),
-        "evidence_from": plain(record.evidence_from), "source": item.source,
-    }
-
-
 def _check(item: Parsed[StatementCheck], statements: Sequence[FrozenProposition]) -> Row:
     record = item.value
     stated = next((row for row in statements if row.proposition_id == record.subject_id), None)
@@ -129,13 +114,14 @@ class _Findings:
         self.uses: dict[tuple[str, str, str], Row] = {}
 
     def add(self, claim: Claim, source: Mapping[str, str], intake: Row | None, frozen: Sequence[Parsed[FrozenProposition]],
-            results: Sequence[Parsed[DeterminationResult]], checks: Sequence[Parsed[StatementCheck]]) -> None:
+            results: Sequence[Parsed[DeterminationResult]], checks: Sequence[Parsed[StatementCheck]],
+            this_round: Row | None) -> None:
         name = claim.claim_id
         if any(item.value.claim != claim.ref for item in (*frozen, *results)):
             self.inputs.gap("record_of_another_claim_version", name,
                             "a statement or result names another version of this claim than the claim set holds")
         statements = [_statement(item, self.functions, self.inputs) for item in frozen]
-        decided = [_result(item, self.functions) for item in results]
+        decided = [result_row(item, self.functions.component) for item in results]
         located, same_source = self.functions.at(claim)
         for number, place in enumerate(claim.locations):
             self.places.append({"claim_id": name, "position": number, "path": place.path, "start_line": place.start_line,
@@ -149,29 +135,32 @@ class _Findings:
             for function_id in row["model_functions"]:
                 self._link(name, self.functions.key(row["component"], function_id), "statement_relies_on", [row["source"]])
             for used in row["assumption_ids"]:
-                self._use(row, used, name, "disputed" if used in row["disputed_assumption_ids"] else "statement")
-        for row in decided:
-            for used in row["assumptions"]:
-                self._use(row, used["assumption_id"], name, "decision")
+                self._use(row["component"], used, name, "disputed" if used in row["disputed_assumption_ids"] else "statement",
+                          row["source"])
+        for item in results:
+            for part, how in ((item.value, "decision"), *((part, "decision_through_shared_data") for part in item.value.shared)):
+                for use in part.assumptions:
+                    self._use(self.functions.component(part.contract), use.assumption_id, name, how, item.source)
         self.rows.append({
             **_claim_columns(claim),
             "status": STATEMENT if statements else NO_STATEMENT if decided else NOT_EXAMINED,
             "outcome": decided[-1]["outcome"] if decided else None, "statements": statements, "results": decided,
-            "checks": [_check(item, [row.value for row in frozen]) for item in checks],
+            "checks": [_check(item, [row.value for row in frozen]) for item in checks], "this_round": this_round,
             "traced": sanitize_producer_data(intake) if intake else None,
             "functions_at_location": located, "location_is_of_the_analysed_source": same_source,
-            "sources": [source, *(item.source for item in (*frozen, *results, *checks))],
+            "sources": [source, *(item.source for item in (*frozen, *results, *checks)),
+                        *([this_round["source"]] if this_round else [])],
         })
 
     def _link(self, claim: str, key: str | None, how: str, sources: list[Mapping[str, str]]) -> None:
         if key is not None:
             self.links[claim, key, how] = {"claim_id": claim, "function_key": key, "how": how, "sources": sources}
 
-    def _use(self, row: Row, assumption: str, claim: str, how: str) -> None:
-        component = row["component"] or "(unread contract)"
+    def _use(self, component: str | None, assumption: str, claim: str, how: str, source: Mapping[str, str]) -> None:
+        component = component or "(unread contract)"
         self.uses.setdefault((component, assumption, claim), {
             "component": component, "assumption_id": assumption, "user_kind": "finding", "user_id": claim, "how": how,
-            "sources": [row["source"]]})
+            "sources": [source]})
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -200,24 +189,25 @@ def build_findings(inputs: Inputs, part: FunctionPart | None, *, required: bool 
     claim_sets = inputs.parsed(LEAN_CLAIM_SET, ClaimSet.from_mapping, "it is unknown which findings were taken up")
     intakes = inputs.parsed(LEAN_CLAIM_INTAKE, _mapping, "it is unknown how findings were traced to compiled code")
     frozen = inputs.parsed(LEAN_FROZEN_PROPOSITION, FrozenProposition.from_mapping, "no finding has a Lean statement here")
-    results = [row for artifact in RESULT_ARTIFACTS for row in inputs.parsed(
-        artifact, DeterminationResult.from_mapping, "it is unknown why findings have no Lean statement")]
+    results, this_round = read_results(inputs), Round(inputs)
     checks = inputs.parsed(LEAN_STATEMENT_CHECK, StatementCheck.from_mapping, "no statement was checked independently")
     earlier = _earlier_jobs(inputs)
     if not (claim_sets or frozen or results or checks or earlier or required):
         return None
     of_claim = _by_claim(frozen), _by_claim(results), _by_claim(checks)
     intake = {str(row.get("claim_id")): row for item in intakes for row in item.value.get("claims", ())}
-    findings = _Findings(inputs, _Functions(part))
+    functions = _Functions(part)
+    findings = _Findings(inputs, functions)
     for item in claim_sets:
         for claim in item.value.claims:
-            findings.add(claim, item.source, intake.get(claim.claim_id), *(rows.pop(claim.claim_id, []) for rows in of_claim))
+            findings.add(claim, item.source, intake.get(claim.claim_id), *(rows.pop(claim.claim_id, []) for rows in of_claim),
+                         this_round.claims.pop(claim.claim_id, None))
         findings.rows += [{
             "claim_id": f"excluded|{row.source_id}|{row.source_finding_id}|{number}", "source_id": row.source_id,
             "source_kind": None, "source_finding_id": row.source_finding_id, "status": EXCLUDED, "outcome": None,
             "excluded_because": row.reason.value, "detail": sanitize_producer_data(row.detail), "sources": [item.source],
         } for number, row in enumerate(item.value.excluded)]
-    for name in sorted({name for rows in of_claim for name in rows}):
+    for name in sorted({name for rows in (*of_claim, this_round.claims) for name in rows}):
         inputs.gap("record_without_claim", name, "a statement, result or check names a claim that no claim set here has")
     other = sum(not row["location_is_of_the_analysed_source"] for row in findings.rows if row["status"] != EXCLUDED)
     if other:
@@ -225,10 +215,15 @@ def build_findings(inputs: Inputs, part: FunctionPart | None, *, required: bool 
                    f"{other} findings are about another source state than the inventory, or name none, so the "
                    "functions at their places may be wrong")
     shared = [_check(item, ()) for item in checks if item.value.claim is None]
+    facts = this_round.facts(functions.component, functions.key)
     return {
         builder.FINDING_ROWS.name: findings.rows, builder.FINDING_PLACES.name: findings.places,
         builder.FINDING_FUNCTIONS.name: list(findings.links.values()),
-        builder.ASSUMPTION_USES.name: list(findings.uses.values()),
+        builder.ASSUMPTION_USES.name: [*findings.uses.values(), *(
+            {"component": row["component"], "assumption_id": name, "user_kind": "fact", "user_id": row["statement_id"],
+             "function_key": row["function_key"], "how": "statement", "sources": row["sources"]}
+            for row in facts for name in row["assumption_ids"])],
+        builder.FACTS.name: facts,
         builder.SHARED_CHECKS.name: [{**row, "check_id": row["record"]["id"], "sources": [row["source"]]} for row in shared],
         builder.EARLIER_JOBS.name: earlier,
         builder.SOURCES.name: list(inputs.sources.values()), builder.GAPS.name: list(inputs.gaps),

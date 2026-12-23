@@ -66,9 +66,11 @@ OPERATOR_TOOLS = (
     _tool(private_index.TOOL,
           "What Lean covers in the reviewed code. summary: totals (scope all, component or file). functions: by file, "
           "line, component, kind, level, binary or assumption. function: one function with its models, assumptions, "
-          "and what the shipped binaries contain of it. findings: the exact statement or why there is none, and the "
-          "checks. assumptions, assumption_users: what rests on an assumption. binaries: what was built (role image is what ships). gaps. issues: jobs that asked "
-          "for this index without being allowed to. Lookup only: cite the artifact a row names, never the index. "
+          "and what the shipped binaries contain of it. findings: the exact statement or why there is none, its checks, "
+          "the decision and what it rests on. earlier_jobs: results of the older Lean jobs. assumptions, "
+          "assumption_users: what rests on an assumption. binaries: what was built (role image is what ships). gaps: "
+          "what the index does not know. issues: jobs that asked for this index without being allowed to. "
+          "Lookup only: cite the artifact a row names, never the index. "
           "Not for reviewing, writing or checking statements, or judging findings.",
           {"mode": {"type": "string", "enum": [*lean_coverage.MODES, "issues"]},
            "scope": {"type": "string", "enum": list(lean_coverage.SCOPES)},

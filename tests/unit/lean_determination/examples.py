@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 import hashlib
 import json
 from pathlib import Path
@@ -202,11 +203,11 @@ class Target:
         rows.update({row.linkage_name: row for row in changed})
         return replace(self, name=name, functions=tuple(rows.values()), earlier=self, **settings)
 
-    @property
+    @cached_property
     def snapshot(self) -> SnapshotRef:
         return snapshot(self.name)
 
-    @property
+    @cached_property
     def graph(self) -> CallGraph:
         """Every program has a ``main``, so one that calls nothing is added unless the target has its own."""
         own = any(row.linkage_name == "main" for row in self.functions)
@@ -214,7 +215,7 @@ class Target:
             f"inventory-{self.name}", self.snapshot, "release", V.RepresentationKind.LLVM_IR, "rules-1",
             tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete)))
 
-    @property
+    @cached_property
     def assumption(self) -> ExternalAssumption:
         pins = () if self.describes is None else (
             self.graph.dependency(self.describes, self.scope[0] if self.describes is not V.DependencyKind.PROGRAM
@@ -223,7 +224,7 @@ class Target:
                                  "Callers pass the real buffer length.", V.Guarantor.CALLER, "serve",
                                  V.FormalRole.HYPOTHESIS, "plain(p, n.toNat)", V.AuthorKind.HUMAN, (), pins)
 
-    @property
+    @cached_property
     def contract(self) -> ComponentContract:
         needs = (Precondition("length", "n bytes can be read at p", "plain(p, n.toNat)", ("caller-length",)),)
         rows = {row.linkage_name: row for row in self.functions}
@@ -238,7 +239,7 @@ class Target:
             (self.assumption, *(replace(row, describes=(self.graph.dependency(V.DependencyKind.PROGRAM, "program"),))
                                 for row in self.facts)), (), self.differences, self.programs))
 
-    @property
+    @cached_property
     def manifest(self) -> ModelManifest:
         contract, graph = self.contract, self.graph
         rows = []
@@ -268,7 +269,7 @@ class Target:
                              str(row.model_sha256)) for row in rows if row.modeled),
             tuple(rows), tuple(item for _, item in self.generated), Cost(wall_ms=5)))
 
-    @property
+    @cached_property
     def state(self) -> DecisionState:
         """Correspondence evidence is kept from the earlier snapshot when nothing it rests on changed."""
         manifest = self.manifest
@@ -288,12 +289,12 @@ class Target:
         return replace(bare, correspondences=records, facts=index_facts(self.fact_proofs, self.checker),
                        others={row.component: row.state for row in self.beside})
 
-    @property
+    @cached_property
     def fact_statements(self) -> tuple[FactStatement, ...]:
         return tuple(closed(row.statement) for row in fact_needs(
             (row.assumption_id for row in self.facts), self.contract, self.manifest, self.graph) if row.statement)
 
-    @property
+    @cached_property
     def fact_proofs(self) -> tuple[FactProof, ...]:
         """A proof of everything the contract's facts need, unless the target is not ``proved``."""
         return tuple(closed(FactProof(

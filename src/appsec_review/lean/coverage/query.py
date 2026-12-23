@@ -166,6 +166,7 @@ class LeanCoverage:
             row["in_binaries"], row["note"] = placements, NOT_A_MATCH
             row["target_lean_records"] = self._shipped(row)
             row["findings"] = list(self._all(FINDINGS, builder.FINDING_FUNCTIONS, [key]))
+            row["facts"] = list(self._all(FINDINGS, builder.FACTS, [key]))
         return rows, more
 
     def _shipped(self, row: Row) -> list[Row]:
@@ -183,10 +184,12 @@ class LeanCoverage:
         rows, more = self._page(FUNCTIONS, builder.ASSUMPTIONS, where, limit, offset)
         for row in rows:
             row["checks"] = list(self._all(FINDINGS, builder.SHARED_CHECKS, [("subject_id = ?", (row["assumption_id"],))]))
+            row["proved_for"] = list(self._all(FINDINGS, builder.FACTS, [
+                ("component = ? AND fact = ?", (row["component"], row["assumption_id"]))]))
         return rows, more
 
     def _assumption_users(self, filters: Row, limit: int, offset: int) -> tuple[list[Row], bool]:
-        """Findings first, then functions."""
+        """Findings and facts first, then functions."""
         where = [(f"{name} = ?", (value,)) for name, value in filters.items()]
         findings = list(self._all(FINDINGS, builder.ASSUMPTION_USES, where))
         rows = findings[offset:offset + limit]

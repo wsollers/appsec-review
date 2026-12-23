@@ -10,6 +10,7 @@ from appsec_review.jobs.artifacts import LEAN_COMPONENT_CONTRACT, LEAN_MODEL_GEN
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ContractFunction, FormalRole
 from appsec_review.lean.determination.inventory import FunctionFingerprint
+from appsec_review.lean.determination.libraries import bundled_library
 from appsec_review.lean.determination.model import BoundaryFunction, ModelFunction, assumption_index
 from appsec_review.lean.determination.proposition import used_assumptions
 
@@ -189,6 +190,7 @@ def _component_rows(components: Iterable[Component], models: Sequence[Row], subj
             "exclusions": plain(contract.exclusions) if contract else [],
             "outside_interfaces": plain(contract.interfaces) if contract else [],
             "differences_to_the_deployed_build": plain(contract.differences) if contract else [],
+            "third_party_code_in_the_target": plain(contract.bundled) if contract else [],
             "programs": program_rows(component.key, contract, {
                 row["function_id"]: subjects[row["function_key"]].placement for row in mine
                 if row["in_contract"] and row["function_key"] in subjects}, matcher, inputs) if contract else [],
@@ -197,7 +199,7 @@ def _component_rows(components: Iterable[Component], models: Sequence[Row], subj
         })
         for row in manifest.boundary_functions if manifest else ():
             if row.contradicted:
-                inputs.gap("assumption_contradicted_by_compiled_code", f"{component.key}/{row.symbol}",
+                inputs.gap("assumption_contradicted_by_compiled_code", f"{component.key}/{row.key}",
                            f"{', '.join(row.said_to_end)} says that the function never returns, but its compiled code can")
     return rows
 
@@ -300,6 +302,7 @@ class _Reasons:
             for row in (component.manifest.value.boundary_functions if component.manifest else ()):
                 for body in row.bodies:
                     self.replaced[_body(component.profile, body.key)].append((component.key, row))
+        self.bundled = [(row.key, row.contract.value.bundled) for row in records.components if row.contract]
         self.excluded: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for component in records.components:
             for row in (component.contract.value.exclusions if component.contract else ()):
@@ -319,6 +322,8 @@ class _Reasons:
         for name in dict.fromkeys((wanted.name, wanted.qualified_name, wanted.path or "")):
             rows += [{"code": "excluded_by_contract", "component": key, "detail": reason}
                      for key, reason in self.excluded.get(name, ())]
+        rows += [{"code": "third_party_code", "component": key, "detail": f"it belongs to {found.title}, a copy of a library"}
+                 for key, bundled in self.bundled if (found := bundled_library(wanted.path, wanted.qualified_name, bundled))]
         if not subject.models:
             rows.append({"code": "no_contract", "component": None, "detail": "no contract read here covers this function"})
             if self.failed:
