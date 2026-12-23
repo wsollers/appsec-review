@@ -3141,11 +3141,15 @@ def _ir_source(
 
 def _read_ir_module(path: Path, *, block_limit: int):
     from .llvm_ir import IrModule, parse_module
+    from .reader_process import ReaderStopped, read_within_limit
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return IrModule((), unparsed=("LLVM IR text is unreadable",))
-    return parse_module(text, block_limit=block_limit)
+    try:
+        return read_within_limit(parse_module, text, block_limit=block_limit)
+    except ReaderStopped as exc:
+        return IrModule((), unparsed=(str(exc),))
 
 
 def _ir_index(unit: UnitContext, case_id: str, catalog: Mapping[str, Any], execution: Mapping[str, Any],
@@ -3773,6 +3777,7 @@ def _unbuilt_project(unit: UnitContext, action: Mapping[str, Any]) -> dict[str, 
 def _implementation_files() -> tuple[Path, ...]:
     here = Path(__file__).parent
     return (Path(__file__), here / "seeded.py", here / "llvm_ir.py", here / "clang_cfg.py",
+            here / "reader_process.py",
             here.parent / "cpp_index_scopes.py", *seeding.implementation_sources())
 
 
