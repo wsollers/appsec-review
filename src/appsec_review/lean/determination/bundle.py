@@ -609,8 +609,12 @@ class SavedFiles(Generic[L]):
 
 def open_files(directory: Path, name: str, read: Callable[[Mapping[str, Any]], L],
                expected_sha256: str) -> SavedFiles[L]:
-    """Check the list ``name`` of a saved directory, and that nothing else is in there."""
-    files = _files(Path(directory))
+    """Check the list ``name`` of a saved directory, and that nothing else is in there.
+
+    ``directory`` may also be the path of the list itself, because a setting gives the digest of that file.
+    """
+    directory = Path(directory)
+    files = _files(directory.parent if directory.name == name else directory)
     index = read(json.loads(_read(files, name, expected_sha256)))
     listed = {name, *(_document_path(row.sha256) for row in index.documents),
               *(_source_path(key) for key in index.sources)}
