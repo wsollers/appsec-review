@@ -26,10 +26,10 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 ``releases P``         the call releases the heap object that starts at P, as ``free`` would. For the
                        call to be covered, P has to be the start of a live heap object. Any later use
                        or release of that object is an error in the model. At most once, because two
-                       pointers could name the same object. Not with ``returns or ends``, because the
-                       program may end before the release. Nothing checks that the object came from the
-                       function that belongs to this one, such as ``fopen`` to ``fclose``, so ``mapping.py``
-                       leaves every finding about that undecided.
+                       pointers could name the same object. With ``returns or ends`` it is released only
+                       if the call returns. Nothing checks that the object came from the function that
+                       belongs to this one, such as ``fopen`` to ``fclose``, so ``mapping.py`` leaves
+                       every finding about that undecided.
 ``creates``            the call may add new objects to memory. Without ``ensures created(result)``, the
                        result may still point into memory that was there before.
 ``ensures C``          what is true of the result and of memory once it has returned.
@@ -228,9 +228,6 @@ class Outside:
             else:
                 found[word] = rest
         ends = first == "returns or ends"
-        if ends and "releases" in found:
-            raise ExpressionError("releases: the program may end before the call releases anything, so this cannot be "
-                                  "said of a function that 'returns or ends'")
         releases = _clause("releases", place, found["releases"], before) if "releases" in found else None
         start = _clause("format", place, found["format"], before) if "format" in found else None
         needed = [*(required(_clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
@@ -320,11 +317,14 @@ class Outside:
             what = "taken'" if when is None else "takenIf'"
             may = "" if when is None else f" (decide ({lean_condition(when)}))"
             memory = f"({what} {memory} {AFTER}{may} {lean(start)} {lean(size)})"
-        if self.releases is not None:
-            memory = f"(released' {memory} {lean(self.releases)})"
-        if self.creates:
-            memory = f"(grown' {memory} {AFTER})"
-        kept = f"{AFTER} = {{ {memory} with calls := {AFTER}.calls }}"
+
+        def left_as(memory: str) -> str:
+            if self.creates:
+                memory = f"(grown' {memory} {AFTER})"
+            return f"{AFTER} = {{ {memory} with calls := {AFTER}.calls }}"
+
+        stopped = left_as(memory)
+        kept = stopped if self.releases is None else left_as(f"(released' {memory} {lean(self.releases)})")
         ends = f"{kept} ∧ " + (f"∃ {RESULT} : {_lean(self.signature.result)}, value' = "
                                f"{encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
                                if returns else f"Returned{number}{on} {AFTER}")
@@ -343,7 +343,7 @@ class Outside:
             f"def Answer{number}{binders} (answer' : {_OUTCOME} {_VALUE}) : Prop :=\n  match answer' with\n"
             f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n"
             + (f"  | .threw _ {AFTER} => {kept}\n" if self.throws else "")
-            + (f"  | .aborted place' {AFTER} => place' = \"{self.symbol}\" ∧ {kept}\n" if self.ends else "")
+            + (f"  | .aborted place' {AFTER} => place' = \"{self.symbol}\" ∧ {stopped}\n" if self.ends else "")
             + "  | _ => False",
             f"/-- The assumption about `{self.symbol}`. A call that is not covered may do anything"
             f"{', and so may one that no return could answer as assumed' if possible else ''}. -/\n"
@@ -370,7 +370,8 @@ class Outside:
                f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
                f"It {'may create' if self.creates else 'creates no'} new objects and "
                + ("releases none." if self.releases is None else
-                  f"always releases the heap object that starts at {say(self.releases)}, and no other. Any later use "
+                  f"{'releases, if it returns,' if self.ends else 'always releases'} the heap object that starts at "
+                  f"{say(self.releases)}, and no other. Any later use "
                   "or release of that object makes the statement false, and so does this call if the pointer is null, "
                   "was already released or is not the start of a heap object."))
         if self.ends:

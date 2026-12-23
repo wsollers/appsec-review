@@ -123,6 +123,8 @@ STATEMENTS = {
                       ).statement(NO_UB),
     "PASSED": Scene.of("from_heap(p)", parameters=(("p", "void *", "Ptr"),), result="Unit", model="Model.t.passes",
                        outside={"drop": ("void (ptr)", "returns; releases arg1")}).statement(NO_UB),
+    "CLOSED": Scene.of("from_heap(p)", parameters=(("p", "FILE *", "Ptr"),), result="Unit", model="Model.t.passes",
+                       outside={"drop": ("void (ptr)", "returns or ends; releases arg1")}).statement(STOPS),
     "SCANNED": Scene.of("q = null ∨ writable(q, 8)", parameters=(("p", "char *", "Ptr"), ("q", "char **", "Ptr")),
                         result="BitVec 64", model="Model.t.scan", outside={
         "strtol": ("i64 (ptr, ptr, i32)", "returns; changes arg2, 8 if arg2 ≠ null")}).statement(NO_UB),
@@ -607,6 +609,16 @@ def gone : Mem := { dyn := #[{ block .malloc [.undef, .undef] with live := false
 example : PASSED.Covered0 room P := by decide
 example : ¬ PASSED.Covered0 gone P := by decide
 example : ¬ PASSED.Covered0 room (.loc (.dyn 0) 1) := by decide
+
+-- An object is released only if the call returns. If the program ends there, it is still in use.
+def tidy : Ext := fun _ _ m => .ok .unit (CLOSED.released' m P)
+theorem closing : CLOSED.Covered0 room P := by decide
+example : CLOSED.Answer0 room P (tidy "drop" [.ptr P] room) := ⟨rfl, True.intro⟩
+example : CLOSED.Answer0 room P (ending "drop" id "drop" [.ptr P] room) := ⟨rfl, rfl⟩
+example : ¬ CLOSED.Answer0 room P (ending "drop" (CLOSED.released' · P) "drop" [.ptr P] room) := fun h =>
+  absurd (congrArg (fun m => m.dyn[0]!.live) h.2) (by decide)
+example : ¬ CLOSED.Outside fun _ _ m => .ok .unit m := fun h =>
+  absurd (congrArg (fun m => m.dyn[0]!.live) (h room P closing).1) (by decide)
 """.replace("FORMATS", "\n".join(
     f"example : printed {list(text.encode())} {given} = {str(fits).lower()} := by decide" for text, given, fits in FORMATS))
 

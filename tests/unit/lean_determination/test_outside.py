@@ -213,7 +213,6 @@ def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
     ("returns; releases arg2; releases arg2", "releases is given twice; two pointers could name the same object"),
     ("returns or throws or ends", "has to start with 'returns' or 'returns or throws' or 'returns or ends'"),
     ("ends", "has to start with 'returns'"),
-    ("returns or ends; releases arg2", "releases: the program may end before the call releases anything"),
     ("returns; format", "'format' is not a clause"),
     ("returns; format arg3.toNat", "format: 'arg3.toNat' is a number, not a pointer"),
     ("returns; format arg2 + 1", "format: arg2 + 1 is not one of the arguments that every call has"),
@@ -297,6 +296,18 @@ def test_program_may_only_end_in_a_call_that_is_said_to_end_it() -> None:
     assert "by' = \"assert_failed\"" in both and "by' = \"execv\"" in both
     with pytest.raises(NotRendered, match="may_abort: nothing that .* can reach ends the program"):
         calling("returns or throws").statement(MAY_STOP)
+
+
+def test_call_that_ends_the_program_has_not_released_the_object() -> None:
+    scene = calling("returns or ends; releases arg2; creates; changes arg2, 4")
+    source = scene.statement(MAY_STOP).source
+    ends = {line.split("=>")[0].split()[1]: line for line in source.splitlines() if line.startswith(("  | .ok ", "  | .aborted "))
+            and "with calls" in line}
+    assert "{ (grown' (released' (taken' mem' after' arg2 (4 : Int)) arg2) after') with" in ends[".ok"]
+    assert "{ (grown' (taken' mem' after' arg2 (4 : Int)) after') with" in ends[".aborted"]
+    row = claim(Target())
+    text = "\n".join(scene.reading(row, scene.frozen(row, MAY_STOP)).lines)
+    assert "releases, if it returns, the heap object that starts at arg2, and no other." in text
 
 
 def test_fact_about_an_object_need_not_hold_after_a_call_that_ended_the_program() -> None:
