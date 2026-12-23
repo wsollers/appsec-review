@@ -18,8 +18,9 @@ def test_the_job_is_registered_after_the_claims_and_models_and_off_by_default() 
     recipe = tomllib.loads((ROOT / "appsec-review.toml").read_text("utf-8"))
     assert not PropositionFreezeSettings.from_mapping(recipe["jobs"][JOB_ID]["settings"]).enabled
     edges = wave1_dependencies(set(builtin_registry().job_ids()))
-    assert edges is not None
-    assert {"job_lean_claim_intake", "job_lean_model_generation"} <= set(edges[JOB_ID])
+    # The model generation job is reached through the intake, which also waits for it.
+    assert edges is not None and edges[JOB_ID] == ("job_lean_claim_intake",)
+    assert "job_lean_model_generation" in edges["job_lean_claim_intake"]
 
 
 @pytest.mark.parametrize("raw, message", [
