@@ -140,7 +140,7 @@ once.
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `workers` | Claims worked on at the same time. Lean still compiles one container at a time. |
+| `workers` | Claims worked on at the same time. Lean containers wait for a slot of the host (see `job_lean_model_generation.md`). |
 | `max_statement_tries` | Usable answers allowed for one claim. A new try follows a refusal the model can fix, or a Lean error. |
 | `max_excerpt_lines` | Source lines shown for one claim. |
 | `models.default` | Model that chooses the statement, with its limits. |

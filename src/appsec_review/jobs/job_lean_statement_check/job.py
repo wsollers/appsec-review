@@ -77,7 +77,7 @@ TOPOLOGY = {"check": ("statement_questions",)}
 UNIT_ID = "check.statement_questions"
 _BY_NAME = {row.name: row for row in PRODUCES}
 _NOTHING = Cost(cost_microusd=0)
-_MAY_WORK_LATER = ("provider_error", "timeout")
+_NO_ACCESS = ("provider_error", "timeout")
 
 
 def _validate_input(context: JobContext, _result: Mapping[str, Any] | None) -> None:
@@ -273,9 +273,12 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
             job.write_json(LEAN_STATEMENT_CHECK_ROUND_ITEMS, f"{document['contract']['sha256']}.json", document)
 
         given = [row.check for row in (*answers.kept, *answers.replies) if row.check is not None]
+        # A retryable gap makes every resume of the run ask all questions again. So only a job that got no
+        # answer at all, because it could not reach the model, reports one.
+        no_access = not given and all(row.category in _NO_ACCESS for row in answers.replies)
         gaps = [producer_gap(
             GapCode.PRODUCER_REPORTED_GAP, f"no answer about {name}: {row.problem}"[:480],
-            unit_id=unit.unit_id, scope_id=name, retryable=row.category in _MAY_WORK_LATER)
+            unit_id=unit.unit_id, scope_id=name, retryable=no_access)
             for row in answers.replies if row.check is None
             for name in (item_name(row.task.subject, row.task.subject_id, row.task.subject_sha256),)]
         gaps += [producer_gap(
