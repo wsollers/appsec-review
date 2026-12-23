@@ -240,7 +240,7 @@ flowchart TD
 | Gap | Cause | What to do |
 | --- | --- | --- |
 | `PRODUCER_FAILED` | The comparison of one function failed, also when it was tried alone. | Read the reason and the receipts. The next round tries again. |
-| `TRUNCATED` | Functions were not reached in time. The functions the contract names go first. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
+| `TRUNCATED` | Functions were not reached in time. Each function that the contract names goes first, together with everything it calls. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
 | `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
 | `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. | Each record says why. |
