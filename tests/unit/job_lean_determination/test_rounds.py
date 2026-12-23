@@ -5,7 +5,8 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from appsec_review.lean.determination import vocabulary as V
+import pytest
+
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.determination.vocabulary import DecisionBasis, UndecidedReason
@@ -23,6 +24,7 @@ from tests.unit.job_lean_determination.run import (
 )
 from tests.unit.job_lean_statement_check import scene
 from tests.unit.lean_determination.examples import Target, sha
+from tests.unit.lean_determination.runs import make_run, no_contract
 
 OTHER_PROOF = "theorem statement_holds : stated := by\n  decide"
 REFUTED, CONFIRMED = {"V-1": ("refuted", None)}, {"V-1": ("confirmed", None)}
@@ -103,6 +105,28 @@ def test_a_confirmed_claim_is_not_refuted_while_its_code_is_the_same(tmp_path: P
     done = run(tmp_path, kept(before, place), name="run-2", previous=[before.as_round()])
     assert done.decided == {"V-1": ("undecided", "conflicting_evidence")}
     assert done.results["V-1"].previous.result == before.results["V-1"].ref
+
+
+def test_a_claim_that_no_contract_covered_before_follows_that_decision(tmp_path: Path) -> None:
+    place = target()
+    row = finding(place)
+    before = make_run(place, (row,), (), (no_contract(row),))
+    done = run(tmp_path, given(edited(place, "unrelated")), previous_run=before.saved)
+    result = done.results["V-1"]
+    assert done.decided == REFUTED and result.basis is DecisionBasis.REDONE
+    assert result.previous == before.decision("V-1") and result.evidence_from is None
+
+
+@pytest.mark.parametrize(("name", "outcome"), [("unrelated", ("undecided", "conflicting_evidence")),
+                                               ("parse", ("refuted", None))])
+def test_a_confirmation_under_another_contract_stands_while_the_code_is_the_same(
+        tmp_path: Path, name: str, outcome: tuple[str, str | None]) -> None:
+    before = first(tmp_path, searched=lambda _, statement: fails(statement))
+    done = run(tmp_path, given(edited(before.given.target, name, component="other")), name="run-2",
+               previous=[before.as_round()])
+    result = done.results["V-1"]
+    assert done.decided == {"V-1": outcome} and done.row().contract_id == "other"
+    assert result.previous.result == before.results["V-1"].ref and result.evidence_from is None
 
 
 def without_parse(place: Target) -> Target:

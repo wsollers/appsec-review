@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Any, Protocol
 
@@ -178,7 +179,7 @@ class ProofSearch:
     """``checks`` has the checker of each component. Several threads may search at the same time.
 
     ``sources`` holds the text of every accepted proof by its digest. When two claims ask for the same
-    statement, the proof of the first is tried for the second before anyone is asked.
+    statement, they take turns, and the proof of the first is tried for the second before anyone is asked.
     """
 
     def __init__(self, checks: Mapping[str, Checks], writer: ProofWriter, store: Store, meter: Meter,
@@ -187,11 +188,13 @@ class ProofSearch:
         self.max_tries = max_tries
         self.sources: dict[str, bytes] = {}
         self._proved: dict[str, KnownProof] = {}
+        self._turns: dict[str, threading.Lock] = {}
 
     def __call__(self, ground: Ground, statement: Provable, known: Sequence[KnownProof], folder: str,
                  deadline: float) -> Attempt:
         work = _Work(ground, statement, folder, deadline)
-        steps = self._steps(work, known)
+        with self._turns.setdefault(statement.statement_sha256, threading.Lock()):
+            steps = self._steps(work, known)
         return Attempt(work.checked, tuple(steps))
 
     def _steps(self, work: _Work, known: Sequence[KnownProof]) -> list[Step]:

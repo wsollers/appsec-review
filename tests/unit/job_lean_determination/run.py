@@ -44,6 +44,7 @@ from appsec_review.lean.determination.rounds import (
     count_items,
     total_cost,
 )
+from appsec_review.lean.determination.run_record import SavedRun, save_run
 from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.extract.library import support_digest
 from appsec_review.observability import EventLog
@@ -230,7 +231,7 @@ def varies(statement: FrozenProposition) -> SensitivityResult:
 
 
 def allows(statement: FactStatement) -> FactInputs:
-    return FactInputs(replace(satisfiable(statement), property_exercised=False))
+    return FactInputs(satisfiable(statement, exercised=False))
 
 
 @dataclass(frozen=True)
@@ -366,7 +367,8 @@ class Ran:
 
 
 def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "run-1",
-        previous: Iterable[RoundBundle] = (), source: str = scene.SOURCE, without: Iterable[Artifact] = (),
+        previous: Iterable[RoundBundle] = (), previous_run: SavedRun | None = None,
+        source: str = scene.SOURCE, without: Iterable[Artifact] = (),
         settings: Mapping[str, Any] | None = None, **answers: Any) -> Ran:
     """Run the job with its validators. ``answers`` are the scripted answers of the ``Workbench``."""
     run_root, rounds = root / name, []
@@ -375,10 +377,15 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
         folder = root / f"{name}-round-{number}"
         rounds.append({"contract_id": bundle.contract.contract_id, "path": str(folder.relative_to(ROOT)),
                        "sha256": save_bundle(folder, bundle).sha256})
+    shared: dict[str, Any] = {"previous_rounds": rounds}
+    if previous_run is not None:
+        folder = root / f"{name}-previous"
+        shared["previous_run"] = {"path": str(folder.relative_to(ROOT)),
+                                  "sha256": save_run(folder, previous_run, previous).sha256}
     configuration = run_root / "data" / "configuration" / "resolved.json"
     configuration.parent.mkdir(parents=True)
     configuration.write_text(json.dumps({"jobs": {
-        "job_lean_model_generation": {"settings": {"previous_rounds": rounds}},
+        "job_lean_model_generation": {"settings": shared},
         "job_lean_statement_check": {"settings": {}}}}))
     attempt = run_root / "jobs" / JOB_ID / "default" / "attempt_0001"
     attempt.mkdir(parents=True)

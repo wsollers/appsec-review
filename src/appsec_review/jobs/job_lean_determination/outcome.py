@@ -129,7 +129,8 @@ def _record(case: Case, outcome: Outcome, explanation: str, reason: UndecidedRea
         proposition=case.statement.ref, satisfiability=case.found.satisfiability if case.found else None,
         proof=None if outcome is Outcome.CONFIRMED else case.proof, sensitivity=case.sensitivity,
         other_versions=case.versions, counterexample=example, removal=None, basis=DecisionBasis.FRESH,
-        basis_reason=FIRST_DECISION, previous=None, evidence_from=None, cost=case.cost, **derived(claim, case.statement, state, outcome, used))
+        basis_reason=FIRST_DECISION, previous=None, evidence_from=None, cost=case.cost,
+        **derived(claim, case.statement, state, outcome, used))
 
 
 def _problems(case: Case, result: DeterminationResult) -> tuple[str, ...]:
