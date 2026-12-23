@@ -57,6 +57,7 @@ from appsec_review.lean.extract.build_difference import COVERING, BuildCompariso
 from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.compiled_modules import CompiledModules
 from appsec_review.lean.extract.contracts import names_ruled_out
+from appsec_review.lean.extract.installed import Installed
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, support_modules
 from appsec_review.lean.extract.manifest import (
@@ -97,6 +98,7 @@ from .project import (
     files_all_missing,
     folder_identity,
     library_record,
+    linked_from,
     open_project,
     origins_of,
     run_commit,
@@ -169,7 +171,7 @@ class _Profile:
     origins: Origins
     chain: Toolchain
     exceptions: Exceptions
-    libraries: tuple[LinkedLibrary, ...]
+    installed: Installed
     uses: NamesUsed
     comparison: BuildComparison
     root: str
@@ -386,7 +388,8 @@ class _Generation:
                      lambda: access.append(self.follow_objects(folder, program, graph, contracts)))
         exceptions = Exceptions(program, graph, origins)
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image), exceptions,
-                         tuple(libraries), NamesUsed(exceptions, imports[0] if imports else "they could not be read", built),
+                         Installed(linked_from(project, native.image), tuple(libraries)),
+                         NamesUsed(exceptions, imports[0] if imports else "they could not be read", built),
                          BuildComparison(project.commands, project.recorded,
                                          lambda commands: native.front_end(project, commands, work / "as-built")),
                          scope.root, self.others(scope, project, native, work, graph, origins, libraries, contracts, snapshot),
@@ -519,7 +522,7 @@ class _Generation:
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
                                   library=library, blocking=blocking, exceptions=profile.exceptions,
-                                  libraries=profile.libraries, different=different, uses=profile.uses, facts=facts,
+                                  installed=profile.installed, different=different, uses=profile.uses, facts=facts,
                                   **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
@@ -533,7 +536,7 @@ class _Generation:
         described = pin_descriptions(contract, package.manifest)
         check_sizes(described, (unit.module for unit in program.project.units.values()))
         pinned = rebind_contract(described, profile.graph, measured_digests(
-            described, package.manifest, profile.graph, profile.chain.image.sha256))
+            described, package.manifest, profile.graph, profile.installed))
         if pinned.contract != rebound.contract:
             rebound, package = pinned, make(pinned.contract)
         if new := sorted({row.key for row in package.manifest.functions if row.modeled} - compared):
