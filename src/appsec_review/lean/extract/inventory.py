@@ -668,4 +668,5 @@ def build_inventory(
         extractor=extractor_tool(),
         functions=tuple(fingerprints(program, origins)),
         incomplete_units=tuple(IncompleteUnit(p, printable(r)) for p, r in sorted(program.incomplete.items())),
+        unit_count=len(program.capture.units),
     )

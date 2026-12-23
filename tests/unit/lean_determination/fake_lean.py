@@ -41,6 +41,7 @@ class FakeLean:
         #: Each step, and the compiled modules it could read from each mounted folder.
         self.steps: list[tuple[str, dict[str, list[str]]]] = []
         self.compiling: Callable[[], None] = lambda: None
+        self.compiling_with: Callable[[Sequence[Mount]], None] = lambda _: None
 
     def execute(self, argv: Sequence[str], *, target_mount_dir: Path, scratch_dir: Path, extra_mounts: Sequence[Mount],
                 environment: Mapping[str, str]) -> LeanCommandOutcome:
@@ -53,6 +54,7 @@ class FakeLean:
         if step == "compile":
             name = f"compile {argv[-1].removeprefix('/scratch/').removesuffix('.lean').replace('/', '.')}"
             self.compiling()
+            self.compiling_with(extra_mounts)
             self.compiled += [path.read_text() for path in scratch_dir.rglob("*.lean")]
             (scratch_dir / C.COMPILED_FILE).write_bytes(b"compiled")
         self.steps.append((name, {mount.target: sorted(path.stem for path in mount.source.rglob("*.olean"))
