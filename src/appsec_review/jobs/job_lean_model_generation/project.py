@@ -278,8 +278,8 @@ class _SameToolsElsewhere(ContainerExecutor):
         super().__init__(catalog, run_root)
         self.tool_id = tool_id
 
-    def execute(self, request: ExecutionRequest, *args: Any, **options: Any) -> Any:
-        return super().execute(replace(request, tool_id=self.tool_id), *args, **options)
+    def execute(self, request: ExecutionRequest) -> Any:
+        return super().execute(replace(request, tool_id=self.tool_id))
 
 
 class ContainerTools:
