@@ -24,7 +24,7 @@
         {
           "precondition_id": "index-chunk",
           "statement": "chunk is a view of at most 512 live bytes, apart from the label index.",
-          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 56, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), u64(this_ + 16) + 1, chunk_coerce1, chunk_coerce0.toNat)) ∧ (ptr(this_ + 32) = null ∨ separate(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 32 + 16)), chunk_coerce1, chunk_coerce0.toNat))",
+          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 56, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), u64(this_ + 16) + 1, chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 32) = null ∨ separate(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 32 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 32), chunk_coerce1)",
           "assumption_ids": [
             "index-chunk"
           ]
@@ -40,7 +40,7 @@
         {
           "precondition_id": "label-lists",
           "statement": "The index has a text of at most 3072 characters and a sound list of labels.",
-          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
           "assumption_ids": [
             "label-lists"
           ]
@@ -77,7 +77,7 @@
         {
           "precondition_id": "index-chunk",
           "statement": "chunk is a view of at most 512 live bytes, apart from the label index.",
-          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 56, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), u64(this_ + 16) + 1, chunk_coerce1, chunk_coerce0.toNat)) ∧ (ptr(this_ + 32) = null ∨ separate(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 32 + 16)), chunk_coerce1, chunk_coerce0.toNat))",
+          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 56, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), u64(this_ + 16) + 1, chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 32) = null ∨ separate(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 32 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 32), chunk_coerce1)",
           "assumption_ids": [
             "index-chunk"
           ]
@@ -93,7 +93,7 @@
         {
           "precondition_id": "label-lists",
           "statement": "The index has a text of at most 3072 characters and a sound list of labels.",
-          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
           "assumption_ids": [
             "label-lists"
           ]
@@ -166,7 +166,7 @@
         {
           "precondition_id": "label-lists",
           "statement": "The index has a text of at most 3072 characters and a sound list of labels.",
-          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
           "assumption_ids": [
             "label-lists"
           ]
@@ -190,7 +190,7 @@
       "unit": "app/src/save_index.cpp",
       "source_path": "app/src/save_index.cpp",
       "start_line": 76,
-      "end_line": 79,
+      "end_line": 76,
       "preconditions": [
         {
           "precondition_id": "new-color",
@@ -243,7 +243,7 @@
         {
           "precondition_id": "image-chunk",
           "statement": "chunk is a view of at most 512 live bytes, apart from the thumbnail.",
-          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 48, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ (ptr(this_ + 24) = null ∨ separate(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16)), chunk_coerce1, chunk_coerce0.toNat))",
+          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 48, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 24) = null ∨ separate(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 24), chunk_coerce1)",
           "assumption_ids": [
             "image-chunk"
           ]
@@ -262,6 +262,14 @@
           "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
           ]
         },
         {
@@ -304,7 +312,7 @@
         {
           "precondition_id": "image-chunk",
           "statement": "chunk is a view of at most 512 live bytes, apart from the thumbnail.",
-          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 48, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ (ptr(this_ + 24) = null ∨ separate(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16)), chunk_coerce1, chunk_coerce0.toNat))",
+          "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 48, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 24) = null ∨ separate(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 24), chunk_coerce1)",
           "assumption_ids": [
             "image-chunk"
           ]
@@ -323,6 +331,14 @@
           "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
           ]
         },
         {
@@ -376,6 +392,14 @@
           "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
           ]
         },
         {
@@ -441,6 +465,14 @@
           "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
           ]
         },
         {
@@ -558,7 +590,7 @@
         {
           "precondition_id": "label-lists",
           "statement": "The index has a text of at most 3072 characters and a sound list of labels.",
-          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
           "assumption_ids": [
             "label-lists"
           ]
@@ -630,6 +662,14 @@
           "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "thumbnail-lists"
+          ]
+        },
+        {
+          "precondition_id": "thumbnail-apart",
+          "statement": "The thumbnail is in neither of its lists.",
+          "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
+          "assumption_ids": [
+            "thumbnail-apart"
           ]
         },
         {
@@ -940,11 +980,11 @@
     {
       "assumption_id": "index-chunk",
       "kind": "caller_obligation",
-      "statement": "chunk is a view of 0 to 512 live bytes, apart from the label index and the memory it owns. The chunk is a part of the container, which is a string of its own. index_save_container has checked that the chunk has at most 512 bytes and lies inside the container. The client chooses its bytes.",
+      "statement": "chunk is a view of 0 to 512 live bytes, apart from the label index and in none of the blocks that it owns. The chunk is a part of the container, which is a string of its own. index_save_container has checked that the chunk has at most 512 bytes and lies inside the container. The client chooses its bytes.",
       "guarantor": "caller",
       "guarantor_detail": "index_save_container",
       "formal_role": "hypothesis",
-      "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 56, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), u64(this_ + 16) + 1, chunk_coerce1, chunk_coerce0.toNat)) ∧ (ptr(this_ + 32) = null ∨ separate(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 32 + 16)), chunk_coerce1, chunk_coerce0.toNat))",
+      "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 56, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), u64(this_ + 16) + 1, chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 32) = null ∨ separate(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 32 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 32), chunk_coerce1)",
       "origin": "model",
       "source_refs": [
         "app/src/save_index.cpp: index_save_container",
@@ -971,11 +1011,11 @@
     {
       "assumption_id": "image-chunk",
       "kind": "caller_obligation",
-      "statement": "chunk is a view of 0 to 512 live bytes, apart from the thumbnail and the memory it owns. The chunk is a part of the container, which is a string of its own. index_save_container has checked that the chunk has at most 512 bytes and lies inside the container. The client chooses its bytes.",
+      "statement": "chunk is a view of 0 to 512 live bytes, apart from the thumbnail and in none of the blocks that it owns. The chunk is a part of the container, which is a string of its own. index_save_container has checked that the chunk has at most 512 bytes and lies inside the container. The client chooses its bytes.",
       "guarantor": "caller",
       "guarantor_detail": "index_save_container",
       "formal_role": "hypothesis",
-      "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 48, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ (ptr(this_ + 24) = null ∨ separate(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16)), chunk_coerce1, chunk_coerce0.toNat))",
+      "lean_expr": "chunk_coerce0.toNat ≤ 512 ∧ plain(chunk_coerce1, chunk_coerce0.toNat) ∧ separate(this_, 48, chunk_coerce1, chunk_coerce0.toNat) ∧ (ptr(this_) = null ∨ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_), chunk_coerce1) ∧ (ptr(this_ + 24) = null ∨ separate(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16)), chunk_coerce1, chunk_coerce0.toNat)) ∧ different_objects(ptr(this_ + 24), chunk_coerce1)",
       "origin": "model",
       "source_refs": [
         "app/src/save_index.cpp: index_save_container",
@@ -1047,11 +1087,11 @@
     {
       "assumption_id": "label-lists",
       "kind": "data_invariant",
-      "statement": "Every LabelIndex holds its text in a block of its own from new, because the constructor reserves 2048 bytes. The text has at most 3072 characters, since add_text refuses a chunk that would make it longer. The list of labels has no memory or a block of its own from new, whose used part is set.",
+      "statement": "Every LabelIndex holds its text in a block of its own from new, because the constructor reserves 2048 bytes. The text has at most 3072 characters, since add_text refuses a chunk that would make it longer. The list of labels has no memory or a block of its own from new, whose used part is set. The index itself is in neither block.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of LabelIndex. Its data is private",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
+      "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ from_new(ptr(this_)) ∧ separate(this_, 56, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)) ∧ u64(this_ + 8) ≤ 3072 ∧ 2048 ≤ u64(this_ + 16) ∧ initialized(this_ + 32, 24) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)) ∧ ptr(this_) ≠ ptr(this_ + 32) ∧ separate(this_, 56, ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))) ∧ different_objects(this_, ptr(this_ + 32)) ∧ initialized(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 40)))))",
       "origin": "model",
       "source_refs": [
         "app/src/save_index.cpp: LabelIndex, kLabelTextReserve, kMaxLabelText"
@@ -1338,11 +1378,111 @@
     {
       "assumption_id": "thumbnail-lists",
       "kind": "data_invariant",
-      "statement": "Every Thumbnail holds two lists, the colours of the palette, 3 bytes each, and the pixels. Each has no memory or a block of its own from new, whose used part is set. The two lists never share a block.",
+      "statement": "Every Thumbnail holds two lists, the colours of the palette, 3 bytes each, and the pixels. Each has no memory or a block of its own from new, whose used part is set. The two lists never share a block, and neither shares memory with the thumbnail.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of Thumbnail. Its data is private",
       "formal_role": "hypothesis",
       "lean_expr": "initialized(this_, 48) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 48, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ ((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 48, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_index.cpp: Thumbnail, PaletteColor"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "48e1d47279a76468f55f4906f0f1c6c4d54111531018b23883fa2e5009bce158"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "2352183603e9d722415dc82d081a4da4536419291e1ece09fb5b87a0be5d54f6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "044a31c0c2ada0ba97b187416804f1e3a9a992304a73ab0a8358cf201f9b9779"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "f4f84aab932f0d46c12787f912c9c82234c817a92dab4c81162ad266b0a53711"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "0ab8c86797fc871c5fe5498eb89b98a51a19eaeba5b8caafd9cc13726f386d25"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
+          "sha256": "485631a5d9bf951e6cf7e4ef72eb1e182fa3a6399fa216d265f3db05ce4fa03b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
+          "sha256": "be3a4a1a8a2e7535350a52d63d0def7863b2609f308f444888d9bd83f2bfb5fc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
+          "sha256": "30b985ef5efd088d5f6ceb1aa6c5a0538b9cb83c5d9eea61bf7f49940c52b736"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
+          "sha256": "7693abe858e84ca8ddafc49f98298b39e07aed7531038aac8da01f4302d60b00"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
+          "sha256": "2211e651fad205c19a42481dee3307a351aa2f35b455c2f03fa25d162cefd152"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::Thumbnail"
+        ],
+        "established_by": [
+          "anonymous-namespace-.Thumbnail.Thumbnail:a90b0ac57c"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.Thumbnail.set_palette:104849bae6",
+          "anonymous-namespace-.Thumbnail.add_pixels:c4f4268b3d",
+          "anonymous-namespace-.Thumbnail.next:f31ac4cd15",
+          "anonymous-namespace-.Thumbnail.colors:550b936980"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.Thumbnail.-Thumbnail:c672f9f5f4"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "thumbnail-apart",
+      "kind": "data_invariant",
+      "statement": "A Thumbnail and the memory of its two lists are different objects. So releasing or replacing the memory of a list leaves the thumbnail alone.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of Thumbnail. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "different_objects(this_, ptr(this_)) ∧ different_objects(this_, ptr(this_ + 24))",
       "origin": "model",
       "source_refs": [
         "app/src/save_index.cpp: Thumbnail, PaletteColor"

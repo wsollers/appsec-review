@@ -32,7 +32,7 @@
         {
           "precondition_id": "log-list",
           "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
-          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
           "assumption_ids": [
             "log-list"
           ]
@@ -64,7 +64,7 @@
         {
           "precondition_id": "captures-outside",
           "statement": "No capture in the log lies in the log itself.",
-          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))) ∧ different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i) + 32)))",
           "assumption_ids": [
             "captures-outside"
           ]
@@ -109,7 +109,7 @@
         {
           "precondition_id": "log-list",
           "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
-          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
           "assumption_ids": [
             "log-list"
           ]
@@ -141,7 +141,7 @@
         {
           "precondition_id": "captures-outside",
           "statement": "No capture in the log lies in the log itself.",
-          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))) ∧ different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i) + 32)))",
           "assumption_ids": [
             "captures-outside"
           ]
@@ -194,7 +194,7 @@
         {
           "precondition_id": "log-list",
           "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
-          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
           "assumption_ids": [
             "log-list"
           ]
@@ -226,7 +226,7 @@
         {
           "precondition_id": "captures-outside",
           "statement": "No capture in the log lies in the log itself.",
-          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))) ∧ different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i) + 32)))",
           "assumption_ids": [
             "captures-outside"
           ]
@@ -271,7 +271,7 @@
         {
           "precondition_id": "log-list",
           "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
-          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
           "assumption_ids": [
             "log-list"
           ]
@@ -303,7 +303,7 @@
         {
           "precondition_id": "captures-outside",
           "statement": "No capture in the log lies in the log itself.",
-          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))) ∧ different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i) + 32)))",
           "assumption_ids": [
             "captures-outside"
           ]
@@ -340,7 +340,7 @@
         {
           "precondition_id": "log-list",
           "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
-          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
           "assumption_ids": [
             "log-list"
           ]
@@ -372,7 +372,7 @@
         {
           "precondition_id": "captures-outside",
           "statement": "No capture in the log lies in the log itself.",
-          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))) ∧ different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i) + 32)))",
           "assumption_ids": [
             "captures-outside"
           ]
@@ -412,7 +412,7 @@
       "unit": "app/src/telemetry_digest.cpp",
       "source_path": "app/src/telemetry_digest.cpp",
       "start_line": 84,
-      "end_line": 137,
+      "end_line": 84,
       "preconditions": [
         {
           "precondition_id": "log-storage",
@@ -445,7 +445,7 @@
         {
           "precondition_id": "log-list",
           "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
-          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
           "assumption_ids": [
             "log-list"
           ]
@@ -477,7 +477,7 @@
         {
           "precondition_id": "captures-outside",
           "statement": "No capture in the log lies in the log itself.",
-          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))) ∧ different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i) + 32)))",
           "assumption_ids": [
             "captures-outside"
           ]
@@ -717,7 +717,7 @@
       "unit": "app/src/telemetry_digest.cpp",
       "source_path": "app/src/telemetry_digest.cpp",
       "start_line": 23,
-      "end_line": 25,
+      "end_line": 23,
       "preconditions": [
         {
           "precondition_id": "new-histogram",
@@ -801,7 +801,7 @@
       "unit": "app/src/telemetry_digest.cpp",
       "source_path": "app/src/telemetry_digest.cpp",
       "start_line": 77,
-      "end_line": 81,
+      "end_line": 77,
       "preconditions": [
         {
           "precondition_id": "new-capture",
@@ -950,7 +950,7 @@
         {
           "precondition_id": "log-list",
           "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
-          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
           "assumption_ids": [
             "log-list"
           ]
@@ -982,7 +982,7 @@
         {
           "precondition_id": "captures-outside",
           "statement": "No capture in the log lies in the log itself.",
-          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))) ∧ different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i) + 32)))",
           "assumption_ids": [
             "captures-outside"
           ]
@@ -1792,11 +1792,11 @@
     {
       "assumption_id": "log-list",
       "kind": "data_invariant",
-      "statement": "Every CaptureLog either has never had a capture, and then latest_ is null and it is not recording, or it has 1 to 32 captures and latest_ is the last of them. The list is a block of its own from new. begin adds no more than 32 captures, and purge keeps at least the last one.",
+      "statement": "Every CaptureLog either has never had a capture, and then latest_ is null and it is not recording, or it has 1 to 32 captures and latest_ is the last of them. The list is a block of its own from new, and the log itself is not in it. begin adds no more than 32 captures, and purge keeps at least the last one.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of CaptureLog. Its data is private",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+      "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
       "origin": "model",
       "source_refs": [
         "app/src/telemetry_digest.cpp: CaptureLog, Capture, kMaxCaptures"
@@ -2280,11 +2280,11 @@
     {
       "assumption_id": "captures-outside",
       "kind": "data_invariant",
-      "statement": "No capture of a CaptureLog, no label and no list of notes lies in the log itself. They are in memory that new returned while the log existed.",
+      "statement": "No capture of a CaptureLog, no label and no list of notes lies in the log itself, or in one object with it. They are in memory that new returned while the log existed.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of CaptureLog. Its data is private",
       "formal_role": "hypothesis",
-      "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+      "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))) ∧ different_objects(this_, ptr(ptr(this_) + 8 * i)) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i))) ∧ different_objects(this_, ptr(ptr(ptr(this_) + 8 * i) + 32)))",
       "origin": "model",
       "source_refs": [
         "app/src/telemetry_digest.cpp: CaptureLog::begin, Capture"
@@ -2861,5 +2861,11 @@
       "function_ids": null
     }
   ],
-  "libraries": []
+  "libraries": [
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "101f0175e24a0785beb045f2ba7fdc33bc592ea46db585ff77e84a3b102de9ab",
+      "sizes": []
+    }
+  ]
 }

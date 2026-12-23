@@ -11,7 +11,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, expand, load_libraries
-from appsec_review.lean.determination.expressions import Scope, condition, parameters_of, truth
+from appsec_review.lean.determination.expressions import Scope, condition, function_names, parameters_of, truth
 from appsec_review.lean.determination.outside import PREFIX, Outside, Signature
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -37,7 +37,10 @@ def scope(contract: ComponentContract, function: ContractFunction) -> Scope:
     listed = signature(contract, function)
     assert listed is not None, function.function_id
     rows = (row.split(":") for row in listed.split())
-    return Scope(tuple((parameter, f"BitVec {kind}" if kind.isdigit() else kind) for parameter, kind in rows))
+    # The job that makes the models refuses a function name that the program doesn't have.
+    texts = [row.lean_expr or "" for row in (*contract.assumptions, *function.preconditions)]
+    return Scope(tuple((parameter, f"BitVec {kind}" if kind.isdigit() else kind) for parameter, kind in rows),
+                 functions=function_names(" ".join(texts)))
 
 
 def in_words(contract: ComponentContract) -> set[tuple[str, str]]:

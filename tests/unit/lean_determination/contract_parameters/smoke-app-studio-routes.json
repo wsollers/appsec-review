@@ -27,6 +27,20 @@
     "main": ""
   },
   "outside": {
-    "getenv": "ptr (ptr)"
+    "getenv": "ptr (ptr)",
+    "_ZNKSt8__detail20_Prime_rehash_policy11_M_next_bktEm": "i64 (ptr, i64)",
+    "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm": "{i8, i64} (ptr, i64, i64, i64)",
+    "_ZSt11_Hash_bytesPKvmm": "i64 (ptr, i64, i64)",
+    "_ZSt24__throw_out_of_range_fmtPKcz": "void (ptr, ptr, i64, i64)",
+    "_ZnwmRKSt9nothrow_t": "ptr (i64, ptr)",
+    "__errno_location": "ptr ()",
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "__isoc23_strtoll": "i64 (ptr, ptr, i32)",
+    "__isoc23_strtoull": "i64 (ptr, ptr, i32)",
+    "close": "i32 (i32)",
+    "recv": "i64 (i32, ptr, i64, i32)",
+    "send": "i64 (i32, ptr, i64, i32)",
+    "strtod": "double (ptr, ptr)",
+    "time": "i64 (ptr)"
   }
 }

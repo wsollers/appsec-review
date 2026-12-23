@@ -64,7 +64,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 117,
-      "end_line": 129,
+      "end_line": 117,
       "preconditions": [
         {
           "precondition_id": "track-storage",
@@ -97,7 +97,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -105,7 +105,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -160,7 +160,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -168,7 +168,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -203,7 +203,7 @@
         {
           "precondition_id": "next-keys",
           "statement": "next is a sound list of keys apart from the editor and its lists.",
-          "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24)))",
+          "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24))) ∧ different_objects(this_, ptr(next)) ∧ different_objects(next, ptr(this_)) ∧ different_objects(next, ptr(this_ + 24))",
           "assumption_ids": [
             "next-keys"
           ]
@@ -240,7 +240,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -248,7 +248,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -319,7 +319,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -327,7 +327,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -390,7 +390,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -398,7 +398,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -448,7 +448,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 56,
-      "end_line": 114,
+      "end_line": 56,
       "preconditions": [
         {
           "precondition_id": "editor-storage",
@@ -481,7 +481,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -489,7 +489,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -513,7 +513,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 20,
-      "end_line": 22,
+      "end_line": 20,
       "preconditions": [
         {
           "precondition_id": "new-timing",
@@ -763,7 +763,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 51,
-      "end_line": 53,
+      "end_line": 51,
       "preconditions": [
         {
           "precondition_id": "new-path-key",
@@ -856,7 +856,7 @@
       "unit": "app/src/camera_path.cpp",
       "source_path": "app/src/camera_path.cpp",
       "start_line": 132,
-      "end_line": 135,
+      "end_line": 132,
       "preconditions": [
         {
           "precondition_id": "new-share-code",
@@ -1057,7 +1057,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -1065,7 +1065,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -1120,7 +1120,7 @@
         {
           "precondition_id": "editor-keys",
           "statement": "The editor holds a sound list of keys.",
-          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
           "assumption_ids": [
             "editor-keys"
           ]
@@ -1128,7 +1128,7 @@
         {
           "precondition_id": "editor-previous",
           "statement": "The editor holds a sound list of the keys before the last edit.",
-          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
           "assumption_ids": [
             "editor-previous"
           ]
@@ -1533,11 +1533,11 @@
     {
       "assumption_id": "editor-keys",
       "kind": "data_invariant",
-      "statement": "Every PathEditor holds its keys in a std::vector that has either no memory or a block of its own from new, whose used part is set and ends inside the block. The cursor is set, and can_undo_ is 0 or 1.",
+      "statement": "Every PathEditor holds its keys in a std::vector that has either no memory or a block of its own from new, whose used part is set and ends inside the block. The editor itself is not in that block. The cursor is set, and can_undo_ is 0 or 1.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of PathEditor. Its data is private",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+      "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ different_objects(this_, ptr(this_)))) ∧ u8(this_ + 56) ≤ 1",
       "origin": "model",
       "source_refs": [
         "app/src/camera_path.cpp: PathEditor, PathEditor::commit",
@@ -1667,11 +1667,11 @@
     {
       "assumption_id": "editor-previous",
       "kind": "data_invariant",
-      "statement": "Every PathEditor holds the keys before the last edit in a second std::vector. It has either no memory or a block of its own from new, whose used part is set and ends inside the block. The two lists never share a block.",
+      "statement": "Every PathEditor holds the keys before the last edit in a second std::vector. It has either no memory or a block of its own from new, whose used part is set and ends inside the block. The two lists never share a block, and the editor itself is in neither.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of PathEditor. Its data is private",
       "formal_role": "hypothesis",
-      "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+      "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))) ∧ different_objects(this_, ptr(this_ + 24)))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
       "origin": "model",
       "source_refs": [
         "app/src/camera_path.cpp: PathEditor, PathEditor::commit, PathEditor::undo",
@@ -2106,11 +2106,11 @@
     {
       "assumption_id": "next-keys",
       "kind": "caller_obligation",
-      "statement": "next is a live std::vector of PathKey, 24 bytes, which the compiler makes for this call from a local vector of insert or remove. That local vector was filled just before. next has no memory or a block of its own from new, which neither list of the editor uses.",
+      "statement": "next is a live std::vector of PathKey, 24 bytes, which the compiler makes for this call from a local vector of insert or remove. That local vector was filled just before. next has no memory or a block of its own from new, which neither list of the editor uses. The editor is not in that block, and next is not in the block of either list.",
       "guarantor": "caller",
       "guarantor_detail": "PathEditor::insert and PathEditor::remove",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24)))",
+      "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24))) ∧ different_objects(this_, ptr(next)) ∧ different_objects(next, ptr(this_)) ∧ different_objects(next, ptr(this_ + 24))",
       "origin": "model",
       "source_refs": [
         "app/src/camera_path.cpp: PathEditor::insert, PathEditor::remove, PathEditor::commit"
