@@ -72,7 +72,7 @@ def test_copilot_prod_hybrid_loads_with_distinct_verifier_and_ship_blocking() ->
     assert (verifier_profile.provider, verifier_profile.model) == ("copilot-sdk", "claude-sonnet-5.5")
     assert (verifier_profile.max_input_tokens, verifier_profile.max_output_tokens, verifier_profile.timeout_seconds) == (
         200000,
-        32768,
+        64000,
         300,
     )
     assert (judge_profile.provider, judge_profile.model) == ("copilot-sdk", "gemini-4-neon")
