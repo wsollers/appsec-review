@@ -20,6 +20,7 @@ from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.jobs.artifacts import (
     CPP_CASE_MATERIAL,
     CPP_PLAN_AND_SUMMARY,
+    HISTORY_DOCUMENTS,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CONTRACT_CHOICE,
     LEAN_MODEL_GENERATION_TOOL_IO,
@@ -87,7 +88,7 @@ from .project import (
 from .rounds import outside_digests, round_items
 from .settings import JOB_ID, ModelGenerationSettings
 
-CONSUMES = (REVIEW_INTAKE, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
+CONSUMES = (REVIEW_INTAKE, HISTORY_DOCUMENTS, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
 PRODUCES = (
     LEAN_COMPONENT_CONTRACT,
     LEAN_CONTRACT_CHOICE,

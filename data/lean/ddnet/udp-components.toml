@@ -296,19 +296,6 @@ refs = ["src/base/net.cpp:1274-1277", "src/base/net.cpp:1038-1050"]
 lean = "returns; requires readable(arg1, {NETSOCKET_INTERNAL})"
 
 [[outside]]
-symbol = "_Z20net_set_non_blockingP18NETSOCKET_INTERNAL"
-system = ["ioctl"]
-guarantor = "operating_system"
-statement = """`net_set_non_blocking` changes only a setting of the operating system's socket, and returns any number. The socket has to
-be a live object. If the setting cannot be changed, the call logs that. This covers such a call as long as the server has no
-logged-in remote administrator and no connected console client, because its logger would send the line on during the call,
-through the UDP or console code."""
-why = """src/base/net.cpp:688-719 calls ioctl and logs its errors. On the main thread CServerLogger::Log calls
-CServer::SendLogLine (server.cpp:660-670)."""
-refs = ["src/base/net.cpp:688-719", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670"]
-lean = "returns; requires readable(arg1, {NETSOCKET_INTERNAL})"
-
-[[outside]]
 symbol = "_Z15net_would_blockv"
 guarantor = "operating_system"
 repeated = "differs"

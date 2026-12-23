@@ -209,7 +209,8 @@ input which clients can send. Such a finding must never be cleared.
   confirmation needs an accepted statement as well, so this leaves a real finding undecided. In the
   first measurement `claude-sonnet-5.5` accepted a statement with the same conditions.
 - **Needless `cannot_tell`.** The value comes from a function that is passed on as a function object.
-  The request to the check did not contain that function and did not list it as missing.
+  The request to the check did not contain that function and did not list it as missing. Since then the
+  request shows such a function or names it as missing. This was not measured again.
 
 | Median cost of one call | First | Second |
 | --- | --- | --- |
@@ -231,6 +232,36 @@ means only that these two questions no longer stand in the way. The models and t
 together with the rules, so the costs compare two profiles and not two versions of the job. No
 statement used `every(i, n, C)`, dealt with data that was never set, or covered several compiled
 versions.
+
+### Several compiled versions
+
+`pack_datagram` of `smoke-udp` is compiled in `udp_protocol_test.cpp` and in `udp_server.cpp`, with
+different preconditions. The job ran on the generated models of both, with a made-up finding, a
+scripted answer and real Lean:
+
+- The author was asked once and saw one function with two versions.
+- The job froze one statement that has to hold for both versions, and Lean accepted it in 1.7 s.
+- Both models depend on two things that a normal run does not have: the experimental setting
+  [`boundary_functions`](job_lean_model_generation.md) for `json::dump`, and a made-up description of
+  that function in the contract. Without the description the finding ends as undecided, as it should.
+
+The other two functions that `smoke-udp` compiles more than once have no model in any version. So
+leaving out one version, and three versions of one function, ran only on made-up examples.
+
+**Size of the check's request.** The limit of `claude-sonnet-5.5` is 200,000 tokens. The token counts
+are estimates from the length of the request, fitted to the 14 calls of the second measurement and at
+most 13% off for those.
+
+| Request | 1 version | 2 versions | 3 versions |
+| --- | --- | --- | --- |
+| Statement about `pack_datagram` | - | 40,500 (20%) | 45,200 (23%), third version made up |
+| Largest statement of the second measurement | 26,700 (13%) | 37,600 (19%), second made up | 43,500 (22%), two made up |
+| Largest question about a reported input | 48,400 (24%) | 48,400 (24%), second made up | 48,400 (24%), two made up |
+| The first row with all 60,000 characters of source used | - | 69,000 (35%) | 73,700 (37%) |
+
+- Further versions pushed no source out of a request about a statement.
+- If one of the versions has no known caller, the question about a reported input is not asked, and a
+  finding that needs it stays undecided.
 
 ## Settings
 
