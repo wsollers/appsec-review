@@ -28,6 +28,19 @@ from appsec_review.reporting.code_flow import (
 )
 from appsec_review.reporting.html import render_html
 from appsec_review.reporting.latex import render_latex
+from appsec_review.reporting.lean_marks import (
+    LABEL,
+    NONE_LEFT,
+    NOTICE,
+    NOTICE_TITLE,
+    SECTION,
+    SEE_PAGE,
+    main_list,
+    mark_cells,
+    mark_fields,
+    mark_heads,
+    set_apart,
+)
 from appsec_review.reporting.model import (
     FLOW_NODE_ROLES,
     Block,
@@ -2312,19 +2325,28 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
         "",
     ]
 
+    if NOTICE in report:
+        lines.extend([f"**{NOTICE_TITLE}**", "", *(f"- {_md_escape(text)}" for text in (*report[NOTICE], SEE_PAGE)), ""])
+
     all_defects = [*(report.get("defects") or ()), *(report.get("backlog_defects") or ())]
-    if all_defects:
+    indexed = main_list(all_defects)
+    if all_defects and not indexed:
+        lines.extend(["## 1. Certified Defect Index", "", _md_escape(NONE_LEFT), ""])
+    elif all_defects:
+        more = mark_heads(report)
         lines.extend([
             "## 1. Certified Defect Index",
             "",
-            "| # | Section | Severity | Disposition | CWE | Title | Primary Location | Enclosing Symbol |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| # | Section | Severity | Disposition | CWE | Title | Primary Location | Enclosing Symbol |"
+            + (f" {LABEL} |" if more else ""),
+            "| --- | --- | --- | --- | --- | --- | --- | --- |" + (" --- |" if more else ""),
         ])
-        for idx, defect in enumerate(all_defects, start=1):
+        for idx, defect in enumerate(indexed, start=1):
             lines.append(
                 f"| {idx} | `{defect['section']}` | **{defect['severity']}** | `{defect['disposition']}` | "
                 f"`{_md_escape(defect['cwe'])}` | {_md_escape(defect['title'])} | "
                 f"`{_md_escape(defect['primary_location']['display'])}` | `{_md_escape(defect['enclosing_symbol'])}` |"
+                + "".join(f" {_md_escape(label)} |" for label in mark_cells(defect))
             )
         lines.append("")
     else:
@@ -2367,6 +2389,7 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
                 f"| **Enclosing Symbol** | `{_md_escape(defect['enclosing_symbol'])}` |",
                 f"| **Remediation Validation** | `{_md_escape(defect['remediation_validation_status'])}` |",
                 f"| **PoC Status** | `{_md_escape(defect['poc_status'])}` |",
+                *(f"| **{label}** | {_md_escape(text)} |" for label, text in mark_fields(defect)),
                 f"| **Diagram Provenance (`3a` / `3b` / `3c`)** | `{dprov['3a']}` / `{dprov['3b']}` / `{dprov['3c']}` |",
                 "",
                 f"**Violated Invariant**: {_md_escape(defect['violated_invariant'])}",
@@ -2400,8 +2423,9 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
                     )
                 lines.append("")
 
-    _emit_section("Publishable Confirmed Defects", report.get("defects") or ())
-    _emit_section("Verification Backlog Supported Defects", report.get("backlog_defects") or ())
+    _emit_section("Publishable Confirmed Defects", main_list(report.get("defects") or ()))
+    _emit_section("Verification Backlog Supported Defects", main_list(report.get("backlog_defects") or ()))
+    _emit_section(SECTION, set_apart(all_defects))
 
     markdown = "\n".join(lines).rstrip() + "\n"
     assert_no_redaction_markers(markdown, artifact_name="detailed-finding-report.md")
@@ -2818,8 +2842,15 @@ def build_report_document(
         ),
     ]
 
+    more = mark_heads(report)
+    if NOTICE in report:
+        blocks.append(Box(kind=BoxKind.PROVENANCE, title=NOTICE_TITLE, items=(Bullets(items=(*report[NOTICE], SEE_PAGE)),)))
+
     all_defects = [*(report.get("defects") or ()), *(report.get("backlog_defects") or ())]
-    if all_defects:
+    indexed = main_list(all_defects)
+    if all_defects and not indexed:
+        blocks.append(Box(kind=BoxKind.PROVENANCE, title="Certified Defect Index", items=(Para(NONE_LEFT),)))
+    elif all_defects:
         table_rows = tuple(
             (
                 Cell(
@@ -2831,19 +2862,20 @@ def build_report_document(
                 Cell(str(defect["title"])),
                 Cell(str(defect["primary_location"]["display"]), mono=True),
                 Cell(str(defect["enclosing_symbol"]), mono=True),
+                *(Cell(label) for label in mark_cells(defect)),
             )
-            for defect in all_defects
+            for defect in indexed
         )
         blocks.append(
             Box(
                 kind=BoxKind.EVIDENCE,
                 title="Certified Defect Index",
-                meta=f"{len(all_defects)} defect(s)",
+                meta=f"{len(indexed)} defect(s)",
                 items=(
                     Table(
-                        headers=("Severity", "CWE", "Defect", "Primary Location", "Symbol"),
+                        headers=("Severity", "CWE", "Defect", "Primary Location", "Symbol", *((LABEL,) if more else ())),
                         rows=table_rows,
-                        widths=(0.14, 0.12, 0.30, 0.24, 0.20),
+                        widths=(0.12, 0.10, 0.27, 0.22, 0.17, 0.12) if more else (0.14, 0.12, 0.30, 0.24, 0.20),
                     ),
                 ),
             )
@@ -2923,6 +2955,7 @@ def build_report_document(
                 Field("Enclosing Symbol", str(defect["enclosing_symbol"]), mono=True),
                 Field("Remediation Validation", str(defect["remediation_validation_status"]), mono=True),
                 Field("PoC Status", str(defect["poc_status"]), mono=True),
+                *(Field(label, text) for label, text in mark_fields(defect)),
                 Field("Diagram Provenance", f"3a={dprov['3a']}, 3b={dprov['3b']}, 3c={dprov['3c']}", mono=True),
             ]
             if isinstance(dossier_doc, Mapping):
@@ -2999,8 +3032,9 @@ def build_report_document(
                         )
                     )
 
-    _append_defect_blocks("Publishable Confirmed Defects", "publishable", report.get("defects") or ())
-    _append_defect_blocks("Verification Backlog Supported Defects", "backlog", report.get("backlog_defects") or ())
+    _append_defect_blocks("Publishable Confirmed Defects", "publishable", main_list(report.get("defects") or ()))
+    _append_defect_blocks("Verification Backlog Supported Defects", "backlog", main_list(report.get("backlog_defects") or ()))
+    _append_defect_blocks(SECTION, "lean-refuted", set_apart(all_defects))
 
     return Document(
         title="Detailed Finding Report",

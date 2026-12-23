@@ -220,6 +220,10 @@ ranges NVD assigns those releases (replayed read-only against snapshot
 `sha256-9b5fac4b35e740ac8d12c0a6`); cjson 1.7.17 matches CVE-2024-31755 (exact), CVE-2023-53154 and,
 as alternate-vendor leads, four `davegamble/cjson` ranges.
 
+The lookup covers the copies in the target's source, not the packages of the build image that the build
+links instead ([T-5291](../TODO.md)). The [page with the Lean decisions](job_final_report_publication.md#lean-decisions)
+shows the answer for each library that a decision relies on.
+
 Focused verification:
 
 ```text
