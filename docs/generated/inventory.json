@@ -50810,7 +50810,7 @@
     "src/appsec_review/jobs/job_lean_proposition_freeze/settings.py": "728213a22235915a8e846c15417b361a8048843eb197682cd4ae7c539547edbd",
     "src/appsec_review/jobs/job_lean_proposition_freeze/source.py": "70b8f104ab7e012fb974ec6c25bedb3497ce881291e1086bfae0c932ba6794b8",
     "src/appsec_review/jobs/job_lean_round_record/__init__.py": "6aeef8b5b4fd19f62de767f970b31d821fb6528dff48b1d2f674f3b9e1c42a89",
-    "src/appsec_review/jobs/job_lean_round_record/assemble.py": "e7bf9deb85ddcceb21f73105a888553301d4343fda72529512ffaee7bebba879",
+    "src/appsec_review/jobs/job_lean_round_record/assemble.py": "7407d012ded396da6428ac345bce19ce94ba2073cad46b7a35e1bdfe4cbbad55",
     "src/appsec_review/jobs/job_lean_round_record/inputs.py": "255ce890641bd510e42368bbb68f4137b12027372bc3f6f9743936e73bba5487",
     "src/appsec_review/jobs/job_lean_round_record/job.py": "2da3cbb383d1d6a2ae2f073e94db8397ee6cacddf0734026ca6f2656eacc7cdb",
     "src/appsec_review/jobs/job_lean_round_record/records.py": "3db0d7c44553452bc2b65bd4c691a5821e636510a27ea937d6b56e8ec79683d3",
