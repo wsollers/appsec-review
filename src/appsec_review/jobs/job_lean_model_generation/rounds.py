@@ -1,16 +1,17 @@
 """What this round did to every model and assumption, compared with the previous round."""
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 
-from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.changes import called_libraries
+from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption
 from appsec_review.lean.determination.identity import Cost, DocumentRef
-from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES
+from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import UpkeepAction, UpkeepItem
-from appsec_review.lean.determination.vocabulary import Disposition, ItemKind
+from appsec_review.lean.determination.vocabulary import DependencyKind, Disposition, ItemKind
 
 KINDS = (ItemKind.MODEL, ItemKind.ASSUMPTION)
 DISPOSITIONS = {
@@ -22,11 +23,34 @@ DISPOSITIONS = {
 }
 
 
-def outside_digests(manifest: ModelManifest) -> Mapping[tuple[str, str], str]:
-    """What ``rebind_contract`` and ``plan_upkeep`` take as measured: the digest of each library, image
-    and tool that the models rest on now. Without it they treat every such dependency as changed."""
-    return {item.key: item.sha256 for row in manifest.generated_assumptions for item in row.describes
+def measured_digests(contract: ComponentContract, manifest: ModelManifest, graph: CallGraph,
+                     image_sha256: str) -> Mapping[tuple[str, str], str]:
+    """What ``rebind_contract`` takes as measured for a contract that is not pinned yet: the digest of each
+    library, image and tool that the models rest on now, and of the image for the library functions that only
+    the contract names. Those are behind a function that it describes, so no model calls them."""
+    # A file that did not compile may define the function, so then nobody knows whose code runs.
+    named = {} if graph.inventory.incomplete_units else {
+        (DependencyKind.LIBRARY.value, name): image_sha256
+        for row in contract.assumptions for name, called in called_libraries(row, graph).items() if called}
+    return {**named, **_outside(manifest.generated_assumptions)}
+
+
+def outside_digests(contract: ComponentContract, manifest: ModelManifest) -> Mapping[tuple[str, str], str]:
+    """The same for ``plan_upkeep``, from the contract and manifest that the model generation job published."""
+    return _outside((*contract.assumptions, *manifest.generated_assumptions))
+
+
+def _outside(assumptions: Iterable[ExternalAssumption]) -> dict[tuple[str, str], str]:
+    return {item.key: item.sha256 for row in assumptions for item in row.describes
             if item.kind not in CODE_DEPENDENCIES and item.sha256 is not None}
+
+
+def never_called(contract: ComponentContract, graph: CallGraph) -> Iterator[str]:
+    """One text for each description that names library functions its code does not call."""
+    for row in contract.assumptions:
+        if names := [name for name, called in called_libraries(row, graph).items() if not called]:
+            yield (f"{row.assumption_id} names {', '.join(names)}, but no call by that name is in the code that it "
+                   "describes. So nobody can check the description, and nothing that rests on it is decided.")
 
 
 def _holders(contract: ComponentContract, manifest: ModelManifest) -> dict[tuple[ItemKind, str], DocumentRef]:

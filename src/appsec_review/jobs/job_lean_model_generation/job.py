@@ -92,7 +92,7 @@ from .project import (
     snapshot_of,
     target_names,
 )
-from .rounds import outside_digests, round_items
+from .rounds import measured_digests, never_called, outside_digests, round_items
 from .settings import JOB_ID, ModelGenerationSettings
 
 CONSUMES = (REVIEW_INTAKE, HISTORY_DOCUMENTS, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
@@ -398,7 +398,7 @@ class _Generation:
             if text := doubt(row):
                 self.gap(f"Component {name}: {text}", name)
         for text in (*caught(rebound.contract, manifest), *doubts(rebound.contract, program, profile.graph),
-                     *unmet(rebound.contract, manifest)):
+                     *unmet(rebound.contract, manifest), *never_called(rebound.contract, profile.graph)):
             self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
@@ -440,7 +440,8 @@ class _Generation:
         # pinned after it.
         described = pin_descriptions(contract, package.manifest)
         check_sizes(described, (unit.module for unit in program.project.units.values()))
-        pinned = rebind_contract(described, profile.graph, outside_digests(package.manifest))
+        pinned = rebind_contract(described, profile.graph, measured_digests(
+            described, package.manifest, profile.graph, profile.chain.image.sha256))
         if pinned.contract != rebound.contract:
             rebound, package = pinned, make(pinned.contract)
         if new := sorted({row.key for row in package.manifest.functions if row.modeled} - compared):
@@ -489,7 +490,7 @@ class _Generation:
                 previous = load_bundle(self.repository / configured.path, configured.sha256)
                 plan = tuple(plan_upkeep(previous, DecisionState(
                     contract, manifest, profile.graph, {}, self.lean.tool, NOT_A_DECISION, NOT_A_DECISION),
-                    outside_digests(manifest)).items)
+                    outside_digests(contract, manifest)).items)
                 functions = function_rows(profile.since(previous.inventory), previous.manifest, manifest)
             except (OSError, ValueError) as error:
                 self.gap(f"the previous round of component {contract.contract_id} cannot be used, so there is no "

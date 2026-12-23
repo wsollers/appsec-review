@@ -12,7 +12,6 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
-from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.answering import ContractChoice
 from appsec_review.lean.determination.component import ComponentContract
@@ -25,7 +24,7 @@ from appsec_review.lean.determination.libraries import (
     LibraryTerms,
     LibraryType,
 )
-from appsec_review.lean.determination.model import ModelManifest
+from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest
 from appsec_review.lean.determination.vocabulary import AuthorKind, NotModeledReason, TypeForm
 from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
@@ -176,7 +175,8 @@ def test_an_added_function_is_new_and_a_deleted_one_is_retired(bench: Bench) -> 
 
 def test_a_contract_assumption_about_a_library_is_unchanged_while_the_library_is(bench: Bench) -> None:
     contract = bench.contract()
-    digests = outside_digests(manifest_of(bench.run({NAME: contract})))
+    digests = {item.key: item.sha256 for row in manifest_of(bench.run({NAME: contract})).generated_assumptions
+               for item in row.describes}
     contract["assumptions"] = [{
         "assumption_id": "puts-returns", "kind": "library_behavior", "statement": "puts returns.",
         "guarantor": "library", "guarantor_detail": "the C library", "formal_role": "hypothesis", "lean_expr": "True",
@@ -189,6 +189,56 @@ def test_a_contract_assumption_about_a_library_is_unchanged_while_the_library_is
     assert moved.component(NAME)["changed_assumptions"] == ["puts-returns"]
     published = moved.read("lean_component_contract", f"{NAME}/component-contract.json")["assumptions"]
     assert published[0]["describes"][0]["sha256"] == CHANGED_IMAGE.sha256
+
+
+SENDS = {"a.c": "send call pass\npass call sendto\nnext call send\n", "b.c": "other call recv\n"}
+
+
+def sending(bench: Bench, *names: str, files: Mapping[str, str] = SENDS) -> dict[str, Any]:
+    """A contract that describes ``send`` and names library functions behind it."""
+    contract = fakes.describing(bench.contract(files, ("next",)), "send")
+    contract["assumptions"][-1]["describes"] = [
+        {"kind": "function_closure", "subject": "send", "sha256": None},
+        *({"kind": "library", "subject": name, "sha256": None} for name in names)]
+    return contract
+
+
+def pins_of(got: Outcome) -> dict[str, str | None]:
+    rows = got.read("lean_component_contract", f"{NAME}/component-contract.json")["assumptions"]
+    return {item["subject"]: item["sha256"] for item in rows[-1]["describes"]}
+
+
+def test_a_library_function_behind_a_described_one_is_pinned_to_the_image(bench: Bench) -> None:
+    libc = LinkedLibrary("lib/libc.so.6", "c" * 64, None, ("recv", "sendto"))
+    got = bench.run({NAME: sending(bench, "sendto")}, SENDS, native=FakeNative(files=(libc,)))
+    published = ComponentContract.from_mapping(got.read("lean_component_contract", f"{NAME}/component-contract.json"))
+
+    assert got.messages == "" and published.assumptions[-1].pinned and pins_of(got)["sendto"] == fakes.IMAGE.sha256
+    assert "library:sendto" not in {row.assumption_id for row in manifest_of(got).generated_assumptions}
+    assert [row.symbols for row in manifest_of(got).linked_libraries] == [("sendto",)]
+
+    settings = save_round(got, NAME, bench.folder)
+    for image, disposition in ((fakes.IMAGE, "reused"), (CHANGED_IMAGE, "invalidated")):
+        later = bench.run({NAME: published.to_dict()}, SENDS, settings, native=FakeNative(image))
+        assert later.dispositions(NAME, "assumption")["external:send"] == disposition
+        assert pins_of(later)["sendto"] == image.sha256
+
+
+def test_a_library_function_that_the_described_code_never_calls_is_named_in_a_gap(bench: Bench) -> None:
+    got = bench.run({NAME: sending(bench, "sendto", "recv")}, SENDS)
+
+    assert got.messages == (
+        f"Component {NAME}: external:send names recv, but no call by that name is in the code that it describes. "
+        "So nobody can check the description, and nothing that rests on it is decided.")
+    assert pins_of(got)["sendto"] == fakes.IMAGE.sha256 and pins_of(got)["recv"] is None
+    [row] = [row for row in manifest_of(got).boundary_functions if row.symbol == "send"]
+    assert row.assumption_ids == ("external:send",)
+
+
+def test_nothing_pins_a_library_function_that_an_unread_file_may_define(bench: Bench) -> None:
+    got = bench.run({NAME: sending(bench, "sendto")}, {**SENDS, "b.c": "error: no such header\n"})
+
+    assert pins_of(got)["sendto"] is None and "no such header" in got.messages and "by that name" not in got.messages
 
 
 def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_file(bench: Bench) -> None:
