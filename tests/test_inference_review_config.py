@@ -706,8 +706,9 @@ def test_a_distinct_verifier_profile_clears_the_warning_and_changes_the_fingerpr
                                                    'workers = 4\nmodel_profile = "default"')))
     assert base.verifier_distinctness()["distinct"] is False
     assert "ship_blocking_pending_distinct_verification" in base.verifier_distinctness()["warning"]
-    distinct = _settings(_variant(tmp_path / "distinct", ('model = "claude-sonnet-5-5"\nreasoning = "high"',
-                                                         'model = "claude-verifier-model"\nreasoning = "high"')))
+    verifier = f'{SECTION}.models.verifier]\nprovider = "claude-cli"\nmodel = '
+    distinct = _settings(_variant(tmp_path / "distinct", (f'{verifier}"claude-sonnet-5-5"',
+                                                         f'{verifier}"claude-verifier-model"')))
     record = distinct.verifier_distinctness()
     assert record["distinct"] is True and record["warning"] is None
     assert record["verifier"] == {"provider": "claude-cli", "model": "claude-verifier-model"}

@@ -2026,6 +2026,38 @@ lean_max_heartbeats = 200000
 workers = 1
 [jobs.job_lean_model_generation.steps.generate.tasks.component_models]
 
+[jobs.job_lean_statement_check]
+name = "lean_statement_check"
+description = "Ask an independent model whether each frozen Lean statement matches its finding and whether the source supports each assumption."
+workers = 1
+
+[jobs.job_lean_statement_check.settings]
+enabled = false
+# Source characters shown with one question. What does not fit is listed in the request as left out.
+max_source_characters = 60000
+parallel_questions = 4
+
+# Prefer a different model from the one that writes the statements.
+[jobs.job_lean_statement_check.settings.models.default]
+provider = "claude-cli"
+model = "claude-sonnet-5-5"
+reasoning = "high"
+max_input_tokens = 128000
+max_output_tokens = 16384
+max_queries = 0
+max_turns = 2
+timeout_seconds = 360
+
+[jobs.job_lean_statement_check.settings.retry]
+max_attempts = 3
+retry_on_timeout = true
+retry_on_provider_error = true
+retry_on_invalid_output = true
+
+[jobs.job_lean_statement_check.steps.check]
+workers = 1
+[jobs.job_lean_statement_check.steps.check.tasks.statement_questions]
+
 # SVF points-to cross-check producer (docs/architecture/svf-alias-producer.md). Opt-in: its records
 # only add doubt to graph facts, and large C++ modules may exceed the central 1 GiB/600 s tool policy,
 # which is then reported as a module gap.

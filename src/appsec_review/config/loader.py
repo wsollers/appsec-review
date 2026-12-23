@@ -808,7 +808,7 @@ class JobConfig:
 # Jobs whose configuration is typed and validated before their runtime is registered. They are
 # kept out of ``AppConfig.jobs`` and the resolved ``jobs`` table, which must match the registry,
 # and are resolved under ``pending_jobs`` instead. Remove a job from here when it is registered.
-PENDING_JOBS: frozenset[str] = frozenset()
+PENDING_JOBS: frozenset[str] = frozenset({"job_lean_statement_check"})
 OVERLAY_ENVIRONMENT = "APPSEC_REVIEW_CONFIG_OVERLAY"
 CBMC_ENVIRONMENT = "APPSEC_REVIEW_CBMC"
 
@@ -849,7 +849,8 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 PROFILE_MODEL_JOBS: tuple[str, ...] = (
     "job_target_analysis_plan", "job_project_build", "job_post_build_security_assessment",
     "job_dependency_intelligence", "job_owasp_control_assessment")
-PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = ("job_poc_generation", "job_lean_finding_verification")
+PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = (
+    "job_poc_generation", "job_lean_finding_verification", "job_lean_statement_check")
 PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
     "job_remediation_planning": "writer",
     "job_remediation_validation": "reviewer",
@@ -1034,6 +1035,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             allowed_named = (
                 {"models", "retry", "enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"}
                 if job_id == "job_lean_finding_verification"
+                else {"models", "retry", "enabled"} if job_id == "job_lean_statement_check"
                 else {"models", "retry"}
             )
             settings = table(job["settings"], f"{field}.settings", allowed_named)
@@ -2149,6 +2151,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_lean_model_generation":
             from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
             typed_settings = ModelGenerationSettings.from_mapping(settings)
+        elif job_id == "job_lean_statement_check":
+            from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
+            typed_settings = StatementCheckSettings.from_mapping(settings)
         elif job_id == "job_lean_finding_verification":
             from appsec_review.lean.contracts import LeanFindingVerificationSettings
             typed_settings = LeanFindingVerificationSettings.from_mapping(settings)

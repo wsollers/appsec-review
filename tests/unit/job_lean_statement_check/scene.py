@@ -1,0 +1,93 @@
+"""A small target with real source lines, and a checking agent whose replies are made up."""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import fields, replace
+import json
+from pathlib import Path
+import threading
+from typing import Any
+
+from appsec_review.inference import ModelRequest, ModelResult
+from appsec_review.jobs.job_lean_statement_check.asking import ANSWER_SCHEMA, Checker
+from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
+from appsec_review.jobs.job_lean_statement_check.sources import Code, SourceFiles
+from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.identity import SourceLocation, lines_sha256
+from tests.unit.lean_determination.examples import PATH, ROOT, Target, claim, function
+
+SOURCE = """\
+#include <cstdint>
+constexpr int kHeader = 2;
+int read_u16(const uint8_t *buffer) {
+    return buffer[0] | buffer[1] << 8;
+}
+int parse(const uint8_t *buffer, size_t length) {
+    return length < 1 ? 0 : read_u16(buffer);
+}
+int serve(const uint8_t *packet, size_t size) {
+    return parse(packet, size);
+}
+int unrelated() {
+    return 7;
+}
+"""
+PLACES = {"read_u16": (3, 5, ()), "parse": (6, 8, ("read_u16",)), "serve": (9, 11, ("parse",)),
+          "unrelated": (12, 14, ())}
+
+
+def target() -> Target:
+    content = SOURCE.encode()
+    return Target(functions=tuple(
+        function(name, first, name, callees, end_line=last, source_text_sha256=lines_sha256(content, first, last))
+        for name, (first, last, callees) in PLACES.items()))
+
+
+def write_source(root: Path, text: str = SOURCE) -> Path:
+    (root / PATH).parent.mkdir(parents=True, exist_ok=True)
+    (root / PATH).write_text(text)
+    return root
+
+
+def code(root: Path, *, text: str = SOURCE, limit: int = 60_000) -> Code:
+    scene = target()
+    return Code(scene.contract, scene.manifest, scene.graph, SourceFiles(write_source(root, text)), limit)
+
+
+def finding(number: int = 1, **changes: Any) -> Claim:
+    return claim(target(), claim_id=f"FINDING-{number}", source_finding_id=f"UPSTREAM-{number}",
+                 locations=(SourceLocation(PATH, 7, 7),), **changes)
+
+
+def checker(**settings: Any) -> Checker:
+    return Checker.configured(StatementCheckSettings.from_mapping(settings), ROOT)
+
+
+def reply(document: Mapping[str, Any]) -> ModelResult:
+    empty = dict.fromkeys(row.name for row in fields(ModelResult))
+    return ModelResult(**{**empty, "proposal": dict(document), "raw_response": json.dumps(document),
+                          "input_tokens": 100, "output_tokens": 10})
+
+
+def says(answer: str = "yes", reason: str = "src/packet.cpp:7 shows it.") -> ModelResult:
+    return reply({"schema": ANSWER_SCHEMA, "reason": reason, "answer": answer})
+
+
+class Model:
+    """Answers each question with what ``choose`` returns for the request, and remembers the requests."""
+
+    def __init__(self, choose: Callable[[Mapping[str, Any]], ModelResult | Exception]) -> None:
+        self._choose, self._lock = choose, threading.Lock()
+        self.requests: list[ModelRequest] = []
+
+    def __call__(self, request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        with self._lock:
+            self.requests.append(request)
+            said = self._choose(request.summary["check"])
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+
+def another_model(agent_of: Checker) -> Checker:
+    return replace(agent_of, agent=replace(agent_of.agent, model="another-model"))
