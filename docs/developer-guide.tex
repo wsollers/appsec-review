@@ -231,7 +231,7 @@
 \vspace{7mm}
 
 \noindent
-\statcard{54}{Registered semantic jobs\\(48 enabled in dev graph)}{evidence-accent}\hfill
+\statcard{60}{Registered semantic jobs\\(49 enabled in dev graph)}{evidence-accent}\hfill
 \statcard{31}{Read-only retrieval tools\\(MCP + in-process)}{result-accent}\hfill
 \statcard{51}{Enabled catalog images\\(4 bases, 11 build, 36 tools)}{response-accent}\hfill
 \statcard{16}{Runtime worker skills\\(41 registered roles)}{feedback-accent}
@@ -332,10 +332,10 @@ Authoritative repository sources: \code{AGENTS.md}, \code{docs/architecture/*}, 
 
 \subsection{Registered Jobs and Pipeline Stages}
 
-The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{54 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
+The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{60 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
 
 \begin{itemize}
-  \item \textbf{52 \code{review\_graph} jobs:} 48 enabled in the dev recipe, plus four opt-in jobs: \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} and \code{job\_lean\_history}.
+  \item \textbf{58 \code{review\_graph} jobs:} 49 enabled in the dev recipe, plus nine opt-in jobs: \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis}, \code{job\_lean\_history}, \code{job\_lean\_claim\_intake}, \code{job\_lean\_model\_generation}, \code{job\_lean\_correspondence}, \code{job\_lean\_proposition\_freeze} and \code{job\_lean\_statement\_check}.
   \item \textbf{1 \code{internal\_transaction} job:} \code{job\_build\_iteration}, invoked as a bounded transaction inside \code{job\_project\_build} to execute iterative compile-fix attempts inside a selected build environment container.
   \item \textbf{1 \code{maintenance} job:} \code{job\_third\_party\_data\_sync}, which refreshes local vulnerability feeds (CWE, OSV, KEV, EPSS) outside the review DAG before offline runs.
 \end{itemize}
@@ -351,13 +351,13 @@ The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py})
     \midrule
     1 & Acquire & \code{job\_model\_connectivity}, \code{job\_image\_pin\_verification}, \code{job\_target\_acquisition}, \code{job\_review\_intake}, \code{job\_target\_catalog}, \code{job\_source\_history\_analysis}, \code{job\_change\_context\_analysis}. Verifies models, image pins, target digests, and change context. \\
     2 & Understand \& Build & \code{job\_build\_environment\_analysis}, \code{job\_target\_analysis\_plan}, \code{job\_tree\_sitter\_ast}, \code{job\_project\_build} (calling internal \code{job\_build\_iteration}), \code{job\_language\_build}, \code{job\_artifact\_indexing}, \code{job\_debug\_symbol\_indexing}, \code{job\_test\_coverage}, \code{job\_profile\_data}, \code{job\_post\_build\_security\_assessment}. \\
-    3 & Analyze \& Formalize & \code{job\_lean\_formalization} (async Python SHA-256 excerpt check, \code{coverage.md} parser, offline \code{tool-lean} \code{lake build} + \code{leanchecker} + \code{\#print axioms}), \code{job\_evidence\_collection}, \code{job\_dependency\_intelligence}, \code{job\_ci\_configuration\_analysis}, \code{job\_artifact\_security\_analysis}, \code{job\_cpp\_compiled\_analysis}, \code{job\_clang\_static\_analysis}, \code{job\_cbmc\_analysis}, \code{job\_sanitizer\_build}, \code{job\_cpp\_symbol\_index}, \code{job\_binary\_evidence\_indexing}, \code{job\_codeql\_analysis}, \code{job\_code\_graph\_index}, plus opt-in \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}. \\
+    3 & Analyze \& Formalize & \code{job\_lean\_formalization} (async Python SHA-256 excerpt check, \code{coverage.md} parser, offline \code{tool-lean} \code{lake build} + \code{leanchecker} + \code{\#print axioms}), \code{job\_evidence\_collection}, \code{job\_dependency\_intelligence}, \code{job\_ci\_configuration\_analysis}, \code{job\_artifact\_security\_analysis}, \code{job\_cpp\_compiled\_analysis}, \code{job\_clang\_static\_analysis}, \code{job\_esbmc\_analysis}, \code{job\_sanitizer\_build}, \code{job\_cpp\_symbol\_index}, \code{job\_binary\_evidence\_indexing}, \code{job\_codeql\_analysis}, \code{job\_code\_graph\_index}, plus opt-in \code{job\_cbmc\_analysis}, \code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}. \\
     4 & Index \& Posture & \code{job\_owasp\_control\_assessment} (dynamic worker batching), \code{job\_security\_tagging}, \code{job\_review\_prioritization}, \code{job\_threat\_model\_generation}, \code{job\_threat\_model\_report}, \code{job\_review\_data\_indexing}, \code{job\_review\_package\_assembly}, \code{job\_document\_issue\_analysis}. Materializes sealed SQLite/FTS5 shards and posture views. \\
     5 & AI Review \& Forked Lean Check & SAST-blind \code{job\_independent\_review\_club} alongside \code{job\_inference\_security\_review} (streaming \code{CooperatingStagePipeline} + \code{AtomicMaildirSpool}, Lane A, multi-area Lane B Hunt units, Blue falsification, R6 blind \code{independent\_verifier}, and R5 adjudication), forking into \code{job\_lean\_finding\_verification} (\code{tool-lean} \code{COUNTEREXAMPLE\_CHECKED} witnesses \& \code{SOURCE\_PROPERTY\_PROVEN} vs.\ \code{MODEL\_PROVEN} proofs). \\
     6 & Validate \& Report & Parallel \code{job\_poc\_generation} $\parallel$ \code{job\_remediation\_planning} $\to$ \code{job\_remediation\_validation}, then \code{job\_dossier\_publication}, \code{job\_final\_publication\_gate}, \code{job\_final\_report\_publication} (with \code{suite/truth\_audit.py} HTML parity gate), \code{job\_detailed\_finding\_report}, and \code{job\_openvex\_export}. \\
     \bottomrule
   \end{tabularx}
-  \caption{Six pipeline stages across the 52 \code{review\_graph} jobs, including optional Lean history after baseline formalization in stage 3.}
+  \caption{Six pipeline stages across the 58 \code{review\_graph} jobs, including optional Lean history after baseline formalization in stage 3.}
   \label{tab:pipeline-stages}
 \end{table}
 
@@ -398,7 +398,7 @@ The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py})
     };
     \node[stage, fill=result-fill, draw=result-accent] (s3) at (5.45, -2.05) {
       \textbf{\color{result-accent}Stage 3: Analyze \& Formalize}\\
-      SAST, CodeQL, Clang SA, Lean 4 \code{.olean}, CBMC, SCA, CI, binaries, code graph
+      SAST, CodeQL, Clang SA, Lean 4 \code{.olean}, ESBMC/CBMC, SCA, CI, binaries, code graph
     };
 
     \node[stage, fill=evidence-fill, draw=evidence-accent] (s4) at (-5.45, -4.45) {
@@ -634,7 +634,7 @@ Key top-level sections in \code{appsec-review.toml}:
   \item \code{[review\_policy]}: Evidence-adjudication gates, independent-family corroboration rules for \code{ship\_blocking}, and cost/turn bounds.
   \item \code{[turn\_limits]}: Retrieval window caps and \code{response\_remediation\_attempts = 3} (governing in-place validation-feedback retries across all 12 structured LLM jobs).
   \item \code{[signing]}: Image launch enforcement (\code{image\_enforcement = "disabled"} by default, or \code{"required"}), trust anchor directories, and statement stores.
-  \item \code{[jobs.<job\_id>]}: Typed configuration for each of the 54 registered jobs. Opt-in jobs use \code{enabled = false} in the base recipe.
+  \item \code{[jobs.<job\_id>]}: Typed configuration for each of the 60 registered jobs. Opt-in jobs use \code{enabled = false} in the base recipe.
 \end{itemize}
 
 \paragraph{Incremental Lean metadata.}
@@ -874,7 +874,7 @@ Runtime worker prompts are composed deterministically from versioned files under
 
 \subsection{Container Catalog, Lockfile, and Runtime Policy}
 
-Tooling images are declared in \code{containers/catalog.toml} (\textbf{68 total entries, 51 enabled}: 4 base images, 11 build environments including manual Windows MSVC, and 36 analyzer/report tools including manual \code{tool-lean}). Every downloaded tarball, wheel, binary, or git snapshot is pinned by exact byte length and SHA-256 digest in \code{containers/assets.lock.json}. Builds execute via \code{containers/build-all.sh} with \code{--provenance=false --sbom=false} so image IDs stay reproducible across BuildKit versions.
+Tooling images are declared in \code{containers/catalog.toml} (\textbf{69 total entries, 52 enabled}: 4 base images, 11 build environments including manual Windows MSVC, and 37 analyzer/report tools including manual \code{tool-lean} and \code{tool-esbmc}). Every downloaded tarball, wheel, binary, or git snapshot is pinned by exact byte length and SHA-256 digest in \code{containers/assets.lock.json}. Builds execute via \code{containers/build-all.sh} with \code{--provenance=false --sbom=false} so image IDs stay reproducible across BuildKit versions.
 
 \begin{codepanel}
 \begin{lstlisting}

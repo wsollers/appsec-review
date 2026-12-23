@@ -3,7 +3,7 @@ title: "Evaluation plan: does formalization have value?"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_cbmc_analysis", "job_inference_security_review"]
+jobs: ["job_cbmc_analysis", "job_esbmc_analysis", "job_inference_security_review"]
 last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 ---
 # Evaluation plan: does formalization have value?
@@ -38,7 +38,7 @@ evidence failure. A proof about a hand-written model is such a case, and so is a
 | Target | Role | Findings |
 |---|---|---|
 | Smoke C++ at `60a3030` | Supporting evidence | Every finding in run `2026-12-22-0001`, after merging duplicates |
-| Smoke C++, [harder cases](#harder-smoke-c-cases) | Reported separately | 36, not written yet |
+| Smoke C++, [harder cases](#harder-smoke-c-cases) | Reported separately | [36](../../data/lean/evaluation/smoke-cpp-hard-r0.json) |
 | DDNet UDP stack, from its fix history | Deciding evidence | 37, of which at least 30 must have certain labels |
 | DDNet UDP stack, from GitHub's scan | Decides the GitHub question | Every default-suite alert in UDP code |
 | DDNet UDP stack, from commit history | Reported separately | Not available yet |
@@ -82,6 +82,14 @@ SHA-256 of the rules and of that private part.
 These cases are left out of every count behind the two verdicts. If the pipeline wrongly refutes a real one,
 the text of the first verdict must say so.
 
+All 36 cases were delivered, checked and labelled before the list was published. None was sent back or
+replaced, and the author, the evaluator and the second agent did not disagree on any of them. The list
+describes `944563fb01bcb4861e6f8dd0e39fb18a4af96bb6` of the Smoke C++ repository. The second agent and the
+model that reads the source get that source without its git history, `openapi.yaml` and `design.md`, because
+those show which code is new.
+
+A case whose function has no contract or no model counts as undecided. It is not dropped.
+
 ### DDNet list
 
 Each case is one finding against one snapshot. Findings concern network, packet, compression and
@@ -105,6 +113,15 @@ swapped after it was tested. The first version of this plan aimed for 40.
 - The build is `RelWithDebInfo` on 64-bit Linux, with each snapshot's own CMake options and C++
   standard. Both affect the answer, because some shifts are undefined only in older C++ standards.
 - An assertion counts as a preventing check only in a snapshot where that build keeps it active.
+- A label covers every program that the default build makes from the reported code: the dedicated server,
+  the game client and the tools. A finding is real if the failure can happen in any one of them, and not
+  real only if it can happen in none.
+
+**A refutation has to cover the same programs.** Its facts about callers may hold for the server and not for
+the client or a tool. A refutation that leaves out a program containing the reported code is not a false
+positive removed, so the finding counts as undecided. If the issue is real, it counts as a wrong refutation.
+This applies to CBMC and ESBMC as well. The proof can still be about one function, provided that its
+assumptions hold in every program.
 
 ### Keeping the DDNet sources apart
 
@@ -403,6 +420,11 @@ chosen by the sessions that write the component contracts. It is fixed and hashe
 any baseline runs on that snapshot. The evaluator knows the labels, so the evaluator does not choose or
 change it. Where no contract covers the code, a session that has not seen the labels makes the list.
 Baseline sessions get the function names, but not the contract's assumptions.
+
+The lists for the four DDNet snapshots are fixed, and `registry.json` records their SHA-256. One agent per
+snapshot applied the same written rule. It saw only that snapshot's source, and the lists were not compared
+with each other. They cover the server, the game client and the tools. The lists themselves stay private
+until the runs are finished, because comparing them would show what changed between snapshots.
 
 **The input-limit question** is asked once per entry function: do the stated inputs leave out a limit that
 the source enforces?
@@ -821,6 +843,9 @@ put nothing in place itself counts as having passed the setup check.
 The bundles do not yet say which refutations rest on judged callers. Until they do, the scorer labels
 every refutation that uses an assumption about callers or threads.
 
+A refutation that leaves out one of the DDNet programs is recorded as an evidence problem of that answer.
+The scorer then counts it as undecided, and as a wrong refutation if the issue is real.
+
 ## Limits
 
 - The sample can detect large differences only.
@@ -870,3 +895,5 @@ every refutation that uses an assumption about callers or threads.
 | 2026-12-22 | Pinned the published ESBMC image and header and repeated the check of what each tool can read, now with the game server, the app and CBMC on DDNet. Small test programs showed that a CBMC or ESBMC pass can miss an overrun inside one object, or a change made by a function without a body, so such a pass now needs an explicit assertion or a listed assumption. The report also shows the pipeline's lead on only the code those tools could read. No search has run on a finding. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | Recorded the Smoke C++ game server and app as gaps for ESBMC, because its header will not be extended to their JSON and HTTP libraries. Added the known ESBMC misses, and that harnesses allocate objects where the type is visible. Thresholds and the pinned versions are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | The line that states a result now also says how much of the code neither CBMC nor ESBMC could read, and that a lead there counts only against sanitizers. Before, only the notes and limits did. The results themselves are decided as before | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-23 | Stated which programs a DDNet label covers: the server, the game client and the tools. A refutation that leaves one out is undecided, and is a wrong refutation if the issue is real. No label had to change, because none was made for one program only. Recorded the entry lists of the four DDNet snapshots by hash. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-23 | Published the list of 36 harder Smoke C++ cases, with the SHA-256 of its labels and of the second agent's labels. No case was sent back or replaced, and there was no disagreement about a label. Said that a case without a contract or a model counts as undecided. Rules and thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |

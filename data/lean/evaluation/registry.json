@@ -25,6 +25,16 @@
       "answers_sha256": {
         "model_reading": "23b792d09762f573eecc000935371f099c3201fa15550d3561a6ffec49c18afa"
       }
+    },
+    {
+      "list_id": "smoke-cpp-hard-r0",
+      "target": "appsec-review-smoke-cpp",
+      "source": "harder_cases",
+      "round": 0,
+      "list_path": "data/lean/evaluation/smoke-cpp-hard-r0.json",
+      "list_sha256": "941ca1de2eccff7a02fec082d8677689183c5def192973d0406956aa38f43e5a",
+      "labels_sha256": "4f10f2a82936759fad826d0e0e26b33aa0588ce501e03dbd309f3a3b3b14bfd1",
+      "second_labels_sha256": "74d52f45499be89dda8f2eab01e735a06de58ba6c591e28d069f7e519fe12b46"
     }
   ],
   "case_rules": [
@@ -34,6 +44,28 @@
       "rules_path": "data/lean/evaluation/smoke-cpp-hard-rules.md",
       "rules_sha256": "08603380f5e882eddc75c7cede8cee64f03c6819786859d599c3e7e1355ca530",
       "private_part_sha256": "a57b7a62c2f6582c264546f63e13bc823aebe5ba34982d670e046f531dd511e2"
+    }
+  ],
+  "entry_lists": [
+    {
+      "list_id": "ddnet-fix-history-r0",
+      "snapshot_id": "ddnet-829a18",
+      "sha256": "7d4352235eab5db499b7477ed52d0a30506e7f89ff83b1a8674cf49066728307"
+    },
+    {
+      "list_id": "ddnet-fix-history-r0",
+      "snapshot_id": "ddnet-9d370f",
+      "sha256": "1716e54f6a898491e3e690a69715164defd709b82fdb66dec11c5e313ce0cd7c"
+    },
+    {
+      "list_id": "ddnet-fix-history-r0",
+      "snapshot_id": "ddnet-b7e278",
+      "sha256": "1e4d3d32f11673945e2ccc0f724008a80d6c112facf344e4d70ce4b34e918a30"
+    },
+    {
+      "list_id": "ddnet-fix-history-r0",
+      "snapshot_id": "ddnet-c97e72",
+      "sha256": "bef951ff96f788c37d3672b52f2bbe76d82cd3727f0adc183a1d91f2a7ccbc93"
     }
   ]
 }

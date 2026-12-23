@@ -197,6 +197,7 @@ theorem block_write (m : Mem) (b : BlockId) (i : Nat) (xs : List Byte) :
     (m.write b i xs).block? b = (m.block? b).map fun o => { o with data := Mem.writeAt o.data i xs } := by
   cases b with
   | dyn n => simp [Mem.write, Mem.modifyBlock, Mem.block?, Array.getElem?_modify]
+  | code f => rfl
   | glob g =>
     simp only [Mem.write, Mem.modifyBlock, Mem.block?]
     induction m.glob with

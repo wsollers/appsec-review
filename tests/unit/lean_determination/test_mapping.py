@@ -98,6 +98,15 @@ def test_wraparound_needs_a_property_that_a_wrapped_value_breaks(rule: str, text
         refused(result, R.PROPERTY_NOT_EXPRESSIBLE, "exact")
 
 
+@pytest.mark.parametrize(("text", "warned"), [
+    ("unchanged(out, 1)", False), ("result.toInt ≠ 0 → u8(out) > 0", True), ("result.toNat = old(u8(p))", False),
+], ids=["unchanged", "output-only", "input"])
+def test_property_that_names_no_input_is_accepted_and_pointed_out(text: str, warned: bool) -> None:
+    result = Scene.of(*NEEDS).freeze(about(None), ensures(text))
+    assert isinstance(result, FrozenProposition), result.explanation
+    assert any("does not depend on any input" in line for line in result.reading) is warned
+
+
 def test_wraparound_is_not_answered_by_the_absence_of_undefined_behaviour() -> None:
     refused(Scene.of(parameters=SCALE).freeze(about("CWE-190"), NO_UB), R.PROPERTY_NOT_EXPRESSIBLE, "wraps around")
 
@@ -265,8 +274,9 @@ BOMB = Alert("CodeQL", "2", None, (), None, "cpp/data-decompression-bomb", None,
 def test_stop_is_not_accepted_when_it_could_be_the_failure(rule: str | None, changes: dict, why: str) -> None:
     row = replace(about(rule, **changes), hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
     derived = {"derived_failure": "parse accepts a short packet"} if row.statement is None else {}
-    refused(STOPPING.freeze(row, replace(GRANTS, may_throw=False, may_abort=True), **derived),
-            R.PROPERTY_NOT_EXPRESSIBLE, "may_abort", why)
+    result = STOPPING.freeze(row, replace(GRANTS, may_throw=False, may_abort=True), **derived)
+    refused(result, R.STOP_NOT_ACCEPTED, "may_abort", why)
+    assert result.undecided_subject == STOPPING.frozen(about()).function_id
 
 
 @pytest.mark.parametrize(("rule", "kind"), [
@@ -274,7 +284,7 @@ def test_stop_is_not_accepted_when_it_could_be_the_failure(rule: str | None, cha
 def test_stop_is_no_answer_to_a_failure_that_only_stops_the_program(rule: str, kind: V.ModelErrorKind) -> None:
     row = about(rule, statement="A short packet leads here with a bad value.")
     assert isinstance(STOPPING.freeze(row), FrozenProposition)
-    refused(STOPPING.freeze(row, STOPS), R.PROPERTY_NOT_EXPRESSIBLE, "may_abort", kind.value)
+    refused(STOPPING.freeze(row, STOPS), R.STOP_NOT_ACCEPTED, "may_abort", kind.value)
 
 
 @pytest.mark.parametrize(("rule", "asked", "statement"), [

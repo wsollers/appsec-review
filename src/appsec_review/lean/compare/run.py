@@ -443,7 +443,7 @@ class Comparer:
         r = p.result
         missing = Run("harness", "no result line")
         transcript = [{"function": list(r.key), "seed": r.seed, "native": r.binaries}]
-        contracts = self.library.contracts(r.key)
+        contracts = self.library.replaced(r.key)
         differs: set[int] = set()
         unseen: set[int] = set()
         detected: dict[int, str] = {}
@@ -482,6 +482,8 @@ class Comparer:
                 counted.append(f"{n}.{i}")
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
                 other = not same_outcome(here, model.get(f"{n}.{i}.{k}", missing))
+                if v.result == "failed":
+                    other = False  # The native side did not run, so nothing could tell them apart.
                 w = verdict(k).result if v.result in ("value", "error") else v.result
                 if w == "mismatch" and v.result != "mismatch":
                     detected[k] = verdict(k).why

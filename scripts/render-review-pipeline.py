@@ -14,7 +14,7 @@ LIMITS = Limits(svg_canvas_max_width=2800, svg_canvas_max_height=1600, max_svg_n
 
 PANELS = (
     (
-        "01   Six-stage review pipeline (53 registered jobs; 51 review_graph declarations)",
+        "01   Six-stage review pipeline (60 registered jobs; 58 review_graph declarations)",
         "A pinned checkout or multi-repository system enters Stage 1; every stage seals immutable outputs and named gaps.",
         (
             ("target_in", "external_entity", "Pinned target",
@@ -24,7 +24,7 @@ PANELS = (
             ("s2_build", "process", "2 Understand & Build",
              "Catalog, plan, isolated builds,", "DWARF/PDB & ASan/UBSan"),
             ("s3_analyze", "process", "3 Analyze & Formalize",
-             "SAST, CodeQL, Clang/CBMC,", "Lean 4, binaries & SPDX SCA"),
+             "SAST, CodeQL, CBMC/ESBMC,", "Lean 4, binaries & SPDX SCA"),
             ("s4_index", "process", "4 Index & Posture",
              "Code graph, ASVS -> MITRE,", "DFD/STRIDE & RetrievalCore"),
             ("s5_review", "process", "5 AI Review & Forked Lean Check",

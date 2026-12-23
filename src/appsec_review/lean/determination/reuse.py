@@ -8,13 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, replace
 
-from .acceptance import (
-    assumption_uses,
-    check_determination,
-    check_uses,
-    correspondence_use,
-    result_id,
-)
+from .acceptance import check_determination, derived, result_id
 from .claims import Claim, ClaimSet
 from .dependencies import (
     DecisionState,
@@ -22,6 +16,7 @@ from .dependencies import (
     compare_dependencies,
     decision_dependencies,
 )
+from .facts import NOT_ATTEMPTED
 from .identity import Cost
 from .inventory import CallGraph
 from .proposition import FrozenProposition
@@ -84,8 +79,9 @@ def check_basis(result: DeterminationResult, previous: DeterminationResult | Non
     if any(row.kind is DependencyKind.STATEMENT for row in changes):
         problems.append("the earlier evidence was for a different statement")
     before, after = evidence_from, result
-    if carried and (before.proof, before.satisfiability, before.sensitivity, before.counterexample) != (
-            after.proof, after.satisfiability, after.sensitivity, after.counterexample):
+    if carried and (before.proof, before.satisfiability, before.sensitivity, before.counterexample,
+                    before.other_versions) != (
+            after.proof, after.satisfiability, after.sensitivity, after.counterexample, after.other_versions):
         problems.append("a carried result must keep the earlier evidence exactly")
     if (before.proof and before.proof.proof_source_sha256) != (after.proof and after.proof.proof_source_sha256):
         problems.append("a different proof was used, so the decision was redone")
@@ -136,6 +132,9 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         return CarryDecision(None, "the earlier attempt failed")
     if previous.undecided_reason is UndecidedReason.WAITING_FOR_RECHECK:
         return CarryDecision(None, "the claim is still waiting to be checked again")
+    if previous.undecided_reason is UndecidedReason.INTERNAL_FACT_NOT_PROVED and any(
+            row.problem == NOT_ATTEMPTED for row in previous.facts):
+        return CarryDecision(None, "nobody tried to prove a fact that it needs")
     if claim.content_sha256 in repeated:
         return CarryDecision(None, "several claims are identical, so the earlier one cannot be identified")
     current = decision_dependencies(claim, proposition, state, previous.run_use)
@@ -149,9 +148,7 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
     carried = replace(
         previous, result_id=result_id(claim), claim=claim.ref, snapshot=claim.snapshot,
         contract=state.contract.ref, model=state.manifest.ref,
-        assumptions=assumption_uses(proposition, state),
-        correspondence=tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions)),
-        checks=check_uses(proposition, state, previous.run_use), depends_on=current,
+        **derived(claim, proposition, state, previous.outcome, previous.run_use),
         basis=DecisionBasis.CARRIED_OVER, basis_reason=reason, previous=earlier, evidence_from=earlier,
         cost=Cost())
     problems = check_determination(carried, claim, proposition, state)

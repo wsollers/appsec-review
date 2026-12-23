@@ -36,6 +36,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [Target document analysis and finding handoff](document-evidence-analysis.md) | scanners and evidence collection | current |
 | [Dossier data, queries and provenance](dossier-data-inventory.md) | reporting and metrics | historical |
 | [Engineering security signals](engineering-security-signals.md) | scanners and evidence collection | current |
+| [Finding-seeded ESBMC bounded analysis](esbmc-bounded-analysis.md) | code intelligence | current |
 | [Evidence completion and remediation](evidence-completion-and-remediation.md) | review inference and guidance | current |
 | [Evidence sources, dataflow precomputation, and model-facing retrieval](evidence-sources-and-dataflow-retrieval.md) | runtime interchange | historical |
 | [Finding metrics](finding-metrics.md) | reporting and metrics | current |

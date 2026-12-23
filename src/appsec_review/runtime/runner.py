@@ -658,6 +658,7 @@ class JobRunner:
                     **({"collection_only": True} if self.config.collection_only else {}),
                     **({"no_build": True} if self.config.no_build else {}),
                     **({"cbmc": self.config.cbmc_override} if self.config.cbmc_override is not None else {}),
+                    **({"esbmc": self.config.esbmc_override} if self.config.esbmc_override is not None else {}),
                 },
             },
         )

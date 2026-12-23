@@ -233,6 +233,7 @@ why = """It is a private std::vector (uuid_manager.h:77), and the class has no f
 adding one entry (uuid_manager.cpp:150). The other methods are const."""
 refs = ["src/engine/shared/uuid_manager.h:55-92", "src/engine/shared/uuid_manager.cpp:142-217"]
 state = ["CUuidManager.m_vNames"]
+established = ["CUuidManager::CUuidManager"]
 pins = ["program"]
 
 [[assumption]]
@@ -246,6 +247,7 @@ why = """It is a private std::vector (uuid_manager.h:78), and the class has no f
 adding one entry (uuid_manager.cpp:155). The other methods are const."""
 refs = ["src/engine/shared/uuid_manager.h:55-92", "src/engine/shared/uuid_manager.cpp:142-217"]
 state = ["CUuidManager.m_vNamesSorted"]
+established = ["CUuidManager::CUuidManager"]
 pins = ["program"]
 
 [[assumption]]
@@ -259,6 +261,7 @@ why = """Both are private (uuid_manager.h:77-78). Only RegisterName changes them
 registered before main."""
 refs = ["src/engine/shared/uuid_manager.h:55-92", "src/engine/shared/uuid_manager.cpp:142-217"]
 state = ["CUuidManager.m_vNames", "CUuidManager.m_vNamesSorted"]
+established = ["CUuidManager::CUuidManager"]
 pins = ["program"]
 
 [[assumption]]
@@ -272,6 +275,7 @@ members (uuid_manager.h:77-78). The manager is returned from its creating functi
 (global_uuid_manager.cpp:7-16)."""
 refs = ["src/engine/shared/uuid_manager.h:75-92", "src/engine/shared/global_uuid_manager.cpp:7-16"]
 state = ["CUuidManager.m_vNames", "CUuidManager.m_vNamesSorted"]
+established = ["CUuidManager::CUuidManager"]
 pins = ["program"]
 
 [[require]]
