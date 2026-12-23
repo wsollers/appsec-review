@@ -3,7 +3,7 @@ title: "Evaluation plan: does formalization have value?"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_cbmc_analysis", "job_inference_security_review"]
+jobs: ["job_cbmc_analysis", "job_esbmc_analysis", "job_inference_security_review"]
 last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 ---
 # Evaluation plan: does formalization have value?
@@ -38,7 +38,7 @@ evidence failure. A proof about a hand-written model is such a case, and so is a
 | Target | Role | Findings |
 |---|---|---|
 | Smoke C++ at `60a3030` | Supporting evidence | Every finding in run `2026-12-22-0001`, after merging duplicates |
-| Smoke C++, [harder cases](#harder-smoke-c-cases) | Reported separately | 36, not written yet |
+| Smoke C++, [harder cases](#harder-smoke-c-cases) | Reported separately | [36](../../data/lean/evaluation/smoke-cpp-hard-r0.json) |
 | DDNet UDP stack, from its fix history | Deciding evidence | 37, of which at least 30 must have certain labels |
 | DDNet UDP stack, from GitHub's scan | Decides the GitHub question | Every default-suite alert in UDP code |
 | DDNet UDP stack, from commit history | Reported separately | Not available yet |
@@ -81,6 +81,14 @@ SHA-256 of the rules and of that private part.
 
 These cases are left out of every count behind the two verdicts. If the pipeline wrongly refutes a real one,
 the text of the first verdict must say so.
+
+All 36 cases were delivered, checked and labelled before the list was published. None was sent back or
+replaced, and the author, the evaluator and the second agent did not disagree on any of them. The list
+describes `944563fb01bcb4861e6f8dd0e39fb18a4af96bb6` of the Smoke C++ repository. The second agent and the
+model that reads the source get that source without its git history, `openapi.yaml` and `design.md`, because
+those show which code is new.
+
+A case whose function has no contract or no model counts as undecided. It is not dropped.
 
 ### DDNet list
 
@@ -888,3 +896,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-22 | Recorded the Smoke C++ game server and app as gaps for ESBMC, because its header will not be extended to their JSON and HTTP libraries. Added the known ESBMC misses, and that harnesses allocate objects where the type is visible. Thresholds and the pinned versions are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | The line that states a result now also says how much of the code neither CBMC nor ESBMC could read, and that a lead there counts only against sanitizers. Before, only the notes and limits did. The results themselves are decided as before | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-23 | Stated which programs a DDNet label covers: the server, the game client and the tools. A refutation that leaves one out is undecided, and is a wrong refutation if the issue is real. No label had to change, because none was made for one program only. Recorded the entry lists of the four DDNet snapshots by hash. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-23 | Published the list of 36 harder Smoke C++ cases, with the SHA-256 of its labels and of the second agent's labels. No case was sent back or replaced, and there was no disagreement about a label. Said that a case without a contract or a model counts as undecided. Rules and thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |

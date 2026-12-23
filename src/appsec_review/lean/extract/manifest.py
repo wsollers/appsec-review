@@ -437,9 +437,9 @@ class _Builder:
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
-        used |= {self.note(self.outside.external(t.unit, s, sig)) for s, sig in t.externals.items()}
-        for s, sig in t.endings.items():
-            used.add(self.note(self.outside.ending(t.unit, s, sig)))
+        used |= {self.note(self.outside.external(t.unit, s, sig)) for s, sigs in t.externals.items() for sig in sigs}
+        for s, sigs in t.endings.items():
+            used |= {self.note(self.outside.ending(t.unit, s, sig)) for sig in sigs}
             if s in t.unread:
                 used.add(self.note(self.outside.unread(t.unit, s, self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key))))
         if contracts.BLOCK.intersection(t.contracts):

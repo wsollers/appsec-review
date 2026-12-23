@@ -295,6 +295,8 @@ class _FunctionPrinter:
     def action(self, s: S) -> str:
         """The monadic term of a statement."""
         if s.op == "call":
+            if s.ty == "u" and self.pr.ops.get("call", "call") != "call":
+                return "pure ()"  # Only in a deliberately wrong model.
             m = self.name_of(s.args[0].data)
             args = [self.expr(a) for a in s.args[1:]]
             extra = ["ext"] * m.needs_ext + ["fuel"] * m.needs_fuel
