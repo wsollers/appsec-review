@@ -28,6 +28,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_FREEZE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION,
     LEAN_FUNCTION_CORRESPONDENCE,
+    LEAN_MODEL_DISAGREEMENT,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_ROUND_ITEMS,
@@ -54,7 +55,12 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.inventory import SnapshotInventory
-from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelManifest
+from appsec_review.lean.determination.model import (
+    DescriptionTests,
+    FunctionCorrespondence,
+    ModelDisagreement,
+    ModelManifest,
+)
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.reuse import earlier_claims
@@ -75,7 +81,7 @@ CONSUMES = (
     LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_FREEZE_ROUND_ITEMS,
     LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEAN_FACT_PROOF_SOURCE, LEAN_FACT_ROUND_ITEMS,
-    LEAN_DETERMINATION_RESULT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
+    LEAN_DETERMINATION_RESULT, LEAN_MODEL_DISAGREEMENT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
 FREE = Cost(cost_microusd=0)
 SUMMARY_NAME = "summary.json"
 # The documents in which each job says what it did.
@@ -117,6 +123,7 @@ class Published:
     earlier: tuple[EarlierRound, ...]
     previous_run: DocumentRef | None
     jobs: tuple[JobState, ...]
+    disagreements: tuple[ModelDisagreement, ...]
 
 
 def _read(context: JobContext, artifact: Artifact, read: Callable[[Mapping[str, Any]], _Row]) -> tuple[_Row, ...]:
@@ -318,6 +325,9 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
     results = _by_claim(_read(context, LEAN_DETERMINATION_RESULT, DeterminationResult.from_mapping), claims, "result")
     if results and determination is None:
         raise ValueError("results were published without saying what was done for them")
+    disagreements = _read(context, LEAN_MODEL_DISAGREEMENT, ModelDisagreement.from_mapping)
+    if {row.ref for row in disagreements} != set(determination.disagreements if determination else ()):
+        raise ValueError("a record of a wrong model is missing, so a later run could trust that model again")
     components = _components(context, asked)
     earlier, previous_run = _earlier(context, claims)
     sources = {hashlib.sha256(row.read_bytes()).hexdigest(): row.read_bytes()
@@ -333,4 +343,5 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
             LEAN_FREEZE_ROUND_ITEMS.job: freeze.preparation if freeze else FREE,
             LEAN_STATEMENT_CHECK_ROUND_ITEMS.job: _failed_questions(asked),
             LEAN_FACT_ROUND_ITEMS.job: facts.preparation if facts else FREE,
-            LEAN_DETERMINATION_ROUND_ITEMS.job: determination.preparation if determination else FREE}))
+            LEAN_DETERMINATION_ROUND_ITEMS.job: determination.preparation if determination else FREE}),
+        disagreements)

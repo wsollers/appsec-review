@@ -716,28 +716,6 @@
       ]
     },
     {
-      "assumption_id": "external:_ZNSt6vectorIhSaIhEE6insertIPKhvEEN9__gnu_cxx17__normal_iteratorIPhS1_EENS6_IS4_S1_EET_SA_",
-      "kind": "library_behavior",
-      "statement": "std::vector<uint8_t>::insert copies the bytes from arg3 up to arg4 to the position arg2 of the vector at arg1. It is described only for the end of a vector that already has room for them, and for bytes outside the vector. Then it writes the copies behind the last byte, moves the end of the vector behind them and returns arg2. It throws nothing, frees nothing and changes no other memory. sha256 reserves the padded length before its only call.",
-      "guarantor": "library",
-      "guarantor_detail": "The C++ library headers bits/stl_vector.h and bits/vector.tcc, as the analysed build compiles them",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires readable(arg1, 24) ∧ aligned(arg1, 8) ∧ initialized(arg1, 24) ∧ arg2 = ptr(arg1 + 8) ∧ 0 ≤ distance(arg3, arg4) ∧ distance(arg3, arg4) ≤ distance(ptr(arg1 + 8), ptr(arg1 + 16)) ∧ plain(arg3, distance(arg3, arg4)) ∧ separate(arg3, distance(arg3, arg4), arg1, 24) ∧ separate(arg3, distance(arg3, arg4), ptr(arg1 + 8), distance(arg3, arg4)) ∧ separate(arg1, 24, ptr(arg1 + 8), distance(arg3, arg4)); changes ptr(arg1 + 8), distance(arg3, arg4); changes arg1 + 8, 8; ensures result = arg2 ∧ ptr(arg1 + 8) = arg2 + old(distance(arg3, arg4)) ∧ plain(arg2, old(distance(arg3, arg4))) ∧ same(arg2, arg3, old(distance(arg3, arg4)))",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_protocol.hpp: sha256, padded",
-        "libstdc++ 13, bits/stl_vector.h and bits/vector.tcc: insert(const_iterator, It, It), _M_range_insert",
-        "C++17 [vector.modifiers]: no reallocation happens if the new size fits the capacity"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNSt6vectorIhSaIhEE6insertIPKhvEEN9__gnu_cxx17__normal_iteratorIPhS1_EENS6_IS4_S1_EET_SA_@app/src/media.cpp",
-          "sha256": "e25b49ab510b41f242fb854f9e780c321c4459750b6270ea29d82a430fa6b2b0"
-        }
-      ]
-    },
-    {
       "assumption_id": "rotation-count",
       "kind": "caller_obligation",
       "statement": "The rotation count is between 1 and 31. Only sha256 calls rotr32, and every count there is a constant from 2 to 25.",
@@ -1688,15 +1666,11 @@
     },
     {
       "subject": "the JSON library (nlohmann::json)",
-      "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. None of its functions is described for the model. dump() needs the whole tree below the value to be intact and of limited depth. Assigning or destroying a value can free any number of blocks, and a description can name only one. No condition can say either of these, so both functions stay outside the model."
+      "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. Nothing here describes the library, so the models of both functions contain its code as the analysed build compiles it. The code of pack_datagram also calls sscanf, which has no description, so no question about pack_datagram can be answered yet. dump() also needs the whole tree below the value to be intact and of limited depth, and no condition can say that."
     },
     {
-      "subject": "the parameter map of a ticket (std::map<std::string, std::string>)",
-      "reason": "verify_session_ticket collects the ticket's name=value pairs in a std::map. Looking up a name needs the whole tree of the map to be intact, and destroying the map frees one block for every entry. No condition can say the first, and a description can name only one freed block. So the functions of the map are not described, and both compiled versions of verify_session_ticket stay outside the model."
-    },
-    {
-      "subject": "a byte vector that has to grow (std::vector<unsigned char>::insert)",
-      "reason": "The description of this function covers only a call that adds bytes at the end of a vector that already has room for them, as in sha256. If the room is missing, the function moves the content to a new block and frees the old one. That call is not covered, so no result can rest on it."
+      "subject": "functions that the compiler writes",
+      "reason": "The source declares no constructor and no destructor for DatagramFrame and SessionTicketClaims, so the compiler writes them. They have no entry here, so no question about them alone can be asked. If a function of this contract calls one, the model of that function contains its code."
     },
     {
       "subject": "programs that contain this header",
@@ -1735,6 +1709,13 @@
       "main_path": "gameserver/src/udp_server.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sizes": []
     }
   ]
 }

@@ -6,11 +6,11 @@ because they say how earlier searches ended.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, ClassVar
 
-from appsec_review.lean.determination._fields import Document, Fields, unique_by
+from appsec_review.lean.determination._fields import Document, Fields, optional_field, unique_by
 from appsec_review.lean.determination.checker import Refusal
 from appsec_review.lean.determination.identity import Cost, DocumentRef, read_cost, read_ref
 from appsec_review.lean.determination.rounds import RoundItem
@@ -306,14 +306,17 @@ class FactRoundItems(RoundItems):
 
 @dataclass(frozen=True, slots=True)
 class DeterminationRoundItems(RoundItems):
-    """Every claim of this round."""
+    """Every claim of this round, and every published record of a wrong model."""
 
     SCHEMA: ClassVar[str] = "appsec-review/lean-determination-round-items/1"
 
     claims: tuple[ClaimRow, ...]
+    disagreements: tuple[DocumentRef, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationRoundItems:
-        result = cls._read(raw, "claims", ClaimRow)
+        known = dict(raw)
+        found = tuple(DocumentRef.from_mapping(row, "round_items.disagreements") for row in known.pop("disagreements", ()))
+        result = replace(cls._read(known, "claims", ClaimRow), disagreements=found)
         unique_by(result.claims, lambda row: row.claim.id, "round_items.claims")
         return result
