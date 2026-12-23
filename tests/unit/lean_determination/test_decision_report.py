@@ -192,6 +192,22 @@ def test_an_answer_is_shown_with_the_source_it_did_not_get_to_see() -> None:
     assert "Not shown to it" not in page(found)
 
 
+@pytest.mark.parametrize(("passes_on", "why"), [
+    (V.CheckAnswer.YES, "it also said that a direct caller hands on something"),
+    (None, "it did not rule out that a direct caller hands on something")])
+def test_a_yes_lost_because_of_the_direct_callers_says_so(passes_on: V.CheckAnswer | None, why: str) -> None:
+    found = decisions(full_run())
+    row = found.findings[0]
+    item = next(item for item in row.checks if item.use.subject is V.CheckSubject.ASSUMPTION)
+    assert item.record is not None
+    further_up = SourceList.of(V.SourceListKind.CALLS_CALLER, ["outer (src/a.c:9)"])
+    changes: dict[str, Any] = {"answer": V.CheckAnswer.CANNOT_TELL, "passes_on": passes_on}
+    lost = replace(item, use=replace(item.use, missing=(further_up,), **changes), record=replace(
+        item.record, said=V.CheckAnswer.YES, lists=(further_up,), **changes))
+    text = page(replace(found, findings=(replace(row, checks=(lost,)), *found.findings[1:])))
+    assert text.count(f"which does not count, because {why}") == 1
+
+
 def test_a_refutation_without_a_proof_about_an_object_takes_nothing_for_granted() -> None:
     target = Target()
     first, second = claim(target), claim(target, claim_id="V-2", title="Read past the end of a short reply")
@@ -290,6 +306,19 @@ def test_an_incomplete_run_says_so_before_anything_else() -> None:
     assert "This run is incomplete" in top
     assert "`job_lean_correspondence` ended as COMPLETED WITH GAPS with 1 gap" in top
     assert "1 finding undecided for the reason [A tool failed]" in top
+
+
+def test_a_job_without_a_status_may_never_have_run_unless_it_left_gaps() -> None:
+    run = full_run()
+    correspondence, _ = run.saved.record.jobs
+    off = replace(correspondence, job_id="job_lean_fact_proof", status=None, gaps=())
+    jobs = (replace(correspondence, status=None), off)
+    text = page(LeanDecisions.of(replace(run.saved, record=replace(run.saved.record, jobs=jobs)), run.bundles))
+    top, ended = text.split("\n## ")[0], section(text, "How the run ended")
+    assert "`job_lean_correspondence` did not finish and left 1 gap." in top
+    assert "`job_lean_fact_proof` did not run or did not finish." in top
+    assert "| `job_lean_correspondence` | did not finish |" in ended
+    assert "| `job_lean_fact_proof` | did not run or did not finish |" in ended
 
 
 def test_the_words_never_make_an_agent_a_reviewer() -> None:

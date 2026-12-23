@@ -553,7 +553,7 @@
         },
         "replaced": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "$ref": "#/$defs/replaced_calls"
           }
@@ -567,6 +567,18 @@
             "pattern": "^[0-9a-f]{64}$"
           },
           "description": "Digests of the records of wrong models whose input was run again here, and the model did the same as the compiled code. Without the key there are none."
+        },
+        "unjudged_controls": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Deliberately wrong models that differed, but only on inputs that could not be judged."
         }
       }
     },
