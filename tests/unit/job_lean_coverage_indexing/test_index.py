@@ -17,6 +17,7 @@ from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.runtime.artifacts import current_link_path
+from appsec_review.runtime.oom_guard import OOM_QUIESCE_MAX_SECONDS_ENV
 from tests.unit.lean_determination.examples import FUNCTIONS, PATH, Target, claim, freeze, function
 
 from .run import File, built, document, findings, lean, run
@@ -164,18 +165,27 @@ MODELS, CLAIMS, OLDER = A.LEAN_MODEL_MANIFEST.job, A.LEAN_CLAIM_SET.job, A.LEAN_
 CONDITIONAL = (A.LEAN_FACT_STATEMENT, A.LEAN_FACT_PROOF, A.LEAN_MAINTENANCE_ROUND, A.DEBUG_SYMBOL_SUMMARY)
 
 
-def test_what_the_runtime_leaves_for_a_failed_job_is_missing_input(tmp_path: Path) -> None:
-    target, crashed = Target(), {artifact.job for artifact in job_module.CONSUMES} - {MODELS, CLAIMS}
-    outcome = run(tmp_path, [*lean(target), *findings(target, (claim(target),))], crashed=crashed)
+@pytest.fixture
+def no_wait_for_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard retries a crashed job at once, however little memory the host has free."""
+    monkeypatch.setenv(OOM_QUIESCE_MAX_SECONDS_ENV, "0")
+
+
+@pytest.mark.usefixtures("no_wait_for_memory")
+@pytest.mark.parametrize("job_id", sorted({artifact.job for artifact in job_module.CONSUMES} - {MODELS, CLAIMS}))
+def test_what_the_runtime_leaves_for_a_failed_job_is_missing_input(tmp_path: Path, job_id: str) -> None:
+    target = Target()
+    outcome = run(tmp_path, [*lean(target), *findings(target, (claim(target),))], crashed=(job_id,))
 
     assert outcome.rows("functions") and outcome.rows("findings") and not outcome.rows("earlier_jobs")
     missing = {row["subject"]: row["detail"] for row in outcome.rows("gaps", code="missing_input")}
     assert {name for name, detail in missing.items() if detail.startswith("its job failed: ")} == {
         f"{artifact.job}/{artifact.name}" for artifact in job_module.CONSUMES
-        if artifact.job in crashed and artifact not in CONDITIONAL}
+        if artifact.job == job_id and artifact not in CONDITIONAL}
     assert "unreadable_input" not in outcome.codes
 
 
+@pytest.mark.usefixtures("no_wait_for_memory")
 @pytest.mark.parametrize(("job_id", "part"), ((MODELS, "functions"), (OLDER, "findings")))
 def test_a_run_whose_only_lean_job_failed_is_not_one_without_lean(tmp_path: Path, job_id: str, part: str) -> None:
     outcome = run(tmp_path, (), crashed=(job_id,))
@@ -184,6 +194,7 @@ def test_a_run_whose_only_lean_job_failed_is_not_one_without_lean(tmp_path: Path
     assert any(f"no {part} part" in reason and job_id in reason for reason in outcome.gaps)
 
 
+@pytest.mark.usefixtures("no_wait_for_memory")
 def test_a_failed_job_without_lean_leaves_the_index_not_applicable(tmp_path: Path) -> None:
     outcome = run(tmp_path, (), crashed=(A.NORMALIZED_SYMBOLS.job,))
     assert outcome.status["terminal_status"] == "NOT_APPLICABLE"
