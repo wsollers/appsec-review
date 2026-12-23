@@ -44,10 +44,7 @@ NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
 RUNTIME = ("native_runtime.cpp", "native_case.h")
 CALLS = "native_calls.cpp"
 #: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
-SIGNS = [
-    *("memcmp", "bcmp", "strcmp", "isdigit"),
-    *(f"_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareE{p}" for p in ("RKS4_", "PKc", "mmRKS4_", "mmPKc")),
-]
+SIGNS = ["memcmp", "bcmp", "strcmp", "isdigit"]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
     "address": ["malloc", "calloc", *SIGNS, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
@@ -57,8 +54,8 @@ WRAPPED = {
 #: request they get code of their own, from the same source, and can be called. ``native_runtime.cpp``
 #: supplies the two that belong to precompiled classes, which get none.
 OWN_CODE = "-D__always_inline__=__unused__"
-#: A header of the standard library, replaced for the memory build. The result compiles std::string into
-#: the unit, where its stores are tracked. The library defines this macro itself, so a flag cannot set it.
+#: A header of the standard library, replaced in both builds. The result compiles std::string into the unit,
+#: where its accesses are checked. The library defines this macro itself, so a flag cannot set it.
 STRINGS = "strings/bits/c++config.h"
 STRINGS_TEXT = """#include_next <bits/c++config.h>
 #undef _GLIBCXX_EXTERN_TEMPLATE
@@ -69,7 +66,7 @@ SANITIZE = {
     "address": [
         *("-fsanitize=address,undefined,float-cast-overflow", "-fsanitize-coverage=trace-pc-guard,pc-table"),
         *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
-        *("-g", "-w", OWN_CODE),
+        *("-isystem/scratch/strings", "-g", "-w", OWN_CODE),
     ],
     "memory": [
         *("-fsanitize=memory", "-fsanitize-coverage=trace-pc-guard,trace-loads"),

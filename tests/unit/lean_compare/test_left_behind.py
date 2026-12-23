@@ -29,9 +29,10 @@ def test_an_unreachable_block_must_be_left_by_both(end: str) -> None:
 
 
 def test_a_block_that_the_result_reaches_is_compared_by_its_contents() -> None:
-    kept = "ok u R 0 b 8 1 0000000000000000 0 {0} 0 ] R {0} n 4 1 0102030{1} ] L 0 4 {0}"
-    assert verdict(kept.format(1, 4), kept.format(7, 4))[0] == "value"
-    result, why = verdict(kept.format(1, 5), kept.format(7, 4))
+    kept = "ok u R 0 b 8 1 {2} 0 {0} 0 ] R {0} n 4 1 0102030{1} ] L 0 4 {0}"
+    model = kept.format(7, 4, "pp" * 8)
+    assert verdict(kept.format(1, 4, "00" * 8), model)[0] == "value"
+    result, why = verdict(kept.format(1, 5, "00" * 8), model)
     assert result == "mismatch" and "byte 3" in why
 
 
