@@ -19,6 +19,9 @@ GATE = "job_final_publication_gate"
 REVIEW = "job_inference_security_review"
 REPORT = "job_final_report_publication"
 POC = "job_poc_generation"
+# The gate decides what the report publishes. The others only add files and marks about Lean.
+REPORT_READS = {GATE, "job_lean_round_record", "job_lean_claim_intake", "job_dependency_intelligence",
+                "job_lean_coverage_indexing"}
 
 
 def settings_text(text: str, table: str, changes: dict[str, str]) -> str:
@@ -105,7 +108,7 @@ def test_enabled_export_is_post_gate_in_both_drivers_without_changing_gate_only_
     assert entries[EXPORT]["dependencies"] == [GATE]
     assert {GATE, REVIEW} <= {item["job"] for item in entries[EXPORT]["consumes"]}
     assert entries[REPORT]["dependencies"] == [GATE]
-    assert registry.build(REPORT).consumed_jobs == (GATE,)
+    assert set(registry.build(REPORT).consumed_jobs) == REPORT_READS
     direct = active_job_ids(config, (*cli.GRAPH_JOB_IDS, *cli.POST_INDEX_JOB_IDS))
     assert direct.index(GATE) < direct.index(EXPORT) < direct.index(REPORT)
     if poc_enabled:
@@ -122,7 +125,7 @@ def test_export_is_a_declared_protected_downstream_dataset_not_an_index_input():
         "job_dependency_intelligence", GATE, REVIEW, "job_review_intake",
     }
     assert set(registry.build(EXPORT).consumed_jobs) == {a.job for a in CONSUMES}
-    assert registry.build(REPORT).consumed_jobs == (GATE,)
+    assert set(registry.build(REPORT).consumed_jobs) == REPORT_READS
     assert EXPORT in DOWNSTREAM_JOBS
     assert {item.name for item in PRODUCES} == {
         "openvex_verified_inputs", "openvex_documents", "openvex_export_accounting",
