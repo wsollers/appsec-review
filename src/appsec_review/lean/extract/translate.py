@@ -216,6 +216,8 @@ JUMPS = {
     *"longjmp _longjmp siglongjmp __longjmp_chk ____longjmp_chk pthread_exit thrd_exit thr_exit".split(),
     *"_Unwind_Resume _Unwind_ForcedUnwind _Unwind_RaiseException __pthread_unwind_next".split(),
 }
+#: Guards that the compiler gives variables with a first use, by linker symbol.
+GUARDS = ("_ZGV", "__tls_guard")
 STD_TYPEINFO = re.compile(r"_ZTISt(\d+)(\w+)$")
 DIRECTIVE = re.compile(rb"%([-+ #0]*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|z|j|t)?([a-zA-Z%])")
 
@@ -414,6 +416,8 @@ class _Translator:
             e = self.env[v.data]
             if e.op == "tainted":
                 raise _Tainted
+            if e.op == "unknown":
+                raise Refuse("result that the model leaves out", detail=e.data)
             if e.op == "ptrtoint" and allow != "ptrtoint":
                 raise Refuse("pointer converted to an integer")
             if e.op == "tuple" and any(a.op == "hole" for a in e.args) and allow != "hole":
@@ -612,7 +616,18 @@ class _Translator:
         if not need <= solid:
             raise Refuse("aggregate passed in registers with padding", detail=type_text(have))
 
+    def guard(self, ins: Instr) -> E | None:
+        """The guard of a static or thread-local variable, if this load looks at its first byte."""
+        p = ins.args[0] if ins.args else None
+        if ins.ty != ("int", 8) or p is None or p.kind not in ("global", "local"):
+            return None
+        e = self.env.get(p.data) if p.kind == "local" else self.global_ref(p.data)
+        return e if e and e.op == "glob" and e.data[1] == 0 and e.data[0].startswith(GUARDS) else None
+
     def load(self, ins: Instr) -> E:
+        guard = self.guard(ins)
+        if guard is not None:
+            return self.bind(ins.name or "x", "Libc.guardTest", "i8", guard, dbg=ins.dbg)
         if ins.flags:
             raise Refuse(f"{'atomic' if 'atomic' in ins.flags else 'volatile'} access")
         if (ins.name or "").startswith("bf."):
@@ -864,8 +879,6 @@ class _Translator:
             return self.contract(name, c, ins)
         if name in ("__cxa_begin_catch", "__cxa_end_catch", "__cxa_rethrow"):
             raise Refuse("exception handler")
-        if name.startswith("__cxa_guard"):
-            raise Refuse("function-local static with dynamic initialization")
         args: list[E] = []
         target = self.p.find(self.u.name, name)
         if target is None and self.ends_program(name, ins):
@@ -935,6 +948,8 @@ class _Translator:
             self.out.contracts.append(name)
 
     def result(self, ins: Instr, s: S) -> S:
+        if s.ty == "u" and ins.name:
+            self.env[ins.name] = E("unknown", "u", (), callee_name(ins))
         if s.ty not in ("u", "never"):
             s.dst = self.fresh(ins.name or "ignored")
             if ins.name:

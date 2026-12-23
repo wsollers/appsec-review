@@ -15,7 +15,8 @@ from dataclasses import dataclass
 class Contract:
     """``args`` has one code per C argument: ``p`` pointer, ``d`` pointer whose enclosing array
     member bounds the access, ``w`` integer, ``-`` ignored, ``f`` constant format string (which
-    also consumes the variadic arguments). ``ret`` is a MIR type, or ``never``."""
+    also consumes the variadic arguments). ``ret`` is a MIR type, or ``never``. It is ``u`` for a
+    function whose result the model does not cover, and a use of that result is refused."""
 
     op: str
     args: str
@@ -53,6 +54,13 @@ LIBC: dict[str, Contract] = {
     "_ZdlPvm": _c("Libc.opDeleteSized", "pw", "u", "matching operator new and the same size", ".new"),
     "_ZdaPvm": _c("Libc.opDeleteSized", "pw", "u", "matching operator new and the same size", ".newArray"),
     "__cxa_allocate_exception": _c("Libc.cxaAllocate", "w", "p", "never fails"),
+    "__cxa_guard_acquire": _c(
+        "Libc.guardAcquire", "p", "i32", "starts the first use of a local static; coming back to it meanwhile is undefined"
+    ),
+    "__cxa_guard_release": _c("Libc.guardRelease", "p", "u", "marks a local static as ready"),
+    "__cxa_guard_abort": _c("Libc.guardAbort", "p", "u", "marks a local static as not set up"),
+    "__cxa_atexit": _c("Libc.atExit", "---", "u", "succeeds; what runs when the program ends is not part of the model"),
+    "__cxa_thread_atexit": _c("Libc.atExit", "---", "u", "succeeds; what runs when the thread ends is not part of the model"),
     "__cxa_free_exception": _c("Libc.cxaFree", "p", "u", "releases an exception that was not thrown"),
 }
 

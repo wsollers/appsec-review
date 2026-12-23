@@ -48,12 +48,17 @@ def test_a_model_without_variables_does_not_mention_them() -> None:
     assert "Storage" not in text_of(project("define dso_local void @f() {\n  ret void\n}\n"))
 
 
-@pytest.mark.parametrize("line", [
-    "@v = internal thread_local global i32 7, align 4",
-    "@v = external thread_local global i32, align 4",
-])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "@v = internal thread_local global i32 7, align 4",
+        "@v = external thread_local global i32, align 4",
+    ],
+)
 def test_a_thread_local_variable_is_one_variable(line: str) -> None:
-    text = line + """
+    text = (
+        line
+        + """
 define dso_local i32 @f() {
   %p = call align 4 ptr @llvm.threadlocal.address.p0(ptr align 4 @v)
   store i32 1, ptr %p, align 4
@@ -63,6 +68,7 @@ define dso_local i32 @f() {
 }
 declare ptr @llvm.threadlocal.address.p0(ptr)
 """
+    )
     p = project(text)
     (name,) = translated(p).state
     assert text_of(p).count(f'(.glob "{name}")') == 2
@@ -159,3 +165,58 @@ def test_a_variable_is_shown_with_its_source_name_and_type() -> None:
     scope = Places(module).scope
     assert variable_text(module, "v", scope) == ("CNet::ms_File", "char *")
     assert variable_text(module, "w", scope) == ("w", "type not recorded")
+
+
+FIRST_USE = """
+@_ZZ1fvE1v = internal global i32 0, align 4
+@_ZGVZ1fvE1v = internal global i64 0, align 8
+@__dso_handle = external hidden global i8
+define dso_local i32 @f() {
+  %1 = load atomic i8, ptr @_ZGVZ1fvE1v acquire, align 8
+  %2 = icmp eq i8 %1, 0
+  br i1 %2, label %3, label %8
+3:
+  %4 = call i32 @__cxa_guard_acquire(ptr @_ZGVZ1fvE1v)
+  %5 = icmp ne i32 %4, 0
+  br i1 %5, label %6, label %8
+6:
+  store i32 9, ptr @_ZZ1fvE1v, align 4
+  %7 = call i32 @__cxa_atexit(ptr @h, ptr @_ZZ1fvE1v, ptr @__dso_handle)
+  call void @__cxa_guard_release(ptr @_ZGVZ1fvE1v)
+  br label %8
+8:
+  %9 = load i32, ptr @_ZZ1fvE1v, align 4
+  ret i32 %9
+}
+declare i32 @__cxa_guard_acquire(ptr)
+declare void @__cxa_guard_release(ptr)
+declare i32 @__cxa_atexit(ptr, ptr, ptr)
+declare void @h(ptr)
+"""
+
+
+def test_a_local_static_is_set_up_by_the_call_that_finds_it_unready() -> None:
+    p = project(FIRST_USE)
+    t = translated(p)
+    assert sorted(t.state) == ["_ZGVZ1fvE1v@0.cpp", "_ZZ1fvE1v@0.cpp"]
+    assert t.contracts == ["__cxa_guard_acquire", "__cxa_atexit", "__cxa_guard_release"]
+    text = text_of(p)
+    steps = [text.index(f"Libc.{x}") for x in ("guardTest", "guardAcquire", "atExit", "guardRelease")]
+    assert steps == sorted(steps)
+
+
+def test_the_result_of_registering_an_exit_function_is_not_made_up() -> None:
+    text = """
+define dso_local i32 @f() {
+  %r = call i32 @__cxa_atexit(ptr @h, ptr null, ptr null)
+  ret i32 %r
+}
+declare i32 @__cxa_atexit(ptr, ptr, ptr)
+declare void @h(ptr)
+"""
+    assert refusals(project(text), "f") == [("result that the model leaves out", "__cxa_atexit")]
+
+
+def test_only_guards_are_read_as_guards() -> None:
+    text = "@v = internal global i8 0, align 8\ndefine dso_local i8 @f() {\n  %r = load atomic i8, ptr @v acquire, align 8\n  ret i8 %r\n}\n"
+    assert refusals(project(text), "f") == [("atomic access", "")]
