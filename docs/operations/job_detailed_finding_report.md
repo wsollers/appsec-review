@@ -36,11 +36,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1398) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1110) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1171) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1269) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1330) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1410) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1119) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1180) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1280) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1342) |
 
 ### Accepted input declarations
 
@@ -50,6 +50,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_code_graph_index` | `code_graph_summary` | `appsec-review/code-graph-index/1` | current_out | required | reject |
 | `job_code_graph_index` | `alternate_cpg` | `appsec-review/alternate-cpg/1` | current_out | optional | gap |
 | `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | current_out | required | reject |
+| `job_lean_round_record` | `lean_run_record` | `appsec-review/lean-run-record/1` | current_out | optional | gap |
+| `job_lean_round_record` | `lean_round_bundle` | `appsec-review/lean-round-bundle/1` | current_out | optional | gap |
+| `job_lean_claim_intake` | `lean_claim_intake` | `appsec-review/lean-claim-intake/1` | current_out | required | reject |
 | `job_lean_coverage_indexing` | `lean_coverage_index` | `appsec-review/artifact-file/1` | current_out | optional | gap |
 | `job_lean_coverage_indexing` | `lean_coverage_manifest` | `appsec-review/lean-coverage-index/1` | current_out | optional | gap |
 
@@ -73,7 +76,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_detailed_finding_report/test_contract_and_settings.py`<br>`tests/unit/job_detailed_finding_report/test_detailed_finding_report.py` |
+| unit | `tests/unit/job_detailed_finding_report/test_contract_and_settings.py`<br>`tests/unit/job_detailed_finding_report/test_detailed_finding_report.py`<br>`tests/unit/job_detailed_finding_report/test_lean_decisions.py`<br>`tests/unit/lean_determination/test_decision_report.py`<br>`tests/unit/lean_determination/test_library_advisories.py`<br>`tests/unit/lean_determination/test_nothing_judged.py` |
 
 ### Dagster placement
 
@@ -106,16 +109,31 @@ flowchart LR
   input_schema3["appsec-review/language-build-handoff/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
-  producer4["job_lean_coverage_indexing"]
-  input4["lean_coverage_index"]
-  input_schema4["appsec-review/artifact-file/1"]
+  producer4["job_lean_round_record"]
+  input4["lean_run_record"]
+  input_schema4["appsec-review/lean-run-record/1"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
-  producer5["job_lean_coverage_indexing"]
-  input5["lean_coverage_manifest"]
-  input_schema5["appsec-review/lean-coverage-index/1"]
+  producer5["job_lean_round_record"]
+  input5["lean_round_bundle"]
+  input_schema5["appsec-review/lean-round-bundle/1"]
   producer5 --> input5 --> job
   input5 -. schema .-> input_schema5
+  producer6["job_lean_claim_intake"]
+  input6["lean_claim_intake"]
+  input_schema6["appsec-review/lean-claim-intake/1"]
+  producer6 --> input6 --> job
+  input6 -. schema .-> input_schema6
+  producer7["job_lean_coverage_indexing"]
+  input7["lean_coverage_index"]
+  input_schema7["appsec-review/artifact-file/1"]
+  producer7 --> input7 --> job
+  input7 -. schema .-> input_schema7
+  producer8["job_lean_coverage_indexing"]
+  input8["lean_coverage_manifest"]
+  input_schema8["appsec-review/lean-coverage-index/1"]
+  producer8 --> input8 --> job
+  input8 -. schema .-> input_schema8
   output0["detailed_finding_reports"]
   output_schema0["appsec-review/detailed-finding-report/1"]
   job --> output0

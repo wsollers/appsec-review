@@ -34,17 +34,22 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1048) |
-| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L746) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L760) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L820) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L933) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1077) |
+| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L772) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L786) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L847) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L961) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
 | `job_final_publication_gate` | `publication_gate_decisions` | `appsec-review/final-publication-gate/2` | current_out | required | reject |
+| `job_lean_round_record` | `lean_run_record` | `appsec-review/lean-run-record/1` | current_out | optional | gap |
+| `job_lean_round_record` | `lean_round_bundle` | `appsec-review/lean-round-bundle/1` | current_out | optional | gap |
+| `job_lean_claim_intake` | `lean_claim_intake` | `appsec-review/lean-claim-intake/1` | current_out | required | reject |
+| `job_dependency_intelligence` | `dependency_intelligence_handoff` | `appsec-review/dependency-intelligence-handoff/1` | current_out | required | reject |
+| `job_dependency_intelligence` | `native_advisory_lookup` | `appsec-review/native-advisory-lookup/1` | current_out | optional | gap |
 | `job_lean_coverage_indexing` | `lean_coverage_index` | `appsec-review/artifact-file/1` | current_out | optional | gap |
 | `job_lean_coverage_indexing` | `lean_coverage_manifest` | `appsec-review/lean-coverage-index/1` | current_out | optional | gap |
 
@@ -70,7 +75,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | `tests/test_final_report.py::test_report_json_is_schema_valid_and_contains_the_required_sections` |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/reporting/test_sarif_projection.py`<br>`tests/unit/reporting/test_sarif_export.py`<br>`tests/unit/job_final_report_publication/test_report_outcomes.py`<br>`tests/test_final_report.py::test_schemas_are_valid_draft_2020_12_with_the_final_report_id`<br>`tests/unit/job_final_report_publication/test_contract_and_settings.py`<br>`tests/unit/job_final_report_publication/test_job_units.py`<br>`tests/unit/job_final_report_publication/test_report_and_render.py`<br>`tests/unit/job_final_report_publication/test_report_custody.py` |
+| unit | `tests/unit/reporting/test_sarif_projection.py`<br>`tests/unit/reporting/test_sarif_export.py`<br>`tests/unit/job_final_report_publication/test_report_outcomes.py`<br>`tests/test_final_report.py::test_schemas_are_valid_draft_2020_12_with_the_final_report_id`<br>`tests/unit/job_final_report_publication/test_contract_and_settings.py`<br>`tests/unit/job_final_report_publication/test_job_units.py`<br>`tests/unit/job_final_report_publication/test_report_and_render.py`<br>`tests/unit/job_final_report_publication/test_report_custody.py`<br>`tests/unit/job_final_report_publication/test_lean_decisions.py`<br>`tests/unit/lean_determination/test_decision_report.py`<br>`tests/unit/lean_determination/test_library_advisories.py`<br>`tests/unit/lean_determination/test_nothing_judged.py` |
 
 ### Dagster placement
 
@@ -88,16 +93,41 @@ flowchart LR
   input_schema0["appsec-review/final-publication-gate/2"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_lean_coverage_indexing"]
-  input1["lean_coverage_index"]
-  input_schema1["appsec-review/artifact-file/1"]
+  producer1["job_lean_round_record"]
+  input1["lean_run_record"]
+  input_schema1["appsec-review/lean-run-record/1"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
-  producer2["job_lean_coverage_indexing"]
-  input2["lean_coverage_manifest"]
-  input_schema2["appsec-review/lean-coverage-index/1"]
+  producer2["job_lean_round_record"]
+  input2["lean_round_bundle"]
+  input_schema2["appsec-review/lean-round-bundle/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
+  producer3["job_lean_claim_intake"]
+  input3["lean_claim_intake"]
+  input_schema3["appsec-review/lean-claim-intake/1"]
+  producer3 --> input3 --> job
+  input3 -. schema .-> input_schema3
+  producer4["job_dependency_intelligence"]
+  input4["dependency_intelligence_handoff"]
+  input_schema4["appsec-review/dependency-intelligence-handoff/1"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
+  producer5["job_dependency_intelligence"]
+  input5["native_advisory_lookup"]
+  input_schema5["appsec-review/native-advisory-lookup/1"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
+  producer6["job_lean_coverage_indexing"]
+  input6["lean_coverage_index"]
+  input_schema6["appsec-review/artifact-file/1"]
+  producer6 --> input6 --> job
+  input6 -. schema .-> input_schema6
+  producer7["job_lean_coverage_indexing"]
+  input7["lean_coverage_manifest"]
+  input_schema7["appsec-review/lean-coverage-index/1"]
+  producer7 --> input7 --> job
+  input7 -. schema .-> input_schema7
   output0["final_report_publications"]
   output_schema0["appsec-review/final-report/4"]
   job --> output0
