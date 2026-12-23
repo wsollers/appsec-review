@@ -381,7 +381,7 @@ def reported_input(row: Claim, proposition: FrozenProposition, state: DecisionSt
     digest = reported_input_sha256(proposition, condition, state.contract, state.manifest, state.graph, state.others)
     return CheckTask(subject, name, digest or sha("nothing to answer for"), row.ref, AUTHOR, StatementCheckRequest(
         subject, "Does the source rule out that the reported input arrives?", FindingText.of(row), None, (), (),
-        (ConditionText.of(condition),), (EXCERPT,), ()))
+        (ConditionText.of(condition),), (EXCERPT,), (), lists=()))
 
 
 def _relied_tasks(ground: Grounds, state: DecisionState, assumption: V.CheckAnswer = YES,

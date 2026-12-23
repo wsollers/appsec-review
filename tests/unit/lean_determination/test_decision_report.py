@@ -12,6 +12,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.claims import ExcludedRecord
 from appsec_review.lean.determination.result import ProofPart
+from appsec_review.lean.determination.source_lists import SourceList
 from appsec_review.reporting.lean_marks import LeanMarks, LeanReportError, marked_view, notice_lines
 from appsec_review.reporting.linked_page import render_html, render_markdown
 from appsec_review.reporting.suite import lean_determination as data
@@ -159,6 +160,23 @@ def test_a_refutation_with_a_proof_about_an_object_says_what_that_takes_for_gran
     assert (text.count(ERROR), count(text, TAKEN_FOR_GRANTED)) == (1, "1")
     limits = section(text, "Refuted").split("**What it rests on**")[0]
     assert "memory error" not in limits and "V-2" not in limits
+
+
+def test_an_answer_is_shown_with_the_source_it_did_not_get_to_see() -> None:
+    found = decisions(full_run())
+    row = found.findings[0]
+    first, second, *others = row.checks
+    assert first.record is not None
+    strict = SourceList.of(V.SourceListKind.CAN_CALL, ["outer (src/a.c:9)"])
+    helper = SourceList.of(V.SourceListKind.IS_CALLED, ["helper (src/a.c:20)"])
+    open_one = replace(first, use=replace(first.use, answer=V.CheckAnswer.CANNOT_TELL, missing=(strict,)), record=replace(
+        first.record, answer=V.CheckAnswer.CANNOT_TELL, said=V.CheckAnswer.YES, lists=(strict,)))
+    yes = replace(second, use=replace(second.use, missing=(helper,)))
+    text = page(replace(found, findings=(replace(row, checks=(open_one, yes, *others)), *found.findings[1:])))
+    assert text.count("It said yes, which does not count") == 1
+    assert text.count("Not shown to it: code that can call the function: outer (src/a.c:9).") == 1
+    assert text.count("Not shown to it: functions that shown code calls: helper (src/a.c:20).") == 1
+    assert "Not shown to it" not in page(found)
 
 
 def test_a_refutation_without_a_proof_about_an_object_takes_nothing_for_granted() -> None:

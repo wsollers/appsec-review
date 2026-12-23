@@ -54,6 +54,18 @@ class CheckSubject(StrEnum):
     FAILURE_CLASS = "failure_class"
 
 
+class SourceListKind(StrEnum):
+    """Which part of the source a question needs to show. The first two have to be complete for a yes."""
+
+    MAY_CHANGE = "may_change"
+    CAN_CALL = "can_call"
+    IS_CALLED = "is_called"
+    CALLS_CALLER = "calls_caller"
+    OTHER_WRITES = "other_writes"
+    OTHER_THREADS = "other_threads"
+    OTHER = "other"
+
+
 class FactPart(StrEnum):
     """What a function does for a fact about an object: makes it true, or leaves it true."""
 

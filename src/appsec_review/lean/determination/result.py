@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
@@ -23,6 +23,7 @@ from .identity import (
     read_ref,
     read_tool,
 )
+from .source_lists import SourceList, left_out, read_source_lists, rules_out_yes
 from .vocabulary import (
     SHOWN_BY_SOURCE,
     AssumptionKind,
@@ -426,23 +427,31 @@ class CheckUse:
 
     It is the judgement of the model named in ``record``, never a person's approval. Input limits
     have the answer ``cannot_tell`` without a record when nothing is known to call the function.
+
+    ``missing`` has the source that the model was not shown, with only the lists that lacked something.
     """
 
     subject: CheckSubject
     subject_id: str
     answer: CheckAnswer | None
     record: DocumentRef | None
+    missing: tuple[SourceList, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> CheckUse:
         read = Fields(raw, where)
         result = cls(read.enum("subject", CheckSubject), read.text("subject_id"),
                      read.optional("answer", lambda name: read.enum(name, CheckAnswer)),
-                     read.optional("record", lambda name: read_ref(read, name)))
+                     read.optional("record", lambda name: read_ref(read, name)),
+                     read.optional("missing", lambda name: read_source_lists(read, name)) or ())
         read.done()
         by_rule = result.subject is CheckSubject.INPUT_LIMITS and result.answer is CheckAnswer.CANNOT_TELL
         if (result.answer is None) != (result.record is None) and not by_rule:
             raise ValueError(f"{where} requires answer and record together")
+        if result.missing != left_out(result.missing) or result.missing and result.record is None:
+            raise ValueError(f"{where}.missing is only for lists of an answer that lacked something")
+        if result.answer is CheckAnswer.YES and rules_out_yes(result.missing):
+            raise ValueError(f"{where}.answer cannot be yes when source that decides it was missing")
         return result
 
 
@@ -472,7 +481,7 @@ class RuledOutInput:
 
     @property
     def answers(self) -> tuple[CheckUse, CheckUse]:
-        """How ``checks`` lists the two answers."""
+        """How ``checks`` lists the two answers, apart from the source that was missing."""
         yes = CheckAnswer.YES
         return (CheckUse(CheckSubject.ASSUMPTION, self.assumption_id, yes, self.assumption_check),
                 CheckUse(CheckSubject.REPORTED_INPUT, self.assumption_id, yes, self.input_check))
@@ -588,8 +597,9 @@ def _check_uses(row: SharedPart | DeterminationResult, where: str) -> None:
 def _check_ruled_out(row: DeterminationResult, inputs: tuple[RuledOutInput, ...]) -> None:
     unique_by(inputs, lambda item: item.assumption_id, "result.ruled_out_inputs")
     allowed = {answer for item in inputs for answer in item.answers}
-    asked = {check for check in row.checks if check.subject is CheckSubject.REPORTED_INPUT}
-    if not allowed <= set(row.checks) or row.outcome is Outcome.REFUTED and not asked <= allowed:
+    given = {replace(check, missing=()) for check in row.checks}
+    asked = {check for check in given if check.subject is CheckSubject.REPORTED_INPUT}
+    if not allowed <= given or row.outcome is Outcome.REFUTED and not asked <= allowed:
         raise ValueError("a refutation names every condition that leaves out the reported input, with the yes to that "
                          "condition and the yes that the input never arrives")
     if unknown := {item.assumption_id for item in inputs} - {item.assumption_id for item in row.assumptions}:
