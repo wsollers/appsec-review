@@ -380,6 +380,7 @@ def walk' (n : Nat) (low : Int) (size : Nat → Int) (each : Nat → Bool) (othe
   | 0, i => i == n
   | more + 1, i =>
     if i = n then true
+    else if n < i + low then other
     else if each i then
       if low ≤ size i ∧ i + size i ≤ n then walk' n low size each other more (i + (size i).toNat) else other
     else false""", ()),
@@ -389,8 +390,8 @@ is at least `low`, and `each i` holds. With `n = 0` there are none. -/
 def chained' (n low : Int) (size : Nat → Int) (each : Nat → Bool) : Bool :=
   decide (0 ≤ n) && walk' n.toNat low size each false n.toNat 0""", ("walk'",)),
     "chainThere'": ("""\
-/-- Whether `there i` holds for every entry that `chained'` can look at. That includes the first one whose size does
-not fit, but none after it. -/
+/-- Whether `there i` holds for every entry that `chained'` has to look at. That includes the first one whose size
+does not fit, but none after it, and none for which not even `low` bytes are left. -/
 def chainThere' (n low : Int) (size : Nat → Int) (there : Nat → Bool) : Bool :=
   walk' n.toNat low size there true n.toNat 0""", ("walk'",)),
     "grown'": (f"""\
@@ -516,7 +517,8 @@ CHAINED = ("Entries follow each other without a gap. i is where an entry starts,
            "and then each time i + E, where the entry before it ends. The last one ends at exactly n. Every E is at least k, "
            "a written number, and no entry ends after n. C, if there is one, holds for every entry. With n = 0 there are no "
            "entries and the condition is true, with a negative n it is false. If E or C reads something that is not there "
-           "for one of the entries, the whole condition is false. chained(i, distance(p, q), k, E) says that entries fill "
+           "for one of the entries, the whole condition is false. If fewer than k bytes are left, no entry fits and "
+           "nothing is read. chained(i, distance(p, q), k, E) says that entries fill "
            "the memory from p to q, so q is where one ends and the next one can start.")
 
 _VARIABLE_MEANS = ("The address of the first byte of a variable that exists for the whole run. Naming it says nothing "
