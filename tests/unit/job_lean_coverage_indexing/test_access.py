@@ -13,17 +13,21 @@ from appsec_review.jobs.artifacts import LEAN_COVERAGE_INDEX, LEAN_COVERAGE_MANI
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_poc_generation import writer
 from appsec_review.jobs.job_poc_generation.brief import Brief
+from appsec_review.lean.coverage.query import LeanCoverage
 from appsec_review.mcp.adapter import RetrievalMcpAdapter
 from appsec_review.mcp.capability import ScopedRetrievalMcpAdapter, issue_capability
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.review.models import CellStatus
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.registry import builtin_jobs
 from tests import poc_support
 from tests.fixtures.poc_generation import relay
 from tests.review.test_cells import FakeCore, LEAD, SPAN, ScriptedInfer, capability, final, retrieve, run
 from tests.test_retrieval_core import RUN_ID, _fixture
+from tests.unit.job_lean_coverage_indexing import run as bench
+from tests.unit.lean_determination.examples import Target
 
 ROOT = Path(__file__).resolve().parents[3]
 NEVER = (
@@ -193,14 +197,29 @@ def test_the_exploit_writer_runs_on_after_repeated_requests(tmp_path: Path) -> N
     assert sum(row["count"] for row in issues(tmp_path)) == 4
 
 
-def test_opening_the_index_from_job_code_returns_nothing_and_is_logged(tmp_path: Path) -> None:
-    for artifact in (LEAN_COVERAGE_MANIFEST, LEAN_COVERAGE_INDEX):
-        assert resolve_artifact_inputs(tmp_path, artifact, reader="job_poc_generation") == []
-        assert resolve_artifact_inputs(tmp_path, artifact) == []
-    assert {(row["job_id"], row["asked"], row["count"]) for row in issues(tmp_path)} == {
-        ("job_poc_generation", "direct_open", 1), ("unknown", "direct_open", 1)}
-    assert resolve_artifact_inputs(tmp_path, LEAN_COVERAGE_MANIFEST, reader="job_final_report_publication") == []
-    assert len(issues(tmp_path)) == 4
+def test_job_code_that_opens_the_index_gets_nothing_and_its_job_succeeds(tmp_path: Path) -> None:
+    outcome = bench.run(tmp_path, bench.lean(Target()))
+    found = []
+
+    def handler(context: JobContext) -> dict:
+        for artifact in (LEAN_COVERAGE_MANIFEST, LEAN_COVERAGE_INDEX):
+            found.extend((context.require_inputs(artifact), resolve_artifact_inputs(context.run_root, artifact)))
+        found.append(context.upstream_statuses(private_index.JOB_ID))
+        found.append(list(context.iter_upstream_gaps(private_index.JOB_ID)))
+        found.append(LeanCoverage.of_run(context.run_root, reader=context.config.job_id))
+        return {"terminal_status": "SUCCEEDED"}
+
+    result = outcome.another("job_review_intake", handler)
+
+    assert result["status"]["terminal_status"] == "SUCCEEDED"
+    assert not any(found) and len(found) == 7
+    logged = issues(outcome.run_root)
+    assert {row["asked"] for row in logged} == {"direct_open"}
+    assert {(row["job_id"], row["attempt"]) for row in logged} == {
+        ("job_review_intake", result["attempt_id"]), ("unknown", None)}
+    for reader in private_index.ALLOWED:
+        assert resolve_artifact_inputs(outcome.run_root, LEAN_COVERAGE_INDEX, reader=reader)
+    assert issues(outcome.run_root) == logged
 
 
 def test_the_log_holds_no_request_text_and_never_raises(tmp_path: Path) -> None:

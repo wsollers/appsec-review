@@ -1181,6 +1181,7 @@ def build_job(*, providers: Providers = registry_providers,
              if name not in jobs_map or jobs_map[name].dispatch is DispatchClass.REVIEW_GRAPH}
             - downstream_jobs()
             - input_matrix.ASYNC_NON_INDEXED_JOBS
+            - PRIVATE_JOBS
         )
         job_ids = tuple(job_id for job_id in job_ids if job_id in active)
         declarations = {job_id: values for job_id, values in declarations.items() if job_id in active}

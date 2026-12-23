@@ -1,7 +1,7 @@
 """Runs of the index job over a made-up target, its Lean records and its built files."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -129,6 +129,8 @@ class Outcome:
     run_root: Path
     gaps: tuple[str, ...]
     index: LeanCoverage | None
+    another: Callable[..., dict[str, Any]]
+    """Runs one more job in the same run."""
 
     def rows(self, mode: str, **filters: Any) -> list[dict[str, Any]]:
         assert self.index is not None
@@ -172,9 +174,13 @@ def run(root: Path, files: Sequence[File], *, source: str = "one") -> Outcome:
         run_id = runner.run(Job(job_id, job_id.removeprefix("job_"), publish, target_access=TargetAccess.CHECKOUT,
                                 produces=tuple(dict.fromkeys(row[0] for row in rows))),
                             run_id=run_id, target_root=checkout, source_fingerprint=sha(source))["run_id"]
+
+    def another(job_id: str, handler: Callable[[JobContext], dict[str, Any]]) -> dict[str, Any]:
+        return runner.run(Job(job_id, job_id.removeprefix("job_"), handler, produces=()), run_id=run_id)
+
     outcome = runner.run(build_job(), run_id=run_id, target_root=checkout, source_fingerprint=sha(source))
     run_root = loaded.runtime.runs_dir / outcome["run_id"]
     gaps = current_link_path(run_root, JOB_ID) / "gaps.jsonl"
     return Outcome(outcome["status"], run_root, tuple(
         json.loads(row)["reason"] for row in gaps.read_text("utf-8").splitlines()) if gaps.exists() else (),
-        LeanCoverage.of_run(run_root, reader="operator"))
+        LeanCoverage.of_run(run_root, reader="operator"), another)

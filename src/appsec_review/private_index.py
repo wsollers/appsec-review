@@ -103,13 +103,19 @@ def drop_grants(run_id: str, tools: Iterable[str], indexes: Iterable[str], *,
     if not dropped:
         return tools, indexes
     with _runs_lock:
-        run_root, jobs = _runs.get(run_id, (None, {}))
-    if job_id is None and len(jobs) == 1:
-        job_id = next(iter(jobs))
-    record_issue(run_root, job_id=job_id, asked="grant", request=dropped, role=role,
-                 attempt=jobs.get(job_id or ""), cell_id=package_id)
+        run_root = _runs.get(run_id, (None,))[0]
+    record_issue(run_root, job_id=job_id, asked="grant", request=dropped, role=role, cell_id=package_id)
     return (tuple(name for name in tools if not is_hidden_name(name)),
             tuple(name for name in indexes if not is_hidden_name(name)))
+
+
+def _known(run_root: Path | None, job_id: str | None) -> tuple[str | None, str | None]:
+    """The job, if this process runs only one in the run, and its attempt."""
+    with _runs_lock:
+        jobs = next((jobs for root, jobs in _runs.values() if run_root is not None and root == Path(run_root)), {})
+    if job_id is None and len(jobs) == 1:
+        job_id = next(iter(jobs))
+    return job_id, jobs.get(job_id or "")
 
 
 def record_issue(run_root: Path | None, *, job_id: str | None, asked: str, request: object,
@@ -120,6 +126,8 @@ def record_issue(run_root: Path | None, *, job_id: str | None, asked: str, reque
     The request is stored as a hash only: a query can quote target source.
     """
     try:
+        job_id, known_attempt = _known(run_root, job_id)
+        attempt = known_attempt if attempt is None else attempt
         body = json.dumps(request, sort_keys=True, default=str, ensure_ascii=False)
         record = {
             "schema": ISSUE_SCHEMA,
