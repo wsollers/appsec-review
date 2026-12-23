@@ -329,8 +329,8 @@
           "compiled": "i64 (ptr)"
         }
       ],
-      "statement": "size() is the number of elements of an array or members of an object, 0 for null and 1 for every other kind.",
-      "lean_expr": "returns; requires json(arg1); ensures (kind(arg1) = array ∨ kind(arg1) = object → result.toNat = count(arg1)) ∧ (kind(arg1) = null → result.toNat = 0) ∧ (kind(arg1) ≠ array ∧ kind(arg1) ≠ object ∧ kind(arg1) ≠ null → result.toNat = 1)",
+      "statement": "size() is the number of elements of an array or members of an object, 0 for null and 1 for every other kind. The result has 64 bits, so nothing is said about it for a count that doesn't fit.",
+      "lean_expr": "returns; requires json(arg1); ensures ((kind(arg1) = array ∨ kind(arg1) = object) ∧ count(arg1) < 18446744073709551616 → result.toNat = count(arg1)) ∧ (kind(arg1) = null → result.toNat = 0) ∧ (kind(arg1) ≠ array ∧ kind(arg1) ≠ object ∧ kind(arg1) ≠ null → result.toNat = 1)",
       "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L19195 and line 151 of the analysed header."
     },
     {
