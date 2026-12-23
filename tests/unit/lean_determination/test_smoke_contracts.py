@@ -10,6 +10,7 @@ import pytest
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction
+from appsec_review.lean.determination.describing import LIBRARIES_DIR, expand, load_libraries
 from appsec_review.lean.determination.expressions import Scope, condition, parameters_of, truth
 from appsec_review.lean.determination.outside import PREFIX, Outside, Signature
 
@@ -17,10 +18,12 @@ ROOT = Path(__file__).resolve().parents[3]
 CONTRACTS = {path.stem: ComponentContract.from_mapping(json.loads(path.read_text(encoding="utf-8")))
              for path in sorted((ROOT / "data/lean/components").glob("smoke-*.json"))}
 # One file for each contract, with the same name: the source files it covers, the C++ parameters of each function that has a
-# condition (a pointer, or an integer of that many bits), and the compiled type of each outside function it describes.
+# condition (a pointer, or an integer of that many bits), and the compiled type of each outside function that the contract or
+# a library file it names describes.
 # Functions that share a name are listed under their function ids.
 FACTS = {path.stem: json.loads(path.read_text(encoding="utf-8"))
          for path in sorted((Path(__file__).parent / "contract_parameters").glob("*.json"))}
+LIBRARIES, _ = load_libraries(ROOT / LIBRARIES_DIR)
 contracts = pytest.mark.parametrize("contract", [pytest.param(row, id=name) for name, row in CONTRACTS.items()])
 
 
@@ -45,9 +48,14 @@ def test_each_contract_covers_its_sources() -> None:
 def test_every_outside_function_is_described_exactly(contract: ComponentContract) -> None:
     listed = {f"{PREFIX}{symbol}": Signature.read(f"{symbol}, compiled as {compiled}, is not modeled.")
               for symbol, compiled in FACTS[contract.contract_id]["outside"].items()}
-    described = {row.assumption_id: row for row in contract.assumptions if row.assumption_id.startswith(PREFIX)}
+    own = {row.assumption_id for row in contract.assumptions if row.assumption_id.startswith(PREFIX)}
+    described = {row.assumption_id: row for row in expand(contract, LIBRARIES).assumptions if row.assumption_id in own | listed.keys()}
     assert described.keys() == listed.keys()
+    assert {row.library.library_id for row in described.values() if row.library} == {use.library_id for use in contract.libraries}
     for name, row in described.items():
+        if row.library is not None:
+            compiled = FACTS[contract.contract_id]["outside"][name.removeprefix(PREFIX)]
+            assert compiled.startswith(row.library.compiled.removesuffix(", ...)")), name
         read = Outside.read(name, listed[name], (), str(row.lean_expr))
         pointers = {parameter for parameter, kind in listed[name].parameters if kind == "Ptr"}
         assert pointers <= (parameters_of(read.covered) if read.covered is not None else set()), name

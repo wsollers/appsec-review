@@ -915,106 +915,6 @@
           "sha256": "e32a257d9fb20591d781842684b86f65f046a55421dd3ff08035f35e4e9a3742"
         }
       ]
-    },
-    {
-      "assumption_id": "external:__errno_location",
-      "kind": "library_behavior",
-      "statement": "__errno_location returns the address of errno, a live and aligned int that is always set. errno belongs to the C library, so the model first sees it when this function returns its address. The formal text allows a different int with a different value on every call. That covers the changes that strtol, popen, fread and pclose may make to errno in between.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; creates; ensures writable(result, 4) ∧ aligned(result, 4) ∧ plain(result, 4)",
-      "origin": "model",
-      "source_refs": [
-        "src/worker.cpp sample_pid_rss: errno"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "__errno_location",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:__isoc23_strtol",
-      "kind": "library_behavior",
-      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. It changes nothing else except errno. The program reads errno only through __errno_location, and the assumption about that function covers the change. This covers calls with base 10 and an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8); changes arg2, 8; ensures 0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0)",
-      "origin": "model",
-      "source_refs": [
-        "src/worker.cpp sample_pid_rss: strtol"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "__isoc23_strtol",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:popen",
-      "kind": "library_behavior",
-      "statement": "popen runs the command, a zero-terminated string, in /bin/sh as a separate process and returns null or a new open FILE that is connected to it. The mode has to be a zero-terminated string too. The other process cannot change this one's memory. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Nothing is said about what the command prints. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, /bin/sh and the process handling of Linux",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
-      "origin": "model",
-      "source_refs": [
-        "src/worker.cpp sample_pid_rss: popen"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "popen",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:fread",
-      "kind": "library_behavior",
-      "statement": "fread reads at most arg3 items of arg2 bytes from an open FILE into the buffer, which has to have room for all of them and must not overlap the FILE. It returns how many whole items it read, and those bytes are set. It changes only the buffer, the FILE and errno, and the FILE stays open. The first call can also allocate a buffer that belongs to the stream. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or process the stream reads from",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg1, arg2.toNat * arg3.toNat; changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ plain(arg1, arg2.toNat * result.toNat) ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
-      "origin": "model",
-      "source_refs": [
-        "src/worker.cpp sample_pid_rss: fread"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "fread",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:pclose",
-      "kind": "library_behavior",
-      "statement": "pclose ends a stream that popen opened, waits for the command, releases the FILE and returns the wait status or -1, so any number is possible. The FILE is gone even if it returns -1. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the command that popen started",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1",
-      "origin": "model",
-      "source_refs": [
-        "src/worker.cpp sample_pid_rss: pclose"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "pclose",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -1061,6 +961,13 @@
       "main_path": "src/main.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "1b63a2302a61bc53e26732cbe2d8c6efbc22a9cba78d6793e847271402d877a6",
+      "sizes": []
     }
   ]
 }

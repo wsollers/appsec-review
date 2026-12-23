@@ -589,66 +589,6 @@
           "sha256": "b6a74c14698072a4cd1cffcdd4e2fd4b6582acc000c3431e712d4de167477eb6"
         }
       ]
-    },
-    {
-      "assumption_id": "external:fopen",
-      "kind": "library_behavior",
-      "statement": "fopen reads the path and the mode, which have to be zero-terminated strings, and returns null or a new open FILE. It changes no memory the program can already reach, except errno. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
-      "origin": "model",
-      "source_refs": [
-        "src/auth.cpp read_key_material"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "fopen",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:fread",
-      "kind": "library_behavior",
-      "statement": "fread reads at most arg3 items of arg2 bytes from an open FILE into the buffer, which has to have room for all of them and must not overlap the FILE. It returns how many whole items it read, and those bytes are set. It changes only the buffer, the FILE and errno, and the FILE stays open. The first call can also allocate a buffer that belongs to the stream. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or process the stream reads from",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg1, arg2.toNat * arg3.toNat; changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ plain(arg1, arg2.toNat * result.toNat) ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
-      "origin": "model",
-      "source_refs": [
-        "src/auth.cpp read_key_material"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "fread",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:fclose",
-      "kind": "library_behavior",
-      "statement": "fclose ends a stream that is still open, releases its FILE and returns 0 or EOF, which is -1. The FILE is gone even if it returns EOF. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file behind the stream",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1",
-      "origin": "model",
-      "source_refs": [
-        "src/auth.cpp read_key_material"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "fclose",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -703,6 +643,13 @@
       "main_path": "src/main.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "1b63a2302a61bc53e26732cbe2d8c6efbc22a9cba78d6793e847271402d877a6",
+      "sizes": []
     }
   ]
 }

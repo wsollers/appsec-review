@@ -567,26 +567,6 @@
           }
         ]
       }
-    },
-    {
-      "assumption_id": "external:send",
-      "kind": "library_behavior",
-      "statement": "send reads arg3 bytes from the buffer, which have to be set, and hands them to the socket. It returns how many it took, or -1. It changes no memory of the program except errno, which the program never reads. If the other side has closed the connection, the signal SIGPIPE can end the program instead, and then nothing after the call runs. Two calls with the same arguments can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the socket layer of Linux",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires initialized(arg2, arg3.toNat); ensures result.toInt = -1 ∨ (0 ≤ result.toInt ∧ result.toInt ≤ arg3.toNat)",
-      "origin": "model",
-      "source_refs": [
-        "src/synthetic.cpp forward"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "send",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -626,6 +606,13 @@
       "main_path": "src/synthetic.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "1b63a2302a61bc53e26732cbe2d8c6efbc22a9cba78d6793e847271402d877a6",
+      "sizes": []
     }
   ]
 }
