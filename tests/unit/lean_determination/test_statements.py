@@ -434,3 +434,14 @@ def test_reading_says_that_the_program_may_stop() -> None:
     both = reading(replace(THROWS, may_abort=True))
     assert "by returning normally, by throwing an exception or by stopping the program" in both
     assert "without an exception or a stop of the program" in both
+
+
+def test_model_may_have_its_definition_deeper_in_its_module() -> None:
+    """A closed version of a model has the usual parameters and a name of its own."""
+    usual, closed = (Scene.of(*NEEDS, **changes).statement(NO_UB).source for changes in (
+        {}, {"model_symbol": "Model.t.parse.Closed.run"}))
+    assert "Model.t.parse.run p n" in usual and "Closed" not in usual
+    assert closed.count("Model.t.parse.Closed.run p n") == usual.count("Model.t.parse.run p n")
+    assert "import Model.t.parse\n" in closed and "Model.t.parse.run" not in closed
+    with pytest.raises(NotRendered, match="names Model.t.parser.run, which is in none of its modules"):
+        Scene.of(*NEEDS, model_symbol="Model.t.parser.run").statement(NO_UB)
