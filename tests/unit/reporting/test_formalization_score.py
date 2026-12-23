@@ -68,6 +68,7 @@ from tests.unit.lean_determination.examples import (
     Target,
     buffered,
     claim,
+    claim_set,
     closed,
     confirmed,
     finished,
@@ -683,6 +684,18 @@ def test_bundle_says_when_judged_callers_rule_out_the_reported_input() -> None:
     assert (unasked.assumptions, settle(unasked, unasked=False)) == (None, "undecided")
 
 
+@pytest.mark.parametrize("names", [("caller-length", None), (None, "caller-length")])
+def test_of_two_refutations_the_one_that_needs_no_caller_to_rule_out_the_input_counts(names: tuple[str | None, ...]) -> None:
+    target = Target()
+    row = claim(target)
+    frozen = [freeze(target, row, disputed=(name,) if name else ()) for name in names]
+    runs = [[finished(target, (row,), (made,), (refuted(target, row, made),))] for made in frozen]
+    alone = [answers_from_parts("list-1", [parts], LISTED).rows["V-1"].callers_rule_out_input for parts in runs]
+    found = answers_from_parts("list-1", runs, LISTED).rows["V-1"]
+    assert alone == [name is not None for name in names]
+    assert (found.outcome, found.problems, found.callers_rule_out_input) == ("refuted", (), False)
+
+
 def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:
     target = Target()
     row = claim(target)
@@ -886,6 +899,38 @@ def scored_on(found: Answers) -> dict[str, Any]:
     """The score if no finding is real."""
     cases = tuple(Case(label(key, False), {"pipeline": row}) for key, row in found.rows.items())
     return score([FindingSet("list-1", "ddnet", "fix_history", 0, cases, {"pipeline": found})])
+
+
+def test_run_without_a_saved_round_leaves_every_claim_it_read_undecided(tmp_path: Path) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+    run = tmp_path / made.saved.record.run_id
+    intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+    write(intake / "out/lean_claim_set/lean-claim-set.json", claim_set(target, row).to_dict())
+    last = attempt(run, ROUND, 1, "FAILED", error="ValueError", job_lean_claim_intake=1)
+    entry = [{"claims": str(intake / "out")}]
+
+    found = read_runs("list-1", named(made), entry, tmp_path)
+    assert {key: (part.outcome, part.reason, part.modelled) for key, part in found.rows.items()} == {
+        "V-1": ("undecided", "no_saved_round", False)}
+    [state] = found.runs
+    assert (state["finished"], state["unfinished_jobs"]) == (False, [ROUND])
+    assert [(part["job_id"], part["counts_for"]) for part in state["attempts"]] == [
+        ("job_lean_claim_intake", "none"), (ROUND, "none")]
+    scored = scored_on(found)
+    assert any("did not finish" in note for note in scored["verdicts"]["value"]["notes"])
+    assert f"not finished ({ROUND} did not finish)" in render({**scored, "corrections": []})
+
+    with pytest.raises(ValueError, match="published version of list-1"):
+        read_runs("list-1", {**named(made), "list_sha256": sha("another list")}, entry, tmp_path)
+    with pytest.raises(ValueError, match="not a run that was named"):
+        read_runs("list-1", {**named(made), "runs": []}, entry, tmp_path)
+    with pytest.raises(ValueError, match="not the output of an attempt"):
+        read_runs("list-1", named(made), [{"claims": str(last / "out")}], tmp_path)
+    saved_in(attempt(run, ROUND, 2, "SUCCEEDED", job_lean_claim_intake=1), made)
+    with pytest.raises(ValueError, match="has a saved round"):
+        read_runs("list-1", named(made), entry, tmp_path)
 
 
 def test_every_attempt_of_a_job_is_listed_with_what_it_cost(tmp_path: Path) -> None:

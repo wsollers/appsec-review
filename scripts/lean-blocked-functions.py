@@ -33,7 +33,7 @@ FEATURES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("calls through pointers", ("indirect call", "constant that contains an address")),
     ("exceptions", ("exception handler", "outside a handler", "exception specification", "llvm.eh.")),
     ("thread-local variables", ("thread-local", "llvm.threadlocal")),
-    ("global variables", ("mutable global", "external global", "dynamic initialization")),
+    ("global variables", ("global variable",)),
     ("floating point", ("floating point", "llvm.fmuladd", "llvm.fabs", "llvm.floor", "llvm.ceil", "llvm.round")),
     ("atomics", ("atomic",)),
     ("variadic definitions", ("variadic", "llvm.va_")),

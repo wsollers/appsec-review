@@ -34,6 +34,7 @@ from appsec_review.lean.compare.inputs import Case as Input
 from appsec_review.lean.compare.inputs import parameters
 from appsec_review.lean.compare.judge import Case, Run, judge, parse
 from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, step_limit
+from appsec_review.lean.compare.variables import places
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library, support_digest
 from appsec_review.lean.extract.llir import Function, IRSyntaxError
@@ -300,10 +301,11 @@ class Answer:
         return not self.holds and self.run.status in ANSWERED
 
 
-def driver(statement: LeanStatement, space: str, translated: Translated, imports: Iterable[str], fuel: int,
+def driver(statement: LeanStatement, space: str, translated: Translated, imports: Mapping[str, str], fuel: int,
            limited: bool = False) -> str:
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
+    ``imports`` are the model's modules by name. Every variable they use starts as zeros.
     ``limited`` says that the statement's file also defines ``Limits``.
     """
     names, args = [], []
@@ -318,6 +320,7 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         v = "r" if len(parts) == 1 else f"r.{k + 1}"
         shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
     modules = sorted(set(imports))
+    zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
     on = " ".join(["mem", *args])
     return "\n".join([
         "import Counterexample", *(f"import {m}" for m in sorted({*modules, statement.module})), "",
@@ -332,7 +335,7 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         f"        ({space}.outcome {fuel} {on}) }}",
         "  | _ => none", "",
         "def constants : List (String × Block) :=",
-        "  " + (" ++ ".join(f"{m}.globals" for m in modules) or "[]"), "",
+        "  " + (" ++ ".join([*(f"{m}.globals" for m in modules), *zeroed]) or "[]"), "",
         "def main (args : List String) : IO UInt32 :=",
         f"  Counterexample.main ask constants {ALLOCATION_LIMIT_MB << 20} args", "",
     ])
@@ -634,11 +637,13 @@ class _Asked:
         assert isinstance(translated, Translated)
         unit = project.units[translated.unit]
         rows = parameters(unit.module, unit.layout, translated.function)
+        variables = {number: kind[2:] for kind, number in places(case).items()}
         out = []
         for n, (row, (kind, x, y)) in enumerate(zip(rows, case.args, strict=True)):
             name = f"{row.name or f'argument {n}'}{f' from byte {row.offset}' if row.offset else ''}"
+            block = f"variable {variables[x]}" if x in variables else f"buffer {x}"
             value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
-                f"byte {y} of buffer {x}, which has {len(case.buffers[x].data)} bytes")
+                f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes")
             out.append(NamedValue(f"{prefix}{name}"[:200], value))
         if pick := cid.partition("?")[2]:
             each = "the number of earlier picks" if pick == "n" else pick
@@ -710,9 +715,9 @@ class _Runs(_Asked):
     def context(self, cid: str) -> Case:
         case = self.case(cid)
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
-        plans = [self.plan]
-        return Case(len(case.buffers), private, self.comparer.library.replaced(self.start.key), self.locate,
-                    self.comparer.unwatched(plans), self.comparer.prints(plans))
+        variables, plans = places(case), [self.plan]
+        return Case(len(case.buffers) - len(variables), private, self.comparer.library.replaced(self.start.key),
+                    self.locate, variables, self.comparer.unwatched(plans), self.comparer.prints(plans))
 
     def use(self, site: tuple[str, int]) -> frozenset[ModelErrorKind]:
         """How the code uses an element address that the model blames."""

@@ -84,8 +84,8 @@ CITATIONS = {
                       "via disposition, never by inventing axioms or sorry.",
     "checked_source": "reason points at supplied excerpts as path:line. Source named in omitted was not "
                       "supplied and is evidence of nothing.",
-    "modeled_function": "function_id names one supplied function, and disputed_assumption_ids name supplied "
-                        "assumptions. Expressions use only that function's parameters, its result and the supplied "
+    "modeled_function": "function_id names one supplied function, and assumptions answers every ID in that "
+                        "function's answer_for. Expressions use only that function's parameters, its result and the supplied "
                         "memory facts. A finding that no supplied template answers is no_property.",
 }
 

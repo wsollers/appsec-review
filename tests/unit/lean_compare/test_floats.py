@@ -176,7 +176,7 @@ def test_a_call_that_prints_is_unwatched(form: str) -> None:
 def test_an_undefined_value_is_undecided_only_where_the_check_is_blind(why: str, result: str) -> None:
     native = run("1.0 ok i 0")
     native.memory = run("1.0 ok i 0")
-    case = Case(1, frozenset(), frozenset(), CASE.locate, lambda site: why)
+    case = Case(1, frozenset(), frozenset(), CASE.locate, unwatched=lambda site: why)
     found = judge(native, run("1.0.0 ub uninitRead 0.f 4"), None, case)
     assert found.result == result and (not why or found.why == why)
 

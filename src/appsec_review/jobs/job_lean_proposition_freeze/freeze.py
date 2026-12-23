@@ -387,7 +387,8 @@ class Freezer:
             chosen = {"function_id": answer.function_id, "template": answer.property.template.value,
                       "may_throw": answer.property.may_throw, "may_abort": answer.property.may_abort,
                       "error_kinds": sorted(answer.error_kinds),
-                      "disputed_assumption_ids": sorted(answer.disputed_assumption_ids)}
+                      "assumptions": [{"assumption_id": item, "excludes_finding": excludes}
+                                      for item, excludes in answer.assumptions]}
             if answer.claimed_failure is not None:
                 session.fixed.setdefault("claimed_failure", answer.claimed_failure)
             changed = [name for name in chosen if name in session.fixed and session.fixed[name] != chosen[name]]

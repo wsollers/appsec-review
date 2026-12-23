@@ -5,13 +5,18 @@ from collections.abc import Mapping
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 
 from .component import ComponentContract, ExternalAssumption
-from .libraries import LibraryDescriptions, LibraryFunction, LibrarySource, outside_id, without_type
+from .libraries import LibraryDescriptions, LibraryFunction, LibrarySource, LibrarySymbol, outside_id, without_type
 from .model import ModelManifest
 from .vocabulary import AssumptionKind, FormalRole, Guarantor
 
 LIBRARIES_DIR = "data/lean/libraries"
+
+# What the generator writes about a function that is outside the model.
+_TYPE = re.compile(r"\S+, compiled as (.+? \((.*?)\)), (?:is not modeled|ends the program)\.")
+_FIXED = re.compile(r" It takes (\d+) fixed arguments? and then a variable number of others\.")
 
 
 def load_libraries(folder: Path) -> tuple[dict[str, LibraryDescriptions], tuple[str, ...]]:
@@ -30,14 +35,27 @@ def load_libraries(folder: Path) -> tuple[dict[str, LibraryDescriptions], tuple[
     return found, tuple(problems)
 
 
-def description(library: LibraryDescriptions, entry: LibraryFunction, symbol: str) -> ExternalAssumption:
+def compiled_type(statement: str) -> str | None:
+    """The type in a generated assumption, in the form that a library file has it."""
+    found = _TYPE.match(statement)
+    if found is None:
+        return None
+    fixed = _FIXED.search(statement)
+    if fixed is None:
+        return found[1]
+    # A comma inside braces belongs to a struct, not to the list.
+    taken = re.findall(r"(?:\{[^{}]*\}|[^,{}])+", found[2])[:int(fixed[1])]
+    return f"{found[1].partition(' (')[0]} ({', '.join([*(row.strip() for row in taken), '...'])})"
+
+
+def description(library: LibraryDescriptions, entry: LibraryFunction, item: LibrarySymbol) -> ExternalAssumption:
     """The assumption about one function. Which copy of the code it is about is not known yet."""
     digest = library.terms.entry_sha256(
         entry.entry_id, entry.statement, entry.lean_expr, entry.documentation, entry.ends_by_exception)
     return ExternalAssumption(
-        outside_id("external", symbol), AssumptionKind.LIBRARY_BEHAVIOR, entry.statement, Guarantor.LIBRARY,
+        outside_id("external", item.symbol), AssumptionKind.LIBRARY_BEHAVIOR, entry.statement, Guarantor.LIBRARY,
         library.terms.title, FormalRole.HYPOTHESIS, entry.lean_expr, library.origin, (entry.documentation,), (),
-        library=LibrarySource(library.library_id, entry.entry_id, digest), ends_by_exception=entry.ends_by_exception)
+        library=LibrarySource(library.library_id, entry.entry_id, digest, item.compiled), ends_by_exception=entry.ends_by_exception)
 
 
 def expand(contract: ComponentContract, libraries: Mapping[str, LibraryDescriptions]) -> ComponentContract:
@@ -57,10 +75,10 @@ def expand(contract: ComponentContract, libraries: Mapping[str, LibraryDescripti
         use.check_sizes(library.terms)
         uses.append(replace(use, terms=library.terms))
         for entry in library.functions:
-            for symbol in entry.symbols:
-                row = description(library, entry, symbol)
+            for item in entry.symbols:
+                row = description(library, entry, item)
                 if row.assumption_id in taken:
-                    raise ValueError(f"{where}, which describes {symbol}, but so does the contract or another library")
+                    raise ValueError(f"{where}, which describes {item.symbol}, but so does the contract or another library")
                 taken.add(row.assumption_id)
                 rows.append(row)
     return replace(contract, libraries=tuple(uses), assumptions=(*contract.assumptions, *rows))
@@ -69,14 +87,20 @@ def expand(contract: ComponentContract, libraries: Mapping[str, LibraryDescripti
 def pin_descriptions(contract: ComponentContract, manifest: ModelManifest) -> ComponentContract:
     """Keep the copied descriptions that a model uses, each pinned to the code that the build calls.
 
-    A function that is called with two compiled types gets one assumption for each.
+    Raises ``ValueError`` where the build calls a function with another type than the library file gives,
+    because the description is about the arguments of that type.
     """
     used: dict[str, list[ExternalAssumption]] = {}
     for row in manifest.generated_assumptions:
         used.setdefault(without_type(row.assumption_id), []).append(row)
     rows: list[ExternalAssumption] = []
     for row in contract.assumptions:
-        rows += [row] if row.library is None else [
-            replace(row, assumption_id=item.assumption_id, describes=item.describes)
-            for item in used.get(without_type(row.assumption_id), ())]
+        if row.library is None:
+            rows.append(row)
+            continue
+        for item in used.get(without_type(row.assumption_id), ()):
+            if (actual := compiled_type(item.statement)) != row.library.compiled:
+                raise ValueError(f"library {row.library.library_id} describes {without_type(row.assumption_id)} as "
+                                 f"{row.library.compiled}, but the build calls it as {actual or 'something unknown'}")
+            rows.append(replace(row, assumption_id=item.assumption_id, describes=item.describes))
     return replace(contract, assumptions=tuple(rows))

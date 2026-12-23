@@ -97,7 +97,7 @@ stated, the claim stays undecided and the result says what was missing.
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `workers` | Proof searches that run at the same time. Their Lean runs still take turns. |
+| `workers` | Proof searches that run at the same time. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
 | `max_proof_tries` | Proofs examined for one statement. In a trial, small functions needed about 4 tries and one with 1,359 instructions about 14. |
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
@@ -180,7 +180,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/job.py#L191) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/job.py#L181) |
 
 ### Accepted input declarations
 

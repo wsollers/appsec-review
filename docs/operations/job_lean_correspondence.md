@@ -66,6 +66,16 @@ Where C and C++ fix only the sign of a result, or only whether it is zero, as fo
 the model allows every such value. The model runs with -1, 0 or 1, and the native functions are made to
 return the same.
 
+`float` and `double` values must agree in every bit, and `0.0` differs from `-0.0`. Any two NaNs count as
+equal, because the bits of a NaN that a calculation produces are not fixed.
+
+Some inputs cannot decide anything. They are counted as inconclusive with the reason, never as agreement:
+
+- The model stops because it does not describe the step, for example the text of a NaN, or a multiply and
+  add whose result depends on whether the processor rounds once or twice.
+- The model reports an uninitialized value in an atomic update or in printed text, or text printed over its
+  own arguments. The sanitizers do not check these.
+
 ## Settings
 
 | Setting | Meaning |

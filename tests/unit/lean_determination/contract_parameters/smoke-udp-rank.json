@@ -1,0 +1,22 @@
+{
+  "sources": [
+    "gameserver/src/rank_board.hpp"
+  ],
+  "parameters": {
+    "studio_udp.rank_label:f38cf10276": "agg_result:Ptr step:32",
+    "studio_udp.rank_label:7bbc6cf82e": "agg_result:Ptr step:32",
+    "studio_udp.PointLedger.award:59a32a56c1": "this_:Ptr player:Ptr delta:64 total:Ptr",
+    "studio_udp.PointLedger.award:54d3904a46": "this_:Ptr player:Ptr delta:64 total:Ptr",
+    "studio_udp::PointLedger::PointLedger": "this_:Ptr",
+    "studio_udp.PointLedger.-PointLedger:8bb0a185e3": "this_:Ptr",
+    "studio_udp.PointLedger.-PointLedger:d2047eb36f": "this_:Ptr",
+    "studio_udp::rank_step": "points:32"
+  },
+  "outside": {},
+  "in_words": [
+    "studio_udp.PointLedger.award:59a32a56c1 entries",
+    "studio_udp.PointLedger.award:54d3904a46 entries",
+    "studio_udp.PointLedger.-PointLedger:8bb0a185e3 entries",
+    "studio_udp.PointLedger.-PointLedger:d2047eb36f entries"
+  ]
+}

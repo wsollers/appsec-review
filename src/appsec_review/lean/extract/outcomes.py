@@ -56,7 +56,7 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
     Reason.INDIRECT_CALL: ("indirect call",),
     Reason.INLINE_ASSEMBLY: ("inline assembly",),
     Reason.EXCEPTION_HANDLING: ("exception handler for a pointer", "exception type without a handler", "rethrow outside a handler", "exception specification"),
-    Reason.CONCURRENCY: ("atomic access", "thread-local variable"),
+    Reason.CONCURRENCY: ("atomic access",),
     Reason.SIZE_LIMIT: ("large constant table", "large stack object"),
     Reason.TRANSLATOR_FAILURE: ("compiled form that could not be read",),
     Reason.UNSUPPORTED_CALL: (
@@ -65,7 +65,7 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
         "external function returning an aggregate",
         "aggregate passed to an external function",
         "declaration that disagrees with its contract",
-        "function-local static with dynamic initialization",
+        "result that the model leaves out",
         "call to a function with several different definitions",
         "format ",
         "jump out of the function",
@@ -97,13 +97,11 @@ PLAIN: dict[str, str] = {
     "undefined operand": "uses a value that was never set",
     "constant address expression": "uses an address computed at compile time in a form the model does not cover",
     "constant address outside its object": "uses a constant address outside the object it belongs to",
-    "external global variable": "uses the global variable {0}, which is defined in another file",
-    "thread-local variable": "uses the thread-local variable {0}",
-    "mutable global variable": "uses the global variable {0}, which can change while the program runs",
+    "external global variable": "uses the global variable {0}, whose size the build does not show",
     "large constant table": "uses a constant table that is too large for the model ({0})",
     "constant that contains an address": "uses constant data that contains an address in a form the model does not cover",
     "constant that refers to itself": "uses constant data that contains its own address ({0})",
-    "replaceable constant": "uses the constant {0}, which another file may define differently",
+    "global variable with several different declarations": "uses the global variable {0}, which the build declares in several different ways",
     "global variable with several different definitions": "uses the global variable {0}, which the build defines in several different ways",
     "symbol that may be absent": "uses the address of {0}, which only exists if the program is linked with it",
     "variable structure index": "selects a struct member with a value known only at run time",
@@ -131,7 +129,7 @@ PLAIN: dict[str, str] = {
     "signed pointer comparison": "compares addresses as signed numbers",
     "inline assembly": "contains assembly code",
     "indirect call": "calls a function through a pointer or a virtual method, so the model cannot tell which one",
-    "function-local static with dynamic initialization": "has a static local variable that is set up on first use",
+    "result that the model leaves out": "uses the result of {0}, which the model does not cover",
     "call to a function with several different definitions": "calls {0}, which the build defines in several different ways",
     "call to a function that is not modeled": "calls {0}, which is not modeled",
     "external function returning an aggregate": "receives a struct from {0}, whose code is outside the build",
@@ -145,10 +143,6 @@ PLAIN: dict[str, str] = {
     "call that can return twice": "calls {0}, which can return a second time",
     "compiler intrinsic": "uses a compiler operation that the generator does not support ({0})",
 }
-#: Compiler operations with a meaning of their own to a reader.
-INTRINSICS = (
-    ("llvm.threadlocal.address", "uses a thread-local variable"),
-)
 OPERAND = re.compile(r"\w+ operand of type (.*)")
 
 
@@ -167,10 +161,6 @@ def short_name(name: str) -> str:
 
 def plain(construct: str, detail: str) -> str:
     """What a refused function does, as the rest of a sentence that starts with its name."""
-    if construct == "compiler intrinsic":
-        for name, text in INTRINSICS:
-            if detail.startswith(name):
-                return text
     if construct in PLAIN:
         return PLAIN[construct].format(detail or "unnamed", "")
     for name, text in PLAIN.items():

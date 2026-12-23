@@ -116,9 +116,11 @@ class Cycles:
             return
         results = {key: item.result for key, item in members.items() if isinstance(item.result, Translated)}
         together = {name: data for t in results.values() for name, data in t.globals.items()}
+        state = {name: storage for t in results.values() for name, storage in t.state.items()}
         for t in results.values():
             for name, data in together.items():
                 t.globals.setdefault(name, data)
+            t.state.update(state)
         settle(results.values(), self.done)
         self.done.update(results)
 
@@ -155,7 +157,7 @@ def print_cycle(
     ``changed`` prints one function with other rules, under its name with a suffix. The rest of the
     cycle is printed again inside that name, because its calls have to reach the changed function.
     """
-    from .leanprint import FunctionPrinter, Printer, argument_type, binders, constants, header, lean_type
+    from .leanprint import FunctionPrinter, Printer, argument_type, binders, constants, header, lean_type, variables
 
     first, suffix, other = changed or (min(members), "", Printer())
     names = {key: name for key, (_, name) in members.items()}
@@ -184,13 +186,17 @@ def print_cycle(
 
     imports = {name_of(c).name for t, _ in members.values() for c in t.callees if canonical(c) not in members}
     lines = header([t.symbol for t, _ in members.values()], imports)
+    state = {n: storage for t, _ in members.values() for n, storage in t.state.items()}
     for key, part in parts.items():
         lines += part.lines
         if key == min(members):
             lines += constants({n: data for t, _ in members.values() for n, data in t.globals.items()}.values())
+            lines += ["", *variables(state.values())]
         else:
-            lines.append(f"def globals : List (String × Block) := {names[min(members)]}.globals")
-        lines += ["", f"end {names[key]}", ""]
+            lines += [f"def globals : List (String × Block) := {names[min(members)]}.globals", ""]
+            if state:
+                lines += [f"def state : List Storage := {names[min(members)]}.state", ""]
+        lines += [f"end {names[key]}", ""]
     given, passed = " (ext : Ext)" * ext + " (fuel : Nat)", " ext" * ext + " fuel"
     lines += ["/-! `depth` limits how deep the calls between these functions can nest. -/", "", "open CxxModel", "mutual", ""]
     for key, part in parts.items():

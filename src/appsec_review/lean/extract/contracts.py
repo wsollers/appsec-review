@@ -16,7 +16,9 @@ from dataclasses import dataclass
 class Contract:
     """``args`` has one code per C argument: ``p`` pointer, ``d`` pointer whose enclosing array
     member bounds the access, ``w`` integer, ``-`` ignored, ``f`` format string (which also
-    consumes the variadic arguments), ``v`` the function ``vsnprintf``. ``ret`` is a MIR type, or ``never``."""
+    consumes the variadic arguments), ``v`` the function ``vsnprintf``. ``ret`` is a MIR type, or
+    ``never``. It is ``u`` for a function whose result the model does not cover, and a use of that
+    result is refused."""
 
     op: str
     args: str
@@ -65,6 +67,13 @@ LIBC: dict[str, Contract] = {
     "_ZdlPvm": _c("Libc.opDeleteSized", "pw", "u", "matching operator new and the same size", ".new"),
     "_ZdaPvm": _c("Libc.opDeleteSized", "pw", "u", "matching operator new and the same size", ".newArray"),
     "__cxa_allocate_exception": _c("Libc.cxaAllocate", "w", "p", "never fails; the program ends if no memory for exceptions is left, which is not shown"),
+    "__cxa_guard_acquire": _c(
+        "Libc.guardAcquire", "p", "i32", "starts the first use of a local static; coming back to it meanwhile is undefined"
+    ),
+    "__cxa_guard_release": _c("Libc.guardRelease", "p", "u", "marks a local static as ready"),
+    "__cxa_guard_abort": _c("Libc.guardAbort", "p", "u", "marks a local static as not set up"),
+    "__cxa_atexit": _c("Libc.atExit", "---", "u", "succeeds; what runs when the program ends is not part of the model"),
+    "__cxa_thread_atexit": _c("Libc.atExit", "---", "u", "succeeds; what runs when the thread ends is not part of the model"),
     "__cxa_free_exception": _c("Libc.cxaFree", "p", "u", "releases an exception that was not thrown"),
     "__cxa_begin_catch": _c("Exn.beginCatch", "p", "p", "starts handling the exception"),
     "__cxa_end_catch": _c("Exn.endCatch", "", "u", "ends a handler; the last one destroys the exception"),
