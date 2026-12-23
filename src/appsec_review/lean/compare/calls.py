@@ -78,7 +78,7 @@ def native_shim(n: int, fn: Function, layout: Layout) -> tuple[str, str]:
     symbol = fn.name.replace("\\", "\\\\").replace('"', '\\"')
     lines.append(f'extern "C" __attribute__((weak)) {ret} lx_t{n}({", ".join(params) or "void"}) __asm__("{symbol}");')
     lines.append(f"static void lx_c{n}(const LxValue *a, LxValue *r) {{")
-    lines.append(f'  if (!&lx_t{n}) bad("the native build has no code for this function");')
+    lines.append(f'  if (!&lx_t{n}) lx_bad("the native build has no code for this function");')
     call = f"lx_t{n}({', '.join(args)})"
     if not out:
         lines.append(f"  {call};")
@@ -93,12 +93,15 @@ def native_shim(n: int, fn: Function, layout: Layout) -> tuple[str, str]:
 
 
 def native_shims(entries: Sequence[tuple[Function, Layout]]) -> str:
-    texts, rows = [], []
+    """A C++ file with one call per function. It is compiled apart from the harness and sees no definition
+    of any of them, so each call reaches the target's own code."""
+    texts, rows = ['#include "native_case.h"'], []
     for n, (fn, layout) in enumerate(entries):
         text, row = native_shim(n, fn, layout)
         texts.append(text)
         rows.append(row)
-    return "\n".join([*texts, "static const LxFunction lx_functions[] = {", ",\n".join(rows), "};", ""])
+    table = ["const LxFunction lx_functions[] = {", ",\n".join(rows), "};"]
+    return "\n".join([*texts, *table, f"const int lx_function_count = {len(rows)};", ""])
 
 
 def native_symbols(names: Mapping[str, str]) -> str:
@@ -109,7 +112,7 @@ def native_symbols(names: Mapping[str, str]) -> str:
     for n, (name, symbol) in enumerate(sorted(names.items())):
         lines.append(f'extern "C" __attribute__((weak)) const char lx_s{n}[] __asm__("{symbol}");')
         rows.append(f'{{"{name}", lx_s{n}}}')
-    return "\n".join([*lines, "static const LxSymbol lx_symbols[] = {", ",\n".join([*rows, "{nullptr, nullptr}"]), "};", ""])
+    return "\n".join([*lines, "const LxSymbol lx_symbols[] = {", ",\n".join([*rows, "{nullptr, nullptr}"]), "};", ""])
 
 
 def lean_driver(entries: Sequence[Entry], imports: Sequence[str], fuel: int, limit: int) -> str:

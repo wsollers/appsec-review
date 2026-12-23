@@ -6,9 +6,13 @@ import json
 from pathlib import Path
 
 from appsec_review.jobs.job_lean_statement_check.questions import questions_about
+from appsec_review.jobs.job_lean_statement_check.sources import for_assumption
 from appsec_review.lean.determination import dependencies
+from appsec_review.lean.determination.identity import Dependency
 from appsec_review.lean.determination.proposition import Property
-from appsec_review.lean.determination.vocabulary import CheckSubject, HarnessEngine, PropertyTemplate
+from appsec_review.lean.determination.vocabulary import (
+    AssumptionKind, CheckSubject, DependencyKind, Guarantor, HarnessEngine, PropertyTemplate,
+)
 from tests.unit.job_lean_statement_check.scene import SOURCE, buffer_target, code, code_of, finding, target
 from tests.unit.lean_determination.examples import freeze, harness
 from tests.unit.lean_determination.scenes import left_open
@@ -144,6 +148,16 @@ def test_a_fact_is_shown_with_the_functions_it_lists_and_others_that_could_break
     shown = "\n".join(row.text for row in fact.excerpts)
     for part in ("Buffer::Buffer()", "Buffer::add()", "Buffer::~Buffer()", "int parse(", "Buffer::drop()", "void fill("):
         assert part in shown
+    assert "int unrelated(" not in shown
+
+
+def test_a_library_function_that_the_build_compiles_is_shown_with_what_it_calls(tmp_path: Path) -> None:
+    about = replace(target().assumption, assumption_id="external:serve", kind=AssumptionKind.LIBRARY_BEHAVIOR,
+                    guarantor=Guarantor.LIBRARY,
+                    describes=(Dependency(DependencyKind.LIBRARY, "serve", "0" * 64),))
+    excerpts, _ = for_assumption(code(tmp_path), about)
+    shown = "\n".join(row.text for row in excerpts)
+    assert "int serve(" in shown and "int parse(" in shown and "int read_u16(" in shown
     assert "int unrelated(" not in shown
 
 

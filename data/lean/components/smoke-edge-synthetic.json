@@ -156,7 +156,7 @@
       "function_id": "LogHandler::handle",
       "role": "internal",
       "qualified_name": "LogHandler::handle",
-      "linkage_name": null,
+      "linkage_name": "_ZN10LogHandler6handleEPcPKc",
       "source_path": "src/synthetic.cpp",
       "start_line": 19,
       "end_line": 19,
@@ -486,7 +486,7 @@
     {
       "assumption_id": "sent-array",
       "kind": "caller_obligation",
-      "statement": "sock is 3, and src points to an array of 64 writable bytes. main passes the constant 3 and its local array buf.",
+      "statement": "sock is 3, and src points to an array of 64 writable bytes. main passes the constant 3 and its local array buf. It calls forward once, directly after dispatch.",
       "guarantor": "caller",
       "guarantor_detail": "main, which passes 3 and buf",
       "formal_role": "hypothesis",
@@ -506,7 +506,7 @@
     {
       "assumption_id": "sent-text",
       "kind": "data_invariant",
-      "statement": "src holds a zero-terminated text of at most 131071 bytes. CopyHandler::handle makes this true, because it copies the command line argument with its zero, and main sends the array directly after that. Before that call the array need not hold a zero. Whoever starts the program chooses the text.",
+      "statement": "src holds a zero-terminated text of at most 131071 bytes. CopyHandler::handle makes this true, because it copies the command line argument with its zero, and forward has to keep it. copy_checked and copy_unchecked write the same array, but main calls them before dispatch, and after them the array need not hold a zero. Whoever starts the program chooses the text.",
       "guarantor": "component_owner",
       "guarantor_detail": "CopyHandler::handle, which copies the text into the array just before main sends it",
       "formal_role": "hypothesis",
@@ -517,6 +517,21 @@
         "src/synthetic.cpp main: dispatch, then forward"
       ],
       "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12copy_checkedPcPKci",
+          "sha256": "9090b99d549f5c4de55cd37e360ae7ec4fa7656ccdbefe9a73a67870bf09a13d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z14copy_uncheckedPcPKci",
+          "sha256": "4013b4443a5d9d46f909c46bf9e5174e56a7ce2ecaa7badb729fa6966e6a030c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z7forwardiPKc",
+          "sha256": "a5bfbf96710bb844056093a300d28ef59cbba5a47959e0920cbc32794676b393"
+        },
         {
           "kind": "function_closure",
           "subject": "_Z8dispatchP7HandlerPcPKc",
@@ -534,9 +549,7 @@
         }
       ],
       "keepers": {
-        "classes": [
-          "CopyHandler"
-        ],
+        "classes": [],
         "established_by": [
           "CopyHandler.handle:1e5696ef4f"
         ],
@@ -544,9 +557,8 @@
           "forward:70143198e8"
         ],
         "ended_by": [
-          "CopyHandler.CopyHandler:3aef780822",
-          "CopyHandler.-CopyHandler:98c44cab52",
-          "CopyHandler.-CopyHandler:e49a52cb09"
+          "copy_checked:dfa1f93ea9",
+          "copy_unchecked:6b2e20bb17"
         ],
         "wordings": [
           {
@@ -603,9 +615,17 @@
     {
       "difference_id": "build",
       "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
-      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "deployed": "Not known: nothing in the repository says how smoke_synthetic is built where it runs.",
       "assumptions": [],
       "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_synthetic",
+      "main_path": "src/synthetic.cpp",
+      "callers_checked": true,
+      "function_ids": null
     }
   ]
 }
