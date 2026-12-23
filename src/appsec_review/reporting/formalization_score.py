@@ -1140,11 +1140,16 @@ def load_sets(manifest: Mapping[str, Any], folder: Path, root: Path,
     """Read every list with its labels and answers. A file whose hash was not published is refused."""
     published = _load(root / REGISTRY_PATH)[0]
     registry = {row["list_id"]: row for row in published["rounds"]}
+    entries = {(row["list_id"], row["snapshot_id"], row["sha256"])
+               for row in published.get("entry_lists", ()) if "replaced" not in row}
     result: list[FindingSet] = []
     disagreements: dict[str, int] = {}
     for entry in sorted(manifest["sets"], key=lambda row: registry[row["list_id"]]["round"]):
         list_id = entry["list_id"]
         known = registry[list_id]
+        for row in known.get("runs", ()):
+            if "no_result" not in row and (list_id, row["snapshot_id"], row["entries_sha256"]) not in entries:
+                raise ValueError(f"{row['run_id']} was not compared with the registered entry list")
         labels, different = _read_labels(entry, known, folder, root)
         if different is not None:
             disagreements[list_id] = different

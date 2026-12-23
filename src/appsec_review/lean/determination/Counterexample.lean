@@ -43,9 +43,14 @@ def mayDiffer : Outcome α → Bool
 /-- The case with 190 in every byte that it leaves unset, as in the native build, or none if it sets all. -/
 def filled (c : Harness.Case) : Option Harness.Case :=
   let unset (b : Block) := b.data.any fun | .undef => true | _ => false
-  let fill (b : Block) : Block := { b with data := b.data.map fun | .undef => .val 190#8 | x => x }
-  if c.blocks.any unset || c.vars.any fun v => unset v.2 then
-    some { c with blocks := c.blocks.map fill, vars := c.vars.map fun v => (v.1, fill v.2) }
+  let set : Byte → Byte := fun | .undef => .val 190#8 | x => x
+  let fill (b : Block) : Block := { b with data := b.data.map set }
+  let held : Val → Bool := fun | .held xs => xs.contains .undef | _ => false
+  if c.blocks.any unset || c.vars.any (fun v => unset v.2) || c.args.any held then
+    some { c with
+      blocks := c.blocks.map fill
+      vars := c.vars.map fun v => (v.1, fill v.2)
+      args := c.args.map fun | .held xs => .held (xs.map set) | x => x }
   else none
 
 /-- One line per case: its id, `allowed` followed by `within` if there is one, `holds`, the situations,

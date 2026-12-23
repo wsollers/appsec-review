@@ -218,7 +218,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     if choice.property.may_throw:
         _check_may_throw(claim, choice)
     kinds = _claimed_kinds(claim, choice)
-    if named and (misfit := why_not_covered(claim, choice.property, kinds, named)):
+    if misfit := why_not_covered(claim, choice.property, kinds, named):
         raise NotRendered(misfit.reason, misfit.text)
     reported = tuple(sorted({*kinds, *faults_of(named)}))
     if choice.property.may_abort:

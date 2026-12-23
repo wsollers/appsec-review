@@ -7,9 +7,11 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.blind_spots import hint_of, rule_of
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, Precondition
 from appsec_review.lean.determination.describing import expand, pin_descriptions
+from appsec_review.lean.determination.failures import faults_of, needs_classes
 from appsec_review.lean.determination.identity import Dependency, symbol_key
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph
 from appsec_review.lean.determination.libraries import LibraryDescriptions, LibraryUse
@@ -39,6 +41,20 @@ UNITS = ("src/server.cpp", "src/tool.cpp")
 
 def ensures(text: str) -> Property:
     return Property(T.POSTCONDITION, ensures=text)
+
+
+def named(claim: Claim, asked: Property, faults: tuple[V.ModelErrorKind, ...] = ()) -> tuple[V.FailureClass, ...]:
+    """The kinds of failure that an author of this statement would name, if one has to name them."""
+    if not needs_classes(claim):
+        return ()
+    if hint := hint_of(claim):
+        faults = hint.error_kinds
+    elif rule_of(claim) is not None:
+        faults = (K.UNINITIALIZED_READ,)  # a statement for a rule that is not in the table exists only for unset data
+    found = {kind for kind in V.FailureClass if faults_of([kind]) & {*faults}} | {
+        T.POSTCONDITION: {V.FailureClass.WRONG_VALUE}, T.GUARDED_EFFECT: {V.FailureClass.CHECK_BYPASSED},
+        T.BOUNDED_OUTPUT: {V.FailureClass.OVER_LIMIT}}.get(asked.template, set())
+    return tuple(sorted(found or {V.FailureClass.ENDLESS_LOOP}))
 
 
 def left_open(symbol: str, compiled: str | None, ends: bool = False) -> ExternalAssumption:
@@ -161,6 +177,7 @@ class Scene:
 
     def freeze(self, claim: Claim, asked: Property = NO_UB, function_id: str = "parse",
                **changes: Any) -> FrozenProposition | DeterminationResult:
+        changes = {"failure_classes": named(claim, asked, changes.get("claimed_error_kinds", ())), **changes}
         choice = Choice(function_id, asked, "It is where the failure would show.", agent("chooser"), **changes)
         return freeze(claim, choice, self.contract, self.manifest, self.graph)
 

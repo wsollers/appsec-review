@@ -27,10 +27,10 @@ from appsec_review.runtime import DispatchClass, Job, JobContext, TargetAccess, 
 
 from . import inputs as shared
 from .decide import Decider
-from .inputs import Inputs, with_facts
+from .inputs import Inputs, published_documents, with_facts
 from .lemmas import FactLemmas
 from .outcome import Case
-from .records import ClaimRow, DeterminationRoundItems, LeanUse, ObstacleRow, Route
+from .records import ClaimRow, DeterminationRoundItems, FactRoundItems, LeanUse, ObstacleRow, Route
 from .settings import JOB_ID, DeterminationSettings
 from .stage import (
     OpenToolbox,
@@ -80,7 +80,7 @@ def _needs_facts(inputs: Inputs) -> bool:
                for part in inputs.grounds[row.contract.id].state.facts_needed(row.assumption_ids).values())
 
 
-def _gaps(stage: Stage, cases: Sequence[Case], facts_published: bool) -> list[Any]:
+def _gaps(stage: Stage, cases: Sequence[Case], facts: FactRoundItems | None) -> list[Any]:
     """What this run could not examine because something was missing or broke."""
     inputs = stage.inputs
     rows = [(GapCode.INPUT_UNAVAILABLE, row.contract_id, f"no model of {row.contract_id} was published")
@@ -88,26 +88,30 @@ def _gaps(stage: Stage, cases: Sequence[Case], facts_published: bool) -> list[An
     rows += [(GapCode.INPUT_UNAVAILABLE, row.round_id,
               f"this run has no model of {row.contract_id}, so its earlier decisions were not reused")
              for row in inputs.rounds if row.plan is None and row.contract_id is not None]
-    if not facts_published and _needs_facts(inputs):
+    if facts is None and _needs_facts(inputs):
         rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
                      "no facts about objects were published, so no claim that rests on one can be refuted"))
+    if (facts is not None and facts.settings_sha256 != stage.settings_sha256
+            and any(row.problem is not None for row in facts.facts)):
+        rows.append((GapCode.INPUT_UNAVAILABLE, inputs.claims.ref.sha256,
+                     "some facts about objects have no proof, and were searched for with other settings than those of "
+                     "this job. Only running job_lean_fact_proof again tries them with the current settings"))
     rows += [(GapCode.PRODUCER_REPORTED_GAP, row.claim.ref.sha256, row.result.explanation[:480])
              for row in cases if row.result.undecided_reason in _FAILED]
     return [producer_gap(code, text, unit_id=stage.unit.unit_id, scope_id=scope) for code, scope, text in rows]
 
 
 def _decide(stage: Stage) -> tuple[Mapping[str, Any], Sequence[Any], Mapping[str, Any]]:
-    inputs, facts_published = with_facts(stage.job, stage.inputs)
+    inputs, facts = with_facts(stage.job, stage.inputs)
     stage = replace(stage, inputs=inputs)
-    for item in stage.job.inputs(LEAN_FACT_LEMMAS):
-        lemmas = FactLemmas.from_mapping(item.read_json())
+    for lemmas in map(FactLemmas.from_mapping, published_documents(stage.job, LEAN_FACT_LEMMAS) if facts else ()):
         if lemmas.contract_id in inputs.grounds:
             lemmas.put_on(stage.search.shelf(lemmas.contract_id), inputs.grounds[lemmas.contract_id])
     cases = Decider(inputs, stage.tools, stage.search, stage.store, stage.meter, stage.preparation,
                     stage.job.target_root, stage.workers, stage.deadline).decide()
     document = _publish(stage, cases)
     counts = Counter(row.result.outcome.value for row in cases)
-    return document, _gaps(stage, cases, facts_published), {
+    return document, _gaps(stage, cases, facts), {
         "claims": len(cases), "outcomes": dict(sorted(counts.items()))}
 
 

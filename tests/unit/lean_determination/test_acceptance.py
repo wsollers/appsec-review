@@ -26,6 +26,7 @@ from appsec_review.lean.determination.result import (
     NativeReproduction,
     ScriptedAnswer,
 )
+from appsec_review.lean.determination.searching import NameUse
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
 from tests.unit.lean_determination.examples import (
@@ -44,6 +45,7 @@ from tests.unit.lean_determination.examples import (
     native,
     refuted,
     removed,
+    searching,
     sha,
     shared,
     throwing,
@@ -453,6 +455,53 @@ def test_a_contract_without_programs_cannot_leave_out_exceptions() -> None:
     _, row, proposition, state = case(Target(**throwing()))
     assert (R.ASSUMPTION_UNCONFIRMED, "external:recv") in {
         (item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)}
+
+
+def used_in(library: str, digest: str) -> NameUse:
+    return NameUse("set_recv_hook", library, None, None, sha(digest))
+
+
+OWN_CODE = NameUse("set_recv_hook", "serve", PATH, 205, None)
+
+
+@pytest.mark.parametrize("settings, problem", [
+    (searching(("server", ()), ("client", ())), None),
+    (searching(("server", ()), ("client", (OWN_CODE,))),
+     "in program client, set_recv_hook is used by serve in src/packet.cpp:205"),
+    (searching(("server", (used_in("libtls.so.1", "libtls"),))), None),
+    (searching(("server", (used_in("libtls.so.1", "another build"),))),
+     "in program server, set_recv_hook is used by the library libtls.so.1"),
+    (searching(("server", ()), missing=("dlopen is called by serve",)),
+     "program server could not be searched completely: dlopen is called by serve"),
+    (searching(("server", ()), ("client", None)),
+     "program client could not be searched completely: the model job did not search it"),
+    (searching(("server", ()), names=("other",)),
+     "program server could not be searched completely: the model job did not search it for set_recv_hook"),
+    (searching(), "the contract lists no program, so none could be searched"),
+], ids=["used-nowhere", "own-code", "inspected-library", "other-build-of-it", "incomplete", "not-searched",
+        "searched-for-something-else", "no-programs"])
+def test_what_a_description_takes_for_granted_has_to_hold_in_every_program(
+        settings: dict[str, Any], problem: str | None) -> None:
+    target, row, proposition, state = case(Target(**settings))
+    result = refuted(target, row, proposition)
+    text = f"no-hook is not shown to hold for external:recv: {problem}"
+    found = check_determination(result, row, proposition, state)
+    assert (text in found) if problem else found == ()
+    support = {item.assumption_id: item.support for item in result.assumptions}
+    assert support["no-hook"] is (V.AssumptionSupport.ASSUMED if problem else V.AssumptionSupport.SEARCHED)
+    open_ = closed(reopened(result, R.ASSUMPTION_UNCONFIRMED, "no-hook", remaining_effects=()))
+    assert check_determination(open_, row, proposition, state) == (
+        () if problem else ("nothing shows that no-hook is assumption_unconfirmed",))
+
+
+def test_a_decision_that_does_not_use_the_description_does_not_need_what_it_takes_for_granted() -> None:
+    target = Target(**searching(("server", (OWN_CODE,))))
+    row = claim(target, locations=(READER,))
+    proposition = freeze(target, row, function_id="read_u16")
+    state = target.checked(row, proposition)
+    result = refuted(target, row, proposition)
+    assert "no-hook" not in {item.assumption_id for item in result.assumptions}
+    assert check_determination(result, row, proposition, state) == ()
 
 
 @pytest.mark.parametrize("changes", [
