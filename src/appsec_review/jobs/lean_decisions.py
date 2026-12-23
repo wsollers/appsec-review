@@ -95,8 +95,13 @@ def write_page(context: JobContext, decisions: LeanDecisions, folder: Path) -> t
 
 
 def _context(context: JobContext, artifact: Artifact) -> Mapping[str, Any] | None:
-    """A record that only adds to the page. Without it the page says what is not known."""
-    return context.read_first_json(artifact) if artifact in context.consumes else None
+    """A record that only adds to the page. Without it the page says what is not known, and nothing fails."""
+    if artifact not in context.consumes:
+        return None
+    try:
+        return context.read_first_json(artifact)
+    except FileNotFoundError:
+        return None
 
 
 def _from(folder: Path, item: ResolvedInput, context: JobContext) -> str | None:
