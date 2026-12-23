@@ -11,6 +11,8 @@ returns the proposition. It refuses a choice whose proof would leave room for th
 * a failure the model could never report, so that its absence says nothing
 * an exception as a proper end, for a claim that is or could be about the exception or a crash
 * a stop of the program as a proper end, for a claim that a stop could confirm, or that mentions one
+* another program as a proper end, for a claim that could be about what gets started
+* a release by a function outside the model, for a claim that could be about the wrong way to release
 
 An explanation says what to change, so it can be given back to whoever chose.
 """
@@ -85,6 +87,29 @@ _STOPS = re.compile("|".join((
     r"\b(?:tak(?:es?|ing)|took|brings?|bringing|brought) (?:\w+ ){1,3}down\b",
     rf"\b{_PROGRAM}s? (?:\w+ )?(?:stops?|stopped|goes down)\b",
     rf"\bstop(?:s|ping)? (?:the |a )?(?:whole )?{_PROGRAM}\b")), re.I)
+# Rules about which program or command runs, and words that say so.
+_ABOUT_STARTING = frozenset(f"CWE-{number}" for number in (
+    73, 74, 77, 78, 88, 94, 95, 96, 98, 114, 250, 269, 271, 272, 273, 403, 426, 427, 428, 494, 829))
+_STARTS = re.compile(r"\bexec\w*|\bcommands?\b|\bshell\w*|\bspawn\w*|\binject\w*|\blaunch\w*|\bstart(?:s|ed|ing)?\b|\bruns?\b"
+                     r"|\brunning\b|\bscripts?\b|\bbinar(?:y|ies)\b|\bprivilege\w*|\binherit\w*|\bdescriptors?\b", re.I)
+# Rules about memory released in a way that does not fit where it came from, and words that say so.
+_ABOUT_ORIGIN = frozenset({
+    "CWE-590", "CWE-761", "CWE-762", "CWE-763", "cpp/new-array-delete-mismatch", "cpp/new-delete-array-mismatch",
+    "cpp/new-free-mismatch"})
+_RELEASED = (r"(?:\w*free(?:[ds]|ing)?\b|(?:releas|delet|dealloc|destroy|dispos)\w*|closing\b"
+             r"|\w*(?<!dis)(?<!en)close[ds]?\b)")
+_UNFIT = r"(?:wrong|different|incorrect|improper|invalid|illegal|bad|unmatched|incompatible|not (?:\w+ )?meant)\b"
+_ELSEWHERE = r"(?:stack|static|global|local|automatic|non-?heap|interior|inner|offset|middle)\b"
+_ORIGIN = re.compile("|".join((
+    r"mis-?match\w*", rf"\b{_UNFIT}[^.]{{0,60}}\b{_RELEASED}", rf"\b{_RELEASED}[^.]{{0,60}}\b{_UNFIT}",
+    rf"\b{_ELSEWHERE}[^.]{{0,60}}\b{_RELEASED}", rf"\b{_RELEASED}[^.]{{0,60}}\b{_ELSEWHERE}",
+    r"\bnon-?heap\b|\b(?:not|never|n't) (?:\w+ ){0,3}(?:heap|allocated|obtained|opened|created|returned)\b",
+    r"\b(?:start|beginning|base) of (?:the |its |an? )?(?:\w+ )?(?:buffer|block|allocation|object|memory)\b",
+    r"\b(?:allocated|obtained|opened|created|came|comes) (?:with|by|through|using|via|from)\b",
+    r"\bdelete ?\[|\binstead of\b")), re.I)
+_TWICE = re.compile(r"\bdouble[- ](?:free|release|delete|close)|\btwice\b|\bsecond (?:time|free|release|call)\b"
+                    r"|\balready (?:been )?(?:freed|released|deleted|closed)\b", re.I)
+_TWICE_RULES = frozenset({"CWE-415", "CWE-1341", "cpp/double-free"})
 # In practice these do nothing but stop the program, so another way to stop it does not answer them.
 _ONLY_STOPS = frozenset({ModelErrorKind.NULL_DEREFERENCE, ModelErrorKind.DIVISION_BY_ZERO})
 _TURNED = MappingProxyType({"=": "=", "≥": "≤", "≤": "≥"})
@@ -159,6 +184,8 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
         _check_may_abort(claim, choice, kinds)
     function = _function(choice.function_id, contract, manifest, graph)
     question = read_question(choice.property, function, contract, manifest)
+    _check_started(claim, choice, question)
+    _check_origin(claim, choice, kinds, question)
     claimed = _claimed_functions(claim, graph)
     _check_reached(claimed, function, contract, manifest, graph)
     if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
@@ -235,6 +262,48 @@ def _check_may_abort(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, 
     raise NotRendered(UndecidedReason.STOP_NOT_ACCEPTED,
                       f"may_abort: {why}, and the statement would accept that the program stops. Leave may_abort out",
                       choice.function_id)
+
+
+def _check_started(claim: Claim, choice: Choice, question: Question) -> None:
+    """A call such as ``execv`` ends the program by starting another one, which could be what is claimed."""
+    ending = [row for row in question.outside if row.ends] if question.stops else []
+    if not ending:
+        return
+    rule, _, text = _said(claim, choice)
+    said = _STARTS.search(text) or re.search(r"\b(?:" + "|".join(re.escape(row.symbol) for row in ending) + r")\b", text)
+    about = sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_STARTING)
+    if about or said:
+        why = f"{about[0]} is about what a program starts or passes on" if about else (
+            f"the claim says {said[0]!r}, so it could be about what gets started" if said else "")
+        raise NotRendered(UndecidedReason.STOP_NOT_ACCEPTED,
+                          f"may_abort: {why}, and the statement would accept that {ending[0].symbol} ends this program, "
+                          "whatever takes its place. Leave may_abort out", choice.function_id)
+
+
+def _check_origin(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...], question: Question) -> None:
+    """A ``releases`` clause does not check that the object came from the function that belongs to it.
+
+    A condition such as ``from_malloc(arg1)`` does not help. It names a kind of memory, and an object
+    from ``fopen`` has the same kind as any other that comes from malloc.
+    """
+    releasing = [row for row in question.outside if row.releases is not None]
+    if not releasing:
+        return
+    rule, _, text = _said(claim, choice)
+    about = sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_ORIGIN)
+    said = _ORIGIN.search(text)
+    if about:
+        why = f"{about[0]} is about memory released in a way that does not fit where it came from"
+    elif said:
+        why = f"the claim says {said[0]!r}, so it could be about memory released in the wrong way"
+    elif ModelErrorKind.INVALID_FREE in kinds and rule not in _TWICE_RULES and not _TWICE.search(text):
+        why = "the claim is about an invalid release and does not say that it is a second one"
+    else:
+        return
+    raise NotRendered(
+        UndecidedReason.DISPUTED_ASSUMPTION,
+        f"{why}. {releasing[0].symbol} is outside the model, and what the contract says about it does not check that "
+        "what it releases came from the function that belongs to it", releasing[0].assumption_id)
 
 
 def _said(claim: Claim, choice: Choice) -> tuple[str | None, PropertyHint | None, str]:
