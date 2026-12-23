@@ -12,9 +12,10 @@ containers of different users stay apart. Its effects count as those of that use
 The order of statements is not used, so a function that may write an object is one that contains such
 a write, whether or not it can happen at a given time. What cannot be followed is reported with its
 reason and never left out: see ``Objects.lost`` and ``Objects.blind``. Beyond what ``pointers`` assumes, the result relies
-on three things: code outside the build only reaches addresses that the program gave to it, an
+on four things: code outside the build only reaches addresses that the program gave to it, an
 address that is stored as a number and read back as a pointer is seen only if it was stored whole,
-and the characters of a string are never used as an address.
+the characters of a string are never used as an address, and the library's hash table uses only its
+first bucket while that is a field of its own.
 """
 
 from __future__ import annotations
@@ -894,7 +895,7 @@ class Objects:
             if e.shift == ZERO:
                 self.edge(first, dst)  # type: ignore[arg-type]
             else:
-                self.rule(first, "move", dst, e.shift)  # type: ignore[arg-type]
+                self.rule(first, e.what or "move", dst, e.shift)  # type: ignore[arg-type]
         elif op in ("load", "text"):
             self.rule(first, op, dst, _is_aligned(e))  # type: ignore[arg-type]
         elif op == "store":
@@ -934,12 +935,13 @@ class Objects:
     def apply(self, rule: tuple, new: set[int]) -> None:
         kind = rule[0]
         places = self.places
-        if kind == "move":
+        if kind in ("move", "bucket"):
             _, dst, by = rule
             moved = set()
             for p in new:
                 thing, at = places[p]
-                moved.add(p if thing.kind in ("constant", "library") else self.place(thing, at.plus(by)))
+                stays = thing.kind in ("constant", "library") or kind == "bucket" and at != ZERO
+                moved.add(p if stays else self.place(thing, at.plus(by)))
             self.add_few(dst, moved)
         elif kind in ("load", "text"):
             for p in new:
@@ -1159,7 +1161,8 @@ class Objects:
             for p in self.leads(n):
                 thing, at = self.places[p]
                 if thing.kind not in ("constant", "function", "versions"):
-                    out.direct[thing][Access(e.op, at, e.size, e.what == "text")].add(user)
+                    size = WORD if e.what == "bucket" and at != ZERO else e.size
+                    out.direct[thing][Access(e.op, at, size, e.what == "text")].add(user)
         return out
 
     def blind(self) -> dict[str, set[str]]:
@@ -1349,7 +1352,7 @@ def _shortened(steps: list[Effect]) -> list[Effect]:
             if len(src) < 2:
                 same[e.dst] = src.pop() if src else None
                 continue
-        if e.op == "move" and isinstance(e.src[0], Address) and e.dst != RESULT and defined[e.dst] == 1:
+        if e.op == "move" and isinstance(e.src[0], Address) and e.dst != RESULT and defined[e.dst] == 1 and not e.what:
             same[e.dst] = Address(e.src[0].name, e.src[0].shift.plus(e.shift))
             continue
         kept.append(e)
@@ -1367,7 +1370,7 @@ def _shortened(steps: list[Effect]) -> list[Effect]:
     for k, e in enumerate(kept):
         if e.op == "move" and defined[e.dst] == 1:
             before = moves.get(e.src[0])
-            if before is not None:
+            if before is not None and not e.what and not before.what:
                 kept[k] = e = replace(e, src=before.src, shift=before.shift.plus(e.shift))
             moves[e.dst] = e
     while True:

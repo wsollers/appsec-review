@@ -139,3 +139,11 @@ def test_contracts_without_a_fact_need_no_answer(tmp_path: Path) -> None:
     program, graph = fakes.compiled(tmp_path / "all", FILES)
     contract = fakes.contract_for(tmp_path / "c", FILES, ("set",))
     assert object_access(program, graph, [ComponentContract.from_mapping(contract)], "access") is None
+
+
+def test_library_code_that_only_outside_code_runs_is_named_itself(tmp_path: Path) -> None:
+    files = {"a.c": ("count top global i32 0\nset ir store i32 1, ptr @count ; ret i32 0\n"
+                     "image reset ir store i32 0, ptr @count ; ret i32 0\n"
+                     "main ir call i32 @set(i32 1) ; call void @unknown(ptr @reset) ; ret i32 0\n")}
+    [found] = answers(tmp_path, files, stated(tmp_path, files, "a.c"))
+    assert {row.key: row.ways for row in found.functions} == {"set": (AccessWay.WRITE,), "reset": (AccessWay.WRITE,)}
