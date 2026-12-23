@@ -44,10 +44,11 @@ from .result import (
     Counterexample,
     DeterminationResult,
     RemovalEvidence,
+    RuledOutInput,
     RunUse,
     SharedPart,
 )
-from .statement_check import has_known_caller, input_limits_sha256, start_problem
+from .statement_check import has_known_caller, input_limits_sha256, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .vocabulary import (
     AssumptionKind,
@@ -73,6 +74,7 @@ FIRST_DECISION = "This claim had no earlier decision."
 _REFUSED = {
     UndecidedReason.STATEMENT_NOT_ACCEPTED: CheckSubject.LEAN_STATEMENT,
     UndecidedReason.ASSUMPTION_NOT_SUPPORTED: CheckSubject.ASSUMPTION,
+    UndecidedReason.INPUT_NOT_RULED_OUT: CheckSubject.REPORTED_INPUT,
     UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED: CheckSubject.INPUT_LIMITS,
     UndecidedReason.OUTSIDE_ANSWER_NOT_SUPPORTED: CheckSubject.OUTSIDE_ANSWER,
 }
@@ -80,6 +82,7 @@ _REFUSED_BY = {
     CheckSubject.LEAN_STATEMENT: UndecidedReason.STATEMENT_NOT_ACCEPTED,
     CheckSubject.ASSUMPTION: UndecidedReason.ASSUMPTION_NOT_SUPPORTED,
     CheckSubject.ASSUMPTION_KIND: UndecidedReason.OBJECT_STATE_ASSUMED,
+    CheckSubject.REPORTED_INPUT: UndecidedReason.INPUT_NOT_RULED_OUT,
 }
 _CALLERS = (DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS)
 
@@ -201,6 +204,19 @@ def remaining_effects(proposition: FrozenProposition) -> tuple[RemainingEffect, 
     return tuple(effect for effect, possible in allowed if possible)
 
 
+def ruled_out_inputs(proposition: FrozenProposition, state: DecisionState) -> tuple[RuledOutInput, ...]:
+    """The conditions that may leave out the reported input, each with the answers that allow it."""
+    accepted = {(row.subject, row.subject_id): row.record for row in check_uses(proposition, state)
+                if row.answer is CheckAnswer.YES}
+    found = []
+    for item in reported_inputs(proposition, state.contract):
+        condition, true = state.contract.assumption(item), accepted.get((CheckSubject.ASSUMPTION, item))
+        never = accepted.get((CheckSubject.REPORTED_INPUT, item))
+        if condition is not None and true is not None and never is not None:
+            found.append(RuledOutInput(item, condition.kind, true, never))
+    return tuple(found)
+
+
 def check_uses(proposition: FrozenProposition, state: DecisionState,
                used: RunUse = RunUse()) -> tuple[CheckUse, ...]:
     """What the independent check said about everything in ``questions``, and about input limits.
@@ -233,6 +249,7 @@ def derived(claim: Claim, proposition: FrozenProposition, state: DecisionState, 
         "shared": tuple(map(shared_part, ground.parts)),
         "build": build_use(claim, proposition, state),
         "remaining_effects": remaining_effects(proposition) if outcome is Outcome.REFUTED else (),
+        "ruled_out_inputs": ruled_out_inputs(proposition, state) if outcome is Outcome.REFUTED else None,
     }
 
 
@@ -245,6 +262,7 @@ _DERIVED = {
     "shared": "result does not list what it rests on in the other contracts that keep the same facts",
     "build": "result does not say which build and programs it is about and how the deployed program differs",
     "remaining_effects": "result does not say what may still happen",
+    "ruled_out_inputs": "result does not say which conditions leave out the reported input and what allowed that",
 }
 
 
@@ -281,8 +299,13 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
                               "refutation needs a mechanically generated model"))
     found.extend(Obstacle(_REFUSED_BY[row.subject], row.subject_id, text)
                  for row in check_uses(proposition, state) if (text := _refused(row)))
+    asked = reported_inputs(proposition, state.contract)
     found.extend(Obstacle(R.DISPUTED_ASSUMPTION, item, "the claim disputes an assumption the proof uses")
-                 for item in proposition.disputed_assumption_ids)
+                 for item in proposition.disputed_assumption_ids if item not in asked)
+    found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, item,
+                          f"{item} leaves out the reported input, but it is not proved")
+                 for item in asked if item not in ground.proved
+                 and (row := state.contract.assumption(item)) is not None and row.internal)
     found.extend(Obstacle(R.OBJECT_STATE_ASSUMED, name, f"{name} is filed as somebody's duty: {text}")
                  for name, text in misfiled_state(ground.stated, state.contract, state.manifest))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in _unproved(ground))
@@ -341,7 +364,7 @@ def _shared_obstacles(part: Part) -> Iterable[Obstacle]:
 def _unseen_callers(claim: Claim, proposition: FrozenProposition, ground: Grounds,
                     state: DecisionState) -> Iterable[Obstacle]:
     """What a caller has to do was looked at only in the programs whose callers were checked."""
-    if not rests_on_callers(ground, state):
+    if not rests_on_callers(proposition, ground, state):
         return
     programs, reason = containing_programs(claim, proposition, state), UndecidedReason.CALLERS_NOT_COVERED
     if not programs:
@@ -436,7 +459,8 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
     """A reason that names evidence has to be true of that evidence."""
     reason, example = result.undecided_reason, result.counterexample
     if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
-                  UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.STACK_USE_NOT_MODELED) and not any(
+                  UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.STACK_USE_NOT_MODELED,
+                  UndecidedReason.DISPUTED_ASSUMPTION) and not any(
             (row.reason, row.subject) == (reason, result.undecided_subject)
             for row in refutation_obstacles(claim, proposition, state)):
         yield f"nothing shows that {result.undecided_subject} is {reason.value}"

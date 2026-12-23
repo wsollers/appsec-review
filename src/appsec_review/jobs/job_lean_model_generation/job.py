@@ -36,9 +36,10 @@ from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
 from appsec_review.lean.determination.changes import ReboundContract, rebind_contract
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.describing import LIBRARIES_DIR, pin_descriptions
 from appsec_review.lean.determination.identity import DocumentRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.determination.model import ModelManifest, check_manifest
+from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
@@ -63,6 +64,7 @@ from .project import (
     choose_scope,
     compile_project,
     folder_identity,
+    library_files,
     open_project,
     origins_of,
     select_contracts,
@@ -130,6 +132,7 @@ class _Profile:
     origins: Origins
     chain: Toolchain
     exceptions: Exceptions
+    libraries: tuple[LinkedLibrary, ...]
 
 
 @dataclass
@@ -268,8 +271,11 @@ class _Generation:
         if self.lean is None:
             self.lean = self.lean_factory(self.repository, self.run_root, self.settings, self.tool_io / "lean-version")
         graph = CallGraph(inventory)
+        libraries: list[LinkedLibrary] = []
+        self.attempt(f"finding the library files for build profile {name}", (),
+                     lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image),
-                         Exceptions(program, graph, origins))
+                         Exceptions(program, graph, origins), tuple(libraries))
         for contract in contracts:
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
 
@@ -334,12 +340,15 @@ class _Generation:
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
-                                  library=library, blocking=blocking, exceptions=profile.exceptions, **rejected)
+                                  library=library, blocking=blocking, exceptions=profile.exceptions,
+                                  libraries=profile.libraries, **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)
-        # Only the generator knows which copy of a library a model uses, so the contract is pinned after it.
-        pinned = rebind_contract(contract, profile.graph, outside_digests(package.manifest))
+        # Only the generator knows which library functions a model uses and which copy, so the contract is
+        # pinned after it.
+        pinned = rebind_contract(pin_descriptions(contract, package.manifest), profile.graph,
+                                 outside_digests(package.manifest))
         if pinned.contract != rebound.contract:
             rebound, package = pinned, make(pinned.contract)
         build = LeanBuild(self.lean.runner, self.tool_io / folder / "lean")
@@ -394,10 +403,10 @@ def _validate_input(context: JobContext, _result: Mapping[str, Any] | None) -> N
 
 
 def contracts_identity(_target: Path | None, run_root: Path, repository_root: Path) -> str:
-    """The contract files, so that a run does not keep models made from an earlier version of a contract."""
+    """The contracts and library descriptions, so that a run does not keep models made from earlier ones."""
     jobs = configuration_snapshot(run_root).document["jobs"]
     settings = ModelGenerationSettings.from_mapping(jobs[JOB_ID]["settings"])
-    return folder_identity(repository_root / settings.contracts_dir)
+    return folder_identity(repository_root / settings.contracts_dir, repository_root / LIBRARIES_DIR)
 
 
 def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: LeanFactory,
@@ -405,7 +414,8 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
     settings = ModelGenerationSettings.from_mapping(unit.job.config.settings)
     repository = Path(unit.job.repository_root)
     identity = resolve_target_identity(Path(unit.job.run_root), repository_root=repository)
-    selection = select_contracts(repository / settings.contracts_dir, target_names(identity, settings.target))
+    selection = select_contracts(
+        repository / settings.contracts_dir, target_names(identity, settings.target), repository / LIBRARIES_DIR)
     run = _Generation(unit, settings, identity, native_factory, lean_factory, scope_loader)
     for problem in selection.problems:
         run.gap(problem, code=GapCode.INPUT_UNAVAILABLE)

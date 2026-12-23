@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from appsec_review.jobs.job_lean_determination.proving import THEOREM, read_answer
+from appsec_review.lean.determination.checker import Refusal
 from tests.unit.job_lean_determination.run import (
     PROOF,
     Given,
@@ -58,6 +59,14 @@ def test_the_writer_sees_its_refused_attempts(tmp_path: Path) -> None:
     shown = [request.summary["attempts"] for request in done.writer.requests]
     assert [len(rows) for rows in shown] == [0, 1, 2]
     assert "omega could not prove the goal" in shown[1][0]["message"] and PROOF.strip() in shown[1][0]["lean"]
+
+
+def test_the_writer_gets_advice_only_after_a_proof_reached_a_limit(tmp_path: Path) -> None:
+    refused = iter(("unknown constant", "(kernel) excessive memory consumption detected",
+                    (Refusal.LIMIT_REACHED, ""), None))
+    done = one(tmp_path, refuses=lambda _: next(refused))
+    assert done.decided == {"V-1": ("refuted", None)}
+    assert ["advice" in row for row in done.writer.requests[-1].summary["attempts"]] == [False, True, True]
 
 
 def test_claims_with_the_same_statement_share_one_proof(tmp_path: Path) -> None:
