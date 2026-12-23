@@ -18,9 +18,10 @@ CONTRACTS = {path.stem: ComponentContract.from_mapping(json.loads(path.read_text
 EXPECTED = {
     "smoke-core": {"src/protocol.cpp", "src/util.c"},
     "smoke-udp": {"gameserver/src/udp_protocol.hpp"},
+    "smoke-app": {"app/src/economy.cpp", "app/src/matchmaking.cpp"},
 }
 # The C++ parameters of each function that has a condition: a pointer, or an integer of that many bits.
-# An overload that takes something else is listed under its function id.
+# Functions that share a name are listed under their function ids.
 SIGNATURES = {
     "StreamAssembler::StreamAssembler": "this_:Ptr",
     "StreamAssembler::~StreamAssembler": "this_:Ptr",
@@ -51,12 +52,54 @@ SIGNATURES = {
     "studio_udp::verify_session_ticket": "token:Ptr hmac_key:Ptr now_epoch_sec:64 out:Ptr",
     "studio_udp::pack_datagram": "agg_result:Ptr opcode:8 sequence:32 payload:Ptr",
     "studio_udp::unpack_datagram": "data:Ptr len:64 out:Ptr",
+    "anonymous-namespace-.apply_timeouts:193ab07174": "client:Ptr",
+    "(anonymous namespace)::base64_decode_str": "agg_result:Ptr input:Ptr err_msg:Ptr",
+    "(anonymous namespace)::extract_backend_error": "agg_result:Ptr body:Ptr fallback:Ptr",
+    "anonymous-namespace-.hex_decode:c8b67a299a": "agg_result:Ptr hex:Ptr err_msg:Ptr",
+    "anonymous-namespace-.hex_encode:6e995d383c": "agg_result:Ptr data:Ptr len:64",
+    "(anonymous namespace)::hmac_sha256_raw": "agg_result:Ptr key:Ptr message:Ptr",
+    "(anonymous namespace)::parse_json_object": "agg_result:Ptr req:Ptr",
+    "(anonymous namespace)::read_int64": "val:Ptr err_msg:Ptr",
+    "(anonymous namespace)::relay_economy_reply": "reply:Ptr res:Ptr missing_msg:Ptr conflict_fallback:Ptr",
+    "anonymous-namespace-.storage_host:56c010c5a8": "agg_result:Ptr",
+    "(anonymous namespace)::store_hmac_key": "agg_result:Ptr",
+    "camera::compute_checkout_order": "agg_result:Ptr sku_id:Ptr quantity:64",
+    "camera::compute_hmac_sha256_hex": "agg_result:Ptr key:Ptr message:Ptr",
+    "camera::register_economy_routes": "server:Ptr require_subject:Ptr",
+    "camera::verify_store_receipt":
+        "agg_result:Ptr receipt_b64:Ptr signature_hex:Ptr expected_owner:Ptr hmac_key:Ptr now_epoch:64",
+    "anonymous-namespace-.apply_timeouts:5efcdd4fb5": "client:Ptr",
+    "(anonymous namespace)::base64url_encode": "agg_result:Ptr input:Ptr",
+    "(anonymous namespace)::forward_get": "subject:Ptr backend_path:Ptr res:Ptr missing_msg:Ptr",
+    "anonymous-namespace-.hex_decode:996c515340": "hex:Ptr out:Ptr",
+    "anonymous-namespace-.hex_encode:fce4b7e308": "agg_result:Ptr data:Ptr len:64",
+    "anonymous-namespace-.hex_nibble:5c466e326d": "c:8 out:Ptr",
+    "(anonymous namespace)::is_supported_partner": "partner:Ptr",
+    "(anonymous namespace)::optional_subject": "agg_result:Ptr req:Ptr require_subject:Ptr",
+    "(anonymous namespace)::parse_json_body": "agg_result:Ptr req:Ptr",
+    "(anonymous namespace)::parse_strict_epoch": "text:Ptr ts:Ptr",
+    "(anonymous namespace)::relay_reply": "reply:Ptr res:Ptr missing_msg:Ptr",
+    "anonymous-namespace-.storage_host:aca6b68722": "agg_result:Ptr",
+    "(anonymous namespace)::ticket_hmac_key": "agg_result:Ptr",
+    "(anonymous namespace)::url_encode": "agg_result:Ptr value:Ptr",
+    "(anonymous namespace)::webhook_secret": "agg_result:Ptr",
+    "(anonymous namespace)::with_query": "agg_result:Ptr base_path:Ptr params:Ptr",
+    "camera::mint_session_ticket": "agg_result:Ptr owner:Ptr region:Ptr playlist:Ptr expires_at:64 hmac_key:Ptr",
+    "camera::register_matchmaking_routes": "server:Ptr require_subject:Ptr",
+    "camera::verify_partner_webhook": "timestamp_header:Ptr raw_body:Ptr signature_header:Ptr secret:Ptr now_epoch:64",
 }
 contracts = pytest.mark.parametrize("contract", [pytest.param(row, id=name) for name, row in CONTRACTS.items()])
 
 
+def signature(function: ContractFunction) -> str | None:
+    if re.fullmatch(r"camera\.register_\w+_routes\.-unnamed-\.operator:\w+", function.function_id):
+        return "this_:Ptr req:Ptr res:Ptr"
+    return SIGNATURES.get(function.function_id) or SIGNATURES.get(function.qualified_name)
+
+
 def scope(function: ContractFunction) -> Scope:
-    listed = SIGNATURES.get(function.function_id) or SIGNATURES[function.qualified_name]
+    listed = signature(function)
+    assert listed is not None, function.function_id
     rows = (row.split(":") for row in listed.split())
     return Scope(tuple((parameter, f"BitVec {kind}" if kind.isdigit() else kind) for parameter, kind in rows))
 
@@ -93,7 +136,7 @@ def test_every_condition_reads_and_can_hold(contract: ComponentContract) -> None
 def test_pointers_are_never_used_without_a_condition(contract: ComponentContract) -> None:
     """A pointer nobody describes makes every statement about its function false for want of an assumption."""
     for function in contract.functions:
-        if function.qualified_name in SIGNATURES:
+        if signature(function) is not None:
             here = scope(function)
             named = set().union(*(parameters_of(condition(need.lean_expr, here)) for need in function.preconditions
                                   if need.lean_expr != "allocations_succeed"))
