@@ -195,6 +195,9 @@
       "commit": "04719d687f9eb5c36062507f5d6b99f4333bc9f2"
     },
     {
+      "commit": "986c5520595068c0945037d2ccf3e47ea8c25cfb"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
