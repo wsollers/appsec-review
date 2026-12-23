@@ -195,8 +195,8 @@ def _earlier_jobs(inputs: Inputs) -> list[Row]:
     return [{**row, "position": number} for number, row in enumerate(rows)]
 
 
-def build_findings(inputs: Inputs, part: FunctionPart | None) -> dict[str, list[Row]] | None:
-    """Every row of the finding part, or ``None`` when no finding was handed to a Lean job."""
+def build_findings(inputs: Inputs, part: FunctionPart | None, *, required: bool = False) -> dict[str, list[Row]] | None:
+    """Every row of the finding part, or ``None`` when no Lean job took up a finding and it is not ``required``."""
     claim_sets = inputs.parsed(LEAN_CLAIM_SET, ClaimSet.from_mapping, "it is unknown which findings were taken up")
     intakes = inputs.parsed(LEAN_CLAIM_INTAKE, _mapping, "it is unknown how findings were traced to compiled code")
     frozen = inputs.parsed(LEAN_FROZEN_PROPOSITION, FrozenProposition.from_mapping, "no finding has a Lean statement here")
@@ -204,7 +204,7 @@ def build_findings(inputs: Inputs, part: FunctionPart | None) -> dict[str, list[
         artifact, DeterminationResult.from_mapping, "it is unknown why findings have no Lean statement")]
     checks = inputs.parsed(LEAN_STATEMENT_CHECK, StatementCheck.from_mapping, "no statement was checked independently")
     earlier = _earlier_jobs(inputs)
-    if not (claim_sets or frozen or results or checks or earlier):
+    if not (claim_sets or frozen or results or checks or earlier or required):
         return None
     of_claim = _by_claim(frozen), _by_claim(results), _by_claim(checks)
     intake = {str(row.get("claim_id")): row for item in intakes for row in item.value.get("claims", ())}

@@ -124,17 +124,21 @@ class BinaryEvidence:
         self._images[item.sha256] = frozenset(found)
         return self._images[item.sha256]
 
-    def add_flags(self, arguments: list[str]) -> str:
+    def add_flags(self, arguments: list[str], source: Mapping[str, str]) -> str:
         options = code_options(arguments)
         key = hashlib.sha256(json.dumps(options).encode()).hexdigest()[:16]
-        self.flags[key] = {"flags": key, "compiler": arguments[0] if arguments else None, "options": options}
+        compiler = next(iter(arguments), None)
+        row = self.flags.setdefault(key, {"flags": key, "compiler": None if (compiler or "-").startswith("-") else compiler,
+                                          "options": options, "sources": []})
+        if source not in row["sources"]:
+            row["sources"].append(source)
         return key
 
 
 def code_options(arguments: list[str]) -> list[str]:
     """The options that change the generated code, in order. ``-target x`` keeps its value."""
     kept, take = [], False
-    for item in arguments[1:]:
+    for item in arguments:
         if take or item.startswith(_CODE_OPTIONS):
             kept.append(item)
         take = item == "-target"
@@ -182,7 +186,7 @@ def _read_build(evidence: BinaryEvidence, database: sqlite3.Connection, source: 
             continue
         inputs = [str(row.get("path", "")) for row in payload.get("discovered_inputs", ())]
         units = [path.removeprefix("source/") for path in inputs if path.startswith("source/")]
-        flags = evidence.add_flags([str(item) for item in payload.get("argv", ())])
+        flags = evidence.add_flags([str(item) for item in payload.get("argv", ())], source)
         for artifact in payload.get("linked_artifact_ids", ()):
             if artifact in by_native:
                 row = evidence.binaries[by_native[artifact]]

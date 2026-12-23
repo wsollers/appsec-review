@@ -32,6 +32,7 @@ MODES: Mapping[str, tuple[str, ...]] = {
     "assumptions": ("component", "assumption_id"),
     "assumption_users": ("assumption_id", "component"),
     "findings": ("path", "start_line", "end_line", "function", "finding", "assumption_id"),
+    "earlier_jobs": ("finding",),
     "binaries": ("binary", "role"),
     "gaps": ("code",),
 }
@@ -101,7 +102,7 @@ class LeanCoverage:
 
     def gap_notes(self, mode: str) -> tuple[str, ...]:
         """What a reader has to know before taking an empty or partial answer as a fact."""
-        needed = {FINDINGS} if mode == "findings" else {FUNCTIONS} if mode in ("functions", "function", "binaries") \
+        needed = {FINDINGS} if mode in ("findings", "earlier_jobs") else {FUNCTIONS} if mode in ("functions", "function", "binaries") \
             else {FUNCTIONS, FINDINGS}
         counts: dict[str, int] = {}
         for shard in self.manifest["shards"]:
@@ -163,8 +164,19 @@ class LeanCoverage:
                     "binary": place["binary"], **differing_options(model["options"], built["options"])}
                     for model in item["model_built_with"] for place in placements for built in place["built_with"]]
             row["in_binaries"], row["note"] = placements, NOT_A_MATCH
+            row["target_lean_records"] = self._shipped(row)
             row["findings"] = list(self._all(FINDINGS, builder.FINDING_FUNCTIONS, [key]))
         return rows, more
+
+    def _shipped(self, row: Row) -> list[Row]:
+        """What the target's own Lean says about these lines, or about a function of this plain name."""
+        if row["target_lean_lines"]:
+            return [item for start, end in row["target_lean_lines"] for item in self._all(FUNCTIONS, builder.SHIPPED, [
+                ("path = ? AND start_line = ? AND end_line = ?", (row["path"], start, end))])]
+        if row["target_lean"] != "name_only":
+            return []
+        name = str(row["qualified_name"]).split("(")[0].rsplit("::", 1)[-1]
+        return list(self._all(FUNCTIONS, builder.SHIPPED, [("symbol = ?", (name,))]))
 
     def _assumptions(self, filters: Row, limit: int, offset: int) -> tuple[list[Row], bool]:
         where = [(f"{name} = ?", (value,)) for name, value in filters.items()]
@@ -202,8 +214,13 @@ class LeanCoverage:
         for row in rows:
             row["places"] = list(self._all(FINDINGS, builder.FINDING_PLACES, [("claim_id = ?", (row["claim_id"],))]))
             row["earlier_jobs"] = list(self._all(FINDINGS, builder.EARLIER_JOBS, [
-                ("kind = 'finding_result'", ()), ("name = ?", (row["claim_id"],))]))
+                ("kind = 'finding_result'", ()), ("name IN (?, ?)", (row["claim_id"], row["source_finding_id"]))]))
         return rows, more
+
+    def _earlier_jobs(self, filters: Row, limit: int, offset: int) -> tuple[list[Row], bool]:
+        """Results of the older verification job, and the target's own proofs and assumptions."""
+        where: Where = [("kind = 'finding_result'", ()), ("name = ?", (filters["finding"],))] if "finding" in filters else []
+        return self._page(FINDINGS, builder.EARLIER_JOBS, where, limit, offset)
 
     def _binaries(self, filters: Row, limit: int, offset: int) -> tuple[list[Row], bool]:
         where = [_any(("sha256", "build_id", "name"), filters["binary"])] if "binary" in filters else []

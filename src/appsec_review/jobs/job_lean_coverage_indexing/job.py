@@ -42,6 +42,7 @@ from appsec_review.lean.coverage.publish import manifest, write_shard
 from appsec_review.lean.coverage.records import Inputs, Row
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.lean.fault_barrier import wrap_non_halting_unit
+from appsec_review.observability.findings.target_identity import resolve_target_identity
 from appsec_review.private_index import JOB_ID
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 
@@ -111,10 +112,21 @@ class _Index:
         self.gaps.append(producer_gap(code, printable(reason), unit_id=self.unit.unit_id, scope_id=scope))
 
 
+def _analysed_source(context: JobContext) -> str | None:
+    """The run's own source digest, as the model generation job reads it. The runner gives this job none."""
+    try:
+        return resolve_target_identity(context.run_root, repository_root=context.repository_root).source_fingerprint
+    except (OSError, ValueError):
+        return None
+
+
 def _index(unit: UnitContext) -> Mapping[str, Any]:
     work, context = _Index(unit), unit.job
-    part = work.write(FUNCTIONS, lambda inputs: build_functions(inputs, context.source_fingerprint))
-    work.write(FINDINGS, lambda inputs: build_findings(inputs, part))
+    part = work.write(FUNCTIONS, lambda inputs: build_functions(inputs, _analysed_source(context)))
+    work.write(FINDINGS, lambda inputs: build_findings(inputs, part, required=part is not None))
+    if FINDINGS in work.parts and part is None and FUNCTIONS not in work.failures:
+        # With one part there is always the other one too: it lists what is missing.
+        work.write(FUNCTIONS, lambda inputs: build_functions(inputs, _analysed_source(context), required=True))
     if not work.parts and not work.failures:
         return {"terminal_status": ProducerStatus.NOT_APPLICABLE.value, "shards": [], "gaps": []}
     context.write_json(LEAN_COVERAGE_MANIFEST, LEAN_COVERAGE_MANIFEST.pattern, manifest(
@@ -130,10 +142,19 @@ def _nothing(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
     return {"shards": []}
 
 
+def _status(_context: JobContext, result: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Without any Lean the job is not applicable. The unit alone would make it succeed."""
+    output = (result.get("outputs") or {}).get(UNIT_ID) or {}
+    if output.get("terminal_status") != ProducerStatus.NOT_APPLICABLE.value:
+        return result
+    return {**result, "terminal_status": ProducerStatus.NOT_APPLICABLE.value}
+
+
 def build_job() -> Job:
     units = (Unit(UNIT_ID, wrap_non_halting_unit(UNIT_ID, _index, fallback_factory=_nothing)),)
     return Job(
         JOB_ID, "lean_coverage_indexing", UnitExecutor(units).execute, units=units,
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.ACCEPTED_EVIDENCE,
         input_validators=(_validate_input,), schema_identity=LEAN_COVERAGE_MANIFEST.schema,
+        result_transform=_status,
     )

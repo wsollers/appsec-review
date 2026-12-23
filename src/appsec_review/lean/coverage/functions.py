@@ -59,7 +59,11 @@ def _wanted(row: FunctionFingerprint | ContractFunction | ModelFunction) -> Want
 
 
 def _key(profile: str, wanted: Wanted) -> str:
-    return f"{profile}|{wanted.key}"
+    return _body(profile, wanted.key)
+
+
+def _body(profile: str, inventory_key: str) -> str:
+    return f"{profile}|{inventory_key}"
 
 
 class _Collector:
@@ -117,7 +121,7 @@ def _model_rows(component: Component, evidence: BinaryEvidence) -> list[Row]:
     modeled = {row.function_id: row for row in manifest.functions} if manifest else {}
     units: dict[str, list[str]] = defaultdict(list)
     for unit in (manifest.build.units if manifest else ()):
-        units[unit.path].append(evidence.add_flags(list(unit.arguments)))
+        units[unit.path].append(evidence.add_flags(list(unit.arguments), component.manifest.source))
     rows = []
     for function_id in sorted({*scoped, *modeled}):
         about = modeled.get(function_id) or scoped[function_id]
@@ -287,8 +291,11 @@ class _Reasons:
     def __init__(self, records: LeanRecords, unread: bool) -> None:
         self.unread = unread
         self.failed = [row.key for row in records.components if row.contract is None]
-        self.boundary = {row.symbol: component.key for component in records.components if component.manifest
-                         for row in component.manifest.value.boundary_functions}
+        self.replaced: dict[str, list[tuple[str, tuple[str, ...]]]] = defaultdict(list)
+        for component in records.components:
+            for row in (component.manifest.value.boundary_functions if component.manifest else ()):
+                for body in row.bodies:
+                    self.replaced[_body(component.profile, body.key)].append((component.key, row.assumption_ids))
         self.excluded: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for component in records.components:
             for row in (component.contract.value.exclusions if component.contract else ()):
@@ -298,9 +305,10 @@ class _Reasons:
         rows = [{"code": row["not_modeled_reason"], "component": row["component"], "detail": row["not_modeled_detail"]}
                 for row in subject.models if row["status"] != "modeled"]
         wanted = subject.wanted
-        for name in {wanted.name, wanted.key} & set(self.boundary):
-            rows.append({"code": "left_to_an_assumption", "component": self.boundary[name],
-                         "detail": "the model takes what this function does from an assumption"})
+        rows += [{"code": "left_to_an_assumption", "component": key,
+                  "detail": "the models of this component replace this function's code with: " + ", ".join(names)
+                  if names else "a setting names this function, and no model of this component calls it"}
+                 for key, names in self.replaced.get(subject.key, ())]
         for name in dict.fromkeys((wanted.name, wanted.qualified_name, wanted.path or "")):
             rows += [{"code": "excluded_by_contract", "component": key, "detail": reason}
                      for key, reason in self.excluded.get(name, ())]
@@ -396,10 +404,10 @@ def _totals(rows: Sequence[Row], components: Sequence[Row]) -> list[Row]:
             for (scope, name), group in sorted(groups.items())]
 
 
-def build_functions(inputs: Inputs, source_fingerprint: str | None = None) -> FunctionPart | None:
-    """Every row of the function part, or ``None`` when the run has no Lean at all."""
+def build_functions(inputs: Inputs, source_fingerprint: str | None = None, *, required: bool = False) -> FunctionPart | None:
+    """Every row of the function part, or ``None`` when no job left Lean about functions and it is not ``required``."""
     records = load_lean(inputs)
-    if not records.found:
+    if not (records.found or required):
         return None
     collector = _Collector(inputs, records)
     # Names of contract functions the inventory misses are looked up too.
