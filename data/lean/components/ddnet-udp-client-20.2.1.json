@@ -5195,7 +5195,7 @@
       "origin": "model",
       "source_refs": [
         "src/engine/client/client.cpp:2672-2790",
-        "src/tools/twping.cpp:47-90"
+        "src/tools/twping.cpp:47-88"
       ],
       "describes": [
         {
@@ -5857,7 +5857,7 @@
     {
       "assumption_id": "external:_Z12net_addr_strPK7NETADDRPcib",
       "kind": "library_behavior",
-      "statement": "`net_addr_str` writes the text of an address to the first `max_length` bytes of the buffer, zero-terminated, and changes nothing else. The size has to be positive. The address has to be an IPv4 or IPv6 address, with or without the flag that marks Teeworlds 0.7. Any other type would stop the process. Calls with the same arguments and the same memory behind them always have the same result.",
+      "statement": "`net_addr_str` writes the text of an address to the first `max_length` bytes of the buffer, zero-terminated, and changes nothing else. The size has to be positive. The address has to be an IPv4 or IPv6 address, with or without the flag that marks Teeworlds 0.7. This text covers no other type. Calls with the same arguments and the same memory behind them always have the same result.",
       "guarantor": "library",
       "guarantor_detail": "src/base/net.cpp:248-311 writes the text with str_format. NETTYPE_IPV4 is 1, NETTYPE_IPV6 is 2 and NETTYPE_TW7 is 32 (types.h:119-147). An unknown type fails an assertion.",
       "formal_role": "hypothesis",
@@ -5884,14 +5884,15 @@
     {
       "assumption_id": "external:_Z12net_udp_recvP18NETSOCKET_INTERNALP7NETADDRPPh",
       "kind": "library_behavior",
-      "statement": "`net_udp_recv` returns 0 when no datagram is waiting. Otherwise it returns the size of one datagram, from 1 to 1400, points `*data` at that many bytes inside the socket object, which may be written, and stores the sender's IPv4 or IPv6 address in `*addr`. The bytes and the address are whatever the sender chose. The call may overwrite the whole socket object, `*addr` and `*data`, and changes nothing else. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`net_udp_recv` returns 0 when no datagram is waiting. Otherwise it returns the size of one datagram, from 1 to 1400, points `*data` at that many bytes in the buffer of the socket object, which may be written, and stores the sender's IPv4 or IPv6 address in `*addr`. The object has an open socket for that kind of address. The bytes and the address are whatever the sender chose. The call may overwrite the object's buffer, `*addr` and `*data`. The rest of the object stays the same. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
-      "guarantor_detail": "src/base/net.cpp:1163-1240 with buffers of PACKETSIZE = 1400 bytes in the socket (net.cpp:47-75). recvmmsg cuts longer datagrams. sockaddr_to_netaddr clears the address first (net.cpp:144-167). The bytes stay valid until the next call for the same socket.",
+      "guarantor_detail": "src/base/net.cpp:1163-1240 with buffers of PACKETSIZE = 1400 bytes (47-75). recvmmsg cuts longer datagrams. Only net.cpp knows the object's fields. The buffer holds only what earlier calls received from the object's own sockets, whose numbers change only when it is created (927-1036). sockaddr_to_netaddr takes the kind from the socket that received the datagram (144-167). The bytes stay valid until the next call.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; changes arg1, 205856; changes arg2, 24; changes arg3, 8; ensures 0 ≤ result.toInt ∧ result.toInt ≤ 1400 ∧ (0 < result.toInt → plain(arg2, 20 + 2) ∧ (u32(arg2) = 1 ∨ u32(arg2) = 2) ∧ plain(ptr(arg3), result.toInt) ∧ writable(ptr(arg3), result.toInt) ∧ 0 ≤ distance(arg1, ptr(arg3)) ∧ distance(arg1, ptr(arg3)) + result.toInt ≤ 205856)",
+      "lean_expr": "returns; changes arg1 + 24, 205856 - 24; changes arg2, 24; changes arg3, 8; ensures 0 ≤ result.toInt ∧ result.toInt ≤ 1400 ∧ (0 < result.toInt → plain(arg2, 20 + 2) ∧ ((u32(arg2) = 1 ∧ 0 ≤ i32(arg1 + 4)) ∨ (u32(arg2) = 2 ∧ 0 ≤ i32(arg1 + 8))) ∧ plain(ptr(arg3), result.toInt) ∧ writable(ptr(arg3), result.toInt) ∧ 24 ≤ distance(arg1, ptr(arg3)) ∧ distance(arg1, ptr(arg3)) + result.toInt ≤ 205856)",
       "origin": "model",
       "source_refs": [
         "src/base/net.cpp:47-75",
+        "src/base/net.cpp:111-121",
         "src/base/net.cpp:144-167",
         "src/base/net.cpp:1163-1240"
       ],
@@ -5912,23 +5913,48 @@
     {
       "assumption_id": "external:_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi",
       "kind": "library_behavior",
-      "statement": "`net_udp_send` reads the address, `size` bytes from `data`, and the socket object, which has to be live. It returns -1 or the number of bytes sent. It may set the socket's flag `broken` and changes no other memory of the UDP code. A datagram that was sent may be lost, repeated or reordered on the way. If sending fails, the call may log that. This covers such a call as long as the server has no logged-in remote administrator and no connected console client, because its logger would send the line on during the call, through the UDP or console code. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`net_udp_send` reads the address, `size` bytes from `data`, and the socket object, which has to be live. It returns -1 or the number of bytes sent. It may set the socket's flag `broken`. A datagram may be lost, repeated or reordered. It logs a line in two cases only: the operating system reports a broken pipe, or the socket object has no open socket for the kind of the address, IPv4 or IPv6. No other memory of the UDP code changes except through the installed logger. In the game client, two loggers store the line in ring buffers. On the server, it goes to administrators, a client whose command is running, and console clients. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer of their connections, m_State and m_aErrorString of a console connection, and what the network log's open files hold. Which files are open and the Huffman coder CNetBase::ms_Huffman stay the same. The arguments do not lead to this memory, so the formal text treats it as unchanged. This makes no difference if neither case can occur, or if the calling function's result and memory use do not depend on it. No statement may claim that it stays the same where a case can occur. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So a line that the call logs changes neither the client with its connection, resend buffer, unpacker and token cache nor the network log. The flag `broken` is the only memory of the UDP code that a send changes there. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
-      "guarantor_detail": "src/base/net.cpp:1052-1161 passes the bytes to sendto and counts statistics. If the operating system reports a broken pipe, priv_net_udp_send_failed sets the flag (1038-1050). It logs that, and the call also logs when the socket has no address of the wanted kind. On the main thread CServerLogger::Log calls CServer::SendLogLine (server.cpp:660-670).",
+      "guarantor_detail": "src/base/net.cpp:1052-1161 passes the bytes to sendto and counts statistics. priv_net_udp_send_failed sets the flag and logs, only for EPIPE and once for each socket (1038-1050). The other two messages are at 1079-1082 and 1131-1134. Websockets would add more, but these programs are built without them. On the main thread CServerLogger::Log calls CServer::SendLogLine (server.cpp:660-670). Only OpenLog and CloseLog store the log files and only Init sets up the coder. No logger calls them.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires writable(arg1, 205856) ∧ plain(arg2, 20 + 2) ∧ plain(arg3, arg4.toInt); changes arg1 + 20, 1; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt",
+      "lean_expr": "returns; requires writable(arg1, 205856) ∧ plain(arg2, 20 + 2) ∧ plain(arg3, arg4.toInt); changes arg1 + 20, 1; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416)",
       "origin": "model",
       "source_refs": [
         "src/base/net.cpp:1038-1050",
         "src/base/net.cpp:1052-1161",
         "src/base/net.cpp:47-75",
+        "src/engine/shared/network.cpp:490-547",
         "src/engine/server/server_logger.cpp:14-42",
-        "src/engine/server/server.cpp:660-670"
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
           "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
@@ -5942,11 +5968,11 @@
     {
       "assumption_id": "external:_Z13net_udp_closeP18NETSOCKET_INTERNAL",
       "kind": "library_behavior",
-      "statement": "`net_udp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object that `net_udp_create` allocated. This covers calls for which the operating system closes the socket. If it reports an error, DDNet stops the process.",
+      "statement": "`net_udp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object that `net_udp_create` allocated. If the operating system reports an error, DDNet stops the process instead.",
       "guarantor": "operating_system",
       "guarantor_detail": "src/base/net.cpp:1279-1282 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in the object and then frees the object. net_udp_create allocates it with malloc (929).",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires writable(arg1, 205856); changes arg1, 205856; releases arg1",
+      "lean_expr": "returns or ends; requires writable(arg1, 205856); changes arg1, 205856; releases arg1",
       "origin": "model",
       "source_refs": [
         "src/base/net.cpp:805-849",
@@ -6004,11 +6030,11 @@
     {
       "assumption_id": "external:_Z18secure_random_fillPvj",
       "kind": "library_behavior",
-      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process can predict the values. This covers calls for which the operating system delivers the bytes. If it does not, DDNet stops the process. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process can predict the values. If the operating system does not deliver the bytes, DDNet stops the process instead. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
       "guarantor_detail": "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
+      "lean_expr": "returns or ends; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
       "origin": "model",
       "source_refs": [
         "src/base/secure.cpp:83-95"
@@ -6030,21 +6056,38 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
@@ -6078,20 +6121,37 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the STUN objects, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
@@ -6199,42 +6259,40 @@
       "keepers": null
     },
     {
-      "assumption_id": "external:strncat",
-      "kind": "library_behavior",
-      "statement": "`strncat` appends at most `n` bytes of the source and a zero byte to the destination string, returns the destination, and changes nothing else. It stops at the first zero byte of the source and reads at most `n` bytes of it. The destination has to be a zero-terminated string with `n` + 1 writable bytes from its end. The source has to be a zero-terminated string or have `n` bytes with values, and must not overlap the destination. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "C standard library (C17 7.24.3.2). str_copy and str_append of the headers call it with the size of the destination. CNetConnection::Feed copies a part of a packet with it (network_conn.cpp:415).",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ ((terminated(arg2) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1)) ∨ (plain(arg2, arg3.toNat) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, arg3.toNat))); changes arg1 + strlen(arg1), arg3.toNat + 1; ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat",
-      "origin": "model",
-      "source_refs": [],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "strncat",
-          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
-        }
-      ],
-      "keepers": null
-    },
-    {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/49a2baa95a",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
@@ -6268,21 +6326,38 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/6c89e07554",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
@@ -6316,21 +6391,38 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z/d40dee984f",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`dbg_msg` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "lean_expr": "returns; requires terminated(arg1); format arg2; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/dbg.cpp:57-63",
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
@@ -6364,20 +6456,37 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z/a30da58ee9",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the STUN objects, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
@@ -6411,20 +6520,37 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z/f9676f78e2",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the STUN objects, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
@@ -6458,20 +6584,37 @@
     {
       "assumption_id": "external:_Z7log_log5LEVELPKcS1_z/fa5d63749f",
       "kind": "library_behavior",
-      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "statement": "`log_log` returns nothing. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. The function hands the line to the installed logger. No memory of the UDP code changes except through that logger. In the game client, two loggers store the line in their own ring buffers. On the server, the logger sends the line to administrators, to a client whose command is running, and to console clients during the call. That can change m_Construct, m_Sequence, m_LastSendTime and m_Buffer with its blocks in a client's CNetConnection, m_State and m_aErrorString of a console connection, the socket's flag `broken`, and what the open files of the network log hold. Which files are open stays the same, and so do g_UuidManager and the Huffman coder CNetBase::ms_Huffman. A formal text can only name memory that an argument or a variable leads to, so this one treats the rest as unchanged. This makes no difference to a function whose result and memory use do not depend on it after the call. No statement may claim that this memory stays the same. Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal, to a log file or to memory of their own, and send it nowhere. So after the call, the STUN objects, the client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it.",
       "guarantor": "library",
-      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing. No logger writes the four variables that the formal text names.",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "lean_expr": "returns; requires terminated(arg2); format arg3; ensures unchanged(variable(_ZN8CNetBase14ms_DataLogSentE), 8) ∧ unchanged(variable(_ZN8CNetBase14ms_DataLogRecvE), 8) ∧ unchanged(variable(_ZN8CNetBase10ms_HuffmanE), 16416) ∧ unchanged(variable(g_UuidManager), 48)",
       "origin": "model",
       "source_refs": [
         "src/base/log.cpp:76-140",
+        "src/engine/shared/network.cpp:490-547",
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
         "src/engine/server/server.cpp:1496-1515",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network_conn.cpp:121-212",
         "src/game/client/components/console.cpp:54-72",
         "src/game/client/components/console.cpp:767-778",
-        "src/engine/shared/assertion_logger.cpp:35-44"
+        "src/engine/shared/assertion_logger.cpp:35-44",
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/engine.cpp:72-93",
+        "src/engine/shared/econ.cpp:152-169",
+        "src/engine/shared/network_console_conn.cpp:171-203",
+        "src/engine/server/server.cpp:214-221",
+        "src/game/server/gamecontext.cpp:68-82",
+        "src/engine/client/client.cpp:4846-4877",
+        "src/engine/client/client.cpp:5075-5101",
+        "src/engine/client/client.cpp:5214-5236",
+        "src/game/client/components/console.cpp:1810-1818",
+        "src/tools/twping.cpp:16-20",
+        "src/base/log.cpp:54-57",
+        "src/base/log.cpp:217-225"
       ],
       "describes": [
         {
@@ -6622,7 +6765,7 @@
     },
     {
       "subject": "What the global variables hold that these functions read",
-      "reason": "A condition cannot name a global variable. So no condition says which values the configuration (g_Config) has or whether the two files of the network log are open."
+      "reason": "No condition says yet which values the configuration (g_Config) has or whether the two files of the network log are open. What depends on them stays undecided."
     },
     {
       "subject": "Inline functions of the UDP headers that no compiled file calls",
