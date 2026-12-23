@@ -124,8 +124,8 @@ The frozen statement stores the names in `mapping.failure_classes`. An earlier s
 and has none is not kept: its author is asked again.
 
 The names count only together with those of a second agent, which reads the finding separately. That
-question belongs to `job_lean_statement_check`, but the job does not ask it yet. Until it does, every
-claim whose author named kinds of failure ends undecided with `failure_class_not_confirmed`.
+question belongs to `job_lean_statement_check`. Without its answer, a claim whose author named kinds of failure
+ends undecided with `failure_class_not_confirmed`.
 
 **Telemetry.** Every model call is written to the run's telemetry when it starts
 (`MODEL_CALL_STARTED`) and when it ends (`MODEL_CALL_COMPLETED`, with its tokens and time). An

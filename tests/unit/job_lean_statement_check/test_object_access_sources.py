@@ -42,24 +42,25 @@ def test_only_the_functions_that_can_change_the_object_are_named(tmp_path: Path)
     assert not [row for row in omitted if row.startswith("NOT SHOWN")]
     note = headed(omitted, "THE ONLY FUNCTIONS THAT CAN CHANGE IT")
     assert "src/main.cpp was followed: net::Buffer::add (src/packet.cpp:17) changes it; set (src/packet.cpp:" in note
-    assert headed(omitted, "The listed functions are called only by") == (
-        "The listed functions are called only by: fill (src/packet.cpp:21).")
+    assert headed(omitted, "THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS") == (
+        "THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS. They call a listed function, or can reach one while the "
+        "condition may not be true: fill (src/packet.cpp:21).")
 
 
 def test_a_function_that_can_change_it_and_a_caller_are_named_when_they_do_not_fit(tmp_path: Path) -> None:
-    _, omitted = shown(tmp_path, 1100, callers=("wipe",))
+    _, omitted = shown(tmp_path, 1100, around=("wipe",))
     assert "set (src/packet.cpp:" in headed(omitted, "NOT SHOWN, BUT THEY MAY CHANGE IT")
     assert "wipe (src/packet.cpp:" in headed(omitted, "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION")
 
 
 def test_what_could_not_be_followed_is_said_with_its_reason(tmp_path: Path) -> None:
-    _, omitted = shown(tmp_path, called_outside=("parse",), callers=(), functions=(
+    _, omitted = shown(tmp_path, called_outside=("parse",), around=(), functions=(
         FunctionAccess("plain", (AccessWay.UNCLEAR,), ("it runs assembly",)),
         FunctionAccess("set", (AccessWay.CREATE, AccessWay.RELEASE, AccessWay.WRITE), ())))
     note = headed(omitted, "THE ONLY FUNCTIONS THAT CAN CHANGE IT")
     assert "may change it, and part of it could not be followed (it runs assembly)" in note
     assert "makes, changes and frees it" in note
-    assert "code outside the build, which can call parse" in headed(omitted, "The listed functions are called only by")
+    assert "code outside the build, which can call parse" in headed(omitted, "THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS")
 
 
 @pytest.mark.parametrize("changes", [
@@ -74,7 +75,7 @@ def test_an_answer_that_does_not_settle_this_fact_is_not_used(tmp_path: Path, ch
 
 @pytest.mark.parametrize("changes,problem", [
     ({"inventory": DocumentRef("other", "0" * 64)}, "a different inventory"),
-    ({"callers": ("nobody",)}, "names a function that the inventory does not have"),
+    ({"around": ("nobody",)}, "names a function that the inventory does not have"),
 ])
 def test_an_answer_about_other_code_is_refused(tmp_path: Path, changes: dict[str, object], problem: str) -> None:
     with pytest.raises(ValueError, match=problem):

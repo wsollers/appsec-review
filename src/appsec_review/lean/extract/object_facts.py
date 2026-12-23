@@ -12,7 +12,7 @@ there is not one the fact is used for.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from math import gcd
 
@@ -108,6 +108,22 @@ class Changes:
             for n in range(i.base, i.base + len(i.code.names)):
                 for p in objects.leads(n):
                     self.held[objects.places[p][0]].add(i.owner)
+        #: The calls that lead to each function, and who calls whom. A call that library code makes counts
+        #: for the function using it.
+        self.sites: dict[str, list[int]] = defaultdict(list)
+        self.callers: dict[str, set[str]] = defaultdict(set)
+        self.callees: dict[str, set[str]] = defaultdict(set)
+        for site, keys in objects.targets.items():
+            for key in keys:
+                self.sites[key].append(site)
+                self.callers[key].add(objects.calls[site][0])
+        self.direct = {key: frozenset(callers) for key, callers in self.callers.items()}
+        # Whoever calls code outside the build can run every function that such code can call.
+        for key in objects.called_outside({key for _, key in objects.instances}):
+            self.callers[key] |= objects.lost.keys()
+        for key, callers in self.callers.items():
+            for caller in callers:
+                self.callees[caller].add(key)
 
     def about(self, listed: Iterable[Listed]) -> Found:
         out = Found()
@@ -135,6 +151,49 @@ class Changes:
             for function, reasons in self.objects.lost.items():
                 out.unclear[function] |= reasons
         return out
+
+    def order(self, listed: Collection[str], turning: Collection[str], things: Collection[Thing]) -> set[str]:
+        """The functions in which it matters when ``listed`` ones run on these objects.
+
+        They call one of them, or can reach one while an object exists for which the condition may not hold:
+        after it was made, or after one of ``turning``, which make the condition true or end it. Whoever is
+        running then is the function that made the object or that called the turning one, or a caller of those,
+        for as long as the object outlives the functions in between. A variable exists from the start.
+        """
+        objects, existing, above = self.objects, defaultdict(set), self._above(listed)
+        open_ = [(thing.owner, {thing}) for thing in things if thing.owner]
+        if turning:
+            open_ += [(key, {thing}) for thing in things if not thing.owner for key in above]
+        for site in {site for key in turning for site in self.sites[key]}:
+            owner, given = objects.calls[site][0], [n for n in objects.ends[site][1] if n is not None]
+            found = {objects.places[p][0] for n in given for p in objects.single(objects.leads(n))}
+            open_.append((owner, found.intersection(things) or set(things)))
+        while open_:
+            owner, here = open_.pop()
+            new = here - existing[owner]
+            if not new:
+                continue
+            existing[owner] |= new
+            own = {t for t in new if t.kind == "local" and t.owner == owner}
+            if own and owner not in self._above((owner,)):
+                new -= own
+            open_ += [(caller, new) for caller in self.callers.get(owner, ()) if new]
+        between = _closed(existing, self.callees) | existing.keys()
+        return set().union(*(self.direct.get(key, ()) for key in listed), between & above)
+
+    def _above(self, keys: Iterable[str]) -> set[str]:
+        return _closed(keys, self.callers)
+
+
+def _closed(keys: Iterable[str], following: Mapping[str, Collection[str]]) -> set[str]:
+    """Everything that follows from these in one step or more."""
+    out: set[str] = set()
+    open_ = list(keys)
+    while open_:
+        new = set(following.get(open_.pop(), ())) - out
+        out |= new
+        open_ += new
+    return out
 
 
 class _Look:
