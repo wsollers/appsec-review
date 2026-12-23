@@ -68,6 +68,7 @@ from .expressions import (
     RESULT,
     ExpressionError,
     Scope,
+    Sort,
     Term,
     amount,
     at_least_one,
@@ -1466,6 +1467,9 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
     for row in dict.fromkeys(openings(asked)):
         if row.op == "chained":
             yield f"Nothing is claimed about any entry when {show(row.args[0], False)} is 0, in {show(row, False)}.{_each(row)}"
+        elif row.op == "linked":
+            yield (f"Nothing is claimed about any entry when {show(row.args[0], False)} is null, in {show(row, False)}."
+                   + _each(row))
         elif row.op != "→":
             yield f"There is more than one way to meet {show(row, False)}. Each has to answer the finding.{_each(row)}"
         else:
@@ -1487,7 +1491,8 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
 
 def _each(term: Term) -> str:
     return "".join(f" Here {row.name} is any number from 0 to {row.high}." if row.high is not None else
-                   f" Here {row.name} is any number that the condition around it is about."
+                   f" Here {row.name} is any {'entry of the list' if row.sort is Sort.POINTER else 'number'} that the "
+                   "condition around it is about."
                    for row in sorted(indices(term), key=lambda row: row.name))
 
 

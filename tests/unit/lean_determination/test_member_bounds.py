@@ -83,7 +83,8 @@ def test_a_parameter_that_leads_to_one_object(only_past_end: bool, follows: bool
 def test_entries_tie_the_pointers_that_their_condition_and_their_size_compare() -> None:
     assert not reasons("chained(i, n.toNat, 8, u32(p + i))")
     for need in ("chained(i, n.toNat, 8, u32(p + i), distance(p + i, ptr(out)) = 8)",
-                 "chained(i, n.toNat, 8, distance(p + i, ptr(out + i)))"):
+                 "chained(i, n.toNat, 8, distance(p + i, ptr(out + i)))",
+                 "linked(x, p, ptr(x + 8), from_heap(x))"):
         assert reasons(need)
 
 

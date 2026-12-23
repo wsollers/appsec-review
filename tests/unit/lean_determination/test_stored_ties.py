@@ -180,6 +180,7 @@ OBJECT = {
     "text": (("terminated(this_)",), True),
     "text of an entry": (("readable(this_, 12)", "strlen(this_ + 4) < 8"), True),
     "entries": (("chained(i, a.toNat, 4, u32(this_ + i))",), True),
+    "list": (("writable(this_, 12)", "linked(x, this_, ptr(x), from_heap(x))"), True),
     # The same by way of another pointer.
     "another argument": (("this_ = q", "writable(q, 12)"), False),
     "another argument for more": (("this_ = q", "writable(q, 13)"), True),

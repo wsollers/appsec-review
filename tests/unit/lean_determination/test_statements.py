@@ -95,6 +95,15 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("chained(i, result.toNat, 1, u8(out + i), u8(out + i) < 256)", "always true"),
     ("chained(i, result.toNat, 1, u8(out + i), i < 0)", "never true"),
     ("chained(i, result.toNat, 1, u8(out + i), 1)", "a condition is needed"),
+    ("linked(x, out, ptr(x + 8))", "needs a condition for each entry"),
+    ("linked(x, out, out, from_heap(x))", "does not read where the entry after x is"),
+    ("linked(x, null, ptr(x + 8), from_heap(x))", "is null, so linked(x, ...) has no entries"),
+    ("linked(x, out, ptr(x + 8), readable(x, 16))", "has to say that each entry is the start of an object"),
+    ("linked(x, out, ptr(x + 8), from_heap(x + 8))", "has to say that each entry is the start of an object"),
+    ("linked(x, out, ptr(x + 8), u8(x) = 1 → from_heap(x))", "has to say that each entry is the start of an object"),
+    ("linked(p, out, ptr(p + 8), from_heap(p))", "already has a meaning"),
+    ("linked(x, out, ptr(x + 8), from_heap(x)) ∧ x ≠ null", "x is not a parameter"),
+    ("linked(x, out, ptr(x + 8), from_heap(x) ∧ 1 = 2)", "is never true, so there can be no entry"),
 ], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
         "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
         "input-only", "impossible-case", "chain", "pointer-order", "distance-from-one-pointer",
@@ -108,7 +117,9 @@ def test_spelling_does_not_change_the_statement() -> None:
         "entries-in-nothing", "entries-in-less-than-nothing", "entry-of-an-unknown-smallest-size", "entry-of-no-size",
         "entry-named-like-a-parameter", "end-that-depends-on-the-entry", "entry-outside-its-condition", "same-entry-each-time",
         "entries-without-memory", "entry-never-large-enough", "entry-condition-always-true", "entry-condition-never-true",
-        "entry-condition-is-a-number"])
+        "entry-condition-is-a-number", "list-without-a-condition", "list-that-goes-nowhere", "list-at-null",
+        "list-of-any-memory", "list-inside-objects", "list-of-objects-in-one-case", "list-named-like-a-parameter",
+        "list-entry-outside-its-condition", "list-condition-never-true"])
 def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(*NEEDS).statement(ensures(text))
@@ -290,6 +301,35 @@ def test_entries_and_the_condition_on_each_of_them_have_to_occur() -> None:
     assert any(line.startswith("There is more than one way to meet ¬(chained(") or
                line.startswith("There is more than one way to meet ¬chained(")
                for line in scene.reading(row, scene.frozen(row, broken)).warnings)
+
+
+def test_a_list_is_followed_in_the_memory_that_the_condition_is_about() -> None:
+    row, need = claim(Target()), "linked(x, p, ptr(x + 8), from_heap(x) ∧ u8(x) ≤ 9)"
+    says = "linked(x, ptr(out), ptr(x + 8), created(x) ∧ from_heap(x) ∧ u8(x) = old(u8(p)))"
+    scene = Scene.of(need, *NEEDS)
+    source = scene.statement(ensures(f"result.toInt = 0 → {says}")).source
+    link = "(fun x'' => ((pointer' {0} (moved' x'' (8 : Int))).getD .null))"
+    assert f"(linkThere' mem' p {link.format('mem' + chr(39))} (fun x'' => decide (" in definition(source, "Allowed")
+    assert f"(linked' mem' p {link.format('mem' + chr(39))} (fun x'' => decide (" in definition(source, "Allowed")
+    claimed = definition(source, "Claimed")
+    assert f"(linked' after' ((pointer' after' out).getD .null) {link.format('after' + chr(39))} (fun x'' => " in claimed
+    assert "created' mem' after' x''" in claimed and "number' mem' p 1" in claimed
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert ("[p] is null, or a list starts there: its entries are at x, which is first [p] and then each time [the pointer "
+            "stored at (x + 8 bytes)] until that is null, no entry comes twice, and for each of them, [") in text
+    assert "linked(x, P, E, C): " in text and "chained(i, n, k, E, C)" not in text
+
+
+def test_a_list_and_the_condition_on_each_of_its_entries_have_to_occur() -> None:
+    said = "linked(x, ptr(out), ptr(x + 8), from_heap(x) ∧ (u8(x) = 7 → u8(x + 1) = 4))"
+    row, scene = claim(Target(), cwe="CWE-20", hint=None), Scene.of(*NEEDS)
+    asked = ensures(f"result.toInt ≥ 0 → {said}")
+    occurs = [show(case) for case in situations(condition(said, Scope((("p", "Ptr"), ("out", "Ptr")), result="BitVec 32")))]
+    assert occurs[0] == "ptr(out) ≠ null" and "¬(u8(x) = 7)" in occurs[1] and occurs[1].count("¬") == 2 and len(occurs) == 2
+    assert "def situations : Nat := 3\n" in scene.statement(asked).source
+    warnings = scene.reading(row, scene.frozen(row, asked)).warnings
+    assert any(line.startswith("Nothing is claimed when this is false: u8(x) = 7. Here x is ") for line in warnings)
+    assert any(line.startswith("Nothing is claimed about any entry when ptr(out) is null, in linked(") for line in warnings)
 
 
 @pytest.mark.parametrize(("text", "cases", "warned"), [
