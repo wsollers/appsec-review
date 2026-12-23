@@ -121,8 +121,8 @@ source search confirms the removal.
 1. **A. Inputs:** Check that the claim set and the contracts named in `lean-freeze-round-items.json`
    are the ones this run published.
 2. **B. Independent comparison:** Read several findings and write down what each one claims before
-   opening its frozen statement. Then compare the two. Include statements with `may_throw`, which
-   accept an exception as a proper end.
+   opening its frozen statement. Then compare the two. Include statements with `may_throw` or
+   `may_abort`, which accept an exception or a stop of the program as a proper end.
 3. **C. Gaps:** Match each gap to a claim or contract. Count the undecided reasons.
 4. **D. Baseline:** Compare the share of frozen claims, the tries for each claim and the model cost
    with the previous round. Kept statements must have the same hash as before.

@@ -602,8 +602,21 @@ def readable_note(cases: Iterable[Case]) -> list[str]:
         return []
     part = [case for case in rows if could_read(case, COMBINED)]
     both = compare(part, PIPELINE, COMBINED)
-    return [f"CBMC or ESBMC could read the code for {len(part)} of {len(rows)} findings. On those, only the pipeline "
-            f"was right on {both['only_left']} and only the best non-Lean check on {both['only_right']}."]
+    return [f"On the {len(part)} of {len(rows)} findings whose code CBMC or ESBMC could read, only the pipeline was "
+            f"right on {both['only_left']} and only the best non-Lean check on {both['only_right']}."]
+
+
+def unread_caveat(cases: Iterable[Case]) -> str | None:
+    """What has to stand beside a result when no tool that can refute could read some of the code."""
+    rows = [case for case in cases if case.label.scored and case.label.in_scope]
+    part = [case for case in rows if not could_read(case, COMBINED)]
+    if not part or _missing(rows, (PIPELINE, *REFUTING_TOOLS)):
+        return None
+    both = compare(part, PIPELINE, COMBINED)
+    return (f"Neither CBMC nor ESBMC could read the code for {len(part)} of {len(rows)} findings. On those, only the "
+            f"pipeline was right on {both['only_left']} and only the best non-Lean check on {both['only_right']}. "
+            "That counts only against sanitizers, which cannot refute, and does not show that Lean beats bounded "
+            "checking.")
 
 
 def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wrong: int) -> dict[str, dict[str, Any]]:
@@ -617,7 +630,8 @@ def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wron
                  f"Real cases wrongly dismissed: {counts['real_wrongly_refuted']} by the pipeline, "
                  f"{sum(wrongly_dismissed(case, rival) for case in rows)} by {_RIVALS[rival]}.",
                  *(readable_note(rows) if rival == COMBINED else [])]
-        result[name] = {**found, "notes": notes if found["rule"] else [], "readings": []}
+        result[name] = {**found, "notes": notes if found["rule"] else [], "readings": [],
+                        "caveat": unread_caveat(rows) if rival == COMBINED else None}
     return result
 
 
@@ -689,7 +703,7 @@ def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[
         result[name] = {
             **main, "notes": verdict_notes(name, main, readings, not _missing(certain, TOOLS)) + (
                 readable_note(certain) if name == "value" else []),
-            "with_judgment_calls": wider, "readings": readings}
+            "with_judgment_calls": wider, "readings": readings, "caveat": unread_caveat(certain)}
     if harder_counts:
         rows = latest(item for item in sets if item.source == HARDER)
         certain = [case for case in rows if case.label.certain]
