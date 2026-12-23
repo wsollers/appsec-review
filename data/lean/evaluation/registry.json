@@ -169,6 +169,9 @@
       "commit": "5096e72707875a72413c0be673493021dcd936d5"
     },
     {
+      "commit": "cdf4ea5acb22c20c1ba8cb47fd2823e5f6a373bd"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -211,14 +214,6 @@
     {
       "commit": null,
       "still_missing": "the fixes for comparing functions that call outside code, also with chosen answers, so that no wrong model passes as tested"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix so that a difference between model and compiled code found by the search counts for everything that rests on the function, also in later rounds"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix so that a search result that the model never produced ends undecided"
     },
     {
       "commit": null,
