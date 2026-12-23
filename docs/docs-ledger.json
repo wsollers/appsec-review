@@ -2724,6 +2724,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_lean_round_record.md",
+      "reason": "Canonical operational job contract for job_lean_round_record.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_lean_statement_check.md",
       "reason": "Canonical operational job contract for job_lean_statement_check.",
       "subsystem": "review inference and guidance"
