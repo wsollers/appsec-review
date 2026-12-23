@@ -1,0 +1,367 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-scanline",
+  "title": "Smoke C++ edge daemon: rows of tiles packed into runs",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.pack_scanline:9d52d75cad",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::pack_scanline",
+      "linkage_name": "_ZN12_GLOBAL__N_113pack_scanlineEPKhmPh",
+      "unit": "src/codec.cpp",
+      "source_path": "src/codec.cpp",
+      "start_line": 201,
+      "end_line": 221,
+      "preconditions": [
+        {
+          "precondition_id": "row-bytes",
+          "statement": "row points to len set bytes, and len is between 1 and 254.",
+          "lean_expr": "1 ≤ len.toNat ∧ len.toNat ≤ 254 ∧ plain(row, len.toNat)",
+          "assumption_ids": [
+            "row-bytes"
+          ]
+        },
+        {
+          "precondition_id": "packed-storage",
+          "statement": "out points to 256 writable bytes that do not overlap the row.",
+          "lean_expr": "writable(out, 256) ∧ separate(out, 256, row, len.toNat)",
+          "assumption_ids": [
+            "packed-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.run_length:ca239badc2",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::run_length",
+      "linkage_name": "_ZN12_GLOBAL__N_110run_lengthEPKhmm",
+      "unit": "src/codec.cpp",
+      "source_path": "src/codec.cpp",
+      "start_line": 193,
+      "end_line": 199,
+      "preconditions": [
+        {
+          "precondition_id": "row-bytes",
+          "statement": "row points to len set bytes, and len is between 1 and 254.",
+          "lean_expr": "1 ≤ len.toNat ∧ len.toNat ≤ 254 ∧ plain(row, len.toNat)",
+          "assumption_ids": [
+            "row-bytes"
+          ]
+        },
+        {
+          "precondition_id": "row-position",
+          "statement": "at is below len.",
+          "lean_expr": "at_.toNat < len.toNat",
+          "assumption_ids": [
+            "row-position"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "pack_tile_row:ceb4a74090",
+      "role": "entry",
+      "qualified_name": "pack_tile_row",
+      "linkage_name": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/codec.cpp",
+      "start_line": 246,
+      "end_line": 256,
+      "preconditions": [
+        {
+          "precondition_id": "row-text",
+          "statement": "row is a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(row) ∧ strlen(row) ≤ 1023",
+          "assumption_ids": [
+            "row-text"
+          ]
+        },
+        {
+          "precondition_id": "row-result",
+          "statement": "out points to a new, empty std::string that does not overlap row.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, row, strlen(row) + 1)",
+          "assumption_ids": [
+            "row-result"
+          ]
+        },
+        {
+          "precondition_id": "row-length",
+          "statement": "The text has at most 1018 bytes and does not end with a line feed or a carriage return.",
+          "lean_expr": "terminated(row) ∧ strlen(row) ≤ 1018 ∧ (strlen(row) = 0 ∨ (u8(row + strlen(row) - 1) ≠ 10 ∧ u8(row + strlen(row) - 1) ≠ 13))",
+          "assumption_ids": [
+            "row-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "row-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "row-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "unpack_scanline:4ea7e36946",
+      "role": "entry",
+      "qualified_name": "unpack_scanline",
+      "linkage_name": "_Z15unpack_scanlinePKhmPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/codec.cpp",
+      "start_line": 225,
+      "end_line": 244,
+      "preconditions": [
+        {
+          "precondition_id": "unpack-unused",
+          "statement": "data points to len set bytes, and out to a live std::string that does not overlap them.",
+          "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat)))",
+          "assumption_ids": [
+            "unpack-unused"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "row-text",
+      "kind": "caller_obligation",
+      "statement": "row is a zero-terminated text of at most 1023 bytes. handle_studio_request passes the rest of the request line, which serve_once received into a static array of 1024 bytes and ended with a zero. The client chooses the text, so it can be empty or hold any bytes except zero.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(row) ∧ strlen(row) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "row-result",
+      "kind": "caller_obligation",
+      "statement": "out points to a new, empty std::string that does not overlap row. handle_studio_request declares it directly before the call and passes it on unchanged. The text of an empty string is stored inside the object, after a pointer and a length.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, with its new local string out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, row, strlen(row) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "row-length",
+      "kind": "caller_obligation",
+      "statement": "The text has at most 1018 bytes and does not end with a line feed or a carriage return. A request has at most 1023 bytes, the command word PACK and the space after it take 5 of them, and trim_line_end removes line ends before the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(row) ∧ strlen(row) ≤ 1018 ∧ (strlen(row) = 0 ∨ (u8(row + strlen(row) - 1) ≠ 10 ∧ u8(row + strlen(row) - 1) ≠ 13))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/studio.cpp trim_line_end"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "row-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function joins short constants and three numbers, so it needs less than 1 KiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 1 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp pack_tile_row: *out = ..."
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "5ab2ac7904fe50fa99edfd2bfab78d4aa225a7d2611c3becb8df8d97becba2ae"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13pack_tile_rowPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "row-bytes",
+      "kind": "caller_obligation",
+      "statement": "row points to len readable, set bytes, and len is between 1 and 254. pack_tile_row passes the text of the request and its length, and only if the length is in these limits. pack_scanline passes both on unchanged. The client chooses the bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "pack_tile_row, directly and through pack_scanline",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ len.toNat ∧ len.toNat ≤ 254 ∧ plain(row, len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp pack_tile_row: len == 0 || len > kMaxTileRow",
+        "src/codec.cpp pack_scanline: run_length"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110run_lengthEPKhmm@src/codec.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_113pack_scanlineEPKhmPh@src/codec.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "row-position",
+      "kind": "caller_obligation",
+      "statement": "at is below len. pack_scanline checks this directly before each of its two calls.",
+      "guarantor": "caller",
+      "guarantor_detail": "pack_scanline, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "at_.toNat < len.toNat",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp pack_scanline: while (at < len)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110run_lengthEPKhmm@src/codec.cpp",
+          "sha256": "7e6095610a3871d54b82b568a8df0248aeb1f21b4f4b8b50448250780b60e64c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "packed-storage",
+      "kind": "caller_obligation",
+      "statement": "out points to 256 writable bytes that do not overlap the row. pack_tile_row passes a local array, and the row lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "pack_tile_row, with its local array packed",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 256) ∧ separate(out, 256, row, len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp pack_tile_row: unsigned char packed[kPackedRowBytes]"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113pack_scanlineEPKhmPh@src/codec.cpp",
+          "sha256": "8666ca9886b00cb21a6974bcaa867c15522586df9dc86278ed49f97029c0612f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "unpack-unused",
+      "kind": "caller_obligation",
+      "statement": "Every call passes len readable, set bytes at data and a live, aligned std::string that does not overlap them. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. The program does not call unpack_scanline today, neither directly nor through a pointer, so no call breaks this. It has to be checked again as soon as a caller appears.",
+      "guarantor": "caller",
+      "guarantor_detail": "nobody today; every future caller of unpack_scanline",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(data, len.toNat) ∧ writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, data, len.toNat) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, data, len.toNat)))",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.h unpack_scanline",
+        "src/codec.cpp unpack_scanline"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z15unpack_scanlinePKhmPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}
