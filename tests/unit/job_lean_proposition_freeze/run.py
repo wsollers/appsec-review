@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -223,9 +224,9 @@ class Bench(Review):
 
 
 def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
-    """Links the repository's guidance and schemas, and takes no turn in the host's queue for Lean."""
-    for name in ("pipeline", "docs"):
-        (tmp_path / name).symlink_to(Path(__file__).resolve().parents[3] / name)
+    """Copies the repository's guidance and schemas, and takes no turn in the host's queue for Lean."""
+    for name in ("pipeline", "docs/schemas"):
+        shutil.copytree(Path(__file__).resolve().parents[3] / name, tmp_path / name)
     monkeypatch.setattr(library, "lean_lock", nullcontext)
     return Bench(tmp_path)
 

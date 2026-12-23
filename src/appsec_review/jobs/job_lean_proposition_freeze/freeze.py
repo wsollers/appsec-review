@@ -170,9 +170,9 @@ class Freezer:
             component = next(item for item in self.inputs.components
                              if item.contract.contract_id == row.bundle.contract.contract_id)
             contract, manifest, before = component.contract, component.manifest, row.bundle.manifest
-            here = claim.snapshot is not None and statement.snapshot.same_source(claim.snapshot)
-            if (check_proposition(statement, claim, contract, manifest) if here else
-                    check_coverage(statement, contract, manifest)):
+            if (check_proposition(statement, planned.followed.claim, contract, manifest)
+                    if statement.snapshot.same_source(manifest.snapshot)
+                    else check_coverage(statement, contract, manifest)):
                 continue
             return Kept(claim, component, statement, (before.modules, before.support_library, before.lean_toolchain)
                         == (manifest.modules, manifest.support_library, manifest.lean_toolchain))
@@ -284,9 +284,10 @@ class Freezer:
         if not usable:
             worst = failures[work.functions[0]]
             assert worst is not None
-            what = "Lean rejected the generated model" if worst.rejected else "the generated model was not compiled"
+            what = "was rejected by Lean" if worst.rejected else "was not compiled"
             return self._undecided(claim, self._not_frozen(
-                work, worst.reason, f"{what} of {work.functions[0]}: {worst.explanation}", work.functions[0]), session)
+                work, worst.reason, f"the generated model of {work.functions[0]} {what}: {worst.explanation}",
+                work.functions[0]), session)
         author, retry = self.author(), self.settings.retry
         base = describe_question(work.claim, component, usable, work.templates,
                                  self.shown(work.claim, usable, component))

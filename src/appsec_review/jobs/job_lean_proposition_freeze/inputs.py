@@ -116,11 +116,11 @@ def load_contracts(context: JobContext) -> tuple[ComponentContract, ...]:
     return tuple(sorted(contracts, key=lambda row: row.contract_id))
 
 
-def load_claims(context: JobContext) -> ClaimSet | None:
+def load_claims(context: JobContext) -> ClaimSet:
     rows = context.inputs(LEAN_CLAIM_SET)
-    if len(rows) > 1:
+    if len(rows) != 1:
         raise ValueError(f"expected one claim set, found {len(rows)}")
-    return ClaimSet.from_mapping(rows[0].read_json()) if rows else None
+    return ClaimSet.from_mapping(rows[0].read_json())
 
 
 def _modules(manifest: ModelManifest, package: Iterable[ResolvedInput]) -> dict[str, str]:
