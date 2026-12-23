@@ -1,15 +1,123 @@
 ---
-title: "lean_statement_check"
+title: "Checking what each Lean statement says"
 kind: "operations"
-subsystem: "runtime interchange"
+subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_lean_statement_check"]
-last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
+# Checking what each Lean statement says
 
-# lean_statement_check
+## Purpose
 
-This page contains the generated contract; the authored process and acceptance description are tracked by [T-130](../TODO.md).
+A correct proof of the wrong statement could dismiss a real issue. `job_lean_statement_check` asks an
+independent model about each statement that `job_lean_proposition_freeze` published, before anything
+looks for a proof or a counterexample:
+
+- **Each statement:** Does it say that the reported failure cannot happen, at the reported place, for
+  every input the finding covers?
+- **Each assumption the statements rely on:** Does the source support it? An assumption that several
+  findings share is asked about once.
+- **Each entry function that a failure could start from:** Do the listed conditions name every limit the
+  source puts on this call? It is asked once for each function. An entry that nothing is known to call
+  is not asked about, and no failure that starts there can confirm a finding.
+
+Each question gets its own model session. The answer is `yes`, `no` or `cannot_tell`, with a reason.
+Only `yes` counts, and the job succeeds whatever the answers are. What each answer is needed for:
+
+| Question | Needed to dismiss a finding | Needed to confirm one |
+| --- | --- | --- |
+| Statement | Yes | Yes |
+| Assumption | Yes | No |
+| Input limits | No | Yes, for the entry where the native run started. Not when the whole program was run |
+
+When a needed answer is missing or is not `yes`, the finding stays undecided.
+
+The job is off by default. It publishes `NOT_APPLICABLE` when `job_lean_model_generation` published no
+component contract.
+
+## What the model sees
+
+- the finding's own text and location;
+- the statement in Lean, and a plain-language reading that code generates from its fields;
+- the assumptions;
+- source: the claimed lines, the contract function and the target functions it calls. A question about
+  callers or input limits also shows every known caller and what those call;
+- a list of what was left out because it did not fit.
+
+The request never contains the finding's ID or where it came from, an earlier decision, another tool's
+output, or the reasoning of the model that wrote the statement. The job does not read
+`lean_freeze_round_items` or `lean_proposition_freeze_tool_io`, which hold that reasoning.
+
+## Settings
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Off by default. |
+| `max_source_characters` | Source characters shown with one question. The request lists what did not fit. |
+| `parallel_questions` | Questions asked at the same time. |
+| `models.default` | The checker's model, with its limits. |
+| `retry` | Attempts when a model call fails or its answer cannot be read. |
+
+Choose a different model from the one in `job_lean_proposition_freeze`. The same model is allowed, and
+each record names both.
+
+Earlier rounds come from `previous_rounds` of
+[`job_lean_model_generation`](job_lean_model_generation.md). An earlier answer is kept while the
+checked content and the checker are both unchanged. The checker changes when its model, reasoning
+setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts.
+
+## Published files
+
+| Artifact | Files |
+| --- | --- |
+| `lean_statement_check` | One file for each answer, including the ones kept from earlier rounds |
+| `lean_statement_check_request` | Exactly what the model was shown for each question asked in this run |
+| `lean_statement_check_response` | The model's reply to each question, with its cost |
+| `lean_statement_check_round_items` | One file for each component: every question, how it ended, and whether its answer was kept |
+
+## When a question has no answer
+
+The job finishes with gaps. Each gap names the statement, assumption or entry function, and only the
+findings that need that answer stay undecided. Failed model calls and timeouts can be retried by running the job again.
+
+## Checking outside a run
+
+`appsec-review lean check-statement` asks the same questions about files you give it, with the same
+requests, prompt and settings. It can also check test harnesses, which the job does not do. A harness
+file names its `engine`:
+
+| `engine` | What it is | Its answers can support |
+| --- | --- | --- |
+| `cbmc`, `esbmc` | A harness for a bounded checker | Dismissing or confirming |
+| `native` | A test that runs the compiled code, for example with a sanitizer | Confirming only |
+
+```bash
+appsec-review --profile copilot-prod-neon lean check-statement \
+  --contract component-contract.json \
+  --manifest model-manifest.json \
+  --inventory snapshot-inventory.json \
+  --source path/to/target \
+  --claims lean-claim-set.json \
+  --statement frozen-proposition.json \
+  --output new-directory
+```
+
+- `--claims`, `--statement`, `--harness` and `--earlier` can be repeated.
+- `--earlier` takes the output of an earlier run and keeps the answers that still hold. An interrupted
+  run can be continued this way.
+- `--requests-only` writes the requests without calling a model.
+- The command writes `lean_statement_check/`, `lean_statement_check_request/`,
+  `lean_statement_check_response/` and `summary.json`. It also prints the summary.
+- It exits with 0 when every question was answered, whatever the answers are. It exits with 1 when a
+  question could not be asked or got no readable answer, or when the input is unusable.
+- It needs the host's image pins, like every command that loads the configuration. In a checkout
+  without them, set `APPSEC_REVIEW_HOST_PINS` to a `host-pins.toml` from this host.
+
+## Limits
+
+The check is one model's judgement and can be wrong. It decides whether a result may be used, and is
+not evidence that a finding is or is not an issue.
 
 <!-- generated:begin job=job_lean_statement_check -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->

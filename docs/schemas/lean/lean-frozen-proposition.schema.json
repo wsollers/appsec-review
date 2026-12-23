@@ -20,6 +20,7 @@
     "assumption_ids",
     "disputed_assumption_ids",
     "statement",
+    "reading",
     "mapping",
     "depends_on"
   ],
@@ -114,6 +115,18 @@
     "statement": {
       "$ref": "#/$defs/statement"
     },
+    "reading": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 10000,
+        "pattern": "\\S"
+      },
+      "description": "The statement in words, worked out by code from its parts."
+    },
     "mapping": {
       "$ref": "#/$defs/mapping"
     },
@@ -204,6 +217,7 @@
             "assumption",
             "model",
             "function_closure",
+            "claimed_code",
             "direct_callers",
             "transitive_callers",
             "program",

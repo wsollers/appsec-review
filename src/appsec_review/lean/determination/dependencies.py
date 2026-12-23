@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from appsec_review.storage.atomic import canonical_json_sha256
+
 from ._fields import Fields
 from .claims import Claim
 from .component import ComponentContract
@@ -11,10 +13,13 @@ from .identity import Dependency, Tool
 from .inventory import CallGraph
 from .model import FunctionCorrespondence, ModelManifest, assumption_index
 from .proposition import FrozenProposition, used_assumptions
-from .statement_check import StatementCheck
+from .result import RunUse
+from .statement_check import StatementCheck, has_known_caller, input_limits_sha256
+from .tracing import functions_at, may_be_generated
 from .vocabulary import CheckSubject, DependencyChangeKind, DependencyKind
 
 K = DependencyKind
+NO_KNOWN_CALLER = canonical_json_sha256("no known caller")
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,9 +145,45 @@ def evidence_dependencies(proposition: FrozenProposition, state: DecisionState) 
     return _sorted(rows)
 
 
-def decision_dependencies(claim: Claim, proposition: FrozenProposition,
-                          state: DecisionState) -> tuple[Dependency, ...]:
-    """Everything a decision rests on. A carried decision needs all of it unchanged."""
+def _claimed_code(claim: Claim, manifest: ModelManifest, graph: CallGraph) -> Dependency:
+    """Which compiled functions are at the claim's places and which of them are modeled, without line numbers."""
+    modeled = {row.key for row in manifest.functions if row.modeled}
+    return Dependency(K.CLAIMED_CODE, "claim", canonical_json_sha256([
+        {"functions": [[key, key in modeled] for key in sorted(functions_at(place, graph))],
+         "generated": may_be_generated(place, graph)} for place in claim.locations]))
+
+
+def _run_dependencies(used: RunUse, function_id: str, state: DecisionState) -> list[Dependency]:
+    """What a native run adds: who can reach the function it started at, and with what."""
+    manifest, graph = state.manifest, state.graph
+
+    def callers(item: str) -> Dependency:
+        row = manifest.function(item)
+        return (graph.dependency(K.TRANSITIVE_CALLERS, row.key) if row and row.key in graph.rows
+                else Dependency(K.TRANSITIVE_CALLERS, item, None))
+
+    rows = []
+    if used.program:
+        rows += [graph.dependency(K.PROGRAM, "program"), callers(function_id)]
+    if used.entry is not None:
+        scoped = state.contract.function(used.entry)
+        found = state.check(CheckSubject.INPUT_LIMITS, input_limits_sha256(
+            used.entry, state.contract, manifest, graph))
+        known = has_known_caller(used.entry, state.contract, manifest, graph)
+        rows += [Dependency(K.CONTRACT_FUNCTION, used.entry, scoped.content_sha256 if scoped else None),
+                 _code(used.entry, manifest, graph), callers(used.entry),
+                 Dependency(K.STATEMENT_CHECK, f"input_limits:{used.entry}",
+                            NO_KNOWN_CALLER if not known else found.identity_sha256 if found else None)]
+    return rows
+
+
+def decision_dependencies(claim: Claim, proposition: FrozenProposition, state: DecisionState,
+                          used: RunUse = RunUse()) -> tuple[Dependency, ...]:
+    """Everything a decision rests on. A carried decision needs all of it unchanged.
+
+    The translator is not listed. What an edit to it can change is here by itself: the models, which
+    of the claimed functions have one, and the generated assumptions.
+    """
     function_id = proposition.function_id
     modeled = state.manifest.function(function_id)
     rows = {row.key: row for row in (
@@ -150,7 +191,7 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition,
         *evidence_dependencies(proposition, state))} if modeled is not None else {}
     known = assumption_index(state.contract, state.manifest)
     texts = {item: known[item].content_sha256 if item in known and known[item].pinned else None
-             for item in proposition.assumption_ids}
+             for item in (*proposition.assumption_ids, *used.setup)}
     asked = {"statement": state.check(CheckSubject.LEAN_STATEMENT, proposition.reading_sha256),
              **{f"assumption:{item}": state.check(CheckSubject.ASSUMPTION, digest) for item, digest in texts.items()}}
     extra = [Dependency(K.ASSUMPTION, item, digest) for item, digest in texts.items()]
@@ -159,9 +200,10 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition,
     extra.extend(Dependency(K.CORRESPONDENCE, item, record.identity_sha256 if (
         record := state.correspondences.get(item)) else None) for item in proposition.model_functions)
     extra.extend((
-        _tool(K.TRANSLATOR, state.manifest.translator),
+        _claimed_code(claim, state.manifest, state.graph),
         _tool(K.SUPPORT_LIBRARY, state.manifest.support_library),
         Dependency(K.SETTINGS, "search", state.settings_sha256), _code(function_id, state.manifest, state.graph),
+        *_run_dependencies(used, function_id, state),
     ))
     rows.update({row.key: row for row in extra})
     return _sorted(list(rows.values()))

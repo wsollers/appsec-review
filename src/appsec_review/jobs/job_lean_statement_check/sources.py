@@ -324,6 +324,19 @@ def for_assumption(code: Code, assumption: ExternalAssumption) -> Selection:
     return shown.result()
 
 
+def for_entry(code: Code, function_id: str) -> Selection:
+    """An entry function, everything that can reach it, and what those run before they call it."""
+    shown, entry, graph = _Shown(code), code.key(function_id), code.graph
+    if entry is None:
+        raise ValueError(f"{function_id} is not in the manifest")
+    shown.function(entry, "the entry function")
+    shown.declarations()
+    shown.callers((entry,), all_of_them=True)
+    callers = tuple(_nearest_first((entry,), graph.callers))
+    shown.functions(_nearest_first((*callers, entry), graph.callees), "which the functions that can reach it call")
+    return shown.result()
+
+
 def _threads(code: Code, shown: _Shown) -> None:
     starts = sorted(row.key for row in code.graph.inventory.functions if row.in_target
                     and any(_STARTS_THREAD.search(name) for name in (*row.callees, *row.external_callees)))

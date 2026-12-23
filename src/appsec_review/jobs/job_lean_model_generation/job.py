@@ -287,6 +287,7 @@ class _Generation:
             not_modeled=[{"function_id": row.function_id, "reason": plain(row.not_modeled_reason),
                           "detail": row.not_modeled_detail} for row in unmodeled],
             lines_not_updated=list(rebound.missing_functions),
+            several_versions=list(rebound.several_versions),
             changed_assumptions=[row.assumption_id for row in rebound.changed_assumptions],
             round=dict(sorted(Counter(f"{row['kind']}:{row['disposition']}"
                                       for row in (items or {}).get("items", ())).items())))

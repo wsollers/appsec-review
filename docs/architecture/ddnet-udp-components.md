@@ -152,6 +152,7 @@ memory can return different results. A model must then not treat them as equal.
 | Logging | Changes nothing in the UDP code | – |
 | `str_format`, `net_addr_str`, `strncat` | Stay within the given size and end the text with a zero byte | no |
 | SHA-256 (OpenSSL) | Computes the hash and does not fail | no |
+| MD5 (OpenSSL), used to derive a UUID from a name | Computes the hash and does not fail | no |
 
 One case is left out: the server's own logger can send log lines to remote administrators, and so call the UDP
 code while a UDP function is logging. The contracts assume that this does not happen.

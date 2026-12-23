@@ -149,7 +149,8 @@ class CallGraph:
     """Closure and caller digests over one inventory.
 
     An indirect call may reach any function whose address is taken, and such a function may be
-    called from anywhere, so both cases widen the digest instead of being ignored. When a unit
+    called from anywhere, so both cases widen the digest instead of being ignored. A caller digest
+    includes the functions its callers use, because one of those may check the input. When a unit
     failed to compile, callers cannot be enumerated and caller digests are unknown.
     """
 
@@ -201,6 +202,17 @@ class CallGraph:
                 result |= self._reach(key, self._callers)
         return result
 
+    def _around(self, key: str, callers: Iterable[str]) -> set[str]:
+        """The callers and what else they run, which decides what they pass. ``key`` itself is left out."""
+        seen = set(callers) - {key}
+        pending = list(seen)
+        while pending:
+            for item in self.callees(pending.pop()):
+                if item != key and item not in seen:
+                    seen.add(item)
+                    pending.append(item)
+        return seen
+
     def callers(self, key: str) -> frozenset[str]:
         return frozenset(self._callers[key])
 
@@ -218,11 +230,12 @@ class CallGraph:
         if self.inventory.incomplete_units:
             return None
         if kind is DependencyKind.DIRECT_CALLERS:
-            return self._program if self.rows[key].address_taken else self._digest(self._callers[key])
+            return (self._program if self.rows[key].address_taken
+                    else self._digest(self._around(key, self._callers[key])))
         if kind is DependencyKind.TRANSITIVE_CALLERS:
             reached = self._reach(key, self._callers)
             return (self._program if any(self.rows[item].address_taken for item in reached)
-                    else self._digest(reached - {key}))
+                    else self._digest(self._around(key, reached)))
         raise ValueError(f"{kind.value} is not a code dependency")
 
     def dependency(self, kind: DependencyKind, key: str) -> Dependency:
