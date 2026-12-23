@@ -146,8 +146,8 @@
         },
         {
           "precondition_id": "counters",
-          "statement": "Both counters are set.",
-          "lean_expr": "initialized(this_ + 8, 16)",
+          "statement": "Both counters hold numbers.",
+          "lean_expr": "plain(this_ + 8, 16)",
           "assumption_ids": [
             "link-counters"
           ]
@@ -370,8 +370,8 @@
         },
         {
           "precondition_id": "counters",
-          "statement": "Both counters are set.",
-          "lean_expr": "initialized(this_ + 8, 16)",
+          "statement": "Both counters hold numbers.",
+          "lean_expr": "plain(this_ + 8, 16)",
           "assumption_ids": [
             "link-counters"
           ]
@@ -405,8 +405,8 @@
         },
         {
           "precondition_id": "counters",
-          "statement": "Both counters are set.",
-          "lean_expr": "initialized(this_ + 8, 16)",
+          "statement": "Both counters hold numbers.",
+          "lean_expr": "plain(this_ + 8, 16)",
           "assumption_ids": [
             "link-counters"
           ]
@@ -440,8 +440,8 @@
         },
         {
           "precondition_id": "counters",
-          "statement": "Both counters are set.",
-          "lean_expr": "initialized(this_ + 8, 16)",
+          "statement": "Both counters hold numbers.",
+          "lean_expr": "plain(this_ + 8, 16)",
           "assumption_ids": [
             "link-counters"
           ]
@@ -475,8 +475,8 @@
         },
         {
           "precondition_id": "counters",
-          "statement": "Both counters are set.",
-          "lean_expr": "initialized(this_ + 8, 16)",
+          "statement": "Both counters hold numbers.",
+          "lean_expr": "plain(this_ + 8, 16)",
           "assumption_ids": [
             "link-counters"
           ]
@@ -929,11 +929,11 @@
     {
       "assumption_id": "link-counters",
       "kind": "data_invariant",
-      "statement": "Between calls, lost_ and reports_ are set. They are unsigned 64-bit counters at offsets 8 and 16 of a LinkStats in the analysed build, start at 0 and grow with every accepted report.",
+      "statement": "Between calls, lost_ and reports_ hold numbers. They are unsigned 64-bit counters at offsets 8 and 16 of a LinkStats in the analysed build, start at 0 and grow with every accepted report.",
       "guarantor": "component_owner",
       "guarantor_detail": "LinkStats: its initial values and report",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 8, 16)",
+      "lean_expr": "plain(this_ + 8, 16)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/motion.hpp: class LinkStats, report"

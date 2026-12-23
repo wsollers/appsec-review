@@ -13,6 +13,7 @@ from appsec_review.lean.determination.component import ComponentContract, Contra
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, expand, load_libraries
 from appsec_review.lean.determination.expressions import Scope, condition, function_names, parameters_of, truth
 from appsec_review.lean.determination.library_calls import read_outside
+from appsec_review.lean.determination.library_words import LibraryWords
 from appsec_review.lean.determination.outside import PREFIX, Signature
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -40,8 +41,9 @@ def scope(contract: ComponentContract, function: ContractFunction) -> Scope:
     rows = (row.split(":") for row in listed.split())
     # The job that makes the models refuses a function name that the program doesn't have.
     texts = [row.lean_expr or "" for row in (*contract.assumptions, *function.preconditions)]
-    return Scope(tuple((parameter, f"BitVec {kind}" if kind.isdigit() else kind) for parameter, kind in rows),
-                 functions=function_names(" ".join(texts)))
+    return LibraryWords.shared().scope(
+        tuple((parameter, f"BitVec {kind}" if kind.isdigit() else kind) for parameter, kind in rows),
+        functions=function_names(" ".join(texts)))
 
 
 def in_words(contract: ComponentContract) -> set[tuple[str, str]]:

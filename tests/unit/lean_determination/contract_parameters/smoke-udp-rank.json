@@ -12,11 +12,5 @@
     "studio_udp.PointLedger.-PointLedger:d2047eb36f": "this_:Ptr",
     "studio_udp::rank_step": "points:32"
   },
-  "outside": {},
-  "in_words": [
-    "studio_udp.PointLedger.award:59a32a56c1 entries",
-    "studio_udp.PointLedger.award:54d3904a46 entries",
-    "studio_udp.PointLedger.-PointLedger:8bb0a185e3 entries",
-    "studio_udp.PointLedger.-PointLedger:d2047eb36f entries"
-  ]
+  "outside": {}
 }
