@@ -332,8 +332,8 @@ class Comparer:
 
     # -- comparison
 
-    def locate(self, plans: Sequence[_Plan]):
-        project = self.library.project
+    def printed(self, plans: Sequence[_Plan]) -> dict[str, tuple[str, LeanModule]]:
+        """Every module that can blame a site, by the name it uses, with its unit."""
         table: dict[str, tuple[str, LeanModule]] = {}
         for p in plans:
             for k in self.library.closure(p.result.key):
@@ -341,6 +341,16 @@ class Comparer:
                 table[m.name.removeprefix("Model.")] = (self.library.canonical(k)[0], m)
             for _, m in p.variants:
                 table[m.name.removeprefix("Model.")] = (p.translated.unit, m)
+        return table
+
+    def unwatched(self, plans: Sequence[_Plan]):
+        """Tells whether a site is a call into the C++ library, which no build instruments."""
+        table = self.printed(plans)
+        return lambda site: site[0] in table and site[1] in table[site[0]][1].inside_library
+
+    def locate(self, plans: Sequence[_Plan]):
+        project = self.library.project
+        table = self.printed(plans)
 
         def locate(site: tuple[str, int]) -> tuple[str, int] | None:
             if site[0] not in table:
@@ -367,14 +377,14 @@ class Comparer:
         native, coverage = self.native(unit, plans, folder, lines)
         seconds = (time.monotonic() - start) / len(plans)
         binaries = {b: hashlib.sha256((folder / b).read_bytes()).hexdigest() for b in SANITIZE if (folder / b).is_file()}
-        locate = self.locate(plans)
+        locate, unwatched = self.locate(plans), self.unwatched(plans)
         for n, p in enumerate(plans):
             p.result.seconds, p.result.binaries = seconds, binaries
             p.result.arguments = (*self.capture.units[unit].argv, *SANITIZE["address"])
             if p.module.name in rejected:
                 p.result.reason = f"Lean rejected the model: {rejected[p.module.name][:600]}"
             else:
-                self.score(n, p, native, model, locate, rejected, coverage)
+                self.score(n, p, native, model, locate, unwatched, rejected, coverage)
             out.append(p.result)
         return out
 
@@ -385,6 +395,7 @@ class Comparer:
         native: Mapping[str, Run],
         model: Mapping[str, Run],
         locate,
+        unwatched,
         rejected: Mapping[str, str],
         coverage: Coverage,
     ) -> None:
@@ -399,7 +410,7 @@ class Comparer:
         for i, case in enumerate(p.cases):
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
-            context = Case(len(case.buffers), private, contracts, locate)
+            context = Case(len(case.buffers), private, contracts, locate, unwatched)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
                 mine = model.get(f"{n}.{i}.{k}", missing)
