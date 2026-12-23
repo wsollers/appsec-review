@@ -11,6 +11,7 @@ import hashlib
 import os
 import re
 import subprocess
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -37,6 +38,8 @@ SPARE_BYTES = 6 * 1024**3
 CONTAINER_GROUP = Path("/sys/fs/cgroup/appsecreview.slice/appsecreview-actions.slice")
 POLL_SECONDS = 1.0
 COMMAND_SECONDS = 180
+#: How long commands that share a turn may keep it. A group of native runs has the same limit.
+TURN_SECONDS = 540
 IMPORT = re.compile(r"^import (\S+)$", re.M)
 
 Key = tuple[str, str]
@@ -373,6 +376,8 @@ class LeanBuild:
         self.texts: dict[str, str] = {}
         self.stamps: dict[str, str] = {}
         self.checked: dict[str, list[str]] = {}
+        self._turn: ExitStack | None = None
+        self._turn_ends: float | None = None
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "target").mkdir(exist_ok=True)
         self.add(support_modules())
@@ -422,9 +427,37 @@ class LeanBuild:
             self.checked[name] = said
         return True
 
+    @contextmanager
+    def one_turn(self) -> Iterator[None]:
+        """Let the commands inside share the right to run a container, instead of waiting for it each.
+
+        The first command waits for it, so nothing is held before. A command that could still run after
+        `TURN_SECONDS` gives the turn back and waits for the next one. It does not fail for that.
+        """
+        with ExitStack() as turn:
+            self._turn, self._turn_ends = turn, None
+            try:
+                yield
+            finally:
+                self._turn = None
+
+    @contextmanager
+    def _allowed(self) -> Iterator[None]:
+        if self._turn is None:
+            with lean_lock():
+                yield
+            return
+        if self._turn_ends is not None and time.monotonic() + COMMAND_SECONDS > self._turn_ends:
+            self._turn_ends = None
+            self._turn.close()
+        if self._turn_ends is None:
+            self._turn.enter_context(lean_lock())
+            self._turn_ends = time.monotonic() + TURN_SECONDS
+        yield
+
     def run(self, argv: Sequence[str]) -> LeanCommandOutcome:
         """One command in the Lean image, limited to `COMMAND_SECONDS`, with this folder as /scratch."""
-        with lean_lock():
+        with self._allowed():
             out = self.runner.execute(
                 ["/usr/bin/timeout", str(COMMAND_SECONDS), *argv],
                 target_mount_dir=self.folder / "target",
