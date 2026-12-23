@@ -893,7 +893,8 @@ This also applies to the [harder Smoke C++ cases](../../data/lean/evaluation/smo
 were registered earlier and are not edited, so the addition is made here.
 
 Which findings were not tested stays private until the results are published, like the baseline answers. The SHA-256
-of that list is in `registry.json` as `not_tested_sha256`, and the scorer refuses any other list.
+of that list is in `registry.json` as `not_tested_sha256`, and the scorer refuses any other list. A finding list
+without this entry has no finding that was not tested.
 
 #### If a model refuses
 
@@ -918,8 +919,8 @@ model is used.
 Every one of these sessions sees only what the first ones saw: the published findings, the source and the names of
 the entry functions.
 
-**Smoke C++:** the eight sessions that were blocked or not started run under this rule. The hash of the findings that
-were not tested is replaced once, when they have ended.
+**Smoke C++:** the eight sessions that were blocked or not started ran under this rule and have ended. No finding was
+refused by every model, so the hash of the findings that were not tested is removed from the registry.
 
 **DDNet:** the evaluator was blocked too, while preparing the first of these sessions. An agent on the next model
 prepares them from the published list and the instructions for Smoke C++. It doesn't know the labels.
@@ -997,10 +998,14 @@ On Smoke C++, the model, CBMC, ESBMC and sanitizer baselines cover in-scope find
 
 **Smoke C++ harnesses:** ten sessions were planned for the 75 findings in scope. Two finished, with 12 findings. The
 provider's content filter stopped three, with 25 findings, before they had finished any. The other five, with 38
-findings, had not been started when that happened. These eight run
-[on other models if a model refuses](#if-a-model-refuses).
+findings, had not been started when that happened. These eight ran
+[on other models where a model refused](#if-a-model-refuses). `claude-opus-5.6` refused all eight, one of them after it
+had finished one finding, and `gemini-4-neon` finished them. All 75 findings now have an answer whose form was checked: 13
+from `claude-opus-5.6` and 62 from `gemini-4-neon`. The tools haven't run on them yet.
 
-**On DDNet**, one session starts first. The others start when it has finished or every model has refused it.
+**On DDNet**, there is one session for each of the four versions. One starts first. The others start when it has
+finished or every model has refused it. The programs of these old versions aren't built, so every native test calls an
+entry function and none starts a whole program.
 
 ## GitHub's code scanning
 
@@ -1033,8 +1038,11 @@ small test program.
 The wider suite gives 15 alerts. None lies in UDP code, and none in a function that a contract of 20.2.1 names, so
 the pipeline can only answer "no contract" for them. Question C therefore has nothing to judge in UDP code either.
 Five of the alerts belong to the wider group under `src/engine`. The labels of all 15 were hashed under
-`scanner_alerts` in the registry before the pipeline read the scan. A second agent labels them without seeing the
-first labels, and the hash of its answers is added there. There will be no scan with a third suite.
+`scanner_alerts` in the registry before the pipeline read the scan. A second agent labelled them
+without seeing the first labels and disagreed on one. The evaluator's reason for that label turned out to be
+incomplete, so the label was corrected and is now a judgment call. The first file, the second agent's answers and the
+corrected file each have their hash in the registry. Results use the corrected file. There will be no scan with a
+third suite.
 
 **Question A: does GitHub's scan find the known issues?** Each known DDNet issue is checked in a
 snapshot that has it and a later one that does not.
@@ -1567,3 +1575,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | The coordinator has checked `957f7d37e` and `5096e7270`, so that entry is closed. GitHub's default suite reports no alert on DDNet 20.2.1, so the verdict on added value over GitHub will be "not enough evidence". Alerts of the wider suite don't replace the missing ones. Labels, lists, outcomes and thresholds are unchanged | Without this note, someone could later widen the group of alerts until the question has an answer. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the fix for a model that the compiled code contradicts is published, checked and now required by commit. It closes two entries. Decided with it: functions called by a contradicted function are not stopped, because each has its own comparison, and refutations resting on one are counted. The report now shows the non-Lean results by the model that wrote the harness or test, and what refused sessions cost. Labels, lists, outcomes and thresholds are unchanged | Without the fix, a model already known to be wrong could refute other findings. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The wider CodeQL suite gives 15 alerts on DDNet 20.2.1. The evaluator labelled them and published the hash of the labels before the pipeline read the scan. None lies in UDP code or in a function with a contract. The evaluator also checked that the scan with no alerts had read the UDP files. At the coordinator's request, one missing fix was added: a contradicted description must be recognized under another ID. The entry for functions that call outside code now names the one gap that is left. Labels of the registered lists, outcomes and thresholds are unchanged | The labels had to be fixed before the pipeline sees the alerts. Both gaps could let a wrong refutation stand. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The harnesses and tests for Smoke C++ are written: all 75 findings in scope have an answer, 62 of them from `gemini-4-neon` after `claude-opus-5.6` refused. The hash of the findings that were not tested is removed, because there are none. DDNet gets no tests that start a whole program. The second agent's answers for the 15 alerts of the wider suite are in. One of the evaluator's labels was corrected and is now a judgment call. Labels of the registered lists, outcomes and thresholds are unchanged | The second agent named a path that the evaluator's reason didn't cover. The pipeline had not judged the alerts yet. No pipeline or tool result on any finding existed |
