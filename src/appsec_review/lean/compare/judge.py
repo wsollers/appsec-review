@@ -67,6 +67,8 @@ ELSEWHERE = "the check for indeterminate values reports code that is not part of
 
 UNFINISHED = "the run that looks for indeterminate values ended before the function did"
 
+OTHER_PATH = "the run that looks for indeterminate values ended or answered differently"
+
 UNREADABLE = "the program ended in a way that left no memory to read"
 
 #: Source files of the comparison itself. No report blames them.
@@ -342,13 +344,15 @@ def native_kind(run: Run) -> str:
 
 
 def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None:
-    """The source line a report blames. Frames of code that a contract stands in for are skipped."""
+    """The source line a report blames. Frames of code that a contract stands in for are skipped.
+
+    The harness has a ``main`` of its own below every frame of the target, which may also have one."""
     if report.get("file"):
         return report["file"], int(report["line"])
-    frames = report.get("frames", [])
+    frames = [f for f in report.get("frames", []) if not f[1].endswith(HARNESS)]
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
     for _, file, line in frames[inner:]:
-        if file and "compiler-rt" not in file and not file.endswith(HARNESS) and file != "??":
+        if file and "compiler-rt" not in file and file != "??":
             return file, line
     return None
 
@@ -392,15 +396,30 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     why = same_memory(native, model, case.buffers, case.private)
     if why:
         return Verdict("mismatch", why)
-    return judge_quiet(native.memory, case) or Verdict("value")
+    return judge_quiet(native, case) or Verdict("value")
 
 
-def judge_quiet(memory: Run | None, case: Case, stops: bool = False) -> Verdict | None:
+def same_path(native: Run, memory: Run) -> bool:
+    """Whether the memory build seems to have done the same as the other build, so that it ran the same code.
+
+    It reuses freed storage, so where C++ leaves the comparison of two pointers open it can get another
+    answer. Only the end and the results are compared, because storage differs for the same reason. Of a
+    result it only matters whether it is 0 or null: ``std::string::compare`` is free in the rest."""
+    def seen(run: Run) -> list[bool]:
+        return [kind == "n" or value == 0 for kind, value in run.values]
+
+    return (native.status, native.detail, seen(native)) == (memory.status, memory.detail, seen(memory))
+
+
+def judge_quiet(native: Run, case: Case, stops: bool = False) -> Verdict | None:
     """The model reads no indeterminate value. None if the memory build found none either.
 
     ``stops`` says that the program ends itself, so the memory build ends the same way."""
-    if memory is None or memory.status in ("ok", "threw"):
+    memory = native.memory
+    if memory is None:
         return None
+    if memory.status in ("ok", "threw"):
+        return None if same_path(native, memory) else Verdict("inconclusive", OTHER_PATH)
     if memory.report.get("tool") != "memory":
         return None if stops and ended_itself(memory.report) else Verdict("inconclusive", UNFINISHED)
     there = report_location(memory.report, case.contracts)
@@ -420,7 +439,7 @@ def judge_stop(native: Run, model: Run, case: Case) -> Verdict:
     # The function that ends the program is not modeled, so what it reads is an assumption.
     if memory is not None and any(f[0] == model.detail for f in memory.report.get("frames", [])):
         return Verdict("error")
-    return judge_quiet(memory, case, stops=True) or Verdict("error")
+    return judge_quiet(native, case, stops=True) or Verdict("error")
 
 
 def judge_load(model: Run, memory: Run | None, case: Case) -> Verdict:

@@ -31,6 +31,7 @@ from appsec_review.lean.determination.model import (
     ModelFunction,
     ModelManifest,
     ModelParameter,
+    ProgramExceptions,
     TranslationUnit,
 )
 from appsec_review.lean.determination.outside import ends_program
@@ -56,6 +57,7 @@ from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
+from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
 
 #: The shared format lists at most this many modules, assumptions and callees.
@@ -417,13 +419,17 @@ class _Outside:
             rows,
         )
 
-    def external(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
+    def external(self, unit: str, symbol: str, signature: str, fixed: int | None = None) -> ExternalAssumption:
+        """``fixed`` is the number of arguments before the variable ones, for a function that has those."""
         rows, detail = self.pins(unit, symbol)
+        more = "" if fixed is None else (
+            f" It takes {fixed} fixed argument{'s' * (fixed != 1)} and then a variable number of others."
+        )
         return _assumption(
             outside_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             f"{symbol}, compiled as {signature}, is not modeled. A result about its callers holds only for the "
-            "behavior of this function that the statement spells out.",
+            f"behavior of this function that the statement spells out.{more}",
             Guarantor.LIBRARY,
             detail,
             rows,
@@ -576,9 +582,7 @@ class _Builder:
 
     def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str]) -> tuple[BoundaryFunction, ...]:
         """The functions left to assumptions. ``used`` are the generated assumptions that the manifest has."""
-        about: dict[str, set[str]] = {}
-        for name in {*used, *(row.assumption_id for row in self.contract.assumptions)}:
-            about.setdefault(without_type(name), set()).add(name)
+        about = self.about(used)
         bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
         rows = []
@@ -590,10 +594,23 @@ class _Builder:
             rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit))
         return tuple(rows)
 
+    def about(self, used: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        """All assumptions by the ID they have without the ending for the type. ``used`` as in ``boundary``."""
+        out: dict[str, list[str]] = {}
+        for name in sorted({*used, *(row.assumption_id for row in self.contract.assumptions)}):
+            out.setdefault(without_type(name), []).append(name)
+        return {stem: tuple(names) for stem, names in out.items()}
+
+    def uncaught(self, code: Exceptions, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramExceptions, ...]:
+        about, name_of = self.about(used), self.program.project.outside_name
+        return code.programs(self.contract, {row.function_id: row.key for row in rows if row.key in self.graph.rows},
+                             lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
+
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
-        used |= {self.note(self.outside.external(t.unit, s, sig)) for s, sigs in t.externals.items() for sig in sigs}
+        for s, sigs in t.externals.items():
+            used |= {self.note(self.outside.external(t.unit, s, sig, t.variadic.get((s, sig)))) for sig in sigs}
         for s, sigs in t.endings.items():
             used |= {self.note(self.outside.ending(t.unit, s, sig)) for sig in sigs}
             if s in t.unread:
@@ -725,6 +742,7 @@ def build_manifest(
     library: Library | None = None,
     rejected: Mapping[str, str] | None = None,
     blocking: Mapping[str, Sequence[BlockingFunction]] | None = None,
+    exceptions: Exceptions | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -733,7 +751,8 @@ def build_manifest(
     report on. ``rejected`` is what ``LeanBuild.compile`` returned for the modules of this library: a
     function that needs one of them is reported as not modeled. Without it, nothing here shows that
     Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
-    adds to the reasons of the functions it names.
+    adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
+    code again for each manifest.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -785,5 +804,6 @@ def build_manifest(
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
         boundary_functions=make.boundary(boundary, used),
+        uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})

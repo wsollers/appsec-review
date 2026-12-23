@@ -66,20 +66,6 @@ Where C and C++ fix only the sign of a result, or only whether it is zero, as fo
 the model allows every such value. The model runs with -1, 0 or 1, and the native functions are made to
 return the same.
 
-## What is kept from an earlier round
-
-`previous_rounds` in the settings of `job_lean_model_generation` names the saved round of each contract.
-A record is kept unchanged, with the same hash, while its function, its model, the contract entries it
-depends on, the Lean toolchain, the compiler, the image and the three comparison settings are the same.
-Anything else is compared again, and the new record has a new identity. A later job then has to decide
-again everything that used the old one.
-
-`correspondence-round-items.json` lists what happened to every record and why. The transcript behind a
-kept record stays with the run that made it.
-
-The saved round holds claim IDs and earlier outcomes for other jobs. This job loads only the contract,
-the inventory and the correspondence records, and does not check the rest of the round.
-
 ## Settings
 
 | Setting | Meaning |
@@ -104,7 +90,50 @@ function and wrote about 80 KiB of transcripts and receipts. The 103 modeled fun
 work kept the host busy, a function took 40 to 55 seconds, so allow for that when lowering the limit. A
 round in which nothing changed took 10 seconds for the first two, started no container and wrote no transcript.
 
-## When something fails
+## Process
+
+The [job](../../src/appsec_review/jobs/job_lean_correspondence/job.py) decides what to compare and
+publishes the records. The [comparison library](../../src/appsec_review/lean/compare/) makes the inputs,
+runs both sides and judges the results. No AI model is used.
+
+### `compare`
+
+1. Stop with `NOT_APPLICABLE` when `job_lean_model_generation` published no component contract.
+2. For each component, load the contract, the inventory, the manifest and the saved round, and share the
+   remaining time between the components that are left.
+3. Keep every earlier record that still holds (see [Resume and invalidation](#resume-and-invalidation)).
+4. Give `none` with a reason to each function that cannot be compared, for example because it calls code
+   outside the model.
+5. Translate the saved compiler output again and check that the models are the ones the manifest names.
+6. Compare the other functions in groups of one source file, those of the contract first. For each group:
+   1. Generate the inputs, and choose deliberately wrong models.
+   2. Build the native code twice, once for each group of sanitizers, and run every input in both builds.
+   3. Run the model and the wrong models on the same inputs in the Lean container.
+   4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
+7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.
+8. Write one record for each function, the transcripts and the receipts. Check that all of them are there
+   and unchanged.
+
+## Dataflow
+
+```mermaid
+flowchart TD
+  models["job_lean_model_generation: contract, inventory, manifest, saved compiler output"] --> job_lean_correspondence
+  round["Saved round: earlier records"] --> job_lean_correspondence
+  job_lean_correspondence --> holds{"Does the earlier record still hold?"}
+  holds -- yes --> kept["Keep it with the same hash"]
+  holds -- no --> inputs["Generated inputs and wrong models"]
+  inputs --> native["Native code: address and memory sanitizer builds"]
+  inputs --> lean["Lean container: model and wrong models"]
+  native --> judge["Compare results, memory and errors"]
+  lean --> judge
+  judge --> records["lean_function_correspondence: one record per function"]
+  kept --> records
+  judge --> io["lean_correspondence_tool_io: transcripts and receipts"]
+  holds --> items["lean_correspondence_round_items: what happened to each record"]
+```
+
+## Gaps
 
 | Gap | Cause | What to do |
 | --- | --- | --- |
@@ -121,8 +150,44 @@ also rest on few inputs when the rest could not be judged: compare `compared` wi
 
 The job fails only when contracts exist and none of them could be handled.
 
+A resume repeats a finished job that has a retryable gap, and every job after it. So a gap is retryable
+only when no function of any component was compared or kept because no comparison could start, for example
+because an image is missing. When some functions have a result, the gaps of the others are not retryable:
+those functions are tried again in the next round, or when the job is rerun on purpose.
+
 The native code is built in the image the models were made from. That image is named by the saved
 capture and checked by its ID. When image signing is `required`, that image needs a signature too.
+
+## Acceptance
+
+Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
+
+- **A. Inputs:** the contract, inventory and manifest are those of the current `job_lean_model_generation`
+  attempt, and each record names the model hash from that manifest.
+- **B. Independent comparison:** for a few functions, call the native code by hand with inputs from the
+  transcript and compare the results. Include one `tested` function and every kind of disagreement. For a
+  disagreement, read the machine code that ran before blaming either side.
+- **C. Gaps:** every modeled function has exactly one record. Compare the reasons of all `none` records and
+  the gap causes with the expected ones. A `tested` record with few compared inputs or unnoticed wrong
+  models is weak evidence.
+- **D. Baseline:** record the levels of all functions with the commit, the seed and the number of inputs.
+  On the next run, explain every function whose level changed, in either direction.
+
+## Resume and invalidation
+
+`previous_rounds` in the settings of `job_lean_model_generation` names the saved round of each contract.
+A record is kept unchanged, with the same hash, while its function, its model, the contract entries it
+depends on, the Lean toolchain, the compiler, the image and the three comparison settings are the same.
+Anything else is compared again, and the new record has a new identity. A later job then has to decide
+again everything that used the old one.
+
+`correspondence-round-items.json` lists what happened to every record and why. The transcript behind a
+kept record stays with the run that made it.
+
+The saved round holds claim IDs and earlier outcomes for other jobs. This job loads only the contract,
+the inventory and the correspondence records, and does not check the rest of the round.
+
+Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round.
 
 ## Published files
 

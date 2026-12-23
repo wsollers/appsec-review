@@ -502,7 +502,15 @@ static void run_case() {
     f.call(args, result);
     g_active = false;
     put("ok");
-    if (LX_MEMORY) finish();
+#if LX_MEMORY
+    // Enough to see whether this build ran the same code: storage and other values may differ here.
+    __msan_unpoison(result, sizeof result);
+    for (int k = 0; f.result[k]; k++) {
+      if (f.result[k] == 'i') put(" i %d", result[k].i != 0);
+      else put(result[k].p ? " x" : " n");
+    }
+    finish();
+#endif
     if (!*f.result) put(" u");
     for (int k = 0; f.result[k]; k++) {
       int64_t off = 0;
@@ -518,17 +526,17 @@ static void run_case() {
     }
   } catch (...) {
     g_active = false;
-    if (LX_MEMORY) {
-      // The type's name comes from a library that this build does not check.
-      put("threw unknown");
-      finish();
-    }
     const std::type_info *t = abi::__cxa_current_exception_type();
     int status = 0;
     char *name = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &status) : nullptr;
+#if LX_MEMORY
+    // The library that wrote the name is not part of this build, so its stores were not seen.
+    if (name) __msan_unpoison_string(name);
+#endif
     for (char *c = name; c && *c; c++)
       if (*c == ' ') *c = '_';
     put("threw %s", name ? name : "unknown");
+    if (LX_MEMORY) finish();
   }
   // The exception is destroyed by now, so its own storage is not left behind.
   dump_state();

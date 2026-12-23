@@ -13,6 +13,7 @@ import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.lean.compare.judge import OTHER_PATH, UNOBSERVED, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.extract.capture import CompileUnit, capture
@@ -161,6 +162,13 @@ SIGNS = ("order", "order_text", "digit", "order_string")
 #: Answers that C++ leaves open. A run of the model picks "no" for each.
 OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_known")
 CAUGHT = ("by_type", "again", "inside")
+#: Those that the memory build can answer with "yes", because it places blocks closer together and gives
+#: freed storage out again. It then ran other code than the rest, and the case proves nothing.
+PLACES = ("freed_block", "block_end", "array_end", "two_texts")
+#: C++ forbids a null text here. The library throws instead, so no build can confirm the error.
+NULL_TEXT = ("order_string", "refuse")
+#: The one reason for which a case of these functions may prove nothing.
+UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, *CAUGHT,
          "refuse", MIN, NEXT)
 IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, *CAUGHT, "refuse", "min",
@@ -168,7 +176,7 @@ IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, *CA
 
 
 @pytest.fixture(scope="module")
-def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Comparison]:
+def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
     docker = shutil.which("docker")
     if docker is None:
         pytest.skip("docker is not on this machine")
@@ -187,16 +195,41 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Comparison]:
     project = Project()
     project.add_unit(UNIT, captured.units[UNIT].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
-    comparer = Comparer(Library(project), captured, executor, build, folder / "work")
+    return Comparer(Library(project), captured, executor, build, folder / "work")
+
+
+@pytest.fixture(scope="module")
+def results(comparer: Comparer) -> dict[str, Comparison]:
     found = comparer.compare(UNIT, [*NAMES, "length"], count=60, seed=1, controls=4)
     return {r.key[1]: r for r in found}
+
+
+@pytest.fixture(scope="module")
+def native(comparer: Comparer) -> dict[str, list[Run]]:
+    """The native half on its own. It does not wait for Lean."""
+    plans = [comparer.plan((UNIT, name), 60, 1, 1) for name in NAMES]
+    kept = [p for p in plans if not isinstance(p, Comparison)]
+    assert len(kept) == len(NAMES)
+    lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(kept) for i, c in enumerate(p.cases)]
+    folder = comparer.work / "alone"
+    folder.mkdir(parents=True)
+    runs, _ = comparer.native(UNIT, kept, folder, lines, signs=True)
+    return {name: [runs[f"{n}.{i}"] for i in range(60)] for n, name in enumerate(NAMES)}
+
+
+@pytest.mark.parametrize("name", [n for n in NAMES if n not in PLACES], ids=[i for i in IDS if i not in PLACES])
+def test_both_native_builds_answer_alike(native: dict[str, list[Run]], name: str) -> None:
+    """A difference says that the second build ran other code, and makes the case prove nothing."""
+    ended = [r for r in native[name] if r.status != "report" and r.memory and r.memory.status != "report"]
+    assert [r for r in ended if r.memory and not same_path(r, r.memory)] == []
 
 
 @pytest.mark.parametrize("name", NAMES, ids=IDS)
 def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     r = results[name]
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
-    assert r.agreed == 60
+    assert set(r.inconclusive) <= {UNDECIDED.get(name)}
+    assert r.agreed + sum(r.inconclusive.values()) == 60
 
 
 def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -> None:
