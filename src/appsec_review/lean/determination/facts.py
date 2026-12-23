@@ -59,7 +59,7 @@ NOT_ATTEMPTED = "no attempt to prove it is recorded"
 
 # Facts of the expression language that say what memory contains, and not only that it is there.
 _CONTENT = frozenset({"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "ptr", "initialized", "plain",
-                      "terminated", "strlen", "same"})
+                      "terminated", "strlen", "same", "string", "text", "has_text", "c_text", "has_c_text"})
 
 
 @dataclass(frozen=True, slots=True)
