@@ -94,8 +94,8 @@ def test_call_may_change_variables_and_errno_like_every_other_call() -> None:
     # Unless more is known, it may be any code of the project. A constant stays what it is.
     lean = "\n".join(row.definitions(0))
     assert lean.count("(variedBut' ") == 1 and "LIMIT" not in lean and "errnoFrom'" not in lean
-    assert "variedBut'" in row.helpers and "every variable of the program that is not constant" in " ".join(row.reading())
-    assert "errnoFrom'" in "\n".join(row.with_errno().definitions(0)) and "errnoFrom'" in row.with_errno().helpers
+    assert "every variable of the program that is not constant" in " ".join(row.reading())
+    assert "errnoFrom'" in "\n".join(row.with_errno().definitions(0))
     # An installed library cannot name a variable of the project, but it could call back.
     lean = "\n".join(call(text, Code(library=True)).definitions(0))
     assert "after' [arg2] [])" in lean and "variedBut'" not in lean, "there is a box at arg1, so it is no function"

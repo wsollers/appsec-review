@@ -243,12 +243,6 @@ class LibraryCall:
         return tuple(row for row in rows if row is not None)
 
     @property
-    def helpers(self) -> tuple[str, ...]:
-        changed = (*("taken'" for _ in (*self.made, *self.altered, *self.ended)),
-                   *("taken'" if when is None else "takenIf'" for _, _, when in self.changes))
-        return (*dict.fromkeys(changed), *self.frame.helpers, *(("grown'",) if self.creates or self.throws else ()))
-
-    @property
     def unclear(self) -> tuple[str, ...]:
         """The pointers for which nothing tells whether the memory they lead to has to be set."""
         needed = required(self.covered) if self.covered is not None else []

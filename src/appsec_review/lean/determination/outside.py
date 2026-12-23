@@ -446,11 +446,6 @@ class Outside:
             and any(is_set(item, start, size) for item in required(row.args[1])) for row in needed))
 
     @property
-    def helpers(self) -> tuple[str, ...]:
-        return (*dict.fromkeys("taken'" if when is None else "takenIf'" for _, _, when in self.changes), *(() if self.releases is None else ("released'",) if self.release_list is None else ("releasedList'",)),
-                *(("takenFirst'", "places'", "assigned'") if self.scan is not None else ()), *self.frame.helpers, *(("grown'",) if self.creates else ()))
-
-    @property
     def unclear(self) -> tuple[str, ...]:
         """The pointers for which nothing tells whether the memory they lead to has to be set.
 

@@ -84,10 +84,10 @@ def every_module() -> tuple[tuple[str, str], ...]:
     """The name and the text of each module, after those that it imports."""
     later = {name for group in _LATER for name in group}
     rows = [_module(("CxxModel",), (
-        f"deriving instance DecidableEq for {BLOCK}", *(text for name, (text, _) in HELPERS.items() if name not in later),
+        f"deriving instance DecidableEq for {BLOCK}", *(text for name, text in HELPERS.items() if name not in later),
         *(_ending(*row) for row in product((False, True), repeat=2))))]
     for group in _LATER:
-        blocks = [_OWN.get(name) or HELPERS[name][0] for name in group]
+        blocks = [_OWN.get(name) or HELPERS[name] for name in group]
         rows.append(_module((name for name, _ in _needed(rows, blocks)), blocks))
     return tuple(rows)
 

@@ -25,8 +25,8 @@ def names(texts: tuple[str, ...]) -> set[str]:
 def test_a_changed_definition_changes_every_statement(monkeypatch: pytest.MonkeyPatch, fresh: object) -> None:
     before = Scene.of("n.toNat = 1").statement(NO_UB)
     assert "aligned'" not in names(used_definitions(before))
-    text, needs = expressions.HELPERS["aligned'"]
-    monkeypatch.setattr(helper_module, "HELPERS", {**expressions.HELPERS, "aligned'": (f"{text}\n-- changed", needs)})
+    text = expressions.HELPERS["aligned'"]
+    monkeypatch.setattr(helper_module, "HELPERS", {**expressions.HELPERS, "aligned'": f"{text}\n-- changed"})
     helper_module.every_module.cache_clear()
     after = Scene.of("n.toNat = 1").statement(NO_UB)
     assert after.source != before.source and after.module != before.module

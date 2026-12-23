@@ -102,12 +102,6 @@ class Frame:
         return f"(errnoFrom' {memory} {AFTER})" if self.errno else memory
 
     @property
-    def helpers(self) -> tuple[str, ...]:
-        return (*(("variedBut'",) if self.others else (*(("calledBack'",) if self.pointers else ()),
-                                                      *(("varied'",) if self.changed else ()))),
-                *(("errnoFrom'",) if self.errno else ()))
-
-    @property
     def words(self) -> str:
         """What may change without a condition, for a reader. Empty if nothing may."""
         rows = (f"every variable of the program that is not constant, also one that the statement does not name"
