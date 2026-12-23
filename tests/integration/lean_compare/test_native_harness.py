@@ -59,6 +59,7 @@ extern "C" int order_string(const char *p, const char *q) {
   return s.compare(q);
 }
 extern "C" unsigned long length(const std::string &s) { return s.size(); }
+extern "C" void append_one(std::string &s, const char *p) { s.append(p, 1); }
 extern "C" unsigned long ends_with(const std::string &s) {
   std::string_view v = s;
   return v.size() * 256 + (v.empty() ? 0 : (unsigned char)v[v.size() - 1]);
@@ -381,14 +382,15 @@ def results(comparer: Comparer) -> dict[str, Comparison]:
 @pytest.fixture(scope="module")
 def native(comparer: Comparer) -> dict[str, list[Run]]:
     """The native half on its own. It does not wait for Lean."""
-    plans = [comparer.plan((UNIT, name), 60, 1, 1) for name in NAMES]
+    names = (*NAMES, "append_one")
+    plans = [comparer.plan((UNIT, name), 60, 1, 1) for name in names]
     kept = [p for p in plans if not isinstance(p, Comparison)]
-    assert len(kept) == len(NAMES)
+    assert len(kept) == len(names)
     lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(kept) for i, c in enumerate(p.cases)]
     folder = comparer.work / "alone"
     folder.mkdir(parents=True)
     runs, _ = comparer.native(UNIT, kept, folder, lines, signs=True)
-    return {name: [runs[f"{n}.{i}"] for i in range(60)] for n, name in enumerate(NAMES)}
+    return {name: [runs[f"{n}.{i}"] for i in range(60)] for n, name in enumerate(names)}
 
 
 @pytest.mark.parametrize("name", [n for n in NAMES if n not in PLACES], ids=[i for i in IDS if i not in PLACES])
@@ -404,6 +406,12 @@ def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
     assert set(r.inconclusive) <= {UNDECIDED.get(name)}
     assert r.agreed + sum(r.inconclusive.values()) == 60
+
+
+def test_the_one_character_that_std_string_copies_past_the_end_is_seen(native: dict[str, list[Run]]) -> None:
+    """The library copies one character without memcpy, and its precompiled code has no checks."""
+    found = [r.report for r in native["append_one"] if r.status == "report"]
+    assert [r for r in found if r["access"] == "read" and any("_S_copy" in f[0] for f in r["frames"])]
 
 
 def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -> None:
