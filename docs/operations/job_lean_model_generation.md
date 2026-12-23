@@ -342,7 +342,8 @@ are the entries of the vtables that this code uses.
 
 - **Which name to use:** A function with calls through pointers has two definitions. `<Module>.run` leaves
   these calls open. `<Module>.Closed.run` includes the table, and `model_symbol` in the manifest names this
-  one. Its hash, callees, assumptions and possible errors cover the functions in the table too.
+  one. Its hash, callees, assumptions and possible errors cover the functions in the table too. So do the
+  variables the model reads, and an address in the initial value of such a variable can add a function.
 - **Endless chains:** Each call through the table uses up one unit of depth. A chain that is too long ends as
   `outOfFuel`, like a loop, and never counts as safe.
 - **Pointers to member functions** consist of the function's address and a number that is added to the address
