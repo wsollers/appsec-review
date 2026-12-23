@@ -138,7 +138,8 @@ each record names both.
 `claude-sonnet-5.5` and `gemini-4-hydrogen` were compared on seven questions, five of them made up, each
 asked twice. Neither accepted anything wrong. `claude-sonnet-5.5` was right in all 14 answers.
 `gemini-4-hydrogen` was right in 12 and twice refused a correct description of an outside function, mainly
-because its formal text leaves out changes to `errno`. The published descriptions do that on purpose.
+because its formal text left out changes to `errno`. Since then every call of an outside function may change
+`errno` in the model unless its description says otherwise, and the instructions say so.
 
 In `profiles/copilot-prod-opus-5.6.toml`, `claude-opus-5.6` writes the statements and `claude-sonnet-5.5`
 checks them. Both models come from the same vendor, so they may share blind spots.
