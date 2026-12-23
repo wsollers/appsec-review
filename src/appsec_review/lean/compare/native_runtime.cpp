@@ -1,6 +1,6 @@
 // Runs generated cases against sanitizer-built target functions, one forked child per case.
 //
-// The generated file "shims.inc" supplies `lx_functions`. judge.py reads the result lines. Nothing here is
+// The generated file "shims.inc" supplies `lx_functions` and `lx_symbols`. judge.py reads the result lines. Nothing here is
 // instrumented for coverage, so the guard table holds target code only.
 //
 // It is built twice. The address build finds bad accesses and reports the resulting memory. The
@@ -46,6 +46,12 @@ struct LxFunction {
   const char *name;
   void (*call)(const LxValue *, LxValue *);
   const char *result;  // one letter per returned register: 'i' integer, 'p' pointer
+};
+
+/// A constant or function that a model names. The table ends with a null name.
+struct LxSymbol {
+  const char *name;
+  const void *at;
 };
 
 static void bad(const char *why);
@@ -370,8 +376,12 @@ static void run_case() {
       void *p = result[k].p;
       if (f.result[k] == 'i') put(" i %llx", static_cast<unsigned long long>(result[k].i));
       else if (!p) put(" n");
-      else if (int r = region_of(reinterpret_cast<uintptr_t>(p), &off); r < 0) put(" x");
-      else put(" p %d %lld", r, static_cast<long long>(off));
+      else {
+        int r = region_of(reinterpret_cast<uintptr_t>(p), &off);
+        if (r < 0) put(" x");
+        else put(" p %d %lld", r, static_cast<long long>(off));
+        put(" @%llx", static_cast<unsigned long long>(result[k].i));
+      }
     }
   } catch (...) {
     g_active = false;
@@ -399,6 +409,12 @@ int main(int argc, char **argv) {
   g_out = static_cast<Shared *>(mmap(nullptr, sizeof(Shared), prot, flags, -1, 0));
   g_hits = static_cast<uint8_t *>(mmap(nullptr, MAX_GUARDS, prot, flags, -1, 0));
   if (g_out == MAP_FAILED || g_hits == MAP_FAILED) return 2;
+
+  // Every case runs in a fork of this process, so these addresses hold for all of them.
+  fprintf(out, "symbols addresses");
+  for (const LxSymbol *s = lx_symbols; s->name; s++)
+    fprintf(out, " %s=%llx", s->name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(s->at)));
+  fputc('\n', out);
 
   char *line = nullptr;
   size_t cap = 0;
