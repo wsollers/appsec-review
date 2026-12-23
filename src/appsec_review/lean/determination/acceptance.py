@@ -24,6 +24,7 @@ from .dependencies import (
     callers_unseen,
     compare_dependencies,
     containing_programs,
+    contradicted_models,
     correspondence_dependencies,
     decision_dependencies,
     differences_touching,
@@ -77,6 +78,7 @@ from .vocabulary import (
     CorrespondenceLevel,
     DecisionBasis,
     DependencyKind,
+    DisagreementKind,
     FailureClass,
     FunctionRole,
     ModelErrorKind,
@@ -421,6 +423,7 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
         found.extend(_against_descriptions(used, where, "" if used is ground else
                                            f"contract {where.contract.contract_id}: "))
+    found.extend(_against_models(ground, state, DisagreementKind.DIFFERS))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in _unproved(ground))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in entry_problems(
         proposition.stated_functions, proposition.property.template, proposition.assumption_ids,
@@ -448,7 +451,15 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
             found.append(Obstacle(
                 R.CORRESPONDENCE_DISAGREES if record is not None and record.disagrees
                 else R.CORRESPONDENCE_MISSING, item, f"function {item} has no correspondence evidence"))
+    # These come last, so that a result has this reason only when nothing else stands in the way.
+    found.extend(_against_models(ground, state, DisagreementKind.NO_MATCHING_RUN))
     return tuple(found)
+
+
+def model_obstacles(proposition: FrozenProposition, state: DecisionState) -> tuple[Obstacle, ...]:
+    """Those of ``refutation_obstacles`` that a search for some claim can add while others are decided."""
+    ground = Grounds.of(proposition, state)
+    return tuple(row for kind in DisagreementKind for row in _against_models(ground, state, kind))
 
 
 def _reported_kinds(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> tuple[ModelErrorKind, ...]:
@@ -550,6 +561,26 @@ def _against_descriptions(ground: Grounds, state: DecisionState, prefix: str) ->
             yield Obstacle(UndecidedReason.DESCRIPTION_TESTS_MISSING, name,
                            f"{prefix}the recorded calls that {name} was checked against are missing for "
                            f"{function_id} in contract {contract_id}{more}, so a contradiction may be lost")
+
+
+def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKind) -> Iterable[Obstacle]:
+    """Functions whose compiled code did what their model does not do. Unknown counts against them."""
+    differs = kind is DisagreementKind.DIFFERS
+    for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
+        prefix = "" if used is ground else f"contract {where.contract.contract_id}: "
+        for name, rows in contradicted_models(used, where):
+            if rows is None and differs:
+                yield Obstacle(UndecidedReason.MODEL_CONTRADICTED, name,
+                               f"{prefix}nobody looked whether a search saw the compiled code of {name} do something "
+                               "else than its model")
+            if found := [row for row in rows or () if row.kind is kind]:
+                more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+                yield Obstacle(
+                    UndecidedReason.MODEL_CONTRADICTED if differs else UndecidedReason.NATIVE_RESULT_NOT_MODELED, name,
+                    f"{prefix}the compiled code of {name} did " + (
+                        "something else than its model" if differs else
+                        "what none of the tried runs of its model did, where the language leaves the result open")
+                    + f". The search for claim {found[0].claim.id} found it: {found[0].seen}{more}")
 
 
 def _limits_not_met(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
@@ -766,6 +797,7 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
     if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
                   UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.OTHER_BUILD_NOT_COVERED,
                   UndecidedReason.DESCRIPTION_CONTRADICTED, UndecidedReason.DESCRIPTION_TESTS_MISSING,
+                  UndecidedReason.MODEL_CONTRADICTED, UndecidedReason.NATIVE_RESULT_NOT_MODELED,
                   UndecidedReason.STACK_USE_NOT_MODELED,
                   UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
                   UndecidedReason.UNSET_DATA_NOT_COVERED,

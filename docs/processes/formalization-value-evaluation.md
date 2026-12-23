@@ -1020,6 +1020,13 @@ version, query version and build differences are recorded with the results. The 
 `compression`, `huffman`, `snapshot`, `protocol`, `uuid_manager` or `ringbuffer`. Alerts elsewhere
 under `src/engine` are reported as a second, wider group and do not affect the verdict.
 
+**What the scan found.** The coordinator reported on 2026-12-23 that the default suite gives no alert at all on
+DDNet 20.2.1. So question B has nothing to judge there, and under the rules below the
+[verdict on added value over GitHub](#verdict-on-added-value-over-github) is "not enough evidence", whatever the
+pipeline does. The rules stay as they are, and alerts of the wider suite don't fill the gap. They are labelled and
+reported for question C only. Before the report relies on the zero, the evaluator checks that the scan has read the
+UDP code. A scan that missed those files would also report nothing.
+
 **Question A: does GitHub's scan find the known issues?** Each known DDNet issue is checked in a
 snapshot that has it and a later one that does not.
 
@@ -1267,8 +1274,6 @@ for each finding.
     for the build image's libraries are published and have unit tests, but nobody knows yet how many of the limits it
     can show to be met. It may need another commit. A
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
-  - **Every run:** the coordinator's check of `957f7d37e` and `5096e7270` (both in the table). They finish the fix for
-    descriptions that a real call or the compiled code contradicts, also for files that were not compiled.
   - **Every run:** the fix so that a `yes` of a model that stepped in for the checking agent
     [supports no refutation](#testing-the-checking-agent).
   - **Every run:** the fixes for comparing functions that call outside code, also where the answers of that code are
@@ -1540,3 +1545,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | The fix for descriptions that a real call contradicted is published and now required by commit. Its entry stays open until the coordinator has checked it. The report counts the two new reasons for an undecided finding by name, like all others. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the fix for a `yes` that was given while source was missing is published and now required by commit, and so are the check that a SARIF scan belongs to the reviewed source and two fixes for the analysis of DDNet's compiled code. The fix for contradicted descriptions stays required, but one part of it is still missing. Three more points are open for DDNet. Labels, lists, outcomes and thresholds are unchanged | The coordinator's check found that a contradiction could be cleared without repeating the call, which the evaluator had not noticed. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The user decided: if a model refuses, `gemini-4-neon`, `gemini-helium`, `gemini-4-hydrogen` and `claude-opus-5.5` are tried in this order, with the same instructions. This replaces the rule that no other model is used after a block. It holds for the sessions that write harnesses and tests, for the preparation of DDNet and for the pipeline. A `yes` of a model that no planted test covers can't support a refutation, so the planted tests no longer count as not run only because another model answered something. Three fixes are now required by commit: contradictions are kept through every round, nothing that passes later ends one, and "never returns" needs the compiled code to confirm it. One more fix is open: the pipeline has to follow the rule about such a `yes`. Labels, lists, outcomes and thresholds are unchanged | The user's words: "If an agent is denying try Neon, Helium, hydrogen and opus 5.5 as fallbacks in that order". Without it, 63 findings of Smoke C++ and all 37 of DDNet would have had no non-Lean check. Nothing had been scored, and no pipeline or tool result on any finding existed |
+| 2026-12-23 | The coordinator has checked `957f7d37e` and `5096e7270`, so that entry is closed. GitHub's default suite reports no alert on DDNet 20.2.1, so the verdict on added value over GitHub will be "not enough evidence". Alerts of the wider suite don't replace the missing ones. Labels, lists, outcomes and thresholds are unchanged | Without this note, someone could later widen the group of alerts until the question has an answer. No pipeline or tool result on any finding existed |

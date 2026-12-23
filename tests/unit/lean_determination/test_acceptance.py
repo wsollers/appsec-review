@@ -27,7 +27,7 @@ from appsec_review.lean.determination.component import (
     Program,
 )
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.identity import Cost, SourceLocation
+from appsec_review.lean.determination.identity import Cost, Dependency, SourceLocation
 from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
 from appsec_review.lean.determination.result import (
@@ -39,6 +39,7 @@ from appsec_review.lean.determination.searching import DefinitionSearch, NameUse
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
 from appsec_review.lean.extract.manifest import one_thread
+from appsec_review.storage.atomic import canonical_json_sha256
 from tests.unit.lean_determination.examples import (
     AUTHOR,
     CHECKER,
@@ -200,8 +201,12 @@ def test_confirmation_needs_a_failure_of_the_native_code_that_was_claimed(change
 
 def reopened(result: DeterminationResult, reason: R, subject: str | None = None,
              **changes: Any) -> DeterminationResult:
+    """The result as an undecided one. Unlike a confirmation it also rests on the models that it uses being right."""
+    models = {Dependency(V.DependencyKind.MODEL_DISAGREEMENT, row.function_id, canonical_json_sha256(["contradicted"]))
+              for row in result.correspondence}
     return replace(result, outcome=V.Outcome.UNDECIDED, undecided_reason=reason, undecided_subject=subject,
-                   ruled_out_inputs=None, **changes)
+                   ruled_out_inputs=None, depends_on=tuple(sorted({*result.depends_on, *models}, key=lambda row: row.key)),
+                   **changes)
 
 
 def test_a_failure_seen_only_below_an_entry_function_is_kept_with_its_reason() -> None:

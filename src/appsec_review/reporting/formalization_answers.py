@@ -15,7 +15,13 @@ import re
 from typing import Any
 
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
-from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load_bundle, recorded_tests
+from appsec_review.lean.determination.bundle import (
+    RoundBundle,
+    SavedPart,
+    load_bundle,
+    recorded_disagreements,
+    recorded_tests,
+)
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
@@ -23,7 +29,7 @@ from appsec_review.lean.determination.description_tests import DescriptionRecord
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED, index_facts
 from appsec_review.lean.determination.identity import Agent, Cost, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
-from appsec_review.lean.determination.model import assumption_index
+from appsec_review.lean.determination.model import ModelDisagreement, assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import AssumptionUse, DeterminationResult, SharedPart
 from appsec_review.lean.determination.rounds import RoundItem
@@ -281,6 +287,7 @@ class _Run:
     checks: Mapping[str, Mapping[str, StatementCheck]]
     failures: Mapping[str, Mapping[str, tuple[StatementCheck, ...]]]
     tested: Mapping[str, DescriptionRecord]
+    disagreements: tuple[ModelDisagreement, ...]
     problems: tuple[str, ...]
 
     @classmethod
@@ -299,7 +306,8 @@ class _Run:
         return cls(tuple(parts), bundles, {name: CallGraph(part.inventory) for name, part in bundles.items()},
                    {name: index_checks(part.statement_checks, checkers) for name, part in bundles.items()},
                    {name: index_failures(part.statement_checks, checkers) for name, part in bundles.items()},
-                   recorded_tests(bundles.values()), shared_problems(bundles.values()))
+                   recorded_tests(bundles.values()), recorded_disagreements(bundles.values()),
+                   shared_problems(bundles.values()))
 
     def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:
         """The run's own records, with the settings and environment that the result says it used.
@@ -324,7 +332,7 @@ class _Run:
             part.contract, part.manifest, self.graphs[name], {row.function_id: row for row in part.correspondences},
             checker, digests.get(DependencyKind.SETTINGS, ""), digests.get(DependencyKind.ENVIRONMENT, ""),
             self.checks[name], index_facts(part.fact_proofs, checker, library), proof_library_sha256=library,
-            failures=self.failures[name], description_tests=self.tested)
+            failures=self.failures[name], description_tests=self.tested, disagreements=self.disagreements)
             for name, part in self.bundles.items()}
         return replace(states.pop(contract_id), others=states)
 

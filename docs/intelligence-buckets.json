@@ -192,6 +192,7 @@
     "lean_frozen_proposition": "review_products",
     "lean_history": "history",
     "lean_maintenance_round": "review_products",
+    "lean_model_disagreement": "review_products",
     "lean_model_generation_tool_io": "scanner_observations",
     "lean_model_manifest": "scanner_observations",
     "lean_model_package": "scanner_observations",
