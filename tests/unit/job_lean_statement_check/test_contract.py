@@ -40,6 +40,6 @@ def test_settings_that_would_be_misread_are_refused(raw: dict[str, object], mess
 def test_the_example_answers_have_the_format_the_checker_must_use() -> None:
     skill = (ROOT / "pipeline" / "skills" / "lean-statement-check" / "SKILL.md").read_text("utf-8")
     examples = [json.loads(row) for row in re.findall(r"```json\n(.*?)\n```", skill, re.DOTALL)]
-    assert sorted(row["answer"] for row in examples) == ["cannot_tell", "no", "yes"]
+    assert {row["answer"] for row in examples} == {"cannot_tell", "no", "yes"}
     for row in examples:
         assert not list(validate_lean_document("statement-check-answer.schema.json", row, ROOT))

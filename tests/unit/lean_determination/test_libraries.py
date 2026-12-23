@@ -46,7 +46,8 @@ JSON = LibraryDescriptions(
     "nlohmann-json-3.11.3", "https://json.nlohmann.me", V.AuthorKind.MODEL, (FileRef("nlohmann/json.hpp", sha("json.hpp")),),
     LibraryTerms("nlohmann-json", "3.11.3", (LibraryType("json", "nlohmann::json", V.TypeForm.OBJECT, "A JSON value."),),
                  (KIND, HAS, SIZE), StandIn("lean/Json.lean", sha("stand-in"), "Json.possible")),
-    (CONTAINS, LibraryFunction("at", (LibrarySymbol("json_at", "{ptr, i8} (ptr)"),), "It returns the member.", "returns", "api/at", True)))
+    (CONTAINS, LibraryFunction("at", (LibrarySymbol("json_at", "{ptr, i8} (ptr)"),), "It returns the member.", "returns or ends", "api/at",
+                              True)))
 USE = LibraryUse(JSON.library_id, JSON.identity_sha256, (TypeSize("json", 136, 8),))
 
 
@@ -82,14 +83,25 @@ def test_a_description_that_does_not_fit_the_contract_is_refused(files, changes,
         expand(replace(Target().contract, **{"libraries": (USE,), **changes}), files)
 
 
-@pytest.mark.parametrize("change", [
-    {"lean_expr": "returns; ensures False"}, {"statement": "It never fails."}, {"ends_by_exception": True},
-    {"source_refs": ("a blog",)}], ids=["expression", "statement", "exception", "source"])
-def test_a_copied_description_cannot_say_something_else(change):
+@pytest.mark.parametrize("name, change", [
+    ("json_contains_a", {"lean_expr": "returns; ensures False"}), ("json_contains_a", {"statement": "It never fails."}),
+    ("json_at", {"ends_by_exception": False}), ("json_contains_a", {"source_refs": ("a blog",)}),
+], ids=["expression", "statement", "exception", "source"])
+def test_a_copied_description_cannot_say_something_else(name, change):
     contract = described()
-    rows = tuple(replace(row, **change) if row.assumption_id == "external:json_contains_a" else row
+    rows = tuple(replace(row, **change) if row.assumption_id == f"external:{name}" else row
                  for row in contract.assumptions)
     with pytest.raises(ValueError, match="is not what nlohmann-json-3.11.3 says"):
+        ComponentContract.from_mapping(replace(contract, assumptions=rows).to_dict())
+
+
+def test_only_a_description_that_lets_the_program_end_can_leave_out_exceptions():
+    contract, wrong = described(), "returns; ensures True"
+    entries = tuple(replace(row, lean_expr=wrong) for row in JSON.functions)
+    with pytest.raises(ValueError, match="starts with returns or ends"):
+        LibraryDescriptions.from_mapping(replace(JSON, functions=entries).to_dict())
+    rows = tuple(replace(row, lean_expr=wrong) for row in contract.assumptions)
+    with pytest.raises(ValueError, match="must start with returns or ends"):
         ComponentContract.from_mapping(replace(contract, assumptions=rows).to_dict())
 
 

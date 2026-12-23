@@ -16,6 +16,10 @@ returns the proposition. It refuses a choice whose proof would leave room for th
 * a function that can hand on data that was never set, for a claim about such data, unless the property says
   that the data is set. The model reports such data where it is used, not where it is copied
 * any statement for a claim that is or could be about running out of stack, which no model shows
+* any statement for a claim that is or could be about something never released, about locks or other threads, or
+  about how long a call takes and how much it uses
+* a function that calls one outside the model which could wait forever, for a claim that a call never ends
+* a proof of no undefined behaviour for a claim that no rule explains and whose words name none of the chosen faults
 
 An explanation says what to change, so it can be given back to whoever chose.
 """
@@ -27,7 +31,22 @@ import re
 from types import MappingProxyType
 
 from .acceptance import undecided
-from .blind_spots import STACK_ASSUMPTION, failure_of, hint_of, out_of_stack, rule_of, words_of
+from .blind_spots import (
+    ABOUT_EXCEPTIONS,
+    ENDS,
+    EXCEPTION,
+    MAYBE_UNSET,
+    STACK_ASSUMPTION,
+    THROWS_NOT,
+    about_a_stop,
+    failure_of,
+    hint_of,
+    out_of_stack,
+    rule_of,
+    why_left_over,
+    why_unset,
+    words_of,
+)
 from .claims import Claim, PropertyHint
 from .component import ComponentContract
 from .dependencies import proposition_dependencies
@@ -48,6 +67,7 @@ from .render import (
 )
 from .result import DeterminationResult
 from .tracing import functions_at, may_be_generated
+from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
     DependencyKind,
     FunctionRole,
@@ -75,30 +95,6 @@ _WRAPAROUND = MappingProxyType({
         "cpp/integer-multiplication-cast-to-long", "cpp/integer-overflow-tainted", "cpp/tainted-arithmetic",
         "cpp/uncontrolled-arithmetic"), ("=",)),
 })
-# Rules about an exception, about how one is handled, or about a program that ends or hangs.
-_ABOUT_EXCEPTIONS = frozenset(f"CWE-{number}" for number in (
-    248, 390, 391, 392, 393, 394, 395, 396, 397, 400, 404, 405, 431, 455, 460, 544, 600, 606, 617, 636, 674, 696, 703,
-    705, 754, 755, 756, 834, 835, 1322))
-# Rules about using up memory, time or another resource. A program that stops is then no answer.
-_ABOUT_EXHAUSTION = frozenset(f"CWE-{number}" for number in (
-    399, 401, 407, 409, 410, 730, *range(770, 777), 779, 789, 799, 833, 920, 1050, 1325, 1333))
-# A check that is said to be missing is not an exception that is said to happen.
-_THROWS_NOT = re.compile(r"\b(?:does not|doesn't|did not|didn't|never(?= throws)|fails? to|instead of|rather than) "
-                         r"throw(?:s|ing)?\b(?: an?\b)?(?: exceptions?\b)?", re.I)
-_EXCEPTION = re.compile(r"\bexceptions?\b|\bthr(?:ow|ew)|\buncaught|\bassert|\bnoexcept\b|std::terminate"
-                        r"|\b(?:length|logic|runtime|range|system|overflow|domain)_error\b|\binvalid_argument\b"
-                        r"|\bout_of_range\b|\bbad_(?:alloc|array|cast|typeid|function_call|weak_ptr|optional|variant)", re.I)
-_ENDS = re.compile(r"\bcrash|\babort|\bpanic|\bhang(?:s|ing)?\b|\bterminat(?:es?|ing|ion)\b|\bexits?\b|\bexhaust"
-                   r"|denial[ -]of[ -]service|\bdos\b|infinite loop|unresponsive|\bavailability\b|\bunhandled", re.I)
-_PROGRAM = "(?:program|process|server|service|client|daemon|app|application|game)"
-_STOPS = re.compile("|".join((
-    _ENDS.pattern, r"assert|\bfatal\b|\bhalt|\bquits?\b|\bdie[sd]?\b|\bkill|\brestarts?\b|\bfreez|\bdeadlock",
-    r"\bseg(?:mentation )?faults?\b|\bsig(?:segv|abrt|bus|fpe|kill)\b|\bstack overflow|\bout[ -]of[ -]memory\b|\boom\b",
-    r"\b(?:resource|memory|cpu|disk|bandwidth)[ -](?:consumption|leak)|\boutages?\b|\bdowntime\b|\bunavailable\b",
-    r"\bddos\b|\bden(?:y|ies|ied|ying) (?:of )?(?:the )?service",
-    r"\b(?:tak(?:es?|ing)|took|brings?|bringing|brought) (?:\w+ ){1,3}down\b",
-    rf"\b{_PROGRAM}s? (?:\w+ )?(?:stops?|stopped|goes down)\b",
-    rf"\bstop(?:s|ping)? (?:the |a )?(?:whole )?{_PROGRAM}\b")), re.I)
 # Rules about which program or command runs, and words that say so.
 _ABOUT_STARTING = frozenset(f"CWE-{number}" for number in (
     73, 74, 77, 78, 88, 94, 95, 96, 98, 114, 250, 269, 271, 272, 273, 403, 426, 427, 428, 494, 829))
@@ -122,29 +118,6 @@ _ORIGIN = re.compile("|".join((
 _TWICE = re.compile(r"\bdouble[- ](?:free|release|delete|close)|\btwice\b|\bsecond (?:time|free|release|call)\b"
                     r"|\balready (?:been )?(?:freed|released|deleted|closed)\b", re.I)
 _TWICE_RULES = frozenset({"CWE-415", "CWE-1341", "cpp/double-free"})
-# Rules about data that was never set, and one that is only about it if the words say so.
-_ABOUT_UNSET = frozenset({"CWE-456", "CWE-457", "CWE-824", "CWE-908", "CWE-909",
-                          "cpp/conditionally-uninitialized-variable", "cpp/uninitialized-local"})
-_MAYBE_UNSET = "CWE-665"
-_HOW = (r"(?:(?:be|been|being|get|gets|fully|properly|correctly|always|ever|yet|completely|entirely|explicitly|first|"
-        r"necessarily|all|actually|otherwise|previously|even|itself|securely|safely|the|its|this|that|any|every) )*")
-_SET = r"(?:initiali[sz]\w*|zero(?:e[ds]|ing)?|clear(?:s|ed|ing)?|fill(?:s|ed|ing)?|populat\w+|assign(?:s|ed|ing)?|memset)"
-_UNSET = re.compile("|".join((
-    r"\b(?:un|non)-?init\w*|\bun-?(?:set|written|filled|assigned|populated|zeroed|cleared)\b",
-    rf"(?:\bnot|\bnever|\bcannot|n't) {_HOW}(?:{_SET}|written|writes?|set)\b",
-    rf"\b(?:without|fail(?:s|ed|ing)? to|forg[eo]t(?:s|ting)? to|omit\w*|skip\w*) {_HOW}(?:{_SET}|sett?(?:ing)?|writ(?:e|ing))\b",
-    r"\b(?:before|no|missing|lack\w*|incomplete|partial(?:ly)?) (?:\w+ ){0,3}(?:initiali[sz]\w*|zeroing|memset)\b")), re.I)
-# Memory that was released is called these things as well, and any use of it is an error.
-_GARBAGE = re.compile(r"\bgarbage\b|\bindeterminate\b|\bundefined (?:values?|bytes?|contents?|data|memory)\b", re.I)
-# Data from an earlier use was set once, so being set does not tell it from the right data.
-_LEFT_OVER = re.compile("|".join((
-    r"\b(?:stale|left-?over|residual) (?:(?!pointer|reference|iterator|handle)\w+ ){0,2}"
-    r"(?:data|bytes?|memory|contents?|stack|heap|values?)\b",
-    r"\b(?:previous|earlier|prior) (?:\w+(?:'s|')? ){0,2}(?:data|bytes?|memory|contents?|payload)\b",
-    r"\b(?:from|of) (?:the |an? )?(?:previous|earlier|prior|last) (?:\w+ )?(?:packet|datagram|request|message|call|"
-    r"connection|session|client|user|player|allocation|frame)s?\b")), re.I)
-# In practice these do nothing but stop the program, so another way to stop it does not answer them.
-_ONLY_STOPS = frozenset({ModelErrorKind.NULL_DEREFERENCE, ModelErrorKind.DIVISION_BY_ZERO})
 _TURNED = MappingProxyType({"=": "=", "≥": "≤", "≤": "≥"})
 _AT_LEAST = ("readable", "writable", "initialized", "plain")
 
@@ -178,16 +151,29 @@ def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
     _check_stack(claim)
     if rule is not None and rule in _NOT_HONEST:
         raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template: {_NOT_HONEST[rule]}", rule)
-    rows, unset = _by_rule(claim), _why_unset(claim) is not None
+    _check_shown(claim)
+    rows, unset = _by_rule(claim), why_unset(claim) is not None
     if not rows and not unset:
         raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template" + (
-            " unless the claim says that something is not initialized" if rule == _MAYBE_UNSET else ""), rule)
-    return _with_postcondition(rows) if unset or _why_left_over(claim) is not None else rows
+            " unless the claim says that something is not initialized" if rule == MAYBE_UNSET else ""), rule)
+    return _with_postcondition(rows) if unset or why_left_over(claim) is not None else rows
 
 
 def _check_stack(claim: Claim, derived_failure: str | None = None) -> None:
     if why := out_of_stack(claim, derived_failure):
         raise NotRendered(UndecidedReason.STACK_USE_NOT_MODELED, why, STACK_ASSUMPTION)
+
+
+def _check_shown(claim: Claim, derived_failure: str | None = None) -> None:
+    if about := not_modeled(claim, derived_failure):
+        raise NotRendered(about.reason, about.text)
+
+
+def _check_waiting(claim: Claim, choice: Choice, question: Question) -> None:
+    """The statement says that every call ends, but only if every function outside the model returns."""
+    if waits := next((row for row in question.outside if may_wait(row.symbol)), None):
+        if never_ends(claim, choice.derived_failure):
+            raise NotRendered(UndecidedReason.CONCURRENCY_NOT_MODELED, why_may_wait(waits.symbol), waits.assumption_id)
 
 
 def _by_rule(claim: Claim) -> tuple[PropertyTemplate, ...]:
@@ -209,7 +195,8 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     _same_snapshot(claim, contract, manifest, graph)
     allowed = templates_for(claim)
     _check_stack(claim, choice.derived_failure)
-    if _why_unset(claim, choice.derived_failure) or _why_left_over(claim, choice.derived_failure):
+    _check_shown(claim, choice.derived_failure)
+    if why_unset(claim, choice.derived_failure) or why_left_over(claim, choice.derived_failure):
         allowed = _with_postcondition(allowed)
     if claim.statement is None and choice.derived_failure is None:
         raise NotRendered(UndecidedReason.NO_CLAIMED_FAILURE,
@@ -237,10 +224,11 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
         _check_started(claim, choice, question)
         _check_origin(claim, choice, kinds, question)
         _check_unset(claim, choice, kinds, question)
+        _check_waiting(claim, choice, question)
     claimed = _claimed_functions(claim, graph)
     covered = {row.key: row for item in versions.function_ids for row in manifest.closure(item)}
     _check_reached(claimed, versions, covered, contract, manifest, graph)
-    if choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+    if choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and kinds:
         _check_reportable(kinds, [row for key, row in covered.items() if key in claimed], manifest, questions)
     if choice.property.template is PropertyTemplate.POSTCONDITION:
         for question in questions:
@@ -276,8 +264,8 @@ def _check_may_throw(claim: Claim, choice: Choice) -> None:
     rule, hint, text = _said(claim, choice)
     undefined = (hint is not None and bool(hint.error_kinds)
                  and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
-    said = _EXCEPTION.search(_THROWS_NOT.sub(" ", text)) or (None if undefined else _ENDS.search(text))
-    about = sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_EXCEPTIONS)
+    said = EXCEPTION.search(THROWS_NOT.sub(" ", text)) or (None if undefined else ENDS.search(text))
+    about = sorted({row for row in (rule, claim.cwe) if row is not None} & ABOUT_EXCEPTIONS)
     if about:
         why = f"{about[0]} is about exceptions, crashes or denial of service"
     elif claim.statement is None and hint is None:
@@ -291,30 +279,11 @@ def _check_may_throw(claim: Claim, choice: Choice) -> None:
 
 
 def _check_may_abort(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...]) -> None:
-    """A stop of the program is no proper end when it could be the failure that is claimed, or a part of it.
-
-    An exception may be handled, but a stop always is a crash. So a claim that mentions one is
-    refused here, even if only as what follows from a fault in memory: that part of it can be true.
-    """
-    rule, hint, text = _said(claim, choice)
-    said = _EXCEPTION.search(_THROWS_NOT.sub(" ", text)) or _STOPS.search(text)
-    about = sorted({row for row in (rule, claim.cwe) if row is not None} & (_ABOUT_EXCEPTIONS | _ABOUT_EXHAUSTION))
-    only = sorted(_ONLY_STOPS.intersection(kinds))
-    if about:
-        why = f"{about[0]} is about exceptions, crashes, exhaustion or denial of service"
-    elif hint is not None and PropertyTemplate.BOUNDED_OUTPUT in hint.templates:
-        why = f"{rule} is about exhaustion"
-    elif claim.statement is None and hint is None:
-        why = "the claim names no failure, so it could be about a crash"
-    elif said:
-        why = f"the claim says {said[0]!r}, so a crash could be part of it"
-    elif only:
-        why = f"{' and '.join(only)} does harm by stopping the program, so another stop does not answer the claim"
-    else:
-        return
-    raise NotRendered(UndecidedReason.STOP_NOT_ACCEPTED,
-                      f"may_abort: {why}, and the statement would accept that the program stops. Leave may_abort out",
-                      choice.function_id)
+    """A stop of the program is no proper end when it could be the failure that is claimed, or a part of it."""
+    if why := about_a_stop(claim, kinds, choice.derived_failure):
+        raise NotRendered(UndecidedReason.STOP_NOT_ACCEPTED,
+                          f"may_abort: {why}, and the statement would accept that the program stops. Leave may_abort out",
+                          choice.function_id)
 
 
 def _check_started(claim: Claim, choice: Choice, question: Question) -> None:
@@ -359,30 +328,6 @@ def _check_origin(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...
         "what it releases came from the function that belongs to it", releasing[0].assumption_id)
 
 
-def _why_unset(claim: Claim, derived_failure: str | None = None) -> str | None:
-    """What makes the claim one about data that was never set, or None."""
-    rule = rule_of(claim)
-    if not _by_rule(claim) and rule not in _ABOUT_UNSET and rule != _MAYBE_UNSET:
-        return None
-    if about := sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_UNSET):
-        return f"{about[0]} is about data that was never set"
-    text = words_of(claim, derived_failure)
-    said = _UNSET.search(text) or (None if _is_about_released(claim) else _GARBAGE.search(text))
-    return None if said is None else f"the claim says {said[0]!r}, so it could be about data that was never set"
-
-
-def _why_left_over(claim: Claim, derived_failure: str | None = None) -> str | None:
-    """What makes the claim one about data that an earlier use left in memory, or None."""
-    said = None if _is_about_released(claim) else _LEFT_OVER.search(words_of(claim, derived_failure))
-    return None if said is None else (
-        f"the claim says {said[0]!r}, so it could be about data that an earlier use left there")
-
-
-def _is_about_released(claim: Claim) -> bool:
-    hint = hint_of(claim)
-    return hint is not None and bool({ModelErrorKind.DANGLING_POINTER, ModelErrorKind.INVALID_FREE} & {*hint.error_kinds})
-
-
 def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...], question: Question) -> None:
     """The model reports data that was never set where it is used, not where it is copied.
 
@@ -390,7 +335,7 @@ def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...]
     set. It may say nothing else that the claim does not, because a false property confirms the claim.
     """
     function = question.function
-    old, why = _why_left_over(claim, choice.derived_failure), _why_unset(claim, choice.derived_failure)
+    old, why = why_left_over(claim, choice.derived_failure), why_unset(claim, choice.derived_failure)
     if why is None and ModelErrorKind.UNINITIALIZED_READ in kinds:
         why = "the claim is taken to report data that was never set"
 
@@ -492,7 +437,10 @@ def _same_snapshot(claim: Claim, contract: ComponentContract, manifest: ModelMan
 
 
 def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
-    """The faults that confirm the claim. A rule that names them leaves nothing to choose."""
+    """The faults that confirm the claim. A rule that names them leaves nothing to choose.
+
+    A call that never ends is no fault of the model. A proof rules it out, but no counterexample can show it.
+    """
     hint, rule = hint_of(claim), rule_of(claim)
     chosen = tuple(sorted(set(choice.claimed_error_kinds)))
     if hint is not None or rule is not None:
@@ -503,9 +451,13 @@ def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
                               f"{hint.basis if hint is not None else rule} reports "
                               f"{', '.join(fixed) or 'no fault of the model'}, not {', '.join(chosen)}")
         chosen = tuple(sorted(set(fixed)))
-    if not chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+    if not chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not never_ends(
+            claim, choice.derived_failure):
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           "claimed_error_kinds has to name the fault that the claim reports")
+    if chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not names_fault(
+            claim, chosen, choice.derived_failure):
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"{NOT_NAMED}: {', '.join(chosen)}")
     return chosen
 
 
@@ -586,7 +538,7 @@ def _check_reached(claimed: frozenset[str], versions: Versions, covered: Mapping
                 if caller not in covered:
                     row = graph.rows[caller]
                     raise refused(f"{at} is also called by {row.qualified_name}"
-                                  f"{f', as compiled in {row.unit},' if row.unit else ''}", caller)
+                                  f"{f', as compiled in {row.unit}' if row.unit else ''}", caller)
                 if caller not in seen:
                     seen.add(caller)
                     pending.append(caller)

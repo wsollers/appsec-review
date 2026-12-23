@@ -49,12 +49,14 @@ from dataclasses import dataclass, replace
 import hashlib
 import re
 
+from .blind_spots import why_unset
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Precondition
 from .expressions import (
     AFTER,
     BEFORE,
     BLOCK,
+    KEYWORDS,
     MEM,
     POINTER,
     RESULT,
@@ -88,9 +90,11 @@ from .expressions import (
 )
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
+from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import FrozenProposition, LeanStatement, Property, used_assumptions
+from .unmodeled import never_ends
 from .vocabulary import (
     AssumptionKind,
     DependencyKind,
@@ -179,11 +183,10 @@ class NotRendered(ValueError):
 
 _NUMBER = (r"(?:[\w:]+ \()?(?:u?int(?:8|16|32|64)_t|size_t|(?:(?:un)?signed |long |short )*(?:char|short|int|long|double)"
            r"|bool|float|wchar_t|char(?:8|16|32)_t|std::byte)\)?")
-_TEXT = r"std::(?:\w+::)*(?:basic_)?string"
 # The source types of pointers that a function takes as input only: to constant numbers and to text it cannot change.
 _INPUT_ONLY = re.compile(
-    rf"const {_NUMBER}(?:\[\d*\])* [*&](?: const)?|const {_TEXT}(?:_view)?(?:<[^*&]*>)? &"
-    rf"|(?:const )?{_TEXT}_view(?:<[^*&]*>)? \(bytes \d+ to \d+\)")
+    rf"const {_NUMBER}(?:\[\d*\])* [*&](?: const)?|const {TEXT_TYPE}(?:_view)?(?:<[^*&]*>)? &"
+    rf"|(?:const )?{TEXT_TYPE}_view(?:<[^*&]*>)? \(bytes \d+ to \d+\)")
 _NUMBERS = re.compile(r"Unit|Bool|BitVec \d+|\((?:Bool|BitVec \d+) × (?:Bool|BitVec \d+)\)")
 
 
@@ -212,6 +215,8 @@ class Question:
     """The preconditions with ``confirms_only``. The statement does not assume them."""
     keeps: bool = False
     """Whether the postcondition is a fact about an object, which has to hold after an exception too."""
+    named: str | None = None
+    """The object of that fact when the function does not receive it. The statement is about every pointer."""
 
     def term(self, name: str) -> Term:
         return dict(self.terms)[name]
@@ -220,6 +225,11 @@ class Question:
     def inputs(self) -> tuple[ModelParameter, ...]:
         """The parameters the source has. The model's own come before them."""
         return self.function.parameters[len(self.function.parameters) - len(self.parameters):]
+
+    @property
+    def variables(self) -> tuple[tuple[str, str], ...]:
+        """Everything the statement holds for all of, besides memory: the parameters, and ``named`` after them."""
+        return (*self.parameters, (self.named, "Ptr")) if self.named is not None else self.parameters
 
     @property
     def ways_out(self) -> tuple[tuple[str, str], ...]:
@@ -379,33 +389,52 @@ def fact_question(fact: ExternalAssumption, function: ModelFunction, contract: C
     no object is left, so a stop is accepted wherever the analysed build has one. The function has to
     name the object as the fact does, unless the fact has its own wording for it. A wording that uses
     the result says nothing about an exception, so the function then has to return normally.
+
+    A wording can also name an object that the function does not receive. The statement is then about
+    every pointer for which ``given`` holds. An address where there is no such object adds nothing to
+    prove, because no condition holds that reads memory which is not there.
     """
     assert fact.keepers is not None
     wording = fact.keepers.worded(function.function_id)
-    if wording is not None and wording.object is not None:
-        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                          f"{function.qualified_name} does not receive the object, and a statement about an object that "
-                          "a function does not receive cannot be written yet")
+    named = wording.object if wording is not None else None
     claimed = wording.lean_expr if wording is not None else fact.lean_expr
     question = read_question(
         Property(PropertyTemplate.POSTCONDITION, ensures=claimed, may_throw=True), function, contract, manifest,
-        given=given, keeps=True)
+        given=given, keeps=True, named=named)
+    if named is not None:
+        rows = {row.precondition_id: term for row, term in question.preconditions if row in given}
+        for name, term in (("the fact", question.term("ensures")), *rows.items()):
+            if term is None or not any(row.op == "parameter" and row.name == named for row in term.walk()):
+                raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                                  f"{name}: it says nothing about {named}, the object that {function.qualified_name} does "
+                                  "not receive")
     question = replace(question, stops=_places_to_stop(function, manifest, question.outside))
     returned = any(row.op == "result" for row in question.term("ensures").walk())
     return replace(question, may_throw=False) if returned else question
 
 
 def read_question(chosen: Property, function: ModelFunction, contract: ComponentContract, manifest: ModelManifest,
-                  *, given: tuple[Precondition, ...] = (), keeps: bool = False) -> Question:
-    """Parse and check everything a statement is made of. Raises ``NotRendered``."""
+                  *, given: tuple[Precondition, ...] = (), keeps: bool = False, named: str | None = None) -> Question:
+    """Parse and check everything a statement is made of. Raises ``NotRendered``.
+
+    ``named`` is a pointer that the function does not receive. Only the property and ``given`` can use it.
+    """
     module, parameters, takes_ext, takes_fuel, result = _signature(function, manifest)
-    before, after = Scope(parameters), Scope(parameters, result)
+    own = before = Scope(parameters)
+    if named is not None:
+        if named in dict(parameters) or named in KEYWORDS or _NAME.fullmatch(named) is None:
+            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                              f"the object that {function.qualified_name} does not receive cannot be called {named}, "
+                              "because that name already has a meaning there")
+        before = Scope((*parameters, (named, "Ptr")))
+    after = Scope(before.parameters, result)
     scoped = contract.function(function.function_id)
     if scoped is None:
         raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
                           f"{function.qualified_name} is not in the component contract")
-    preconditions = tuple((row, _precondition(row, before)) for row in (*scoped.required, *given))
-    limits = tuple((row, term) for row in scoped.limits if (term := _precondition(row, before)) is not None)
+    preconditions = (*((row, _precondition(row, own)) for row in scoped.required),
+                     *((row, _precondition(row, before)) for row in given))
+    limits = tuple((row, term) for row in scoped.limits if (term := _precondition(row, own)) is not None)
     if len(limits) != len(scoped.limits):
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"{ALLOCATIONS_SUCCEED} is not about a call, so a precondition with it cannot be confirms_only")
@@ -431,7 +460,7 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
     outside = _outside(function, contract, manifest) if takes_ext else ()
     question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template,
                         chosen.may_throw, tuple(terms), outside,
-                        _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps)
+                        _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps, named)
     if not question.only_returns and not keeps:
         _check_unreturned(question)
     if question.claimed is not None:
@@ -669,14 +698,15 @@ def _constants(question: Question) -> str:
 
 def _definitions(question: Question, name: str) -> tuple[str, ...]:
     """Everything about one compiled version, for the namespace ``name``."""
-    names = [row for row, _ in question.parameters]
+    names = [row for row, _ in question.variables]
     args = "".join(f" {row}" for row in names)
-    values = "".join(f" ({row} : {_ptr(kind)})" for row, kind in question.parameters)
+    values = "".join(f" ({row} : {_ptr(kind)})" for row, kind in question.variables)
+    passed = "".join(f" {row}" for row, _ in question.parameters)
     inputs, result = f" ({BEFORE} : {MEM}){values}", _lean_type(question.result)
     returned = f" ({RESULT} : {_ptr(question.result)}) ({AFTER} : {MEM})"
     memory = f"({_NO_FAILED_ALLOCATION})" if question.allocations_succeed else BEFORE
     ext, given_ext = (f" {_EXT}", f" ({_EXT} : {EXT})") if question.outside else ("", "")
-    run = f"{question.function.model_symbol}{ext}{f' {_FUEL}' if question.takes_fuel else ''}{args} {memory}"
+    run = f"{question.function.model_symbol}{ext}{f' {_FUEL}' if question.takes_fuel else ''}{passed} {memory}"
     claimed, cases = question.claimed, question.situations
     after, by, which = f" ({AFTER} : {MEM})", f" ({_BY} : String)", " which'"
     throws, stops = question.may_throw, bool(question.stops)
@@ -825,15 +855,26 @@ class Reading:
         return tuple(line for title, rows in parts if rows for line in (f"{title}:", *(f"- {row}" for row in rows)))
 
 
-def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
-             manifest: ModelManifest) -> Reading:
-    """Raises ``ValueError`` when the Lean text is not what these records render to."""
+def _stated(proposition: FrozenProposition, contract: ComponentContract, manifest: ModelManifest) -> Versions:
     function = manifest.function(proposition.function_id)
     if function is None:
         raise ValueError("the proposition is about a function that is not in the model")
     versions = read_versions(proposition.property, function, contract, manifest)
     if versions.function_ids != proposition.stated_functions:
         raise ValueError("the proposition does not cover exactly the compiled versions that a statement can be about")
+    return versions
+
+
+def stated_questions(proposition: FrozenProposition, contract: ComponentContract,
+                     manifest: ModelManifest) -> tuple[Question, ...]:
+    """What the proposition asks about each compiled version it covers. Raises ``ValueError``."""
+    return _stated(proposition, contract, manifest).questions
+
+
+def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
+             manifest: ModelManifest) -> Reading:
+    """Raises ``ValueError`` when the Lean text is not what these records render to."""
+    versions = _stated(proposition, contract, manifest)
     questions = versions.questions
     if (versions.property, render_statement(*questions)) != (proposition.property, proposition.statement):
         raise ValueError("the frozen Lean text is not what its property and contract render to")
@@ -845,14 +886,19 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         return tuple(_merged([(_unit(row.function), tuple(what(row))) for row in questions]))
 
     several = len(questions) > 1
+    failure = proposition.mapping.derived_failure
+    unset = ModelErrorKind.UNINITIALIZED_READ in proposition.claimed_error_kinds or why_unset(claim, failure) is not None
+    leaves_array = why_out_of_bounds(claim, proposition.claimed_error_kinds, failure) is not None
+    past_end = leaves_array and only_past_the_end(claim, failure)
     return Reading(
         proposition.statement_sha256,
         (*_covers(questions), *each(lambda row: _claimed(row, proposition, claim, manifest))),
         each(lambda row: _assumed(row, proposition, contract, manifest)),
         (*("Each of these for every version on its own.",) * several,
          "At least one input is allowed. In the Lean text: satisfiable.", *each(_must_occur)),
-        (*_not_covered(versions), *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
-        each(lambda row: _warnings(row, proposition)),
+        (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
+         *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
+        each(lambda row: _warnings(row, proposition, unset, leaves_array)),
         each(lambda row: _gaps(row, proposition, contract, manifest)), glossary(terms))
 
 
@@ -995,7 +1041,12 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
                    "is false.")
     faults = " or ".join(_FAULTS[row] for row in proposition.claimed_error_kinds)
     missing = "the property above being false" if claimed is not None else ""
-    yield f"The finding is taken to report: {' or '.join(filter(None, (missing, faults))) or 'undefined behaviour'}."
+    endless = never_ends(claim, proposition.mapping.derived_failure)
+    otherwise = "a call that never ends" if endless else "undefined behaviour"
+    yield f"The finding is taken to report: {' or '.join(filter(None, (missing, faults))) or otherwise}."
+    if endless:
+        yield ("The finding says, or could say, that a call never ends. Such a call makes the statement false as well, but no "
+               "test can show one. So for that the statement can dismiss the finding, but not confirm it.")
     for place in claim.locations:
         if names := _holding(place, manifest.closure(function.function_id)):
             yield f"The finding names {place.path}:{place.start_line}, which is in {', '.join(names)}."
@@ -1098,6 +1149,13 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
                "checked. The statement does not answer a finding about that, whatever words the finding uses for it.")
     yield from _handed_on(question)
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
+    yield ("Whether memory, files, connections and other objects are released again, also after an error or an exception. "
+           "The statement does not answer a finding about that.")
+    yield ("Whether a lock is held too long, not released, taken twice or in a different order, and whether something waits "
+           "for what never comes. A function outside the model counts as one that returns.")
+    yield ("How long a call takes and how much memory or other resources it uses"
+           + (", apart from the property above" if question.template is PropertyTemplate.BOUNDED_OUTPUT else "")
+           + ". The statement only says that every allowed call ends.")
     if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         yield "Results that are wrong but well defined, such as an unsigned number that wrapped around."
     elif question.template is PropertyTemplate.POSTCONDITION:
@@ -1106,7 +1164,7 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
         yield ("Every other effect of the call, and whether the guard is the right check. Another way to reach the "
                "same outcome through a different function is not covered.")
     else:
-        yield "Time, stack use, memory kept from earlier calls, and what many calls use together."
+        yield "Memory kept from earlier calls, and what many calls use together."
     covered = manifest.closure(function.function_id)
     yield f"Code outside these functions: {', '.join(sorted({row.qualified_name for row in covered}))}."
     for place in claim.locations:
@@ -1114,6 +1172,16 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
             yield f"The finding also names {place.path}:{place.start_line}, which is not inside any of these functions."
     for row in contract.exclusions:
         yield f"The contract excludes {row.subject}: {row.reason}"
+
+
+def _unseen_accesses(question: Question, claimed: bool, past_end: bool) -> Iterator[str]:
+    if claimed:
+        for text in unseen(question, only_past_end=past_end):
+            yield (f"ACCESSES THAT LEAVE AN ARRAY OR A MEMBER BUT STAY INSIDE THE OBJECT AROUND IT. {text} The finding could "
+                   "be about such an access, so the statement cannot dismiss it.")
+    elif question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        for text in unseen(question, only_past_end=False):
+            yield f"Accesses that leave an array or a member but stay inside the object around it. {text}"
 
 
 def _handed_on(question: Question) -> Iterator[str]:
@@ -1137,7 +1205,7 @@ _UNSIGNED = re.compile(r"\b(unsigned|size_t|uint\w*_t|uintptr_t|u?char8_t|u8|u16
 _SIGNED = re.compile(r"\b(signed|int|short|long|ssize_t|ptrdiff_t|int\w*_t|i8|i16|i32|i64)\b")
 
 
-def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[str]:
+def _warnings(question: Question, proposition: FrozenProposition, unset: bool, leaves_array: bool) -> Iterator[str]:
     claimed = question.claimed
     sources = {row.name: row.source_type for row in question.inputs}
     terms = [*question.allowed, *(term for _, term in question.terms)]
@@ -1159,8 +1227,12 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
             if row.op == "=" and any(side.op == "number" for side in row.args) and any(
                     item.op == "parameter" for item in row.walk()):
                 yield f"A precondition allows only one value: {show(row)}.{_each(row)}"
+    if leaves_array and promises_bytes(question):
+        yield ("Where a condition says how many bytes a pointer leads to, they have to end where the array, member or object "
+               "ends that the pointer is for. If a condition also counts bytes behind that, the model does not report an "
+               "access there, and the statement could be true although the finding is.")
     for outside in question.outside:
-        yield from outside.warnings()
+        yield from outside.warnings(unset)
     if question.allocations_succeed:
         yield "Failures that need memory to run out are assumed away."
     if question.may_throw:
