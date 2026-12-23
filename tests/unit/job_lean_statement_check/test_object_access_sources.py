@@ -1,0 +1,81 @@
+"""What the compiled code says about who can change an object decides what a question about a fact shows."""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from appsec_review.jobs.job_lean_statement_check.sources import Code, for_assumption
+from appsec_review.lean.determination.identity import DocumentRef
+from appsec_review.lean.determination.object_access import (
+    AccessWay, FactAccess, FoundObject, FunctionAccess, ObjectAccess, ObjectKind,
+)
+from tests.unit.job_lean_statement_check.scene import BUFFER_SOURCE, buffer_target
+from tests.unit.job_lean_statement_check.test_missing_functions import DEEP, grown, headed
+
+LISTED = ("buffer_add", "buffer_free", "buffer_new", "parse")
+BUFFER = FoundObject(ObjectKind.HEAP, "fill", 21)
+
+
+def shown(root: Path, limit: int = 60_000, inventory: DocumentRef | None = None, **changes: object) -> tuple[str, tuple[str, ...]]:
+    """The source and the notes for the buffer's fact, with a record that has these values."""
+    scene, code = grown(buffer_target(), BUFFER_SOURCE, DEEP, {
+        "relay": ("hand_on",), "hand_on": ("plain", "set"), "set": (), "plain": (), "wipe": ()},
+        root, limit, fill=("relay",))
+    fact = scene.contract.assumption("buffer-count")
+    assert fact is not None
+    record = replace(FactAccess(
+        scene.contract.contract_id, fact.assumption_id, fact.content_sha256, LISTED, ("src/main.cpp",), (BUFFER,),
+        (FunctionAccess("buffer_add", (AccessWay.WRITE,), ()), FunctionAccess("set", (AccessWay.WRITE,), ())),
+        ("fill",), (), ()), **changes)
+    code = Code(code.contract, code.manifest, code.graph, code.files, code.limit,
+                ObjectAccess("access", inventory or code.graph.inventory.ref, (record,)))
+    excerpts, omitted = for_assumption(code, fact)
+    return "\n".join(row.text for row in excerpts), omitted
+
+
+def test_only_the_functions_that_can_change_the_object_are_named(tmp_path: Path) -> None:
+    source, omitted = shown(tmp_path)
+    assert "*count = 9;" in source and "void fill(" in source
+    assert "void wipe(" not in source, "it takes such an object but never gets this one"
+    assert not [row for row in omitted if row.startswith("NOT SHOWN")]
+    note = headed(omitted, "THE ONLY FUNCTIONS THAT CAN CHANGE IT")
+    assert "src/main.cpp was followed: net::Buffer::add (src/packet.cpp:17) changes it; set (src/packet.cpp:" in note
+    assert headed(omitted, "The listed functions are called only by") == (
+        "The listed functions are called only by: fill (src/packet.cpp:21).")
+
+
+def test_a_function_that_can_change_it_and_a_caller_are_named_when_they_do_not_fit(tmp_path: Path) -> None:
+    _, omitted = shown(tmp_path, 1100, callers=("wipe",))
+    assert "set (src/packet.cpp:" in headed(omitted, "NOT SHOWN, BUT THEY MAY CHANGE IT")
+    assert "wipe (src/packet.cpp:" in headed(omitted, "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION")
+
+
+def test_what_could_not_be_followed_is_said_with_its_reason(tmp_path: Path) -> None:
+    _, omitted = shown(tmp_path, called_outside=("parse",), callers=(), functions=(
+        FunctionAccess("plain", (AccessWay.UNCLEAR,), ("it runs assembly",)),
+        FunctionAccess("set", (AccessWay.CREATE, AccessWay.RELEASE, AccessWay.WRITE), ())))
+    note = headed(omitted, "THE ONLY FUNCTIONS THAT CAN CHANGE IT")
+    assert "may change it, and part of it could not be followed (it runs assembly)" in note
+    assert "makes, changes and frees it" in note
+    assert "code outside the build, which can call parse" in headed(omitted, "The listed functions are called only by")
+
+
+@pytest.mark.parametrize("changes", [
+    {"content_sha256": "0" * 64}, {"listed": LISTED[1:]}, {"obstacles": ("the program is too large",)},
+    {"assumption_id": "another-fact"},
+])
+def test_an_answer_that_does_not_settle_this_fact_is_not_used(tmp_path: Path, changes: dict[str, object]) -> None:
+    source, omitted = shown(tmp_path, **changes)
+    assert "void wipe(" in source
+    assert not [row for row in omitted if row.startswith(("THE ONLY", "The listed"))]
+
+
+@pytest.mark.parametrize("changes,problem", [
+    ({"inventory": DocumentRef("other", "0" * 64)}, "a different inventory"),
+    ({"callers": ("nobody",)}, "names a function that the inventory does not have"),
+])
+def test_an_answer_about_other_code_is_refused(tmp_path: Path, changes: dict[str, object], problem: str) -> None:
+    with pytest.raises(ValueError, match=problem):
+        shown(tmp_path, **changes)  # type: ignore[arg-type]

@@ -53,7 +53,7 @@ from .component import ComponentContract
 from .expressions import ERRNO, ERRNO_STORAGE
 from .facts import FactStatement
 from .identity import NamedValue, SourceLocation, lines_sha256
-from .library_module import OBJECTS
+from .library_module import about_contents
 from .model import ModelFunction
 from .proposition import FrozenProposition, LeanStatement
 from .repair import Types, repaired
@@ -477,11 +477,10 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
     ``rounds`` is how often the model may go round a loop, if not as often as the comparison allows.
     """
     library, build, statement = comparer.library, comparer.build, start.statement
-    if any(row.name == OBJECTS for row in statement.modules):
+    if about_contents(statement):
         raise NotRun("not runnable", "the statement is about all possible contents of a library's objects")
     closure = models(library, [start.key])
-    build.add({**(others or {}), **closure, "Counterexample": SUPPORT.read_text(),
-               statement.module: statement.source})
+    build.add({**(others or {}), **closure, "Counterexample": SUPPORT.read_text(), **statement.sources})
     rejected = build.compile([*sorted(closure), "Counterexample", statement.module])
     if rejected:
         name, why = min(rejected.items(), key=lambda row: (row[1].startswith("imports "), row[0]))

@@ -703,6 +703,17 @@ def test_the_statement_file_reaches_lean_unchanged(tmp_path: Path) -> None:
     assert asked.comparer.build.texts["Determination.T"] == STATEMENT.source
 
 
+def test_the_modules_that_a_statement_imports_reach_lean_too(tmp_path: Path) -> None:
+    asked = question(tmp_path)
+    rendered = Scene.of("readable(p, 4)").statement(NO_UB)
+    assert rendered.modules
+    start = SimpleNamespace(key=(UNIT, "item"), space="Determination.T", statement=rendered)
+    with pytest.raises(C.NotRun, match="no answer"):
+        C.evaluate(asked.comparer, start, {})
+    texts = asked.comparer.build.texts
+    assert {row.name: texts[row.name] for row in rendered.modules} == {row.name: row.source for row in rendered.modules}
+
+
 def test_a_statement_that_lean_rejects_gives_only_a_reason(tmp_path: Path) -> None:
     result = search(question(tmp_path, rejected={"Determination.T": "unknown identifier"}), FEW)
     assert result.reason == "rejected by Lean: Determination.T: unknown identifier"

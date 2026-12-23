@@ -53,8 +53,8 @@ own, as in ``chained(i, u64(log + 8), 40, 40 + u32(ptr(log) + i + 8))``. i is wh
 start of the first: 0, then E for i = 0, and so on. The last one has to end at exactly n, and E is at least 40. How
 many there are is open. C holds for each of them and may be left out.
 
-A contract that uses a described library adds words of its own, for the objects of that library. They come
-with ``Scope.words``, and ``library_words.py`` says what they mean.
+``Scope.words`` adds words that ``library_words.py`` explains. Every contract has those about a ``std::string``
+and its text, as in ``string(this_ + 24)``. A described library brings others, for its own objects.
 
 Reading a number or pointer that is not there makes the surrounding condition false, whichever way
 round the condition is written. It never yields a default value.

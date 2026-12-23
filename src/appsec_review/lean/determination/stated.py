@@ -18,7 +18,9 @@ from .proposition import LeanStatement
 #: The helper functions that a condition can use, by their Lean names, with the number of arguments.
 HELPERS = {"readable'": 2, "writable'": 2, "initialized'": 2, "exact'": 2, "plain'": 2, "aligned'": 2, "number'": 2,
            "pointer'": 1, "distance'": 2, "length'": 1, "lacks'": 2, "same'": 3, "separate'": 4, "owned'": 2,
-           "heap'": 1, "moved'": 2}
+           "heap'": 1, "moved'": 2, "differentObjects'": 2, "dangling'": 1}
+#: What says that entries of different sizes follow each other, and that all they are asked about is there.
+CHAINS = ("chained", "chainThere")
 #: Helpers with another ``op``. An input has no NaN that the program computed, so there ``exact'`` and
 #: ``initialized'`` say the same.
 RENAMED = {"number'": "stored", "exact'": "initialized"}
@@ -51,7 +53,8 @@ class Node:
 
     ``some`` asks whether an optional value is there, and ``get`` is that value. ``stored`` is a number in
     memory. ``signed`` reads the lowest ``value`` bits as a signed number. ``choice`` is a number that
-    counts only on a condition. ``variable`` is the address of the program's variable ``value``.
+    counts only on a condition. ``variable`` is the address of the program's variable ``value``. A chain has
+    its end, the smallest size, and the size and condition of the first entry. ``value`` has those of the others.
     """
 
     op: str
@@ -155,6 +158,27 @@ def _split(row: list, signs: tuple[str, ...]) -> Iterator[list]:
     yield part
 
 
+class Entries:
+    """The size of each entry of a chain and what holds for it, by where it starts. The statement does not say how
+    many there are, so each is read when the input has one there."""
+
+    def __init__(self, parameters: Mapping[str, str], first: int | None, known: Mapping[str, int], *rows: list) -> None:
+        self.parameters, self.first, self.known, self.rows = parameters, first, known, rows
+        self.at = lru_cache(maxsize=1024)(self._at)
+
+    def _at(self, start: int) -> tuple[Node, Node]:
+        size, each = (self.body(start, *row) for row in self.rows)
+        return size, each
+
+    def body(self, start: int, fun: str, name: str, _: str, *body: Any) -> Node:  # fun i'' => …
+        if fun != "fun":
+            raise Unreadable(fun)
+        if body == ("true",):
+            return Node("∧")
+        body = body[1:] if body[0] == "decide" else body
+        return _Reader(self.parameters, self.first).read(list(body), {**self.known, name: start})
+
+
 class _Reader:
     def __init__(self, parameters: Mapping[str, str], first: int | None = None) -> None:
         self.parameters, self.first, self.terms = parameters, first, 0
@@ -216,6 +240,9 @@ class _Reader:
             if not isinstance(inner, str) or inner not in self.parameters:
                 raise Unreadable(str(row))
             return Node("signed", (self.read(inner, known),), int(self.parameters[inner].removeprefix("BitVec ")))
+        if isinstance(head, str) and head[:-1] in CHAINS and len(rest) == 4:
+            entries = Entries(self.parameters, self.first, known, rest[2], rest[3])
+            return Node(head[:-1], (self.read(rest[0], known), self.read(rest[1], known), *entries.at(0)), entries)
         if isinstance(head, str) and HELPERS.get(head) == len(rest):
             return Node(RENAMED.get(head, head[:-1]), tuple(self.read(t, known) for t in rest))
         raise Unreadable(str(row))

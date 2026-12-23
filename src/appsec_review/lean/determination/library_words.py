@@ -20,6 +20,9 @@ The descriptions of a library name its types and the questions that can be asked
 ``size(json)``            how many bytes an object of the type has in the analysed build
 ``each(i, count(p), C)``  C holds for each whole number i from 0 to one less than the count
 
+``text``, ``c_text``, ``string``, ``apart``, ``distinct``, ``size`` and ``each`` also work in a contract that uses no
+library. Lean can compute all of them.
+
 What is in a library's private memory, and what makes an object valid, stays unknown. In Lean both are a
 value of the type ``Meaning`` in the library's own module (``library_module.py``), and a statement is about
 each such value. All that is known about it is ``Lawful``, and what the descriptions of the functions say.
@@ -110,6 +113,11 @@ class LibraryWords:
                 raise ExpressionError(f"library {use.library_id}: {row.name} asks nothing of an object")
         return cls(use.library_id, use.terms, sizes, variable, module)
 
+    @classmethod
+    def shared(cls) -> LibraryWords:
+        """The words that need no library, for a contract that uses none."""
+        return cls("", LibraryTerms("", "", (), (), None), {}, "", "")
+
     def along_with(self, others: Iterable[LibraryWords]) -> LibraryWords:
         """The same words with those of the others. Raises ``ExpressionError`` if two libraries share a word."""
         found: dict[str, str] = {}
@@ -150,12 +158,14 @@ class LibraryWords:
         for asked in self.terms.questions:
             rows[asked.name] = lambda parser, asked=asked: self._question(parser, asked)
         rows["string"] = lambda parser: self._object(parser, "string")
-        rows["inside"], rows["apart"], rows["distinct"] = self._inside, self._apart, self._distinct
+        rows["apart"], rows["distinct"] = self._apart, self._distinct
         for name in ("text", "c_text", "has_text", "has_c_text"):
             rows[name] = lambda parser, name=name: _text(parser, name)
         rows["size"], rows["each"] = self._size, _each
-        rows["at"] = lambda parser: _refuse("at(p) is a value of a library's type, so it can stand only where a question "
-                                            "asks for one")
+        if self.terms.types:
+            rows["inside"] = self._inside
+            rows["at"] = lambda parser: _refuse("at(p) is a value of a library's type, so it can stand only where a "
+                                                "question asks for one")
         return rows
 
     def scope(self, parameters: tuple[tuple[str, str], ...], result: str | None = None,
@@ -185,7 +195,8 @@ class LibraryWords:
     def _named_object(self, parser: Parser, what: str) -> Thing:
         found = self._thing(parser, what)
         if not self.is_object(found.kind):
-            raise ExpressionError(f"{what} is about objects of the library, such as {self.objects[0].name}(p)")
+            example = self.objects[0].name if self.objects else _STRING.type
+            raise ExpressionError(f"{what} is about objects, such as {example}(p)")
         return found
 
     def _inside(self, parser: Parser) -> Term:
@@ -203,7 +214,7 @@ class LibraryWords:
         right = self._thing(parser, "apart(...)")
         parser.need(")")
         if not self.is_object(left.kind) and not self.is_object(right.kind):
-            raise ExpressionError("apart(...) is about at least one object of the library; for two ranges use separate(p, n, q, k)")
+            raise ExpressionError("apart(...) is about at least one object; for two ranges use separate(p, n, q, k)")
         return self.apart(left, right, parser.before)
 
     def _distinct(self, parser: Parser) -> Term:
@@ -217,7 +228,7 @@ class LibraryWords:
         kind, name = parser.rows[parser.at]
         parser.at += 1
         if kind != "name" or not self.is_object(name):
-            raise ExpressionError(f"size(...) is about a type of objects of the library, not {name!r}")
+            raise ExpressionError(f"size(...) is about a type of objects, not {name!r}")
         parser.need(")")
         return number(self.size(name))
 

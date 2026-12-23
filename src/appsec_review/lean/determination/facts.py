@@ -20,8 +20,9 @@ a caller that creates the object with the fact already true. That is a ``caller_
 own, which the independent check judges, so a decision that needs it does not rest on proofs alone.
 
 This leaves three things to the independent check of the assumption: whether anything other than
-these functions can change what the fact speaks of, whether the object is never used after an
-ending function, and whether each wording for one function says the same as the fact.
+these functions can change what the fact speaks of, whether no function that needs the fact starts
+after an ending function and before the fact is true again, and whether each wording for one function
+says the same as the fact.
 ``facts_needed`` finds by itself every member of the named classes that is in none of the lists.
 """
 from __future__ import annotations
@@ -59,7 +60,7 @@ NOT_ATTEMPTED = "no attempt to prove it is recorded"
 
 # Facts of the expression language that say what memory contains, and not only that it is there.
 _CONTENT = frozenset({"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "ptr", "initialized", "plain",
-                      "terminated", "strlen", "same"})
+                      "terminated", "strlen", "same", "string", "text", "has_text", "c_text", "has_c_text"})
 
 
 @dataclass(frozen=True, slots=True)
