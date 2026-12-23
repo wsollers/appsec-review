@@ -1,0 +1,113 @@
+{
+  "schema": "appsec-review/lean-library-descriptions/1",
+  "library_id": "libstdcxx-14.2.0",
+  "documentation": "https://gcc.gnu.org/onlinedocs/gcc-14.2.0/libstdc++/manual/",
+  "origin": "model",
+  "headers": [
+    {
+      "path": "usr/include/c++/13/bits/basic_string.h",
+      "sha256": "a59d74827107619a8b6c78dd8aef60a19d87154ae483f6b8546f10841800a12b"
+    },
+    {
+      "path": "usr/include/c++/13/bits/chrono.h",
+      "sha256": "b089fb4acacadb61685fa7b154a3641429f462a6dcb09d54fc9bc924cf9df747"
+    },
+    {
+      "path": "usr/include/c++/13/bits/functexcept.h",
+      "sha256": "8737dd16b0c905da8d84449e44a260be8b0076ad933260c4b2756aab9eee41b0"
+    },
+    {
+      "path": "usr/include/c++/13/bits/hash_bytes.h",
+      "sha256": "2d67eacaf1c34dad0d25475dac84128f2d3b45ab3260bb0e9973b2d1949d7e59"
+    },
+    {
+      "path": "usr/include/c++/13/stdexcept",
+      "sha256": "cb5eef895abb12dea1c4e9bea24cbad86a5ec92a1f952e21f0c30da9e7a88b74"
+    }
+  ],
+  "terms": {
+    "name": "libstdc++",
+    "version": "14.2.0, used with the headers of 13.3.0",
+    "types": [],
+    "questions": [],
+    "stand_in": null
+  },
+  "functions": [
+    {
+      "entry_id": "hash-bytes",
+      "symbols": [
+        {
+          "symbol": "_ZSt11_Hash_bytesPKvmm",
+          "compiled": "i64 (ptr, i64, i64)"
+        }
+      ],
+      "statement": "std::_Hash_bytes, which std::hash uses, computes a hash of the arg2 bytes at arg1, which have to be set, and changes nothing. Nothing is said about the number. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires plain(arg1, arg2.toNat)",
+      "documentation": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/libsupc%2B%2B/hash_bytes.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/libsupc%2B%2B/hash_bytes.cc"
+    },
+    {
+      "entry_id": "runtime-error-from-text",
+      "symbols": [
+        {
+          "symbol": "_ZNSt13runtime_errorC1EPKc",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZNSt13runtime_errorC2EPKc",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "This constructor of std::runtime_error makes the exception object in the 16 bytes at arg1 and copies the zero-terminated text at arg2 into new memory. It changes no other memory. It can throw std::bad_alloc instead. The text must not overlap the object. Both compiled forms do the same: one makes a whole object, the other the runtime_error part of a derived class.",
+      "lean_expr": "returns or throws; requires writable(arg1, 16) ∧ aligned(arg1, 8) ∧ terminated(arg2) ∧ separate(arg1, 16, arg2, strlen(arg2) + 1); changes arg1, 16; creates",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/runtime.error, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/cow-stdexcept.cc"
+    },
+    {
+      "entry_id": "string-compare-string",
+      "symbols": [
+        {
+          "symbol": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmRKS4_",
+          "compiled": "i32 (ptr, i64, i64, ptr)"
+        }
+      ],
+      "statement": "std::string::compare(pos, n, text) compares at most n bytes of the first string, from pos on, with the second one. It reads the length at offset 8 and the characters behind the pointer at offset 0 of both and changes nothing. The result is 0 only if the compared part is as long as the second string. This covers a pos inside the first string or at its end, for which it cannot throw. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u64(arg1 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg1), u64(arg1 + 8)) ∧ arg2.toNat ≤ u64(arg1 + 8) ∧ aligned(arg4, 8) ∧ u64(arg4 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg4), u64(arg4 + 8)); ensures result.toInt = 0 → (arg2.toNat + u64(arg4 + 8) ≤ u64(arg1 + 8) ∧ u64(arg4 + 8) ≤ arg3.toNat)",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/string.compare, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.h"
+    },
+    {
+      "entry_id": "string-compare-text",
+      "symbols": [
+        {
+          "symbol": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc",
+          "compiled": "i32 (ptr, i64, i64, ptr)"
+        }
+      ],
+      "statement": "std::string::compare(pos, n, text) compares at most n bytes of the string at arg1, from pos on, with the zero-terminated text at arg4 and returns a number. It changes no memory. This covers a pos inside the string or at its end, for which it cannot throw. Nothing is said about which number comes back. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u64(arg1 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg1), u64(arg1 + 8) + 1) ∧ arg2.toNat ≤ u64(arg1 + 8) ∧ terminated(arg4)",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/string.compare, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.h"
+    },
+    {
+      "entry_id": "system-clock-now",
+      "symbols": [
+        {
+          "symbol": "_ZNSt6chrono3_V212system_clock3nowEv",
+          "compiled": "i64 ()"
+        }
+      ],
+      "statement": "std::chrono::system_clock::now returns the time as a number of nanoseconds since 1970 that is not negative. It changes no memory. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds and refuses to set an earlier date than 1970. Two calls can return different times, and a later call can return an earlier time. Nothing here says that the clock is right.",
+      "lean_expr": "returns; ensures 0 ≤ result.toInt",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/time.clock.system, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/chrono.cc, https://manpages.ubuntu.com/manpages/noble/en/man2/clock_gettime.2.html"
+    },
+    {
+      "entry_id": "throw-system-error",
+      "symbols": [
+        {
+          "symbol": "_ZSt20__throw_system_errori",
+          "compiled": "void (i32)"
+        }
+      ],
+      "statement": "std::__throw_system_error always throws a std::system_error, or a std::bad_alloc if memory has run out, and never returns. No clause can say that a call never returns, so the formal text allows both. It changes no memory that the program can already reach.",
+      "lean_expr": "returns or throws; creates",
+      "documentation": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/functexcept.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/system_error.cc"
+    }
+  ]
+}
