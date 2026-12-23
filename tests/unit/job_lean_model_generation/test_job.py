@@ -26,6 +26,7 @@ from appsec_review.lean.determination.libraries import (
 )
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest
 from appsec_review.lean.determination.object_access import AccessWay, ObjectAccess
+from appsec_review.lean.determination.thread_access import ThreadAccess
 from appsec_review.lean.determination.vocabulary import AuthorKind, NotModeledReason, TypeForm
 from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
@@ -98,6 +99,7 @@ def test_first_round_publishes_every_document_and_the_build_the_models_came_from
     assert set(got.dispositions(NAME).values()) == {"generated"}
     assert got.has("lean_model_package") and got.has("lean_model_source_map") and got.has("lean_source_regions")
     assert not got.has("lean_object_access"), "no contract has a fact about an object"
+    assert not got.has("lean_thread_access"), "no contract names a program"
     tool_io = got.out / "lean_model_generation_tool_io"
     assert list((tool_io / NAME / "lean" / "out").rglob("*.olean"))
     saved = load_capture(tool_io / fakes.PROFILE / "capture", got.out.parents[4])
@@ -525,14 +527,35 @@ def test_who_can_change_what_a_fact_speaks_of_is_worked_out_once_for_all_contrac
     assert got.result["object_facts"] == {fakes.PROFILE: {"facts": 2, "answered": 2, "obstacles": {}}}
 
 
+def test_what_other_threads_can_write_is_published_for_every_named_program(bench: Bench) -> None:
+    files = {"a.c": "count top global i32 0\nlook ir %1 = load i32, ptr @count ; ret i32 %1\n"
+                    "work ir store i32 %x, ptr @count ; ret i32 0\n"
+                    "main ir %1 = call i32 @pthread_create(ptr null, ptr null, ptr @work, ptr null) ; "
+                    "%r = call i32 @look(i32 %x) ; ret i32 %r\n", "b.c": "other and 7\n"}
+    programs = [{"program_id": path, "main_path": path, "callers_checked": True, "function_ids": None}
+                for path in ("a.c", "gone.c")]
+    got = bench.run({"look": {**bench.contract(files, ("look",), "look"), "programs": programs}}, files)
+
+    found = examples.closed(ThreadAccess.from_mapping(got.read("lean_thread_access", f"{fakes.PROFILE}/thread-access.json")))
+    assert found.inventory == manifest_of(got, "look").inventory and not got.has("lean_object_access")
+    program = found.program("a.c")
+    assert program is not None and (row := program.function("look")) is not None
+    assert [[line.key for line in item.written_in] for item in row.contested] == [["work"]]
+    counts = got.result["thread_facts"][fakes.PROFILE]
+    assert {name: value for name, value in counts.items() if name != "obstacles"} == {
+        "programs": 2, "followed": 1, "functions": 1, "without_writes_by_others": 0}
+    assert sum(counts["obstacles"].values()) == 1
+
+
 def test_objects_that_cannot_be_followed_cost_no_component_its_models(bench: Bench) -> None:
     def broken(*_: Any) -> Any:
         raise MemoryError("too many objects")
 
-    bench.monkeypatch.setattr(job_module, "object_access", broken)
+    bench.monkeypatch.setattr(job_module, "program_access", broken)
     got = bench.run({"set": keeping(bench.contract(COUNTS, ("set",), "set"), "set")}, COUNTS)
 
-    assert got.component("set")["status"] == "generated" and not got.has("lean_object_access")
+    assert got.component("set")["status"] == "generated"
+    assert not got.has("lean_object_access") and not got.has("lean_thread_access")
     assert [gap["reason"] for gap in got.result["gaps"]] == [
         f"following the objects of build profile {fakes.PROFILE} failed: MemoryError: too many objects"]
 
