@@ -126,6 +126,10 @@ You are the **Master Control Chat** for `appsec-review`. You coordinate the end-
        --dest-root /mnt/f/dossiers \
        --smoke-guide <ANSWER_KEY_DIR>
      ```
+   - **Mandatory Post-Review-Run Docker Purge & Docker/WSL Space Reclaim (After Every Whole Review Run):** Before launching the next review run (once zero Dagster runs or sibling containers are active):
+     1. Stop the Dagster stack cleanly (`.venv/bin/python deploy/dagster/bin/lifecycle.py stop`).
+     2. Prune stopped containers and BuildKit cache (`docker container prune -f && docker builder prune -af`), and remove **only unpinned/unused** images while strictly protecting every `sha256:` ID and tag in `deploy/dagster/host-pins.toml` (`[images]` + `[[preinstalled_runtimes]]`), `containers/catalog.toml`, `audit-codeql:*`, `appsec-review-codeql:*`, `audit-buildenv-*`, `appsec-review/buildenv-*`, and `appsec-review/tool-*` (verify afterward with `.venv/bin/appsec-review update-image-pins` dry check).
+     3. Run `sudo fstrim -av` (or `wsl -d Ubuntu-22.04 -u root -- fstrim -av`). Before restarting `docker.service` or running `wsl --shutdown`, check `docker ps` and message any active peer coordinator on WSL (e.g., `Lean Formalization`) and wait for explicit confirmation that its child sessions/containers (`appsec-<hex>`) are paused/stopped, then restart `docker.service` / recycle WSL (`wsl --shutdown` followed by `wsl -d Ubuntu-22.04 -u root -- systemctl start docker.service`) to reclaim `ext4.vhdx` / host disk space.
    - Partition approved fixes into **strictly file-disjoint WSL worktrees** off `main` and dispatch parallel Autopilot agent sessions (`create_session` / `task`), allowing each agent to plan and dispatch its own sub-agents to finish rapidly.
 
 3. **Serial Integration & Dual-Remote Push (When No Dagster Run Is `STARTED`):**
@@ -472,8 +476,9 @@ You are the **Independent Clean Re-Sign & Fresh Rerun Launcher** for `appsec-rev
 2. **Verify Host Systemd Slice Headroom Matches Compose Ceilings:**
    - Inspect `/sys/fs/cgroup/appsecreview.slice/memory.max` (`>= 28 GiB`) and `/sys/fs/cgroup/appsecreview.slice/appsecreview-services.slice/memory.max` (`>= 20 GiB`, `pids.max >= 6400`). If the host slice limits are still at legacy `8G`/`20G` and `scripts/configure-wsl-slices.sh` is available with passwordless `sudo`, apply it; otherwise report the exact `sudo scripts/configure-wsl-slices.sh` command if `sudo` requires interactive authentication.
 
-3. **Apply Requested Prior-Run Cleanup (`<CLEANUP_POLICY>`):**
+3. **Apply Requested Prior-Run Cleanup & Post-Review-Run Docker/WSL Space Reclaim (`<CLEANUP_POLICY>`):**
    - Never delete immutable historical runs unless `<CLEANUP_POLICY>` explicitly names a disposable run directory to archive/clean. Clear stale resource-admission leases only through supported operator commands when zero runs are active.
+   - After every completed whole review run (when zero Dagster runs are active): stop Dagster (`lifecycle.py stop`), run `docker container prune -f && docker builder prune -af`, remove only unreferenced/unpinned images (protecting every image ID and tag in `deploy/dagster/host-pins.toml` `[images]` + `[[preinstalled_runtimes]]`, `containers/catalog.toml`, `audit-codeql:*`, `appsec-review-codeql:*`, `audit-buildenv-*`, `appsec-review/buildenv-*`, and `appsec-review/tool-*`), and run `fstrim -av`. Before restarting `docker.service` or running `wsl --shutdown`, check `docker ps` (`appsec-<hex>`) and get explicit safe-stop confirmation from any active peer WSL coordinator (e.g., `Lean Formalization`), then restart `docker.service` / recycle WSL to recover host disk space, confirming `.venv/bin/appsec-review update-image-pins` reports `0` failures.
 
 4. **Re-Sign Mounted Sources & Reload Dagster Services (`lifecycle.py reload`):**
    - Run `.venv/bin/python deploy/dagster/bin/lifecycle.py reload` from `<OWNING_LINUX_CHECKOUT>`.
