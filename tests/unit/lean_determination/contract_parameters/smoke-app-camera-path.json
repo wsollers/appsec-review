@@ -34,7 +34,5 @@
     "(anonymous namespace)::PathEditor::selected": "this_:Ptr out:Ptr",
     "(anonymous namespace)::PathEditor::insert::(unnamed)::operator()": "this_:Ptr a:Ptr b:Ptr"
   },
-  "outside": {
-    "_ZNSt13runtime_errorC2EPKc": "void (ptr, ptr)"
-  }
+  "outside": {}
 }

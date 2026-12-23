@@ -134,7 +134,8 @@ def translator_tool() -> Tool:
 @cache
 def _member_rule() -> Dependency:
     """The code that decides how far a pointer to a member may reach, so other edits don't reopen the question."""
-    parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.offsets)
+    parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.own_pointer, _Translator.limit,
+             _Translator.offsets)
     files = (Path(__file__).with_name(f"{name}.py").read_text("utf-8") for name in ("limits", "pointees", "pointers"))
     text = digest(*map(inspect.getsource, parts), *files)
     return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", text)

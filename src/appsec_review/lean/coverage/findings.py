@@ -69,6 +69,7 @@ def _statement(item: Parsed[FrozenProposition], functions: _Functions, inputs: I
         "statement_sha256": record.statement_sha256, "in_words": list(record.reading), "function_id": record.function_id,
         "other_versions": list(record.other_versions), "model_functions": list(record.model_functions),
         "property": plain(record.property), "claimed_error_kinds": plain(record.claimed_error_kinds),
+        "claimed_endings": plain(record.claimed_endings),
         "precondition_ids": list(record.precondition_ids), "assumption_ids": list(record.assumption_ids),
         "disputed_assumption_ids": list(record.disputed_assumption_ids), "source": item.source,
     }

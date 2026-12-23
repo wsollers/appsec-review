@@ -259,6 +259,15 @@ class ConditionText:
                    tuple(dict.fromkeys(map(_about, row.describes))), row.source_refs, row.lean_expr)
 
 
+# How a line starts that names what a description takes for granted. The agent is told to believe such a line,
+# so no text that somebody wrote may contain it.
+_GRANTED = "The description takes this for granted"
+
+
+def _claims_granted(line: str) -> bool:
+    return " ".join(_GRANTED.casefold().split()[2:]) in " ".join(line.casefold().split())
+
+
 @dataclass(frozen=True, slots=True)
 class StatementCheckRequest(Document):
     """Everything the checking agent is given, besides its fixed prompt.
@@ -281,6 +290,13 @@ class StatementCheckRequest(Document):
     conditions: tuple[ConditionText, ...]
     excerpts: tuple[Excerpt, ...]
     omitted: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        for line in self.reading:
+            start, _, named = line.partition(": ")
+            by_code = self.subject is CheckSubject.ASSUMPTION and start.startswith(_GRANTED) and "\n" not in line
+            if _claims_granted(line if not by_code else named):
+                raise ValueError(f"a text in the question contains {_GRANTED!r}, which only code may write there")
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> StatementCheckRequest:
@@ -499,14 +515,16 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
             keepers.contracts or keepers.starts_by or any(row.apart_by for row in keepers.wordings))):
         raise ValueError(f"asking about {assumption.assumption_id} requires its contract, which states what it names")
     _require_contracts(assumption, others)
+    granted = [_granted(row) for row in (_limits(assumption, contract, manifest) if contract is not None else {}).values()]
+    said = (*_keepers(assumption, manifest, contract, others),
+            *(describe_outside(assumption, manifest, contract) if manifest is not None else ()))
+    if any(map(_claims_granted, said)):
+        raise ValueError(f"a text about {assumption.assumption_id} contains {_GRANTED!r}, which only code may write there")
     return CheckTask(
         CheckSubject.ASSUMPTION, assumption.assumption_id,
         assumption.content_sha256 if contract is None else assumption_sha256(assumption, contract, others, manifest), None,
         author or Agent(assumption.origin, "assumption-author"), StatementCheckRequest(
-            CheckSubject.ASSUMPTION, _question(assumption), None, None, (),
-            (*_keepers(assumption, manifest, contract, others),
-             *(_granted(row) for row in (_limits(assumption, contract, manifest) if contract is not None else {}).values()),
-             *(describe_outside(assumption, manifest, contract) if manifest is not None else ())),
+            CheckSubject.ASSUMPTION, _question(assumption), None, None, (), (*granted, *said),
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
 
 
@@ -514,7 +532,7 @@ def _granted(limit: ExternalAssumption) -> str:
     """How a question names what the description takes for granted, so that nobody has to look for it there."""
     how = ("a search of every program decides whether it holds" if limit.searched
            else "a question of its own decides whether it holds")
-    return f"The description takes this for granted, and {how}: {limit.statement}"
+    return f"{_GRANTED}, and {how}: {' '.join(limit.statement.split())}"
 
 
 def _require_contracts(assumption: ExternalAssumption, others: Mapping[str, Modeled]) -> None:

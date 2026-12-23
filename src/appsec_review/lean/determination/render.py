@@ -115,6 +115,7 @@ from .vocabulary import (
     FunctionRole,
     ModelErrorKind,
     PropertyTemplate,
+    RunEnding,
     UndecidedReason,
 )
 
@@ -888,6 +889,11 @@ _FAULTS = {
     ModelErrorKind.UNREACHABLE_EXECUTED: "reaching code declared unreachable",
     ModelErrorKind.CALLEE_PRECONDITION: "a call that breaks the conditions of the called function",
 }
+_ENDINGS = {
+    RunEnding.NEVER_ENDS: "a call that never ends",
+    RunEnding.ABORTS: "the program being stopped by an abort or a failed assertion",
+    RunEnding.THROWS: "an exception that leaves the function and that nothing in the program handles",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -1108,11 +1114,12 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
         if defined(claimed) is not None:
             yield ("If a number or pointer this reads from memory is missing, uninitialized or partial, the claim "
                    "is false.")
-    faults = " or ".join(_FAULTS[row] for row in proposition.claimed_error_kinds)
+    shown = [_FAULTS[row] for row in proposition.claimed_error_kinds]
+    shown += [_ENDINGS[row] for row in proposition.claimed_endings]
     missing = "the property above being false" if claimed is not None else ""
     endless = never_ends(claim, proposition.mapping.derived_failure)
     otherwise = "a call that never ends" if endless else "undefined behaviour"
-    yield f"The finding is taken to report: {' or '.join(filter(None, (missing, faults))) or otherwise}."
+    yield f"The finding is taken to report: {' or '.join(filter(None, (missing, *shown))) or otherwise}."
     if endless:
         yield ("The finding says, or could say, that a call never ends. Such a call makes the statement false as well, but no "
                "test can show one. So for that the statement can dismiss the finding, but not confirm it.")
