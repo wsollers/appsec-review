@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from appsec_review.jobs.job_lean_correspondence.correspond import ModelMismatch, round_gaps
+from appsec_review.jobs.job_lean_correspondence.correspond import ImageNotUsable, ModelMismatch, round_gaps
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Disposition
 from tests.unit.job_lean_correspondence.fakes import DISAGREED, UNNOTICED, Fake, run, saved
 from tests.unit.lean_determination.examples import Target, function
@@ -13,11 +13,12 @@ from tests.unit.lean_determination.examples import Target, function
 #: Three modeled functions. The contract names ``serve``, which calls the other two.
 WHOLE = Target(scope=("serve",))
 BOOM = RuntimeError("the container was killed")
+OTHER_IMAGE = ImageNotUsable("local image digest mismatch")
 
 
 def gaps(done) -> list[tuple[str, str]]:
     rows = round_gaps("packet", done, "compare.x")
-    assert not any(row["retryable"] for row in rows), "one component's gap would make every resume repeat the job"
+    assert not any(row["retryable"] for row in rows), "only an image that could not be used is worth repeating the job for"
     return [(row["code"].upper(), row["scope_id"]) for row in rows]
 
 
@@ -53,7 +54,7 @@ def test_a_function_that_fails_is_tried_alone_and_costs_no_other_its_record(faul
     done = run(WHOLE, fake)
 
     assert levels(done) == {"parse": "none", "read_u16": "tested", "serve": "tested"}
-    assert fake.calls[0] == ("parse", "read_u16", "serve") and fake.calls[-1] == ("parse",)
+    assert fake.calls[0] == ("parse", "read_u16", "serve") and ("parse",) in fake.calls
     assert done.unfinished == ("parse",) and reason in (done.records["parse"].reason or "")
     assert done.records["parse"].tested is None
     assert gaps(done) == [("PRODUCER_FAILED", "parse")]
@@ -67,15 +68,34 @@ def test_time_lost_in_a_failed_attempt_is_part_of_the_cost() -> None:
     assert sum(row.cost.wall_ms for row in done.records.values()) >= 18_000
 
 
-def test_functions_of_the_contract_go_first_and_those_not_reached_say_so() -> None:
+def test_functions_not_reached_say_so() -> None:
     fake = Fake(seconds=10)
     done = run(WHOLE, fake, total=15, size=1)
 
-    assert fake.calls[0] == ("serve",) and len(fake.calls) == 2
+    assert len(fake.calls) == 2
     assert len(done.not_reached) == 1 and done.unfinished == done.not_reached
     late = done.records[done.not_reached[0]]
     assert late.level is CorrespondenceLevel.NONE and "not reached within the 15 s" in (late.reason or "")
     assert gaps(done) == [("TRUNCATED", "packet")]
+
+
+def test_named_functions_are_completed_one_after_the_other_and_the_nearest_to_complete_goes_first() -> None:
+    # No model needs ``alone``, because its caller has none.
+    target = Target(scope=("assembly", "broad", "small"), not_modeled=frozenset({"assembly"}), functions=(
+        function("alone", 1, "alone"),
+        function("assembly", 6, "assembly", ("alone",)),
+        function("broad", 11, "broad", ("part", "piece")),
+        function("part", 21, "part"),
+        function("piece", 31, "piece"),
+        function("small", 41, "small", ("tail",)),
+        function("tail", 51, "tail")))
+    fake = Fake({"small": BOOM, "tail": BOOM, "piece": BOOM})
+    first = run(target, fake, size=1)
+
+    assert [name for name, in fake.calls] == ["small", "tail", "broad", "part", "piece", "alone"]
+    fake = Fake()
+    run(target.changed("two"), fake, saved(target, first), size=1)
+    assert [name for name, in fake.calls] == ["piece", "small", "tail"], "records that are kept are not left to do"
 
 
 def test_nothing_starts_when_no_time_is_left() -> None:
@@ -156,6 +176,45 @@ def test_when_no_comparison_can_start_kept_records_survive_and_one_gap_says_why(
     assert again.unfinished == ("parse", "serve")
     assert "the build image is missing" in (again.records["parse"].reason or "")
     assert gaps(again) == [("PRODUCER_BLOCKED", "packet")]
+
+
+def test_a_resume_tries_again_when_an_image_could_not_be_used_at_the_start() -> None:
+    def start():
+        raise OTHER_IMAGE
+
+    gap, = round_gaps("packet", run(WHOLE, Fake(), start=start), "compare.x")
+
+    assert (gap["code"], gap["scope_id"], gap["retryable"]) == ("producer_blocked", "packet", True)
+    assert "3 functions" in gap["reason"] and "local image digest mismatch" in gap["reason"]
+
+
+@pytest.mark.parametrize("plan, total, tested", [
+    ({"parse": OTHER_IMAGE}, 1000, ["read_u16", "serve"]),
+    ({"parse": OTHER_IMAGE}, 15, []),
+], ids=["tried-alone", "then-out-of-time"])
+def test_a_resume_tries_again_when_an_image_could_not_be_used_later(plan, total: int, tested: list[str]) -> None:
+    done = run(WHOLE, Fake(plan, seconds=10), total=total)
+
+    rows = round_gaps("packet", done, "compare.x")
+    assert [name for name, level in levels(done).items() if level == "tested"] == tested
+    assert set(done.without_image) == set(done.unfinished) == set(done.records) - set(tested)
+    assert [(row["code"], row["scope_id"], row["retryable"]) for row in rows] == [("producer_blocked", "packet", True)]
+    assert f"{len(done.unfinished)} functions" in rows[0]["reason"]
+
+
+@pytest.mark.parametrize("second, expected", [
+    (None, []), (BOOM, [("PRODUCER_FAILED", "parse")])], ids=["compared", "other-failure"])
+def test_an_image_that_could_be_used_again_leaves_no_gap(second, expected: list[tuple[str, str]]) -> None:
+    class Again(Fake):
+        def compare(self, unit, symbols):
+            if not self.calls:
+                self.calls.append(tuple(symbols))
+                raise OTHER_IMAGE
+            return super().compare(unit, symbols)
+
+    done = run(WHOLE, Again({"parse": second} if second else {}))
+
+    assert done.without_image == {} and gaps(done) == expected
 
 
 def test_the_round_of_another_contract_is_refused() -> None:

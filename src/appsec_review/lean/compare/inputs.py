@@ -53,6 +53,8 @@ class Buffer:
 class Case:
     buffers: list[Buffer] = field(default_factory=list)
     args: list[tuple[str, Target, int]] = field(default_factory=list)
+    #: What functions outside the model answer, in the form of ``answers.py``. Only a model reads them.
+    answers: str = ""
 
     @property
     def names(self) -> set[str]:
@@ -75,6 +77,8 @@ class Case:
                 out += ["h", str(x)]
             else:
                 out += ["n"] if kind == "n" else ["i", f"{x:x}"] if kind == "i" else ["p", shown(x), str(y)]
+        if self.answers:
+            out.append(self.answers)
         return " ".join(out)
 
 
@@ -147,6 +151,7 @@ class Generator:
         self.strings = sorted({s for f in (fn, *related) for s in string_constants(module, f)})
         self.numbers = floats.constants((fn, *related))
         self.scalars = [p for p in self.params if p.role == "value" and self.is_integer(p.type)]
+        self._members: dict[tuple[Module, int | None], list[dict[str, Any]]] = {}
         self.case = Case()
         self.rng = random.Random(0)
         self.friendly = True
@@ -229,7 +234,7 @@ class Generator:
 
     def scramble(self) -> None:
         """Leave a few bytes indeterminate."""
-        full = [b for b in self.case.buffers if b.data and not variables.is_guard(b)]
+        full = [b for b in self.case.buffers if b.data and not variables.always_set(b)]
         for b in self.rng.sample(full, min(len(full), 1)):
             for _ in range(self.rng.randint(1, 4)):
                 k = self.rng.randrange(len(b.data))
@@ -455,7 +460,6 @@ class Generator:
     def composite(self, d: dict[str, Any], b: int, off: int, depth: int, whole: dict[str, Any]) -> None:
         name = str(d.get("name", ""))
         tag = d.get("tag")
-        elements = [self.m.di(e) or {} for e in self.m.di_list(d.get("elements"))]
         if tag == "DW_TAG_array_type":
             base = d.get("baseType")
             size = sizeof(self.m, base)
@@ -470,7 +474,7 @@ class Generator:
             return
         if tag == "DW_TAG_union_type":
             size = int(d.get("size", 0)) // 8
-            first = [e for e in elements if e.get("tag") == "DW_TAG_member" and e.get("name") != "_M_empty"]
+            first = [e for e in self.members(d) if e.get("tag") == "DW_TAG_member" and e.get("name") != "_M_empty"]
             if first:
                 self.fill(first[0].get("baseType"), str(first[0].get("name", "")), b, off, None, depth)
             for i in range(off, off + size):
@@ -494,12 +498,12 @@ class Generator:
             return
         if name.startswith(UNSUPPORTED):
             raise NoGenerator(f"std::{name.split('<')[0]}")
-        if "size" not in d or (not elements and int(d["size"]) > 8):
+        if "size" not in d or (not self.m.di_list(d.get("elements")) and int(d["size"]) > 8):
             raise NoGenerator(f"type {name or '?'} is incomplete")
         scope = _Scope()
-        for e in elements:
+        for e in self.members(d):
             flags = str(e.get("flags", ""))
-            if e.get("tag") not in ("DW_TAG_member", "DW_TAG_inheritance") or "DIFlagStaticMember" in flags:
+            if "DIFlagStaticMember" in flags:
                 continue
             at = int(e.get("offset", 0))
             if str(e.get("name", "")).startswith("_vptr"):
@@ -521,11 +525,18 @@ class Generator:
                 self.fill(e.get("baseType"), str(e.get("name", "")), b, off + at // 8, scope, depth, whole if base and not at else None)
         self.settle(scope)
 
+    def members(self, d: dict[str, Any]) -> list[dict[str, Any]]:
+        """The data members and base classes. A class of the standard library also has hundreds of functions."""
+        at = self.m, d.get("elements")
+        if at not in self._members:
+            nodes = (self.m.di(e) or {} for e in self.m.di_list(at[1]))
+            self._members[at] = [e for e in nodes if e.get("tag") in ("DW_TAG_member", "DW_TAG_inheritance")]
+        return self._members[at]
+
     def is_empty(self, d: dict[str, Any]) -> bool:
         if d.get("tag") not in ("DW_TAG_structure_type", "DW_TAG_class_type"):
             return False
-        for e in self.m.di_list(d.get("elements")):
-            x = self.m.di(e) or {}
+        for x in self.members(d):
             if x.get("tag") == "DW_TAG_member" and "DIFlagStaticMember" not in str(x.get("flags", "")):
                 return False
             if x.get("tag") == "DW_TAG_inheritance" and not self.is_empty(strip(self.m, x.get("baseType"))[1] or {}):

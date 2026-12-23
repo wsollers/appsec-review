@@ -464,7 +464,7 @@ def _thing(word: str, text: str, scope: Scope, words: LibraryWords) -> Thing:
     if term.op != "fact" or term.meaning is None or not words.is_object(term.name) or not term.before:
         raise ExpressionError(f"{word}: {text} is no object; write it as "
                               f"{words.objects[0].name if words.objects else 'string'}(p)")
-    return Thing(term.name, term.args)
+    return Thing.of(term)
 
 
 def _change(text: str, scope: Scope, words: LibraryWords) -> tuple[Term, Term, Term | None]:

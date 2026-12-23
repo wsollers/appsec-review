@@ -134,8 +134,8 @@ _NO_FORMAT = re.compile(r"open(?:at)?(?:64)?|(?:mq|sem)_open|fcntl(?:64)?|ioctl|
 # Their arguments say what is written, are behind a pointer, or are wide characters. No clause covers that.
 _NOT_DESCRIBED = re.compile(r"(?:__isoc\d+_)?v?[fs]?w?scanf|v(?:f|s|sn|d|as)?printf|__v\w*printf_chk|(?:__)?vsyslog(?:_chk)?"
                             r"|v(?:err|warn)x?|_*v?[fs]?wprintf(?:_chk)?|_Z\w*__va_list_tag\w*")
-# What a C library calls the function behind the macro ``errno``.
-_ERRNO_PLACE = frozenset({"__errno_location", "__errno", "___errno", "_errno", "__error"})
+#: The functions that ``errno`` stands for in C code. They return its address.
+ERRNO_PLACE = frozenset({"__errno_location", "__errno", "___errno", "_errno", "__error"})
 _FIRST = ("returns", "returns or throws", "returns or ends", "throws")
 _ENDS = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as .*, ends the program\.")
 # The library functions with a rule in the model that stops, and the name it gives.
@@ -339,7 +339,7 @@ class Outside:
             unknown |= missing
             left = [row for row in required(ensures) if variables_of(row) <= known]
             ensures = both(*left) if left else None
-        if signature.symbol in _ERRNO_PLACE and not any(map(_is_errno, required(ensures) if ensures is not None else ())):
+        if signature.symbol in ERRNO_PLACE and not any(map(_is_errno, required(ensures) if ensures is not None else ())):
             raise ExpressionError(f"{signature.symbol} is how compiled code finds errno, so its description has to say "
                                   "'ensures result = errno'. Otherwise a statement would take errno to be unchanged by calls "
                                   "that set it")
