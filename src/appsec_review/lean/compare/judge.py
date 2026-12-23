@@ -10,6 +10,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field, replace
+from posixpath import normpath
 from types import MappingProxyType
 
 from appsec_review.lean.extract.exceptions import thrown_type
@@ -480,11 +481,14 @@ def native_kind(run: Run) -> str:
 def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None:
     """The source line a report blames. Frames of code that a contract stands in for are skipped.
 
-    The harness has a ``main`` of its own below every frame of the target, which may also have one."""
+    The harness has a ``main`` of its own below every frame of the target, which may also have one.
+    UndefinedBehaviorSanitizer spells a file as the compile command or the ``#include`` does, for example
+    ``../src/a.c``. The frames have its full name."""
     frames = [f for f in report.get("frames", []) if not f[1].endswith(HARNESS)]
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
     if report.get("file") and not inner:
-        return report["file"], int(report["line"])
+        name = "".join(f"/{part}" for part in normpath(report["file"]).split("/") if part not in ("", ".", ".."))
+        return next((f[1] for f in frames if f[1].endswith(name)), report["file"]), int(report["line"])
     for _, file, line in frames[inner:]:
         if file and line and "compiler-rt" not in file and file != "??":
             return file, line
