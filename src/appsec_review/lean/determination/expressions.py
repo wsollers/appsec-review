@@ -37,8 +37,8 @@ import re
 from types import MappingProxyType
 
 # Everything taken from the Lean support library is named here or in ``HELPERS``.
-MEM, POINTER, NULL, BYTE, BLOCK, KIND = (
-    f"CxxModel.{name}" for name in ("Mem", "Ptr", "Ptr.null", "Byte", "Block", "Kind"))
+MEM, POINTER, NULL, BYTE, BLOCK, KIND, VALUE = (
+    f"CxxModel.{name}" for name in ("Mem", "Ptr", "Ptr.null", "Byte", "Block", "Kind", "Val"))
 BEFORE, AFTER, RESULT = "mem'", "after'", "result'"
 
 _MAX_TERMS, _MAX_DEPTH, _MAX_CASES = 200, 40, 20_000
@@ -181,6 +181,76 @@ def separate' (p : {POINTER}) (n : Int) (q : {POINTER}) (k : Int) : Bool :=
   match p, q with
   | .loc b i, .loc c j => b != c || decide (n ≤ 0) || decide (k ≤ 0) || decide (i + n ≤ j) || decide (j + k ≤ i)
   | _, _ => true""", ()),
+    "digits'": ("""\
+/-- The decimal number at the start of a text, 0 if there is none, and what follows it. -/
+def digits' (n : Nat) : List Char → Nat × List Char
+  | [] => (n, [])
+  | c :: t => if '0' ≤ c ∧ c ≤ '9' then digits' (10 * n + (c.toNat - 48)) t else (n, c :: t)""", ()),
+    "count'": (f"""\
+/-- A width or a precision: a number, or `*` for the next argument. With what is left of both lists. -/
+def count' (t : List Char) (vs : List {VALUE}) : Option (Int × List Char × List {VALUE}) :=
+  match t, vs with
+  | '*' :: t, .int 32 n :: vs => some (n.toInt, t, vs)
+  | '*' :: _, _ => none
+  | t, vs => some ((digits' 0 t).1, (digits' 0 t).2, vs)""",
+               ("digits'",)),
+    "size'": ("""\
+/-- How many bits the length letters stand for, and what follows them. -/
+def size' : List Char → Option Nat × List Char
+  | 'h' :: 'h' :: t | 'h' :: t => (some 32, t)
+  | 'l' :: 'l' :: t | 'l' :: t | 'j' :: t | 'z' :: t | 't' :: t => (some 64, t)
+  | t => (none, t)""", ()),
+    "conversion'": (f"""\
+/-- One conversion after its `%`, if the next arguments fit it: the string it reads and at most how
+much of it, then what is left of both lists. -/
+def conversion' (t : List Char) (vs : List {VALUE}) :
+    Option (List ({POINTER} × Option Nat) × List Char × List {VALUE}) := do
+  let flags := t.takeWhile fun c => ['-', '+', ' ', '#', '0'].contains c
+  let (_, t, vs) ← count' (t.drop flags.length) vs
+  let (limit, t, vs) ← match t with
+    | '.' :: t => (count' t vs).map fun (n, rest) => (some n, rest)
+    | t => some (none, t, vs)
+  let (size, t) := size' t
+  let bare := size.isNone && !flags.contains '#' && !flags.contains '0'
+  match t, vs with
+  | 's' :: t, .ptr p :: vs => if bare then some ([(p, limit.bind Int.toNat?)], t, vs) else none
+  | 'p' :: t, .ptr _ :: vs => if bare && limit.isNone then some ([], t, vs) else none
+  | 'c' :: t, .int 32 _ :: vs => if bare && limit.isNone then some ([], t, vs) else none
+  | c :: t, .int w _ :: vs =>
+    if w == size.getD 32 && (['o', 'x', 'X'].contains c || (['d', 'i', 'u'].contains c && !flags.contains '#'))
+    then some ([], t, vs) else none
+  | _, _ => none""", ("count'", "size'")),
+    "strings'": (f"""\
+/-- The strings that a `printf` format reads, if the arguments fit it. `n` is the length of the format. -/
+def strings' : Nat → List Char → List {VALUE} → Option (List ({POINTER} × Option Nat))
+  | _, [], _ => some []
+  | n + 1, '%' :: '%' :: t, vs => strings' n t vs
+  | n + 1, '%' :: t, vs => do
+    let (reads, t, vs) ← conversion' t vs
+    return reads ++ (← strings' n t vs)
+  | n + 1, _ :: t, vs => strings' n t vs
+  | 0, _, _ => none""", ("conversion'",)),
+    "extent'": (f"""\
+/-- How many bytes are read to print the string at `p`, at most `limit`. Nothing if they are not all there. -/
+def extent' (m : {MEM}) (p : {POINTER}) (limit : Option Nat) : Option Nat :=
+  match length' m p, limit with
+  | some n, none => some (n + 1)
+  | some n, some k => some (min (n + 1) k)
+  | none, some k => if plain' m p k then some k else none
+  | none, none => none""", ("length'", "plain'")),
+    "format'": (f"""\
+/-- Whether the arguments `vs` fit the `printf` format at `p`, all it reads is there, and none of that
+is in one of the ranges `changed`. -/
+def format' (m : {MEM}) (p : {POINTER}) (vs : List {VALUE}) (changed : List ({POINTER} × Int)) : Bool :=
+  match length' m p with
+  | none => false
+  | some n =>
+    match strings' n ((bytes' m p n).map fun | .val v => Char.ofNat v.toNat | _ => '%') vs with
+    | none => false
+    | some reads => ((p, none) :: reads).all fun (q, limit) =>
+      match extent' m q limit with
+      | none => false
+      | some k => changed.all fun (r, j) => separate' q k r j""", ("bytes'", "length'", "strings'", "extent'", "separate'")),
     "unchanged'": (f"""\
 def unchanged' (m a : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
   readable' m p n && readable' a p n && bytes' m p n == bytes' a p n""", ("readable'", "bytes'")),
@@ -305,6 +375,18 @@ FACTS = MappingProxyType({
 })
 
 
+# What only the clause ``format P`` of an outside function says. No condition can name it.
+_FORMAT = Fact((P,), C, "(format' {m} {0} [{passed}] [{changed}] = true)",
+               "the text at {0} is a printf format that fits {passed}{changed}",
+               "the bytes from p up to the first zero byte are a format for printf as the C standard defines it, and the "
+               "arguments of the call after the format fit it. There are enough of them. %s and %p get a pointer, every "
+               "other conversion and every * an integer of the right size. The text for each %s ends in a zero byte or is "
+               "at least as long as its precision. It counts what is in memory when the call is made. So if the format "
+               "can be any text, there are calls that do not fit. Floating point numbers, wide characters, %n and "
+               "numbered arguments never fit. Arguments that the format does not use are allowed. Nothing checks whether "
+               "an integer is signed, or what the pointer for a %p points to.",
+               needs=("format'",))
+_ALL_FACTS = MappingProxyType({**FACTS, "format": _FORMAT})
 EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
          "whole condition is false.")
 
@@ -682,6 +764,18 @@ def from_heap(start: Term) -> Term:
     return Term("fact", C, (start,), name="from_heap")
 
 
+def format_of(start: Term, passed: Iterable[tuple[str, str]],
+              changed: Iterable[tuple[Term, Term, Term | None]]) -> Term:
+    """That the text at ``start`` is a format for the arguments ``passed``, each a name and its Lean type.
+
+    What the call reads must not be in a range it changes. The caller says that those ranges are there.
+    """
+    return Term("fact", C, (
+        start, *(Term("passed", _TYPES[kind], (Term("parameter", _TYPES[kind], name=name),), name=kind)
+                 for name, kind in passed),
+        *(Term("range", P, tuple(row for row in span if row is not None)) for span in changed)), name="format")
+
+
 def at_most(left: Term, right: Term) -> Term:
     return Term("≤", C, (left, right))
 
@@ -696,7 +790,7 @@ def _start(term: Term) -> Term:
 
 
 def _is_memory(term: Term) -> bool:
-    return term.op == "fact" and FACTS[term.name].memory
+    return term.op == "fact" and _ALL_FACTS[term.name].memory
 
 
 def has_output(term: Term) -> bool:
@@ -1022,6 +1116,8 @@ def show(term: Term, before: bool = True) -> str:
     if term.op == "fact":
         if _is_memory(term) and term.before and not before:
             return f"old({show(term, True)})"
+        if term.name == "format":
+            return f"format({show(term.args[0], before)})"
         return f"{term.name}({', '.join(show(row, before) for row in term.args)})"
     if term.op == "¬":
         return f"¬{part(term.args[0], 6 if term.args[0].op in _COMPARE else 4)}"
@@ -1048,13 +1144,25 @@ def lean(term: Term) -> str:
         return f"(BitVec.toNat {args[0]} : Int)"
     if term.op == "signed":
         return f"(BitVec.toInt {args[0]})"
+    if term.op == "passed":
+        return encoded(term.name, term.args[0].name)
+    if term.op == "range":
+        return f"({args[0]}, {args[1] if len(args) == 2 else f'if {lean_condition(term.args[2])} then {args[1]} else 0'})"
     if term.op == "fact":
-        return FACTS[term.name].lean.format(*args, m=BEFORE if term.before else AFTER, before=BEFORE)
+        rows = {op: ", ".join(text for text, row in zip(args, term.args) if row.op == op) for op in ("passed", "range")}
+        return _ALL_FACTS[term.name].lean.format(*args, m=BEFORE if term.before else AFTER, before=BEFORE,
+                                                 passed=rows["passed"], changed=rows["range"])
     if term.op == "¬":
         return f"(¬{args[0]})"
     if term.op.startswith("move"):
         return f"(moved' {args[0]} {args[1] if term.op == 'move+' else f'(-{args[1]})'})"
     return f"({args[0]} {term.op} {args[1]})"
+
+
+def encoded(kind: str, name: str) -> str:
+    """A value of a Lean type as an argument or a result of a function outside the model."""
+    return {"Ptr": f".ptr {name}", "Bool": f".int 1 (CxxModel.b2i 1 {name})"}.get(
+        kind, f".int {kind.removeprefix('BitVec ')} {name}")
 
 
 def _repeated(every: Term, body: str) -> str:
@@ -1080,7 +1188,9 @@ def defined(term: Term) -> str | None:
     if term.op == "every":
         inside = defined(term.args[0])
         return None if inside is None else _repeated(term, inside)
-    own = FACTS[term.name].defined if term.op == "fact" else ""
+    if term.op == "range":
+        return None
+    own = _ALL_FACTS[term.name].defined if term.op == "fact" else ""
     return _all(*(defined(row) for row in term.args),
                 own.format(*(lean(row) for row in term.args), m=BEFORE if term.before else AFTER) if own else None)
 
@@ -1107,7 +1217,7 @@ def helpers(terms: Iterable[Term], also: Iterable[str] = ()) -> tuple[str, ...]:
     """The Lean definitions the terms use, and those named in ``also``, in a fixed order."""
     wanted = {*also, *(name for term in terms for row in term.walk()
                        for name in (("moved'",) if row.op.startswith("move") else
-                                    FACTS[row.name].needs if row.op == "fact" else ()))}
+                                    _ALL_FACTS[row.name].needs if row.op == "fact" else ()))}
     pending = list(wanted)
     while pending:
         for name in HELPERS[pending.pop()][1]:
@@ -1145,9 +1255,16 @@ def say(term: Term, before: bool = True) -> str:
         return f"{text} is true" if term.sort is C else text
     if term.op in ("signed", "unsigned"):
         return f"{args[0]} ({term.op})"
+    if term.op == "passed":
+        return args[0].removesuffix(" is true")
+    if term.op == "range":
+        return f"the {args[1]} bytes at {args[0]}"
     if term.op == "fact":
-        text = FACTS[term.name].words.format(*args).replace("the the ", "the ")
-        if before or not _is_memory(term) or FACTS[term.name].after_only:
+        passed, spans = ([text for text, row in zip(args, term.args) if row.op == op] for op in ("passed", "range"))
+        text = _ALL_FACTS[term.name].words.format(
+            *args, passed=" and ".join(passed) or "a call without further arguments",
+            changed=f", and nothing it reads is in {' or '.join(spans)}" if spans else "").replace("the the ", "the ")
+        if before or not _is_memory(term) or _ALL_FACTS[term.name].after_only:
             return text
         return f"{text} ({'before' if term.before else 'after'} the call)"
     if _is_some(term):
@@ -1169,12 +1286,12 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
     """What each fact in the terms means exactly, and each fact those meanings mention."""
     terms = tuple(terms)
     used = {row.name for term in terms for row in term.walk() if row.op == "fact"}
-    for name in reversed(FACTS):
+    for name in reversed(_ALL_FACTS):
         if name in used:
-            used.update(re.findall(r"(\w+)\(p", FACTS[name].means))
+            used.update(re.findall(r"(\w+)\(p", _ALL_FACTS[name].means))
     letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
         2: {"aligned": "p, k", "distance": "p, q"}.get(name, "p, n"), 1: "p", 0: ""}[
-        len(fact.takes)] for name, fact in FACTS.items()}
+        len(fact.takes)] for name, fact in _ALL_FACTS.items()}
     repeats = any(row.op == "every" for term in terms for row in term.walk())
-    return (*(f"{name}({letters[name]}): {fact.means}" for name, fact in FACTS.items() if name in used),
+    return (*(f"{name}({letters[name]}): {fact.means}" for name, fact in _ALL_FACTS.items() if name in used),
             *((f"every(i, n, C): {EVERY}",) if repeats else ()))
