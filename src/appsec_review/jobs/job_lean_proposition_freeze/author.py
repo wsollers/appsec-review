@@ -100,6 +100,8 @@ def memory_facts() -> list[dict[str, Any]]:
     """What an expression may say about memory, taken from the statement library itself."""
     rows = []
     for name, fact in FACTS.items():
+        if Sort.REAL in fact.takes:
+            continue  # No function that a claim is about has a double.
         letters = {Sort.POINTER: iter("pq"), Sort.NUMBER: iter("k" if name == "aligned" else "nk")}
         names = [next(letters[sort]) for sort in fact.takes]
         rows.append({"write": f"{name}({', '.join(names)})", "gives": fact.gives.value, "means": fact.means,

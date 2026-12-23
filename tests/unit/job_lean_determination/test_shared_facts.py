@@ -87,3 +87,12 @@ def test_a_later_run_proves_again_only_what_changed_in_either_contract(
     names = {row.ref: row.function_id for row in done.fact_proofs}
     assert {names[row.proof] for row in done.facts if row.item.disposition is not Disposition.REUSED} == again
     assert done.results["V-1"].basis is DecisionBasis.RECHECKED
+
+
+@pytest.mark.parametrize("changed", ["unrelated", "buffer_drop"])
+def test_an_earlier_refutation_is_not_kept_without_the_proofs_of_its_facts(tmp_path: Path, changed: str) -> None:
+    before = decide(tmp_path, given(place()))
+    assert before.decided == {"V-1": REFUTED}
+    done = decide(tmp_path, given(edited(before.given.target, changed)), name="run-2", facts=False, **before.as_run())
+    assert done.decided == {"V-1": UNPROVED}
+    assert [row["code"] for row in done.unit["gaps"]] == ["input_unavailable"]

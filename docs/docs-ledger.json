@@ -4524,6 +4524,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/failure-classes-answer.schema.json",
+      "reason": "Closed JSON Schema contract (failure-classes-answer.schema.json) for the answer of the agent that names the kinds of failure a finding reports.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/harness-reading.schema.json",
       "reason": "Closed JSON Schema contract (harness-reading.schema.json) for a plain reading of what a bounded model checking harness tests.",
       "subsystem": "scanners and evidence collection"

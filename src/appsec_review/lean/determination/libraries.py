@@ -22,6 +22,7 @@ LIBRARY_DESCRIPTIONS_SCHEMA = "appsec-review/lean-library-descriptions/1"
 
 # What a question can be asked about besides the library's own types.
 PLAIN_PARAMETERS = frozenset({"text", "number", "pointer"})
+LIMIT_PREFIX = "limit:"
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*")
 _COMPILED = re.compile(r"[^()\s][^()]* \([^()]*\)")
 
@@ -31,6 +32,11 @@ def outside_id(prefix: str, symbol: str) -> str:
     if len(symbol) > 150 or re.search(r"[^A-Za-z0-9._:@/+-]", symbol):
         symbol = f"{re.sub(r'[^A-Za-z0-9_]+', '-', symbol)[:120]}-{hashlib.sha256(symbol.encode()).hexdigest()[:10]}"
     return f"{prefix}:{symbol}"
+
+
+def limit_assumption_id(library_id: str, limit_id: str) -> str:
+    """The ID of the assumption that stands for a limit of a library's descriptions."""
+    return f"{LIMIT_PREFIX}{library_id}/{limit_id}"
 
 
 def without_type(assumption_id: str) -> str:
@@ -135,8 +141,81 @@ def _compiled(read: Fields) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class InspectedUse:
+    """One build of a library that uses a name although nothing may, and why that use changes nothing.
+
+    Only ``sha256`` decides which file is meant. ``library`` is its name for whoever reads this.
+    """
+
+    library: str
+    sha256: str
+    why: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> InspectedUse:
+        read = Fields(raw, where)
+        result = cls(read.text("library", 200), read.sha256("sha256"), read.text("why"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class UnusedName:
+    """A function or variable that a program may not use, by its linkage name.
+
+    Calling the function, taking its address and naming the variable are all uses. They count in the
+    program's own code and in every library it links, apart from the builds in ``except``.
+    """
+
+    name: str
+    inspected: tuple[InspectedUse, ...] = optional_field((), "except")
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> UnusedName:
+        read = Fields(raw, where)
+        result = cls(read.symbol("name"), read.optional(
+            "except", lambda name: read.items(name, InspectedUse.from_mapping, limit=64)) or ())
+        read.done()
+        unique_by(result.inspected, lambda row: row.sha256, f"{where}.except")
+        return result
+
+
+def read_unused(read: Fields, name: str) -> tuple[UnusedName, ...]:
+    rows = read.items(name, UnusedName.from_mapping, limit=256)
+    unique_by(rows, lambda row: row.name, f"{read.where}.{name}")
+    return rows
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryLimit:
+    """Something that descriptions take for granted and no expression about one call can state.
+
+    With names in ``not_used`` it is about the whole program: it holds when nothing in the program uses
+    any of them, which code finds out. Without names it is about the installation, and the independent
+    check is asked about it.
+    """
+
+    limit_id: str
+    statement: str
+    documentation: str
+    not_used: tuple[UnusedName, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LibraryLimit:
+        read = Fields(raw, where)
+        result = cls(read.identifier("limit_id"), read.text("statement"), read.text("documentation"),
+                     read_unused(read, "not_used"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class LibraryFunction:
-    """What the documentation says about one function, or about several that differ only in a type argument."""
+    """What the documentation says about one function, or about several that differ only in a type argument.
+
+    ``limits`` names the limits of the file that the description takes for granted. Its own words do not
+    have to repeat them.
+    """
 
     entry_id: str
     symbols: tuple[LibrarySymbol, ...]
@@ -144,6 +223,7 @@ class LibraryFunction:
     lean_expr: str
     documentation: str
     ends_by_exception: bool = optional_field(False)
+    limits: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> LibraryFunction:
@@ -151,7 +231,8 @@ class LibraryFunction:
         result = cls(
             read.identifier("entry_id"), read.items("symbols", LibrarySymbol.from_mapping, minimum=1), read.text("statement"),
             read.text("lean_expr"), read.text("documentation"),
-            read.optional("ends_by_exception", read.boolean) or False)
+            read.optional("ends_by_exception", read.boolean) or False,
+            read.optional("limits", lambda name: read.scalars(name, "identifier", limit=64)) or ())
         read.done()
         if result.ends_by_exception and not may_end(result.lean_expr):
             raise read.fail("ends_by_exception", "needs an expression that starts with returns or ends")
@@ -218,16 +299,19 @@ class LibraryTerms:
         return tuple(rows[name] for name in rows if name in found)
 
     def entry_sha256(self, entry_id: str, statement: str, lean_expr: str, documentation: str,
-                     ends_by_exception: bool) -> str:
-        """What a judgement about one entry is for.
+                     ends_by_exception: bool, limits: Iterable[LibraryLimit] = ()) -> str:
+        """What a judgement about one entry is for, together with the limits that the entry names.
 
         The functions it stands for and their compiled types are not part of it, and neither is anything
         that it does not use.
         """
-        return canonical_json_sha256({
+        entry = {
             "library": self.name, "version": self.version, "entry_id": entry_id, "statement": statement,
             "lean_expr": lean_expr, "documentation": documentation, "ends_by_exception": ends_by_exception,
-            "terms": [plain(row) for row in self.used_in(f"{statement} {lean_expr}")]})
+            "terms": [plain(row) for row in self.used_in(f"{statement} {lean_expr}")]}
+        if named := sorted(limits, key=lambda row: row.limit_id):
+            entry["limits"] = [plain(row) for row in named]
+        return canonical_json_sha256(entry)
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +322,9 @@ class LibraryDescriptions(Document):
     another, so descriptions that use them could contradict each other, which would prove anything. No
     statement may rest on such a file without ``stand_in``. Descriptions without questions are about one
     call each, and one that no result can meet assumes nothing.
+
+    ``limits`` has what some of the descriptions take for granted. Each becomes an assumption of its own
+    in every contract that uses such a description.
     """
 
     SCHEMA: ClassVar[str] = LIBRARY_DESCRIPTIONS_SCHEMA
@@ -248,6 +335,7 @@ class LibraryDescriptions(Document):
     headers: tuple[FileRef, ...]
     terms: LibraryTerms
     functions: tuple[LibraryFunction, ...]
+    limits: tuple[LibraryLimit, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> LibraryDescriptions:
@@ -256,10 +344,18 @@ class LibraryDescriptions(Document):
         result = cls(
             read.identifier("library_id"), read.text("documentation"), read.enum("origin", AuthorKind),
             read.items("headers", FileRef.from_mapping), LibraryTerms.from_mapping(read.take("terms"), "library.terms"),
-            read.items("functions", LibraryFunction.from_mapping, minimum=1))
+            read.items("functions", LibraryFunction.from_mapping, minimum=1),
+            read.optional("limits", lambda name: read.items(name, LibraryLimit.from_mapping, limit=256)) or ())
         read.done()
         unique_by(result.headers, lambda row: row.path, "library.headers")
         unique_by(result.functions, lambda row: row.entry_id, "library.functions")
+        limits = unique_by(result.limits, lambda row: row.limit_id, "library.limits").keys()
+        named = {item for row in result.functions for item in row.limits}
+        if named != limits:
+            raise ValueError(f"library has {sorted(named ^ limits)} only in its limits or only in the entries that "
+                             "name them")
+        if long := [item for item in limits if len(limit_assumption_id(result.library_id, item)) > 200]:
+            raise ValueError(f"library limits {sorted(long)} have an ID that is too long")
         symbols = [item.symbol for row in result.functions for item in row.symbols]
         if repeated := sorted({item for item in symbols if symbols.count(item) > 1}):
             raise ValueError(f"library describes {repeated[:5]} more than once")
@@ -268,6 +364,11 @@ class LibraryDescriptions(Document):
     @property
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.library_id, self)
+
+    def entry_sha256(self, entry: LibraryFunction) -> str:
+        return self.terms.entry_sha256(
+            entry.entry_id, entry.statement, entry.lean_expr, entry.documentation, entry.ends_by_exception,
+            (row for row in self.limits if row.limit_id in entry.limits))
 
 
 @dataclass(frozen=True, slots=True)

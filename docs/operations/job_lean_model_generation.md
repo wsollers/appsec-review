@@ -143,6 +143,30 @@ The model has no stack, so it never says that nested calls fit in the stack of t
 Every model that can reach such a function rests on the assumption `model:nested-calls:<function>`,
 which says exactly that. A finding about running out of stack cannot be refuted with a model.
 
+A thrown exception is one of the ways a model can end, next to a return, an error and a stop of the
+program. Handlers and `throw;` are translated with the rules of the C++ runtime:
+
+- The first handler that fits takes the exception: one for its class, one for a class it is derived from, or
+  `catch (...)`. If none fits, the exception goes on to the caller.
+- A handler that ends destroys the exception and runs its destructor. `throw;` passes the same exception on.
+- An exception that leaves the function is an outcome with the type that was thrown.
+
+A function that uses exceptions still has no model in these cases, each with its own reason:
+
+- it catches a pointer that was thrown, as in `catch (const char* text)`;
+- it has a list of the types it may throw;
+- it contains `throw;` but no handler, so its effect depends on what its caller is handling.
+
+Some exceptions end the model as `stuck`, which decides nothing:
+
+- one that comes from outside the model, unless it has a class of the standard library;
+- one whose class has several bases or a virtual one, when a handler for another class has to be decided;
+- one whose destructor has no model, when its last handler ends;
+- one thrown by a function that was called through a pointer, when a handler for another class has to be
+  decided or its destructor has to run;
+- `throw;` when only a caller can have a handler, as in a function that sorts exceptions for its callers;
+- one that the standard library throws, when a handler reads its text.
+
 ### Numbers with a fraction, atomic accesses and printed text
 
 These follow the compiled code exactly. A case without an exact rule leaves the function listed with
@@ -219,6 +243,26 @@ of variables that are passed on or stored.
 A description that knows more says so in its formal text, for example
 `ensures unchanged(variable(<name>), 4)`. Only the job's own analysis can say that a variable stays without
 such a text.
+
+### What variables hold when the program starts
+
+A model never says what a variable holds, because other code may have run before. What it holds before any
+code of the program has run is known, though. `variable_starts` in the manifest has a row for each variable of
+the models that is not constant, and for each variable that one of these leads to:
+
+- `module` is a Lean module with the start contents, for example `ModelStart.g_requests`. Its `block` is what
+  the compiler put there: zeros, numbers, addresses of variables and functions, and bytes without a value.
+- If the contents are not known, `module` is null and `reason` says why: the variable is only declared, each
+  thread has its own, the linker may take another definition, or the files disagree. More than 4096 bytes are
+  given only if all of them are zero.
+- `refers_to` lists the variables whose addresses are in the contents. An address in a constant is not
+  followed, so what is behind it stays unknown.
+- `written_before_main` lists the functions that can change the variable before `main` runs, such as
+  constructors of global objects. It names the function that writes the variable or passes its address on,
+  and the functions that call it. If that cannot be told, it is null and `writers_reason` says why.
+
+No model depends on these modules, and no assumption mentions them. A statement about the start of the program
+imports the ones it needs. The job writes them next to the models, and does not compile them.
 
 ### Functions that are said to end the program
 
@@ -334,6 +378,43 @@ has changed, or gives another compiled type for a function than the build calls 
 
 Not covered: a library that is not part of the build and calls a function of the target by its name. The
 job knows this only for `malloc`, `operator new` and their relatives.
+
+### What a library description takes for granted
+
+Some descriptions are only true if the rest of the program leaves something alone. `fclose` runs code of
+the program if the program made the stream with `fopencookie`, for example. No expression about one call can
+say that. The library file names it under `limits`, and each description that needs it refers to it:
+
+```json
+"limits": [
+  {"limit_id": "no-own-streams", "statement": "The program makes no stream with functions of its own.",
+   "documentation": "fopencookie(3)",
+   "not_used": [{"name": "fopencookie",
+                 "except": [{"library": "libexample.so.1", "sha256": "<digest of the file>",
+                             "why": "It does so only for a stream that it closes itself."}]}]},
+  {"limit_id": "no-debug-allocator", "statement": "The machine does not preload a debugging allocator.",
+   "documentation": "mallopt(3)", "not_used": []}
+],
+"functions": [{"entry_id": "fclose", "limits": ["no-own-streams"], "...": "..."}]
+```
+
+- **With names in `not_used`,** the limit is about the program, and code decides it. It holds only if no
+  program of the contract uses any of the names, as a function or as a variable. The names are linkage names.
+  Calling the function, taking its address and naming the variable all count. So does a use in a library that the
+  program links.
+- **`except` lists builds of libraries** that somebody inspected and whose use changes nothing. Only the digest
+  counts, so another build of the same library is a use again. The program's own code can't be excepted.
+- **With an empty `not_used`,** the limit is about the installation. It becomes an `environment` assumption, and
+  the independent check answers it.
+- **In the contract,** each limit is an assumption with the ID `limit:<library_id>/<limit_id>`. Only decisions
+  that use a description with that limit rest on it. The words, names and exceptions of a limit are part of the
+  hash of every description that names it.
+- **If a limit is not shown to hold,** no refutation can rest on the descriptions that need it. The finding is
+  undecided with `assumption_unconfirmed`, and the text names what was found and where. Confirmed findings are
+  not affected.
+
+The manifest has the result under `searches`, one row for each program. The job does not fill it yet, so a limit
+with names counts as not shown until it does.
 
 ### Library files of outside functions
 
@@ -601,7 +682,7 @@ folder name.
 | `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
 | `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
-| `lean_model_package` | `<component>/**/*.lean`: the models and the `CxxModel` library they import |
+| `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
 | `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
 | `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
 | `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |

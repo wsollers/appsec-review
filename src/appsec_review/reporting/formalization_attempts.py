@@ -17,7 +17,7 @@ from appsec_review.interchange import ProducerStatus
 ROUND_JOB, MODEL_JOB = "job_lean_round_record", "job_lean_model_generation"
 ENDED = frozenset({ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED,
                    ProducerStatus.NOT_APPLICABLE, ProducerStatus.COMPLETED_WITH_GAPS})
-ALL_CLAIMS, STOPPED_CLAIMS, NO_CLAIM = "all", "stopped_by_a_tool", "none"
+ALL_CLAIMS, STOPPED_CLAIMS, NO_CLAIM = "all", "missed_attempt", "none"
 _LEAN = "job_lean_"
 _EVENTS = Path("data", "logs", "pipeline.jsonl")
 _SETTINGS = Path("data", "configuration", "resolved.json")
@@ -81,8 +81,8 @@ def attempts_without_round(run: Path) -> tuple[Attempt, ...]:
     return _listed(root, {folder.name for folder in root.glob(f"{_LEAN}*")}, ())
 
 
-def check_contracts(run: Path, target: str, contracts_dir: str) -> None:
-    """Refuse a run that was not told to use these contracts, or that found none for its target.
+def check_contracts(run: Path, target: str, contracts_dir: str, contracts_sha256: str) -> None:
+    """Refuse a run that was not told to use these contracts, read other files, or found none for its target.
 
     Such a run leaves every claim undecided because of how it was started, which says nothing about the pipeline.
     """
@@ -94,8 +94,12 @@ def check_contracts(run: Path, target: str, contracts_dir: str) -> None:
         raise ValueError(f"{run.name} is no result: it was started with target {used['target']!r} and contracts_dir "
                          f"{used['contracts_dir']!r}, and registered with {target!r} and {contracts_dir!r}")
     for instance in sorted((run / "jobs" / MODEL_JOB).glob("*")):
-        made = [folder / _SUMMARY for folder in _attempts(instance) if _status(folder).get("terminal_status") in ENDED]
-        if made and made[-1].is_file() and not json.loads(made[-1].read_bytes())["components"]:
+        tried = _attempts(instance)
+        last = ([folder for folder in tried if _status(folder).get("terminal_status") in ENDED] or tried)[-1:]
+        if any(json.loads((folder / "claim.json").read_bytes())["input_identity"] != contracts_sha256 for folder in last):
+            raise ValueError(f"{run.name} is no result: its contracts are not the ones compared with the entry list")
+        if any((folder / _SUMMARY).is_file() and not json.loads((folder / _SUMMARY).read_bytes())["components"]
+               for folder in last):
             raise ValueError(f"{run.name} is no result: it found no contract that it could use for its target")
 
 

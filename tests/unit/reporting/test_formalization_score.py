@@ -16,9 +16,10 @@ from appsec_review.lean.determination.bundle import save_bundle
 from appsec_review.lean.determination.claims import Claim, SourceLocation
 from appsec_review.lean.determination.component import ExternalAssumption, FactKeepers
 from appsec_review.lean.determination.dependencies import Grounds
+from appsec_review.lean.determination.facts import NOT_ATTEMPTED
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
-from appsec_review.lean.determination.result import ScriptedAnswer
+from appsec_review.lean.determination.result import FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import GapCount, JobState, save_run
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
@@ -86,6 +87,7 @@ YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
 ASKED = {"provider": CHECKER.provider, "model": CHECKER.model, "prompt_sha256": CHECKER.prompt_sha256}
 CONTRACTS = {"target": "demo", "contracts_dir": "contracts/demo"}
+COMPARED = sha("contracts")
 
 
 def says_refuted(key: str = "F", **changes: Any) -> Answer:
@@ -981,7 +983,7 @@ def attempt(run: Path, job_id: str, number: int, status: str | None, *, error: s
     """The folder of one job attempt, as the runtime leaves it. Without a status the process was killed."""
     started_with(run)
     folder = run / "jobs" / job_id / "base" / f"attempt_{number:04d}"
-    write(folder / "claim.json", {"upstream_attempts": {
+    write(folder / "claim.json", {"input_identity": COMPARED, "upstream_attempts": {
         name: {"base": f"attempt_{used:04d}"} for name, used in upstream.items()}})
     if status:
         write(folder / "status.json", {"terminal_status": status, "duration_ms": 60_000 * number,
@@ -1005,7 +1007,8 @@ def saved_in(folder: Path, made: Run) -> dict[str, str]:
 
 def named(made: Run) -> dict[str, Any]:
     return {"list_sha256": sha("list-1"), "runs": [
-        {"run_id": made.saved.record.run_id, "pipeline_commit": "c0ffee123456", **CONTRACTS}]}
+        {"run_id": made.saved.record.run_id, "pipeline_commit": "c0ffee123456",
+         "contracts_sha256": COMPARED, **CONTRACTS}]}
 
 
 def scored_on(found: Answers) -> dict[str, Any]:
@@ -1066,6 +1069,13 @@ def test_run_that_did_not_use_its_registered_contracts_is_no_result(tmp_path: Pa
 
     write(tried / "out/lean_model_generation_tool_io/summary.json", {"components": [{"contract_id": "packets"}]})
     assert read_runs("list-1", named(made), claims, tmp_path).rows
+    killed = attempt(run, "job_lean_model_generation", 2, None)
+    write(killed / "claim.json", {"input_identity": sha("changed contracts")})
+    assert read_runs("list-1", named(made), claims, tmp_path).rows
+    write(killed / "status.json", {"terminal_status": "SUCCEEDED", "duration_ms": 1})
+    with pytest.raises(ValueError, match="not the ones compared with the entry list"):
+        read_runs("list-1", named(made), claims, tmp_path)
+    write(killed / "claim.json", {"input_identity": COMPARED})
     started_with(run, target="")
     with pytest.raises(ValueError, match="started with target ''"):
         read_runs("list-1", named(made), claims, tmp_path)
@@ -1087,7 +1097,7 @@ def test_planted_tests_name_the_models_and_count_only_for_the_agent_that_was_ask
         model: str, prompt: str, says: str) -> None:
     checker = {"provider": "cli", "model": model, "prompt_sha256": sha(prompt)}
     state = {"run_id": "run-1", "attempt": None, "follows": None, "finished": True, "unfinished_jobs": [],
-             "contracts_without_round": [], "claims_stopped_by_a_tool": 0, "gaps": {}, "commits": ["c0ffee123456"],
+             "contracts_without_round": [], "claims_cut_off": {}, "gaps": {}, "commits": ["c0ffee123456"],
              "attempts": [], "ran_again": [], "written_by": ["claude-opus-5.6"], "checked_by": [checker]}
     rows = group(20, 20, 12)
     found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {
@@ -1180,7 +1190,7 @@ def test_job_that_ran_again_after_it_had_ended_is_reported(tmp_path: Path) -> No
     assert "had already ended ran again" in scored_on(found)["verdicts"]["value"]["notes"][-1]
 
 
-def test_second_attempt_counts_only_for_what_a_tool_had_stopped(tmp_path: Path) -> None:
+def test_second_attempt_counts_only_for_what_missed_the_first(tmp_path: Path) -> None:
     target = Target()
     kept, loose = claim(target), claim(target, claim_id="V-3")
     lost = claim(target, claim_id="V-2", statement="parse reads the byte after the last field.")
@@ -1208,7 +1218,7 @@ def test_second_attempt_counts_only_for_what_a_tool_had_stopped(tmp_path: Path) 
     assert {key: row.outcome for key, row in both.rows.items()} == {
         "V-1": "refuted", "V-2": "refuted", "V-3": "undecided"}
     assert both.second["V-1"].outcome == "confirmed" and both.stopped == {"V-2"}
-    assert [part["counts_for"] for part in both.runs[0]["attempts"]] == ["all", "stopped_by_a_tool"] * 2
+    assert [part["counts_for"] for part in both.runs[0]["attempts"]] == ["all", "missed_attempt"] * 2
     assert both.build is not None and once.build is not None and both.total is not None and once.total is not None
     assert both.build == once.build  # The model was made once.
     fresh = sum(item.cost.wall_ms for item in second.bundle(target.component).record.items
@@ -1217,8 +1227,8 @@ def test_second_attempt_counts_only_for_what_a_tool_had_stopped(tmp_path: Path) 
 
     scored = scored_on(both)
     assert [(row["finding_id"], row["first"], row["second"], row["counts"]) for row in scored["lists"][0]["second_attempt"]] == [
-        ("V-1", "refuted", "confirmed", "first"), ("V-2", "stopped by a tool", "refuted", "second")]
-    assert "counts for the 1 claim that the failure had stopped" in scored["verdicts"]["value"]["notes"][-1]
+        ("V-1", "refuted", "confirmed", "first"), ("V-2", "missed its attempt", "refuted", "second")]
+    assert "counts for the 1 claim that had missed the first one" in scored["verdicts"]["value"]["notes"][-1]
     assert "| V-1 | not real | refuted | confirmed | first |" in render({**scored, "corrections": []})
 
     with pytest.raises(ValueError, match="cannot count"):
@@ -1227,21 +1237,33 @@ def test_second_attempt_counts_only_for_what_a_tool_had_stopped(tmp_path: Path) 
         read_runs("list-1", named(first), [*entries, entries[1]], tmp_path)
 
 
-@pytest.mark.parametrize(("stopped", "enough"), ((1, False), (2, True)))
-def test_second_attempt_needs_a_tenth_of_the_covered_claims(tmp_path: Path, stopped: int, enough: bool) -> None:
-    """Of 21 claims, one has no contract. Two of the 20 others are a tenth."""
+@pytest.mark.parametrize(("second", "problem", "enough", "says"), [
+    (V.UndecidedReason.INCOMPLETE_CLAIM, None, False, None),
+    (V.UndecidedReason.TOOL_FAILURE, None, True, "Claims that a failed tool stopped: 2."),
+    (V.UndecidedReason.NOT_REACHED, None, True, "Claims that were never tried, or that need a fact that was never tried: 1."),
+    (V.UndecidedReason.RESOURCE_LIMIT, None, False, None),
+    (V.UndecidedReason.INTERNAL_FACT_NOT_PROVED, NOT_ATTEMPTED, True, "a fact that was never tried: 1."),
+    (V.UndecidedReason.INTERNAL_FACT_NOT_PROVED, "Lean refused the proof", False, None),
+], ids=["one", "two-failures", "never-reached", "limit-used-up", "fact-never-tried", "fact-tried"])
+def test_second_attempt_needs_a_tenth_of_the_covered_claims_without_an_attempt(
+        tmp_path: Path, second: V.UndecidedReason, problem: str | None, enough: bool, says: str | None) -> None:
+    """Of 21 claims, one has no contract. A tool failed on one of the 20 others, and two are a tenth."""
     target = Target()
     rows = tuple(claim(target, claim_id=f"V-{number}") for number in range(21))
-    reasons = (V.UndecidedReason.NO_COMPONENT_CONTRACT, *[V.UndecidedReason.TOOL_FAILURE] * stopped,
-               *[V.UndecidedReason.INCOMPLETE_CLAIM] * (20 - stopped))
-    made = make_run(target, rows, (), tuple(
-        without_answer(row, reason, "See the reason.") for row, reason in zip(rows, reasons, strict=True)))
+    reasons = (V.UndecidedReason.NO_COMPONENT_CONTRACT, V.UndecidedReason.TOOL_FAILURE, second,
+               *[V.UndecidedReason.INCOMPLETE_CLAIM] * 18)
+    results = [without_answer(row, reason, "See the reason.") for row, reason in zip(rows, reasons, strict=True)]
+    if problem:
+        results[2] = replace(results[2], facts=(FactUse("F-1", None, None, problem),))
+    made = make_run(target, rows, (), tuple(results))
     run = tmp_path / made.saved.record.run_id
     entries = [saved_in(attempt(run, ROUND, number, "SUCCEEDED"), made) for number in (1, 2)]
     if enough:
-        assert read_runs("list-1", named(made), entries, tmp_path).stopped == {"V-1", "V-2"}
+        found = read_runs("list-1", named(made), entries, tmp_path)
+        assert found.stopped == {"V-1", "V-2"}
+        assert says and says in render({**scored_on(found), "corrections": []})
     else:
-        with pytest.raises(ValueError, match="a tool stopped 1 of 20 covered claims"):
+        with pytest.raises(ValueError, match="1 of 20 covered claims of list-1 missed their attempt"):
             read_runs("list-1", named(made), entries, tmp_path)
 
 
@@ -1316,6 +1338,19 @@ def test_findings_that_were_not_tested_must_be_the_registered_ones(files: Path) 
     write(path, registry)
     sets, _ = load_sets(listed, files / "private", files / "root", ())
     assert sets[0].cases[0].answers["esbmc"].outcome == "not_tested"
+
+
+def test_a_named_run_needs_an_entry_list_that_still_counts(files: Path) -> None:
+    path, manifest = files / "root/data/lean/evaluation/registry.json", files / "private/manifest.json"
+    registry, listed = (json.loads(item.read_text(encoding="utf-8")) for item in (path, manifest))
+    registry["rounds"][0]["runs"] = [{"run_id": "run-0", "snapshot_id": "v1", "entries_sha256": sha("entries")}]
+    registry["entry_lists"] = [{"list_id": "L-r0", "snapshot_id": "v1", "sha256": sha("entries")}]
+    write(path, registry)
+    assert load_sets(listed, files / "private", files / "root", ())
+    registry["entry_lists"][0]["replaced"] = "It was extended."
+    write(path, registry)
+    with pytest.raises(ValueError, match="run-0 was not compared with the registered entry list"):
+        load_sets(listed, files / "private", files / "root", ())
 
 
 @pytest.fixture
