@@ -60,6 +60,6 @@ def test_a_wrong_model_that_never_ends_is_exposed(right: str, exposed: bool) -> 
     answers = {"0.0.0": parse(f"0.0.0 {right}")[1], "0.0.1": parse("0.0.1 fuel")[1]}
     coverage = SimpleNamespace(of=lambda symbol, counted: (1, 1, []))
     native = {"0.0": parse("0.0 ok i 3")[1]}
-    comparer.score(0, p, native, answers, lambda site: None, frozenset(), {}, coverage)  # type: ignore[arg-type]
+    comparer.score(0, p, native, answers, lambda site: None, {}, coverage)  # type: ignore[arg-type]
     assert [c.detected for c in p.result.controls] == [exposed]
     assert p.result.tested is exposed
