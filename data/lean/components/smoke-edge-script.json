@@ -229,9 +229,46 @@
       ]
     },
     {
+      "assumption_id": "cursor-start",
+      "kind": "caller_obligation",
+      "statement": "Each function behind a studio command declares one pointer parameter of its own as the cursor. It receives it as the address of a zero-terminated text in the request line, which does not overlap the parameter. The function never stores another address in it, and changes it only by passing its address to next_script_op, read_bounded_int and skip_char, directly or through parse_cue_rate.",
+      "guarantor": "caller",
+      "guarantor_detail": "The functions behind the studio commands, which declare the cursor",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(cursor)) ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp run_stage_script",
+        "src/leases.cpp run_lease_script",
+        "src/meter.cpp run_window_script and read_level",
+        "src/overlay.cpp run_layer_script and render_caption",
+        "src/timeline.cpp run_track_script, locate_cue, snap_mark and parse_cue_rate",
+        "src/protocol.cpp run_notice_script",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z9skip_charPPKcc",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
       "assumption_id": "cursor-text",
       "kind": "data_invariant",
-      "statement": "The pointer that cursor refers to points into a zero-terminated text that does not overlap the pointer itself. Each function behind a studio command starts with the text it was given, which makes this true before the first call, and passes the address of that same pointer to every later call. next_script_op, read_bounded_int and skip_char move the pointer forward and have to keep it inside the text or at its zero byte. No other code writes it. No function of this contract makes the fact true, so it counts as unproved.",
+      "statement": "The pointer that cursor refers to points into a zero-terminated text that does not overlap the pointer itself. next_script_op, read_bounded_int and skip_char move the pointer forward and have to keep it inside the text or at its zero byte. No other code writes it while it is a cursor. No function of this contract creates the pointer: cursor-start says that its owner does, with this already true.",
       "guarantor": "component_owner",
       "guarantor_detail": "next_script_op, read_bounded_int and skip_char, the only functions that move the pointer",
       "formal_role": "hypothesis",
@@ -277,7 +314,8 @@
           "skip_char:8bc73db47b"
         ],
         "ended_by": [],
-        "wordings": []
+        "wordings": [],
+        "starts_by": "cursor-start"
       }
     },
     {
@@ -511,11 +549,11 @@
     {
       "assumption_id": "external:__isoc23_strtol",
       "kind": "library_behavior",
-      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. It changes nothing else except errno. The program reads errno only through __errno_location, and the assumption about that function covers the change. This covers calls with base 10 and an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
+      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. If arg2 is null, it stores nothing. It changes nothing else except errno. The program reads errno only through __errno_location, and the assumption about that function covers the change. This covers calls with base 10 and a second argument that is null or an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
       "guarantor": "library",
       "guarantor_detail": "The GNU C library of the image the program is built in",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8); changes arg2, 8; ensures 0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0)",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0))",
       "origin": "model",
       "source_refs": [
         "src/script.cpp read_bounded_int: strtol",
