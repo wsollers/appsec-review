@@ -35,6 +35,8 @@ One unit, `generate.component_models`, does all of the work:
    Nobody writes a model by hand. The published contract gets the line numbers and digests of this code.
    Then [compare each modeled function with the build's code](#whether-the-build-has-the-same-code).
 5. Compile every module in the Lean image. A function whose module Lean rejects is listed as not modeled.
+   Components often call the same library functions. The job compiles a module once if its text, its imports,
+   the options and the Lean version are the same, and links the result into the folder of each component.
 6. If the settings name an earlier round of the component, [compare with it](#what-is-kept-from-an-earlier-round).
 7. Write the documents and `summary.json`, and a gap for everything that has no model or is in doubt.
 
@@ -933,7 +935,9 @@ folder name.
 | `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
 | `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |
 
-`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules.
+`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules. It is complete for
+its component, but components can share files as hard links, so never change a file in place. The output of Lean is
+in the folder of the first component that used the module.
 `job_lean_correspondence` uses both, so that it tests the published model and not a new one.
 `summary.json` has one row for each component whose files the source has. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the

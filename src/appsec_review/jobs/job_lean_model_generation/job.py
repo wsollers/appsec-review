@@ -51,6 +51,7 @@ from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
 from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
 from appsec_review.lean.extract.capture import Capture, CaptureError
+from appsec_review.lean.extract.compiled_modules import CompiledModules
 from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, support_modules
 from appsec_review.lean.extract.manifest import (
@@ -189,6 +190,7 @@ class _Generation:
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
     lean: LeanTools | None = None
+    modules: CompiledModules = field(default_factory=CompiledModules)
     host_failures: list[str] = field(default_factory=list)
     new_functions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     scopes: Sequence[IndexScope] = ()
@@ -480,7 +482,7 @@ class _Generation:
             raise ValueError(f"{new[0]} has a model that was not compared with the build")
         build = LeanBuild(self.lean.runner, self.tool_io / folder / "lean")
         build.add(package.modules)
-        rejected = build.compile([*support_modules(), *package.modules])
+        rejected = self.modules.compile(build, [*support_modules(), *package.modules])
         if broken := sorted(set(rejected) & set(support_modules())):
             raise ValueError(f"Lean rejects the support library: {broken[0]}: {rejected[broken[0]]}")
         return (make(rebound.contract, rejected=rejected) if rejected else package), rebound

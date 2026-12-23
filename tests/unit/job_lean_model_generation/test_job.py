@@ -81,6 +81,10 @@ def functions_of(outcome: Outcome, name: str = NAME) -> dict[str, Any]:
     return {row.function_id.split(":")[0]: row for row in manifest_of(outcome, name).functions}
 
 
+def files_of(folder: Path) -> dict[str, bytes]:
+    return {str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
 def by_name(dispositions: Mapping[str, str]) -> dict[str, str]:
     return {key.split(":")[0]: value for key, value in dispositions.items()}
 
@@ -259,6 +263,22 @@ def test_a_broken_support_library_fails_the_component(bench: Bench) -> None:
 
     assert got.component(NAME)["status"] == "failed" and "support library" in got.messages
     assert not got.has("lean_model_manifest") and got.has("lean_snapshot_inventory")
+
+
+def test_contracts_with_the_same_functions_compile_each_model_once(bench: Bench) -> None:
+    contracts = {name: bench.contract(CALLS, entries, name)
+                 for name, entries in ((NAME, ("low", "next")), ("second", ("next", "last", "other")))}
+    alone = bench.run({"second": contracts["second"]}, CALLS)
+    lean = FakeLean()
+    got = bench.run(contracts, CALLS, lean=fakes.lean(lean))
+
+    shared = {path.name for path in (got.out / "lean_model_package" / NAME).rglob("*.lean")} & {
+        path.name for path in (got.out / "lean_model_package" / "second").rglob("*.lean")}
+    assert any("low" in name for name in shared) and len(lean.compiled) == len(set(lean.compiled))
+    for artifact in ("lean_model_package", "lean_model_manifest", "lean_model_source_map"):
+        assert files_of(got.out / artifact / "second") == files_of(alone.out / artifact / "second")
+    built, before = (files_of(row.out / "lean_model_generation_tool_io" / "second" / "lean" / "out") for row in (got, alone))
+    assert built == before and built
 
 
 def test_the_contract_and_the_setting_name_the_functions_left_to_an_assumption(bench: Bench) -> None:

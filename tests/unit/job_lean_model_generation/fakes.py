@@ -261,7 +261,8 @@ class FakeLean:
                     out.with_name(out.name + ".failed").touch()
                     out.with_name(out.name + ".log").write_text("type mismatch")
                     continue
-                out.with_name(out.name + ".olean").write_text(text)
+                for suffix in (".olean", ".ilean", ".log"):
+                    out.with_name(out.name + suffix).write_text(text)
                 want = out.with_name(out.name + ".want").read_text()
                 out.with_name(out.name + ".stamp").write_text(f"{want}\n{hashlib.sha256(text.encode()).hexdigest()}\n")
         return LeanCommandOutcome(True, "succeeded", 0, "", "", None)
