@@ -355,8 +355,8 @@ def doubt(row: BoundaryFunction) -> str | None:
     if not row.said_to_end or row.never_returns:
         return None
     said = f"{', '.join(row.said_to_end)} {'says' if len(row.said_to_end) == 1 else 'say'}"
-    start = (f"Contradiction: {said} that {row.symbol} never returns, but its compiled code can return."
-             if row.contradicted else f"Nothing confirms that {row.symbol} ends the program, as {said}.")
+    start = (f"Contradiction: {said} that {row.key} never returns, but its compiled code can return."
+             if row.contradicted else f"Nothing confirms that {row.key} ends the program, as {said}.")
     found = [(reason, body.source_path) for body in row.bodies for reason in body.reasons
              if reason.can_return or not row.contradicted]
     places = [f"{reason.source_path or path}:{reason.line}" if reason.line else reason.source_path or path

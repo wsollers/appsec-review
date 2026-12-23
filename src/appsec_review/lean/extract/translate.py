@@ -7,13 +7,14 @@ Nothing is approximated. A function that calls a refused function is refused too
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import contracts
 from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
+from .recursion import Cycles
 from .ssa import Graph, Refuse, callee_name, promote
 from .statics import GlobalData, Statics, Storage, Unit, is_internal
 
@@ -45,6 +46,10 @@ class Reason:
     column: int
     #: The function that could not be modeled, when that is the reason.
     callee: tuple[str, str] | None = None
+
+    @property
+    def text(self) -> str:
+        return f"{self.construct}{': ' + self.detail if self.detail else ''} at {self.file}:{self.line}"
 
 
 @dataclass
@@ -86,9 +91,10 @@ def exported(module: Module, name: str) -> bool:
 class Project:
     """Compiled translation units and the functions translated from them so far.
 
-    ``boundary`` holds linker names of functions that callers must treat as outside the model even
-    though the build compiles a body for them. A named assumption then describes each of them. A
-    function that only its own unit can call is never one of them, whatever it is named.
+    ``boundary`` names functions that callers must treat as outside the model even though the build
+    compiles a body for them. A named assumption then describes each of them. A linker name means the
+    function that every unit can call. One that only its own unit can call goes by its key in the
+    inventory, ``name@unit``, because other units can have functions of the same name.
     """
 
     def __init__(self, boundary: Iterable[str] = (), units: dict[str, Unit] | None = None) -> None:
@@ -96,9 +102,17 @@ class Project:
         self.units: dict[str, Unit] = {} if units is None else units
         self.statics = Statics(self.units)
         self.done: dict[tuple[str, str], Translated | Refused] = {}
-        self._active: list[tuple[str, str]] = []
-        #: Whether a call from a unit could reach bodies that differ. Set when the whole build is known.
-        self.ambiguous: Callable[[str, str], bool] = lambda unit, symbol: False  # noqa: E731
+        self.cycles = Cycles(self.done)
+        self.know(lambda unit, symbol: False, {})
+
+    def know(self, ambiguous: Callable[[str, str], bool], local: Mapping[tuple[str, str], str]) -> None:
+        """Add what is only known about the whole build.
+
+        ``ambiguous`` tells whether a call from a unit could reach bodies that differ. ``local`` has the
+        inventory key of each body that only its own unit can call. Copies of one function share a key.
+        """
+        self.ambiguous, self.local = ambiguous, local
+        self.homes = {name: body for body, name in sorted(local.items(), reverse=True)}
 
     def add_unit(self, name: str, text: str) -> Unit:
         module = Module(text)
@@ -109,13 +123,21 @@ class Project:
     def find(self, unit: str, symbol: str) -> tuple[str, str] | None:
         """The body that a call to ``symbol`` in ``unit`` is modeled with, or None if it is outside the model."""
         found = self.body(unit, symbol)
-        if found is None:
+        if found is None or self.local.get(found) in self.boundary:
             return None
         module = self.units[found[0]].module
         return None if any(exported(module, name) for name in self.boundary.intersection((symbol, found[1]))) else found
 
+    def outside_name(self, unit: str, symbol: str) -> str:
+        """What the model calls a function outside it that ``unit`` calls ``symbol``."""
+        found = self.body(unit, symbol)
+        name = self.local.get(found) if found else None
+        return name if name in self.boundary else symbol
+
     def body(self, unit: str, symbol: str) -> tuple[str, str] | None:
         """The definition ``symbol`` refers to inside ``unit``: its own, else another unit's."""
+        if symbol in self.homes:
+            return self.homes[symbol]
         own = self.units[unit].module
         name = own.resolve(symbol)
         if name in own.defines:
@@ -167,31 +189,24 @@ class Project:
         return seen, outside
 
     def translate(self, unit: str, symbol: str) -> Translated | Refused:
-        u = self.units[unit]
-        key = (unit, u.module.resolve(symbol))
-        if key in self.done:
-            return self.done[key]
-        fn = u.module.function(symbol)
-        if fn is None:
-            raise KeyError(f"{symbol} has no body in {unit}")
-        if key in self._active:
-            raise Refuse("recursion")
-        self._active.append(key)
-        try:
-            out = _Translator(self, u, fn).run()
-        finally:
-            self._active.pop()
-        self.done[key] = out
+        out = self.callee(unit, symbol)
+        assert out is not None, "only a function that is being translated finds its call cycle open"
         return out
 
-    def refuse_recursion(self, unit: str, symbol: str) -> Refused:
-        """Record a function that cannot be modeled because it can call itself."""
-        module = self.units[unit].module
-        key = (unit, module.resolve(symbol))
-        fn = module.function(symbol)
-        file, line, column = (module.location(fn.dbg) if fn else None) or ("", 0, 0)
-        self.done[key] = Refused(*key, [Reason("recursion", "the function can call itself", file, line, column)])
-        return self.done[key]
+    def callee(self, unit: str, symbol: str, call: Reason | None = None) -> Translated | Refused | None:
+        """What a call leads to, or None if caller and callee are in one call cycle.
+
+        ``call`` is the caller's reason if that cycle turns out to have no model.
+        """
+        u = self.units[unit]
+
+        def run() -> Translated | Refused:
+            fn = u.module.function(symbol)
+            if fn is None:
+                raise KeyError(f"{symbol} has no body in {unit}")
+            return _Translator(self, u, fn).run()
+
+        return self.cycles.translate((unit, u.module.resolve(symbol)), run, call)
 
 
 def ident(text: str) -> str:
@@ -292,9 +307,12 @@ class _Translator:
 
     # -- bookkeeping
 
-    def record(self, r: Refuse, dbg: int | None) -> None:
+    def reason(self, r: Refuse, dbg: int | None) -> Reason:
         loc = self.m.location(r.dbg if r.dbg is not None else dbg) or self.m.location(self.fn.dbg) or ("", 0, 0)
-        reason = Reason(r.construct, r.detail, *loc, r.callee)
+        return Reason(r.construct, r.detail, *loc, r.callee)
+
+    def record(self, r: Refuse, dbg: int | None) -> None:
+        reason = self.reason(r, dbg)
         if reason not in self.reasons:
             self.reasons.append(reason)
 
@@ -925,17 +943,18 @@ class _Translator:
             raise Refuse("function-local static with dynamic initialization")
         args: list[E] = []
         target = self.p.find(self.u.name, name)
+        outside = self.p.outside_name(self.u.name, name)
         if target is None and self.ends_program(name, ins):
-            return self.ending(name, ins)
+            return self.ending(outside, ins)
         ret = self.result_type(ins.ty)
         if target is not None:
             if target[0] != self.u.name and self.p.ambiguous(self.u.name, name):
                 raise Refuse(SEVERAL_DEFINITIONS, detail=name)
-            sub = self.p.translate(*target)
+            blocked = Refuse("call to a function that is not modeled", callee=target)
+            sub = self.p.callee(*target, self.reason(blocked, ins.dbg))
             if isinstance(sub, Refused):
-                r = sub.reasons[0]
-                where = f"{r.construct}{': ' + r.detail if r.detail else ''} at {r.file}:{r.line}"
-                raise Refuse("call to a function that is not modeled", detail=f"{target[1]} ({where})", callee=target)
+                blocked.detail = f"{target[1]} ({sub.reasons[0].text})"
+                raise blocked
             for v, at in zip(ins.args, ins.info["attrs"], strict=True):
                 e = self.argument(v, at, ins.dbg)
                 if "byval" in at:
@@ -945,7 +964,8 @@ class _Translator:
                 args.append(e)
             if target not in self.out.callees:
                 self.out.callees.append(target)
-            self.out.globals.update(sub.globals)
+            if sub is not None:
+                self.out.globals.update(sub.globals)
             return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
         if isinstance(ret, tuple):
             raise Refuse("external function returning an aggregate", detail=name)
@@ -953,9 +973,9 @@ class _Translator:
             if "byval" in at:
                 raise Refuse("aggregate passed to an external function", detail=name)
             args.append(self.argument(v, at, ins.dbg))
-        called(self.out.externals, name, ins)
+        called(self.out.externals, outside, ins)
         op = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}.get(ret, "ext.int")
-        return self.result(ins, S(op, None, ret, (raw(name), *args), ins.dbg))
+        return self.result(ins, S(op, None, ret, (raw(outside), *args), ins.dbg))
 
     def words(self, name: str, ins: Instr) -> set[str]:
         """The attributes of a called function, from its declaration, this call and its body."""

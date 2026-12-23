@@ -12,7 +12,7 @@ from appsec_review.lean.determination.render import NotRendered, fact_question
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import assumption_task
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, Target, claim
-from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures, left_open
+from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene, ensures, left_open
 
 R = V.UndecidedReason
 RECV_TYPE = "i64 (i32, ptr, i64, i32)"
@@ -63,6 +63,9 @@ def test_only_what_is_named_may_change() -> None:
         " with calls := after'.calls }")
     assert kept("returns; creates; releases arg2; changes arg2, 1") == (
         "{ (grown' (released' (taken' mem' after' arg2 (1 : Int)) arg2) after') with calls := after'.calls }")
+    assert kept("returns; changes arg2, 8 if arg2 ≠ null; changes arg2, 1") == (
+        "{ (taken' (takenIf' mem' after' (decide ((arg2 ≠ CxxModel.Ptr.null))) arg2 (8 : Int)) after' arg2 (1 : Int))"
+        " with calls := after'.calls }")
 
 
 @pytest.mark.parametrize(("text", "other"), [
@@ -79,6 +82,14 @@ def test_range_that_may_change_has_to_be_writable() -> None:
     covered = definition(calling("returns; requires arg3.toNat < 9; changes arg2, arg3.toNat").statement(NO_UB).source,
                          "Covered0")
     assert "writable' mem' arg2 (BitVec.toNat arg3 : Int)" in covered and "< (9 : Int)" in covered
+
+
+def test_range_that_may_change_under_a_condition_has_to_be_writable_only_then() -> None:
+    row, scene = claim(Target()), calling("returns; changes arg2, 8 if arg2 ≠ null")
+    covered = definition(scene.statement(NO_UB).source, "Covered0")
+    assert covered.endswith("((arg2 ≠ CxxModel.Ptr.null) → (writable' mem' arg2 (8 : Int) = true))")
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert "It may change the 8 bytes at arg2 (only if arg2 is different from null when it is called), to anything" in text
 
 
 def test_long_conditions_about_a_call_are_decided_part_by_part() -> None:
@@ -123,6 +134,11 @@ def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
     ("returns; ensures arg3.toNat > 2", "mentions neither the result nor memory after the call"),
     ("returns; changes arg2, 0 - 1", "changes: 0 - 1 is never more than 0 bytes"),
     ("returns; changes arg2", "changes: "),
+    ("returns; changes arg2, 8 if", "changes: "),
+    ("returns; changes arg2, 8 if arg3.toNat", "changes: 'arg3.toNat' is a number, not a condition"),
+    ("returns; changes arg2, 8 if arg3.toNat ≥ 0", "always true, so it is no condition"),
+    ("returns; changes arg2, 8 if result.toInt > 0", "changes: "),
+    ("returns; changes arg2, 8 if arg2 ≠ null ∧ writable(arg2, 8)", "it belongs in 'requires'"),
     ("returns; releases", "'releases' is not a clause"),
     ("returns; releases arg3.toNat", "releases: 'arg3.toNat' is a number, not a pointer"),
     ("returns; ensures result.toInt = 0 → created(arg2)", "created(...) needs the clause 'creates'"),
@@ -282,6 +298,12 @@ def test_reading_says_what_a_function_releases(needs: str, warned: bool) -> None
     assert "false, and so does this call if the pointer is null, was already released or is not the start of" in text
     assert "It creates no new objects and releases none." in text
     assert any("where the object that close releases comes from" in line for line in reading.warnings) is warned
+    # Said even when the source is required, because what is left out has to be seen without knowing the finding.
+    assert "an object that close releases came from the function that belongs to this one is not checked" in text
+
+
+def test_reading_says_nothing_about_releases_when_nothing_is_released() -> None:
+    assert "belongs to this one" not in "\n".join(calling(RECV).frozen(claim(Target())).reading)
 
 
 def test_reading_does_not_list_functions_that_cannot_be_called() -> None:
@@ -327,7 +349,8 @@ def test_reading_warns_about_an_answer_that_never_varies(text: str, warned: bool
     ("CWE-415", "returns; requires writable(arg2, 1)", False),
 ])
 def test_fault_can_be_a_call_that_the_assumption_does_not_cover(rule: str, text: str, possible: bool) -> None:
-    result = calling(text).freeze(claim(Target(), cwe=rule, hint=None))
+    scene = Scene.of(parameters=COPY[:2], outside={"recv": (RECV_TYPE, text)})
+    result = scene.freeze(claim(Target(), cwe=rule, hint=None))
     assert isinstance(result, FrozenProposition) is possible
     if isinstance(result, DeterminationResult):
         assert result.undecided_reason is R.PROPERTY_NOT_EXPRESSIBLE

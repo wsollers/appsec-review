@@ -218,7 +218,9 @@ These tiers are slower and depend on the host, but the same principles apply:
   declaration is a reviewed change. Module-scoped fixtures charge their setup to the module's first
   test, which is why the whole-review live modules declare 14400 s (not yet calibrated from the
   timing table). The check runs after each phase ends: it reports overruns, while a hung test is
-  stopped by its own internal timeouts. A cap is never raised to make a slow case pass. Unit tests
+  stopped by its own internal timeouts. A cap is never raised to make a slow case pass. Waiting for
+  the one Lean container of the machine while another session uses it is measured and not charged
+  (`time_budgets.not_charged`). It is only for such waits, never for work of the test. Unit tests
   have no hard budget; their 10 s limit is enforced by the end-of-run slow-test list.
 - **Deterministic selection and ids,** as for unit tests.
 - **Opt-in, named prerequisites.** A test that needs Docker, images, targets, models or a run id

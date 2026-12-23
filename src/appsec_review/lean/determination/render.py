@@ -34,6 +34,9 @@ the places that the function can reach in the analysed build. If there is none, 
 assertions are compiled out, ``may_abort`` is refused, and the statement is about what the code does
 without them.
 
+A statement about several compiled versions of a function has all of these for each version, in the
+namespaces ``Version0``, ``Version1`` and so on. The outer ``statement`` is then every version's own one.
+
 A model that calls functions outside itself takes their behaviour as ``ext'``, which is then the
 first argument of ``outcome`` and ``Holds`` and follows ``n`` in ``Occurs``. ``Outside ext'`` is
 everything the contract assumes about them, and ``outside.py`` says how a contract does that. The
@@ -41,7 +44,7 @@ statement is about every ``ext'`` with ``Outside ext'``, and ``exercised`` asks 
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 import hashlib
 import re
@@ -70,11 +73,12 @@ from .expressions import (
     has_output,
     helpers,
     implies,
+    indices,
     lean_condition,
     negated,
     openings,
     reads_memory_after,
-    required,
+    required_each,
     say,
     show,
     situations,
@@ -83,9 +87,10 @@ from .expressions import (
     without_result,
 )
 from .identity import SourceLocation
+from .inventory import FunctionFingerprint
 from .model import ModelFunction, ModelManifest, ModelParameter, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
-from .proposition import FrozenProposition, LeanStatement, Property
+from .proposition import FrozenProposition, LeanStatement, Property, used_assumptions
 from .vocabulary import (
     AssumptionKind,
     DependencyKind,
@@ -169,6 +174,20 @@ class NotRendered(ValueError):
         self.reason, self.explanation, self.subject = reason, explanation, subject
 
 
+_NUMBER = (r"(?:[\w:]+ \()?(?:u?int(?:8|16|32|64)_t|size_t|(?:(?:un)?signed |long |short )*(?:char|short|int|long|double)"
+           r"|bool|float|wchar_t|char(?:8|16|32)_t|std::byte)\)?")
+_TEXT = r"std::(?:\w+::)*(?:basic_)?string"
+# The source types of pointers that a function takes as input only: to constant numbers and to text it cannot change.
+_INPUT_ONLY = re.compile(
+    rf"const {_NUMBER}(?:\[\d*\])* [*&](?: const)?|const {_TEXT}(?:_view)?(?:<[^*&]*>)? &"
+    rf"|(?:const )?{_TEXT}_view(?:<[^*&]*>)? \(bytes \d+ to \d+\)")
+_NUMBERS = re.compile(r"Unit|Bool|BitVec \d+|\((?:Bool|BitVec \d+) × (?:Bool|BitVec \d+)\)")
+
+
+class _NoStop(NotRendered):
+    """``may_abort`` was chosen, and nothing the function can reach ends the program."""
+
+
 @dataclass(frozen=True, slots=True)
 class Question:
     """A property and its preconditions, parsed and checked against the function's model."""
@@ -198,6 +217,16 @@ class Question:
     def inputs(self) -> tuple[ModelParameter, ...]:
         """The parameters the source has. The model's own come before them."""
         return self.function.parameters[len(self.function.parameters) - len(self.parameters):]
+
+    @property
+    def ways_out(self) -> tuple[tuple[str, str], ...]:
+        """The names through which memory can reach the caller, each with the words for a reader.
+
+        A number is none, because the model reports data that was not set when it makes a number from it.
+        """
+        rows = [(name, f"{name} ({row.source_type})") for (name, kind), row in zip(self.parameters, self.inputs)
+                if kind == "Ptr" and not _INPUT_ONLY.fullmatch(row.source_type)]
+        return (*rows, *(() if _NUMBERS.fullmatch(self.result) else (("result", "the result"),)))
 
     @property
     def allowed(self) -> tuple[Term, ...]:
@@ -263,6 +292,80 @@ class Question:
         after = ("ensures", "effect", "measure")
         return Property(self.template, may_throw=self.may_throw, may_abort=bool(self.stops),
                         **{name: show(term, name not in after) for name, term in self.terms})
+
+
+@dataclass(frozen=True, slots=True)
+class Versions:
+    """One property of every compiled version of a function for which it can be written.
+
+    ``left`` has the versions that a statement leaves out, each with the reason. A version that only
+    the inventory knows is in neither.
+    """
+
+    questions: tuple[Question, ...]
+    left: tuple[tuple[ModelFunction, NotRendered], ...]
+
+    @property
+    def function_ids(self) -> tuple[str, ...]:
+        return tuple(row.function.function_id for row in self.questions)
+
+    @property
+    def property(self) -> Property:
+        return replace(self.questions[0].property, may_abort=any(row.stops for row in self.questions))
+
+
+def version_of(row: ModelFunction | FunctionFingerprint) -> tuple[str, str | None, int | None, int | None]:
+    """The same for every compiled version of one source function. An instantiation for other types is another one."""
+    return row.linkage_name, row.source_path, row.start_line, row.end_line
+
+
+def check_modeled(function: ModelFunction, manifest: ModelManifest) -> None:
+    for row in manifest.closure(function.function_id):
+        if not row.modeled:
+            raise NotRendered(UndecidedReason.FUNCTION_NOT_MODELED,
+                              f"{row.qualified_name} has no model: {row.not_modeled_detail}", row.function_id)
+
+
+def read_versions(chosen: Property, function: ModelFunction, contract: ComponentContract,
+                  manifest: ModelManifest) -> Versions:
+    """Read the property for this function and for each other compiled version of it. Raises ``NotRendered``.
+
+    A version for which it cannot be written is left out. The function itself never is. With
+    ``may_abort``, some versions may have no place to stop, for example where asserts are compiled out.
+    """
+    others = sorted((row for row in manifest.functions if row.key != function.key and row.in_target
+                     and not row.compiler_generated and version_of(row) == version_of(function)),
+                    key=lambda row: row.function_id)
+    if not others:
+        return Versions((read_question(chosen, function, contract, manifest),), ())
+
+    def read(row: ModelFunction) -> Question:
+        check_modeled(row, manifest)
+        try:
+            return read_question(chosen, row, contract, manifest)
+        except _NoStop:
+            return read_question(replace(chosen, may_abort=False), row, contract, manifest)
+
+    def asked(row: Question) -> Property:
+        return replace(row.property, may_abort=False)
+
+    first = read(function)
+    questions, left = [first], []
+    for row in others:
+        try:
+            found = read(row)
+            if (asked(found), found.parameters, found.result) != (asked(first), first.parameters, first.result):
+                raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                                  "its parameters or its result differ, so the property means something else there")
+        except NotRendered as error:
+            if error.explanation.startswith(("may_abort:", "may_throw:")):
+                raise  # Without that option the property may well fit every version.
+            left.append((row, error))
+        else:
+            questions.append(found)
+    if chosen.may_abort and not any(row.stops for row in questions):
+        read_question(chosen, function, contract, manifest)
+    return Versions(tuple(questions), tuple(left))
 
 
 def fact_question(fact: ExternalAssumption, function: ModelFunction, contract: ComponentContract,
@@ -335,11 +438,13 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
                     else "never true whatever the code does, so refuting it would say nothing")
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                               f"the property {show(question.claimed, False)} is {what}")
-    if any(not truth(row, allowed) - {False} for row in question.situations):
+    try:
+        idle = [show(row, False) for row in question.situations if not truth(row, allowed) - {False}]
+    except ExpressionError as error:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
+    if idle:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                          "part of the property can never come into play for an allowed input: "
-                          + "; ".join(show(row, False) for row in question.situations
-                                      if not truth(row, allowed) - {False}))
+                          f"part of the property can never come into play for an allowed input: {'; '.join(idle)}")
     return question
 
 
@@ -452,9 +557,9 @@ def _stops(function: ModelFunction, manifest: ModelManifest,
     """The same places for a statement that is to accept a stop, which needs at least one."""
     found = _places_to_stop(function, manifest, outside)
     if not found:
-        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                          f"may_abort: nothing that {function.qualified_name} can reach ends the program in the "
-                          "analysed build, so there is no stop to accept. Leave may_abort out")
+        raise _NoStop(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                      f"may_abort: nothing that {function.qualified_name} can reach ends the program in the "
+                      "analysed build, so there is no stop to accept. Leave may_abort out")
     return found
 
 
@@ -504,19 +609,62 @@ _COPIES = frozenset({"fork", "vfork", "_Fork"})
 _LONG = 200
 
 
-def render_statement(question: Question) -> LeanStatement:
-    """The same question always gives the same bytes, and the name is taken from those bytes."""
-    text = _source(question, "@")
+def render_statement(question: Question, *others: Question) -> LeanStatement:
+    """The same questions always give the same bytes, and the name is taken from those bytes.
+
+    ``others`` ask the same of further compiled versions of the function. Each version then has its own
+    namespace, ``Version0`` and so on, with the names that a file about a single one has.
+    """
+    questions = (question, *others)
+    text = _source(questions, "@")
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
-        return LeanStatement(name, f"{name}.statement", ("CxxModel", question.module), _source(question, name))
+        return LeanStatement(name, f"{name}.statement", ("CxxModel", *_modules(questions)), _source(questions, name))
     except ValueError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"the statement cannot be written down; use a shorter property ({error})") from error
 
 
-def _source(question: Question, name: str) -> str:
+def _modules(questions: Iterable[Question]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(row.module for row in questions))
+
+
+def _terms(question: Question) -> tuple[Term, ...]:
+    """Every condition in the Lean text about this version."""
+    return (*question.allowed, *(term for _, term in question.limits),
+            *((question.claimed,) if question.claimed is not None else ()), *question.situations,
+            *(term for row in question.outside for term in row.terms))
+
+
+def _source(questions: tuple[Question, ...], name: str) -> str:
+    head = [
+        "\n".join(f"import {row}" for row in ("CxxModel", *_modules(questions))),
+        "/-! Written by code from a chosen property and the component contract. Do not edit. -/",
+        "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option maxRecDepth 10000\n"
+        "set_option synthInstance.maxSize 10000\nset_option synthInstance.maxHeartbeats 200000",
+        f"namespace {name}",
+        f"deriving instance DecidableEq for {BLOCK}",
+    ]
+    shared = helpers((term for row in questions for term in _terms(row)),
+                     (item for row in questions for outside in row.outside for item in outside.helpers))
+    if len(questions) == 1:
+        blocks = [*head, _constants(questions[0]), *shared, *_definitions(questions[0], name)]
+    else:
+        parts = [f"Version{number}" for number, _ in enumerate(questions)]
+        blocks = [*head, *shared, *(block for part, row in zip(parts, questions) for block in (
+            f"namespace {part}", _constants(row), *_definitions(row, f"{name}.{part}"), f"end {part}")),
+            "/-- The statement to decide, for every compiled version. -/\ndef statement : Prop :=\n  "
+            + " ∧ ".join(f"{part}.statement" for part in parts)]
+    return "\n\n".join((*blocks, f"end {name}")) + "\n"
+
+
+def _constants(question: Question) -> str:
+    return _CONSTANTS.format(module=question.module)
+
+
+def _definitions(question: Question, name: str) -> tuple[str, ...]:
+    """Everything about one compiled version, for the namespace ``name``."""
     names = [row for row, _ in question.parameters]
     args = "".join(f" {row}" for row in names)
     values = "".join(f" ({row} : {_ptr(kind)})" for row, kind in question.parameters)
@@ -538,7 +686,7 @@ def _source(question: Question, name: str) -> str:
 
     def decidable(what: str, binders: str, applied: str) -> str:
         return (f"instance{binders} : Decidable ({use(what)}{applied}) := by\n"
-                f"  delta {use(what)}; {decidable_by(long)}")
+                f"  delta {use(what)}; {decidable_by(long, terms)}")
 
     def ends(what: str, first: str = "") -> str:
         """That the model ends as ``what`` says, or in another accepted way as its counterpart says."""
@@ -552,23 +700,13 @@ def _source(question: Question, name: str) -> str:
         return " ∨\n  ".join(f"(which' = {number} ∧ {text})" for number, text in rows) or "False"
 
     counts = f"(which' : Nat){given_ext} ({_FUEL} : Nat){inputs}" if ext else f"(which' {_FUEL} : Nat){inputs}"
-    limits = [term for _, term in question.limits]
-    terms = [*question.allowed, *limits, *([claimed] if claimed is not None else []), *cases,
-             *(term for row in question.outside for term in row.terms)]
+    limits, terms = [term for _, term in question.limits], _terms(question)
     long = sum(1 for term in terms for _ in term.walk()) > _LONG
     needs = list(map(lean_condition, question.allowed))
     allowed = [_STRICT, f"constants' {BEFORE} = true",
                *([f"{use(f'Allowed{number}')} {BEFORE}{args}" for number, _ in enumerate(needs)] if long else needs)]
     assumed = " ∧ ".join(f"Outside{number}{ext}" for number, _ in enumerate(question.outside))
-    blocks = [
-        f"import CxxModel\nimport {question.module}",
-        "/-! Written by code from a chosen property and the component contract. Do not edit. -/",
-        "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option maxRecDepth 10000\n"
-        "set_option synthInstance.maxSize 10000\nset_option synthInstance.maxHeartbeats 200000",
-        f"namespace {name}",
-        f"deriving instance DecidableEq for {BLOCK}",
-        _CONSTANTS.format(module=question.module),
-        *helpers(terms, (name for row in question.outside for name in row.helpers)),
+    return (
         *(_stoppable(throws) if stops else _ENDED if throws else _RETURNED),
         *(block for number, need in enumerate(needs if long else ()) for block in (
             f"/-- Precondition {number + 1}. -/\ndef Allowed{number}{inputs} : Prop :=\n  {need}",
@@ -620,9 +758,7 @@ def _source(question: Question, name: str) -> str:
         "/-- The statement to decide. -/\ndef statement : Prop :=\n  "
         f"{f'∀{given_ext}, Outside{ext} → ' if ext else ''}∀{inputs}, {use('Allowed')} {BEFORE}{args} →\n"
         f"    ∃ {_FUEL} : Nat, {use('Holds')}{ext} {_FUEL} {BEFORE}{args}",
-        f"end {name}",
-    ]
-    return "\n\n".join(blocks) + "\n"
+    )
 
 
 def _ptr(kind: str) -> str:
@@ -690,19 +826,76 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
     function = manifest.function(proposition.function_id)
     if function is None:
         raise ValueError("the proposition is about a function that is not in the model")
-    if proposition.other_versions:
-        raise ValueError("a statement about several compiled versions of a function cannot be written yet")
-    question = read_question(proposition.property, function, contract, manifest)
-    if (question.property, render_statement(question)) != (proposition.property, proposition.statement):
+    versions = read_versions(proposition.property, function, contract, manifest)
+    if versions.function_ids != proposition.stated_functions:
+        raise ValueError("the proposition does not cover exactly the compiled versions that a statement can be about")
+    questions = versions.questions
+    if (versions.property, render_statement(*questions)) != (proposition.property, proposition.statement):
         raise ValueError("the frozen Lean text is not what its property and contract render to")
-    terms = [*question.allowed, *(term for _, term in question.limits), *(term for _, term in question.terms),
-             *(term for row in question.outside for term in row.terms)]
+    terms = [term for question in questions for term in (
+        *question.allowed, *(term for _, term in question.limits), *(term for _, term in question.terms),
+        *(term for row in question.outside for term in row.terms))]
+
+    def each(what: Callable[[Question], Iterable[str]]) -> tuple[str, ...]:
+        return tuple(_merged([(_unit(row.function), tuple(what(row))) for row in questions]))
+
+    several = len(questions) > 1
     return Reading(
-        proposition.statement_sha256, tuple(_claimed(question, proposition, claim, manifest)),
-        tuple(_assumed(question, proposition, contract, manifest)),
-        ("At least one input is allowed. In the Lean text: satisfiable.", *_must_occur(question)),
-        tuple(_left_out(question, proposition, claim, contract, manifest)), tuple(_warnings(question, proposition)),
-        tuple(_gaps(question, proposition, contract, manifest)), glossary(terms))
+        proposition.statement_sha256,
+        (*_covers(questions), *each(lambda row: _claimed(row, proposition, claim, manifest))),
+        each(lambda row: _assumed(row, proposition, contract, manifest)),
+        (*("Each of these for every version on its own.",) * several,
+         "At least one input is allowed. In the Lean text: satisfiable.", *each(_must_occur)),
+        (*_not_covered(versions), *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
+        each(lambda row: _warnings(row, proposition)),
+        each(lambda row: _gaps(row, proposition, contract, manifest)), glossary(terms))
+
+
+def _unit(function: ModelFunction) -> str:
+    return function.unit or "an unnamed unit"
+
+
+def _covers(questions: tuple[Question, ...]) -> Iterator[str]:
+    if len(questions) > 1:
+        yield (f"The build has several compiled versions of {questions[0].function.qualified_name}, and the statement "
+               f"covers {len(questions)}: those from {_and(_unit(row.function) for row in questions)}. It is true only if "
+               "everything below is true for each of them. The Lean text calls them "
+               f"{_and(f'Version{number}' for number, _ in enumerate(questions))}, in this order.")
+
+
+def _not_covered(versions: Versions) -> Iterator[str]:
+    """The other versions. A reason may name an ID, so only what it is about is given."""
+    function = versions.questions[0].function
+    for row, error in versions.left:
+        why = ("the property cannot be written for it" if error.reason is UndecidedReason.PROPERTY_NOT_EXPRESSIBLE
+               else error.explanation)
+        yield (f"THE COMPILED VERSION FROM {_unit(row)} IS NOT COVERED: {why}. If the finding names code that is in it "
+               "too, the statement can confirm the finding but not dismiss it.")
+    if function.unit is not None:
+        yield (f"Any compiled version of {function.qualified_name} that the contract does not list. If the finding names "
+               "code that is in one, the statement can confirm the finding but not dismiss it.")
+
+
+def _merged(versions: Sequence[tuple[str, tuple[str, ...]]]) -> Iterator[str]:
+    """A line that every version has comes once. Any other says which version it is about."""
+    at = [0] * len(versions)
+
+    def own(number: int, end: int) -> Iterator[str]:
+        unit, lines = versions[number]
+        yield from (f"In the version from {unit}: {line}" for line in lines[at[number]:end])
+
+    for line in versions[0][1]:
+        ends = [lines.index(line, at[number]) if line in lines[at[number]:] else None
+                for number, (_, lines) in enumerate(versions)]
+        if None in ends:
+            continue
+        for number, end in enumerate(ends):
+            assert end is not None
+            yield from own(number, end)
+            at[number] = end + 1
+        yield line
+    for number, (_, lines) in enumerate(versions):
+        yield from own(number, len(lines))
 
 
 def _and(names: Iterable[str]) -> str:
@@ -823,6 +1016,8 @@ def _when_not_returned(question: Question, when: str) -> Iterator[str]:
 def _assumed(question: Question, proposition: FrozenProposition, contract: ComponentContract,
              manifest: ModelManifest) -> Iterator[str]:
     names = {item: f"assumption {number}" for number, item in enumerate(sorted(proposition.assumption_ids), 1)}
+    elsewhere = {*used_assumptions(proposition.function_id, contract, manifest, proposition.other_versions)} - {
+        *used_assumptions(question.function.function_id, contract, manifest)}
     if not question.preconditions:
         yield "Nothing about the input."
     for number, (row, term) in enumerate(question.preconditions, 1):
@@ -851,6 +1046,8 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
         calls |= {row.assumption_id: f"{calls[row.assumption_id]} and as a place where the program may stop"
                   for row in question.outside if row.ends}
     for item, name in names.items():
+        if item in elsewhere:
+            continue
         assumption = known[item]
         users = [str(number) for number, (need, _) in enumerate(question.preconditions, 1)
                  if item in need.assumption_ids]
@@ -886,6 +1083,10 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
         yield (f"What {_symbols(question)} may do outside the program's memory, such as to "
                "files, the network or a clock. Whether the assumptions about this are true, also for code that calls "
                "back into the program or keeps a pointer for later, is checked separately.")
+    if releasing := dict.fromkeys(row.symbol for row in question.outside if row.releases is not None):
+        yield (f"Whether an object that {_and(releasing)} releases came from the function that belongs to this one is not "
+               "checked. The statement does not answer a finding about that, whatever words the finding uses for it.")
+    yield from _handed_on(question)
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
     if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         yield "Results that are wrong but well defined, such as an unsigned number that wrapped around."
@@ -903,6 +1104,23 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
             yield f"The finding also names {place.path}:{place.start_line}, which is not inside any of these functions."
     for row in contract.exclusions:
         yield f"The contract excludes {row.subject}: {row.reason}"
+
+
+def _handed_on(question: Question) -> Iterator[str]:
+    ways = [text for _, text in question.ways_out] + (["an exception"] if question.may_throw else [])
+    if not ways:
+        return
+    named = question.claimed is not None and any(
+        row.op == "fact" and row.name == "initialized" and not row.before for row in question.claimed.walk())
+    yield (f"Whether the call hands data that was never set to its caller, through {_or(ways).removeprefix(' or ')}"
+           f"{', except for the bytes that the property calls initialized' if named else ''}. The model reports such "
+           "data only where it is used, not where it is copied, and it counts bytes that an earlier use left there as "
+           f"set. So the statement does not answer a finding about {'other bytes' if named else 'that'}, whatever words "
+           "the finding uses.")
+    given = {name for name, _ in question.ways_out}
+    if inputs := [name for name, kind in question.parameters if kind == "Ptr" and name not in given]:
+        yield (f"Whether the call changes what {_and(inputs)} points to. The source only lets it read there, so it is "
+               "not listed as a way to hand data on.")
 
 
 _UNSIGNED = re.compile(r"\b(unsigned|size_t|uint\w*_t|uintptr_t|u?char8_t|u8|u16|u32|u64)\b")
@@ -930,7 +1148,7 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
         for row in conclusions(term):
             if row.op == "=" and any(side.op == "number" for side in row.args) and any(
                     item.op == "parameter" for item in row.walk()):
-                yield f"A precondition allows only one value: {show(row)}."
+                yield f"A precondition allows only one value: {show(row)}.{_each(row)}"
     for outside in question.outside:
         yield from outside.warnings()
     if question.allocations_succeed:
@@ -957,12 +1175,12 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
         return
     asked = question.term("guard") if question.template is PropertyTemplate.GUARDED_EFFECT else claimed
     for row in dict.fromkeys(openings(asked)):
-        if row.op == "∨":
-            yield f"There is more than one way to meet {show(row, False)}. Each has to answer the finding."
+        if row.op != "→":
+            yield f"There is more than one way to meet {show(row, False)}. Each has to answer the finding.{_each(row)}"
         else:
             extra = "" if has_output(row.args[0]) else (
                 " This is a condition on the input that no assumption stands behind.")
-            yield f"Nothing is claimed when this is false: {show(row.args[0], False)}.{extra}"
+            yield f"Nothing is claimed when this is false: {show(row.args[0], False)}.{extra}{_each(row)}"
     if question.template is not PropertyTemplate.GUARDED_EFFECT and not has_input(claimed) and not any(
             row.name == "unchanged" for row in claimed.walk()):
         yield ("The property does not depend on any input. It answers the finding only if what the finding reports is "
@@ -974,6 +1192,11 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
             yield "The effect depends on the input, so the same outcome for other input is not covered."
         yield ("Only one outcome and one check are covered. Compare both with the finding: the effect has to include "
                "every way this function can grant what the finding is about.")
+
+
+def _each(term: Term) -> str:
+    return "".join(f" Here {row.name} is any number from 0 to {row.high}."
+                   for row in sorted(indices(term), key=lambda row: row.name))
 
 
 def _unchecked(question: Question, when: str) -> Iterator[str]:
@@ -995,7 +1218,7 @@ _PRESENT = ("readable", "writable", "initialized", "plain")
 def _gaps(question: Question, proposition: FrozenProposition, contract: ComponentContract,
           manifest: ModelManifest) -> Iterator[str]:
     function = question.function
-    present = {item.name for term in question.allowed for row in required(term)
+    present = {item.name for term in question.allowed for row in required_each(term)
                if row.op == "fact" and row.name in _PRESENT for item in row.walk() if item.op == "parameter"}
     for row in question.inputs:
         what = ("the object that the function is called on" if row.name == "this_" else

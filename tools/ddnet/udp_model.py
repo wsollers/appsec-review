@@ -44,6 +44,7 @@ from appsec_review.lean.determination.component import (  # noqa: E402
     ComponentContract, ExternalAssumption, constructed_class, split_name)
 from appsec_review.lean.determination.identity import Dependency, OutsideSource, SnapshotRef, Tool  # noqa: E402
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint  # noqa: E402
+from appsec_review.lean.determination.libraries import outside_id  # noqa: E402
 from appsec_review.lean.determination.vocabulary import DependencyKind, FunctionRole  # noqa: E402
 from appsec_review.lean.extract import debuginfo  # noqa: E402
 from appsec_review.lean.extract.capture import (  # noqa: E402
@@ -66,7 +67,6 @@ from appsec_review.lean.extract.llir import Function as Compiled, Layout, Param,
 from appsec_review.lean.extract.manifest import (  # noqa: E402
     ModelPackage,
     Toolchain,
-    _external_id as external_id,
     build_manifest,
     contract_function,
     function_id,
@@ -910,13 +910,22 @@ def expand(text: str, macros: Mapping[str, str], members: Members) -> str:
         before, text = text, MACRO.sub(one, MEMBER.sub(members.value, text))
     text = " ".join(text.split())
     # Offsets of a member and of a part of it are one offset.
-    text = OFFSETS.sub(lambda m: f"{m.group(1)} + {int(m.group(2)) + int(m.group(3))}", text)
+    before = ""
+    while before != text:
+        before, text = text, OFFSETS.sub(lambda m: f"{m.group(1)} + {int(m.group(2)) + int(m.group(3))}", text)
     return re.sub(r"\b(\w+) \+ 0(?=\))", r"\1", text)
 
 
 def applies(patterns: str | list[str], function: Function) -> bool:
     name = plain_name(function.row.qualified_name)
     return any(re.fullmatch(item, name) for item in ([patterns] if isinstance(patterns, str) else patterns))
+
+
+def names_of(function: Function) -> list[str]:
+    """What a fact may call a function: with one of its parameters, by its full name or without template arguments."""
+    name = str(function.row.qualified_name)
+    plain = plain_name(name)
+    return [f"{row}({item[0]})" for row in dict.fromkeys((name, plain)) for item in function.parameters] + [name, plain]
 
 
 def class_name(function: Function) -> str:
@@ -1121,7 +1130,7 @@ class ContractWriter:
         outside the classes that keep it. Every other constructor or destructor ends it, and every other member
         keeps it. The classes are those named in `state`. `classes` names them instead when others matter: a
         subclass, a class whose functions reach the state from outside, or none. A name without template
-        arguments stands for every instance.
+        arguments stands for every instance. `Class::Name(pArgument)` names only the overloads with that parameter.
 
         `wordings` says the fact in the words of other functions, as pairs of a name pattern and an expression.
         They are no preconditions. One for a function that makes the fact true may name its `result`.
@@ -1133,7 +1142,7 @@ class ContractWriter:
         named = {name: part for part, key in (("established_by", "established"), ("kept_by", "kept"), ("ended_by", "ended"))
                  for name in item.get(key, ())}
         names = {str(f.row.qualified_name) for f in self.functions}
-        if unknown := set(named) - names - {plain_name(name) for name in names}:
+        if unknown := set(named) - {name for f in self.functions for name in names_of(f)}:
             raise SystemExit(f"{item['id']} names functions that {self.component['id']} does not have: {sorted(unknown)}")
         given = item["classes"] if "classes" in item else {name.rpartition(".")[0] for name in item["state"]}
         sharing = {self.component["id"], *item.get("contracts", ())}
@@ -1144,7 +1153,7 @@ class ContractWriter:
         used = set()
         for f in self.functions:
             name = str(f.row.qualified_name)
-            part = named.get(name) or named.get(plain_name(name))
+            part = next((named[row] for row in names_of(f) if row in named), None)
             if part or split_name(name)[0] in classes:
                 key = contract_function(f.row, f.role).function_id
                 part = part or ("ended_by" if constructed_class(name) else "kept_by")
@@ -1186,7 +1195,7 @@ class ContractWriter:
             item = rows[symbol]
             if item.get("ends") and item.get("library"):
                 continue
-            key, text, statement = external_id("external", symbol), item.get("lean"), item["statement"]
+            key, text, statement = outside_id("external", symbol), item.get("lean"), item["statement"]
             if text is not None:
                 calls = [outside.Signature.read(f"{symbol}, compiled as {types}, is not modeled.")
                          for types in sorted(reached[symbol])]

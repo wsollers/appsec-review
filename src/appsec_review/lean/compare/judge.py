@@ -352,6 +352,9 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     if model.status == "fuel" or timed_out:
         if model.status == "fuel" and timed_out:
             return Verdict("inconclusive", "neither side finished within its limit")
+        if native.status == "report" and "stack-overflow" in native.report.get("message", ""):
+            # The model has no stack. Its limit says nothing about how much of it the program needs.
+            return Verdict("inconclusive", "the model ran out of steps, native ran out of stack")
         why = "the model ran out of steps" if model.status == "fuel" else "native reached its time or memory limit"
         return Verdict("failed", why)
     if model.status == "stuck":

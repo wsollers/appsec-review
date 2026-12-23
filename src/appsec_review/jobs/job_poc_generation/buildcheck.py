@@ -4,7 +4,8 @@ Everything here runs the build image's tools through an injected executor (the p
 ``BuildContainerExecutor`` with no network) in a hash-verified copy of the accepted workspace. The
 commands are derived from the exact compiler invocation the accepted build captured for the sink's
 translation unit: the project's own include paths, defines and standard are kept, and what would
-write dependency files, plugins or an executable is dropped. Nothing is linked and nothing is run:
+write dependency files or an executable, or make the compiler load or run something the build
+supplied, is dropped. Nothing is linked and nothing is run:
 
 * the only outputs are ``-fsyntax-only`` results and two object files (``-c``), which are hashed and
   then discarded with the scratch copy;
@@ -25,6 +26,7 @@ import time
 from typing import Any, Protocol
 
 from appsec_review.indexing.build_facts import classify_command
+from appsec_review.jobs.compiler_options import may_carry_macros_or_includes, split_code_loading_options
 
 from .ast_reduce import SCHEMA as AST_SCHEMA
 from .buildctx import CONTAINER_ROOT, AcceptedBuilds, BuildUnit
@@ -38,8 +40,10 @@ DIAGNOSTIC_BYTES = 4000
 DROP_FLAGS = frozenset({"-c", "-MD", "-MMD", "-MP", "-M", "-MM", "-E", "-S", "-fsyntax-only", "-save-temps",
                         "-emit-pch", "-Werror", "-pedantic-errors", "-fcolor-diagnostics", "-fdiagnostics-color"})
 DROP_WITH_VALUE = frozenset({"-o", "-MF", "-MT", "-MQ", "-MJ", "-include-pch"})
-DROP_PREFIXES = ("-fplugin=", "-fpass-plugin=", "-Werror=", "-fdiagnostics-color=", "-MF", "-MT", "-MQ", "-MJ")
-PLUGIN_XCLANG = frozenset({"-load", "-plugin", "-add-plugin", "-plugin-arg"})
+DROP_PREFIXES = ("-Werror=", "-fdiagnostics-color=", "-MF", "-MT", "-MQ", "-MJ")
+LOST_CONTEXT_GAP = ("compiler options that can set macros or include paths were not repeated, so the generated "
+                    "code was checked without them")
+_MACRO_VALUE = re.compile(r"(-D[^=,\s]*)=.*?(?=,-|$)")
 AST_VALUE_FLAGS = frozenset({"-I", "-isystem", "-iquote", "-idirafter", "-include", "-x", "-D", "-U"})
 AST_ATTACHED = re.compile(r"^(?:-I.+|-isystem.+|-iquote.+|-idirafter.+|-D.+|-U.+|-std=.+|-stdlib=.+|"
                           r"-f(?:no-)?(?:exceptions|rtti|char8-type|signed-char|unsigned-char|ms-extensions)|"
@@ -75,6 +79,20 @@ def _quote_flags(names: Names) -> list[str]:
     return flags
 
 
+def _shown(option: str) -> str:
+    return _MACRO_VALUE.sub(r"\1=<redacted>", option)[:300]
+
+
+def dropped_options(argv: Sequence[str]) -> list[str]:
+    """The captured options that no PoC command repeats, because the compiler would load or run what they name."""
+    return sorted({_shown(option) for option in split_code_loading_options(argv[1:])[1]})
+
+
+def lost_context_gaps(argv: Sequence[str]) -> list[str]:
+    dropped = split_code_loading_options(argv[1:])[1]
+    return [LOST_CONTEXT_GAP] if any(map(may_carry_macros_or_includes, dropped)) else []
+
+
 def derive(argv: Sequence[str], source: str, mode: str, names: Names, settings: PocGenerationSettings
            ) -> tuple[list[str], list[str]]:
     """The PoC command for ``mode`` (syntax, object, sanitized) from the captured compiler command.
@@ -83,18 +101,14 @@ def derive(argv: Sequence[str], source: str, mode: str, names: Names, settings: 
     """
     container_source = f"{CONTAINER_ROOT}/{source}"
     out: list[str] = [argv[0]]
-    dropped: list[str] = []
-    index = 1
-    while index < len(argv):
-        item = argv[index]
-        following = argv[index + 1] if index + 1 < len(argv) else None
+    captured, code_loading = split_code_loading_options(argv[1:])
+    dropped = [_shown(option) for option in code_loading]
+    index = 0
+    while index < len(captured):
+        item = captured[index]
         if item in DROP_WITH_VALUE:
             dropped.append(item)
             index += 2
-            continue
-        if item == "-Xclang" and following in PLUGIN_XCLANG:
-            dropped.append(f"{item} {following}")
-            index += 4 if following in {"-load", "-plugin", "-add-plugin"} else 2
             continue
         if item in DROP_FLAGS or item.startswith(DROP_PREFIXES):
             dropped.append(item)
@@ -136,17 +150,18 @@ def derive_ast(argv: Sequence[str], language: str, names: Names, settings: PocGe
     recorded = PurePosixPath(argv[0]).name
     compiler = argv[0] if recorded.startswith("clang") else settings.build.ast_compilers[language]
     kept: list[str] = []
-    index = 1
-    while index < len(argv):
-        item = argv[index]
+    captured, _ = split_code_loading_options(argv[1:])
+    index = 0
+    while index < len(captured):
+        item = captured[index]
         if item.startswith(("-D", "-U")):
-            operand = argv[index + 1] if item in {"-D", "-U"} and index + 1 < len(argv) else item[2:]
+            operand = captured[index + 1] if item in {"-D", "-U"} and index + 1 < len(captured) else item[2:]
             pattern = (r"[A-Za-z_][A-Za-z0-9_]*(?:\([^()\r\n]*\))?(?:=[^\x00\r\n]*)?"
                        if item.startswith("-D") else r"[A-Za-z_][A-Za-z0-9_]*")
             if re.fullmatch(pattern, operand) is None:
                 raise ValueError(f"the accepted command has an invalid or missing macro operand for {item[:2]}")
-        if item in AST_VALUE_FLAGS and index + 1 < len(argv):
-            kept += [item, argv[index + 1]]
+        if item in AST_VALUE_FLAGS and index + 1 < len(captured):
+            kept += [item, captured[index + 1]]
             index += 2
             continue
         if AST_ATTACHED.match(item):
