@@ -236,7 +236,7 @@ def test_reading_says_which_inputs_a_distance_leaves_out() -> None:
 
 @pytest.mark.parametrize("text", ["same(out, p, 4)", "¬same(out, p, 4)"], ids=["equal", "different"])
 def test_bytes_whose_value_is_open_are_neither_equal_nor_different(text: str) -> None:
-    source = Scene.of(*NEEDS).statement(ensures(text)).source
+    source = with_definitions(Scene.of(*NEEDS).statement(ensures(text)))
     assert "exact' after' out" in source and "exact' after' p" in source
     assert "| .undef | .nan _ _ => false" in definition(source, "exact'")
 

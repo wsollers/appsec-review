@@ -293,7 +293,7 @@ def {name}.run (i : BitVec 32) : M (BitVec 32) := do
     statement = frozen.statement
     done = checker.check(question, THEOREM, f"""\
 import {statement.module}
-open {statement.module} CxxModel
+open {statement.module} Determination CxxModel
 theorem {THEOREM} : {statement.constant} := by
   intro m i _
   refine ⟨0, ?_⟩
@@ -360,7 +360,7 @@ theorem half{number} : {base}.Version{number}.statement := by
     simp [BitVec.ult, h, low, high, checkIndex, bind, M.bind, pure, M.pure, returned', Claimed]
   · simp [BitVec.ult, h, bind, M.bind, pure, M.pure, returned', Claimed]
 """ for number, (name, size) in enumerate(zip(names, (4, 8))))
-    halves = f"import {statement.module}\nopen {statement.module} CxxModel\n{halves}theorem {THEOREM} : "
+    halves = f"import {statement.module}\nopen {statement.module} Determination CxxModel\n{halves}theorem {THEOREM} : "
     done = checker.check(question, THEOREM, f"{halves}{statement.constant} := ⟨half0, half1⟩\n")
     assert done.evidence is not None, done.detail
     assert done.evidence.proposition_sha256 == frozen.ref.sha256

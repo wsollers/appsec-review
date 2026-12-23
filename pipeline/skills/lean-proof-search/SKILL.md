@@ -48,7 +48,7 @@ To see the goals at some point, leave them open there, without `sorry`. Lean the
 
 ## Definitions in the statement
 
-`Allowed`, `Holds`, `outcome` and the other helpers are ordinary definitions. Open the namespace of the statement, which is `statement.constant` without `.statement`. Use `unfold` or `simp only` with their names, and introduce the variables of the statement in the order it lists them. Many of these names end in an apostrophe, for example `mem'`.
+`Allowed`, `Holds`, `outcome` and the other helpers are ordinary definitions. Open the namespace of the statement, which is `statement.constant` without `.statement`. What all statements share, for example `readable'`, `length'` and `returned'`, is in the module `Helpers.of_…` that the statement imports, in the namespace `Determination`. Open that one too, or write `Determination.readable'`. Use `unfold` or `simp only` with their names, and introduce the variables of the statement in the order it lists them. Many of these names end in an apostrophe, for example `mem'`.
 
 ## Heavy proofs
 
@@ -69,7 +69,7 @@ Give up when a permitted input makes the statement false, or when the proof need
 A proof of a statement about a function with one checked addition:
 
 ```json
-{"schema":"appsec-review/lean-proof-answer/1","answer":"proof","proof":"open CxxModel Determination.of_next_1a2b\n\ntheorem statement_holds : Determination.of_next_1a2b.statement := by\n  intro mem' n h\n  obtain ⟨_, _, hn⟩ := h\n  refine ⟨0, ?_⟩\n  have small : n.toNat + 1 < 2 ^ 32 := by omega\n  simp [Holds, outcome, Model.next.run, addU, BitVec.uaddOverflow, returned', Claimed]\n  omega\n","missing":null,"rationale":"The contract keeps n below the largest value, so the addition does not overflow."}
+{"schema":"appsec-review/lean-proof-answer/1","answer":"proof","proof":"open CxxModel Determination Determination.of_next_1a2b\n\ntheorem statement_holds : Determination.of_next_1a2b.statement := by\n  intro mem' n h\n  obtain ⟨_, _, hn⟩ := h\n  refine ⟨0, ?_⟩\n  have small : n.toNat + 1 < 2 ^ 32 := by omega\n  simp [Holds, outcome, Model.next.run, addU, BitVec.uaddOverflow, returned', Claimed]\n  omega\n","missing":null,"rationale":"The contract keeps n below the largest value, so the addition does not overflow."}
 ```
 
 A statement that needs a fact nobody stated:
