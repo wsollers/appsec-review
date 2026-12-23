@@ -107,6 +107,13 @@ aggregate inference-review ceilings:
 | `budget_team_packages` | 200 | `"all"` |
 | `timeout_seconds` | 28,800 (8h) | 86,400 (24h) |
 
+**Output limit of Opus:** Claude Opus 5.5 and 5.6 always get 32,000 output tokens per reply, whatever
+`max_output_tokens` says, because the Copilot runtime fixes the value. `copilot-dev-opus-5.5` and
+`copilot-prod-opus-5.5` configure 256,000, as do the Opus roles of `copilot-prod`, and the prompt names
+that number to the model. The call receipt records both values in `model_limits`. A reply that reaches the
+limit ends as `truncated_output` unless its parts certainly fit together; see
+[bounded worker execution](../architecture/bounded-worker-execution.md).
+
 These are ceilings, not targets. Host resource pools, role assignments (except `strong` on
 `copilot-prod` and `copilot-carbon-prod`) and assurance/citation policies stay intact. Non-Copilot
 `dev` and `prod` are unchanged. Old `copilot-dev` and `copilot-prod` keep their inherited Claude
