@@ -472,15 +472,18 @@ class Ran:
 
 
 def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "run-1",
-        previous: Iterable[RoundBundle] = (), previous_run: SavedRun | None = None,
+        previous: Iterable[RoundBundle] = (), previous_run: SavedRun | None = None, named: str = "",
         source: str = scene.SOURCE, without: Iterable[Artifact] = (),
         settings: Mapping[str, Any] | None = None, **answers: Any) -> Ran:
-    """Run the job with its validators. ``answers`` are the scripted answers of the ``Workbench``."""
+    """Run the job with its validators. ``answers`` are the scripted answers of the ``Workbench``.
+
+    ``named`` is the file in its folder that the configured path of each earlier round names, if any.
+    """
     run_root, rounds = root / name, []
     _publish(run_root, {key: {} if key in set(without) else row for key, row in given.files.items()})
     for number, bundle in enumerate(previous):
         folder = root / f"{name}-round-{number}"
-        rounds.append({"contract_id": bundle.contract.contract_id, "path": str(folder.relative_to(ROOT)),
+        rounds.append({"contract_id": bundle.contract.contract_id, "path": str((folder / named).relative_to(ROOT)),
                        "sha256": save_bundle(folder, bundle).sha256})
     shared: dict[str, Any] = {"previous_rounds": rounds}
     if previous_run is not None:

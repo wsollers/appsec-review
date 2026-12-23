@@ -303,8 +303,8 @@ file could call or replace any of it.
 | `enabled` | Off by default. |
 | `contracts_dir` | Folder of component contracts, inside the repository. |
 | `target` | Target name the contracts use, when it differs from the run's own target name. |
-| `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. |
-| `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. Not set by default. It has the claims that no contract covers. |
+| `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. `path` is the round's folder or that file. |
+| `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. `path` is the record's folder or that file. Not set by default. It has the claims that no contract covers. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 

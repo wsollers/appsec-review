@@ -341,9 +341,12 @@ define void @assign(ptr %o, ptr %from) !dbg !36 {
 
 
 USER = """
+@count = internal global i32 0
+
 declare void @fill(ptr, ptr)
 
 define internal void @helper(ptr %h) {
+  store i32 1, ptr @count, align 4
   call void @fill(ptr %h, ptr null)
   ret void
 }
