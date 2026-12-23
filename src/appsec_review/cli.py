@@ -23,6 +23,7 @@ from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.runtime import GraphRunner, active_job_ids, job_is_enabled
 from appsec_review.jobs.cataloging import source_fingerprint
+from appsec_review.lean.statement_check_cli import add_parser as add_lean_parser, run as run_lean
 from appsec_review.signing.cli import (
     add_parser as add_signing_parser, load_signing_config, run as run_signing,
 )
@@ -589,6 +590,7 @@ def parser() -> argparse.ArgumentParser:
                       help="also inspect enabled manual catalog images not referenced by configuration")
 
     add_signing_parser(commands)
+    add_lean_parser(commands)
 
     commands.add_parser("schedules", help="print configured schedules")
     return root
@@ -607,6 +609,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_signing(args, lambda: (
             load_config(args.config, profile=args.profile)
             if getattr(args, "all_pinned", False) else load_signing_config(args.config)))
+    if args.command == "lean":
+        return run_lean(args, lambda: load_config(args.config, profile=args.profile))
     if args.command == "update-image-pins":
         from appsec_review.config.loader import _config_source
         from appsec_review.container_runtime.build_executor import _run

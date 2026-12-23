@@ -849,7 +849,9 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 PROFILE_MODEL_JOBS: tuple[str, ...] = (
     "job_target_analysis_plan", "job_project_build", "job_post_build_security_assessment",
     "job_dependency_intelligence", "job_owasp_control_assessment")
-PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = ("job_poc_generation", "job_lean_finding_verification")
+PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = (
+    "job_poc_generation", "job_lean_finding_verification", "job_lean_proposition_freeze",
+    "job_lean_statement_check")
 # Jobs of which a profile may set only `settings.enabled`.
 PROFILE_ENABLED_ONLY_JOBS = frozenset({
     "job_cbmc_analysis", "job_lean_formalization", "job_lean_history", "job_lean_claim_intake",
@@ -1039,6 +1041,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             allowed_named = (
                 {"models", "retry", "enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"}
                 if job_id == "job_lean_finding_verification"
+                else {"models", "retry", "enabled"}
+                if job_id in {"job_lean_proposition_freeze", "job_lean_statement_check"}
                 else {"models", "retry"}
             )
             settings = table(job["settings"], f"{field}.settings", allowed_named)
@@ -2155,9 +2159,15 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_lean_model_generation":
             from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
             typed_settings = ModelGenerationSettings.from_mapping(settings)
+        elif job_id == "job_lean_statement_check":
+            from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
+            typed_settings = StatementCheckSettings.from_mapping(settings)
         elif job_id == "job_lean_correspondence":
             from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
             typed_settings = CorrespondenceSettings.from_mapping(settings)
+        elif job_id == "job_lean_proposition_freeze":
+            from appsec_review.jobs.job_lean_proposition_freeze.settings import PropositionFreezeSettings
+            typed_settings = PropositionFreezeSettings.from_mapping(settings)
         elif job_id == "job_lean_finding_verification":
             from appsec_review.lean.contracts import LeanFindingVerificationSettings
             typed_settings = LeanFindingVerificationSettings.from_mapping(settings)

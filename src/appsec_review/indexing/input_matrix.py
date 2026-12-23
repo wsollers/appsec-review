@@ -168,6 +168,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("lean_correspondence", ("job_lean_correspondence",), "artifact_only", (), ("coverage",)),
     ("lean_finding_verification", ("job_lean_finding_verification",), "artifact_only", (), ("coverage",)),
     ("lean_claim_intake", ("job_lean_claim_intake",), "artifact_only", (), ("coverage",)),
+    ("lean_proposition_freeze", ("job_lean_proposition_freeze",), "artifact_only", (), ("coverage",)),
+    ("lean_statement_check", ("job_lean_statement_check",), "artifact_only", (), ("coverage",)),
 )
 
 def downstream_consumers(producer: str = "job_inference_security_review") -> tuple[tuple[str, tuple[str, ...]], ...]:

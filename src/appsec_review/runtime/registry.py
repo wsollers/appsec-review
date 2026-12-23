@@ -85,6 +85,8 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     from appsec_review.jobs.job_lean_claim_intake import build_job as build_lean_claim_intake
     from appsec_review.jobs.job_lean_model_generation import build_job as build_lean_model_generation
     from appsec_review.jobs.job_lean_correspondence import build_job as build_lean_correspondence
+    from appsec_review.jobs.job_lean_proposition_freeze import build_job as build_lean_proposition_freeze
+    from appsec_review.jobs.job_lean_statement_check import build_job as build_lean_statement_check
     from appsec_review.jobs.job_lean_finding_verification import build_job as build_lean_finding_verification
     from appsec_review.jobs.job_change_context_analysis import build_job as build_change_context
     from appsec_review.jobs.job_ci_configuration_analysis import build_job as build_ci_configuration_analysis
@@ -201,6 +203,8 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     registry.register("job_inference_security_review", lambda: build_inference_review(infer=infer))
     registry.register("job_lean_finding_verification", lambda: build_lean_finding_verification(infer=infer))
     registry.register("job_lean_claim_intake", build_lean_claim_intake)
+    registry.register("job_lean_proposition_freeze", lambda: build_lean_proposition_freeze(infer=infer))
+    registry.register("job_lean_statement_check", lambda: build_lean_statement_check(infer=infer))
     registry.register("job_final_publication_gate", build_final_publication_gate)
     registry.register("job_openvex_export", build_openvex_export)
     registry.register("job_poc_generation", lambda: build_poc_generation(infer=infer))

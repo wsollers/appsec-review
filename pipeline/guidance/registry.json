@@ -529,6 +529,12 @@
     "lean_obligation_writer": {
       "responsibility": "Translate one candidate finding intersecting a modeled Lean 4 component into a bounded mathematical specification theorem or counterexample witness obligation without widening model authority."
     },
+    "lean_statement_checker": {
+      "responsibility": "Answer whether one frozen Lean statement, harness or assumption matches its finding and the supplied source, without deciding whether the finding is a defect."
+    },
+    "lean_statement_author": {
+      "responsibility": "Choose the modeled function, statement template and expressions that say exactly what one finding denies, or report that no template can, without judging whether the finding is real."
+    },
     "club_team_lead": {
       "responsibility": "Choose an available component area from the neutral board with an explicit selection reason, frame discrete outside-in and inside-out readings, reconcile sealed observations and bounded inbox clarifications, preserve disagreement with embedded Blue without averaging, and emit neutral in-scope propositions, bounded follow-up questions naming exact missing deciding evidence and supplier, or an explicit no-claim outcome.",
       "path": "pipeline/prompt-fragments/roles/club_team_lead.md",
@@ -1056,6 +1062,18 @@
       "path": "pipeline/skills/lean-finding-verification/SKILL.md",
       "jobs": [
         "job_lean_finding_verification"
+      ]
+    },
+    "lean-statement-check": {
+      "path": "pipeline/skills/lean-statement-check/SKILL.md",
+      "jobs": [
+        "job_lean_statement_check"
+        ]
+      },
+    "lean-statement-choice": {
+      "path": "pipeline/skills/lean-statement-choice/SKILL.md",
+      "jobs": [
+        "job_lean_proposition_freeze"
       ]
     }
   },
