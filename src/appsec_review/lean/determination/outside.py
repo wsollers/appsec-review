@@ -121,7 +121,8 @@ _ORIGINS = ("from_malloc", "from_new", "from_new_array")
 _BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
            **dict.fromkeys(("initialized", "plain", "terminated", "lacks"),
                            _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ}),
-           "format": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ},
+           # A %n that does not fit writes.
+           "format": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.OUT_OF_BOUNDS_WRITE, _K.UNINITIALIZED_READ},
            **dict.fromkeys(_ORIGINS, _BAD_POINTER), "from_heap": _BAD_POINTER}
 # The facts that are false, or have no value, where memory was never set.
 _READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr", "format",

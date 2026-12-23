@@ -1229,8 +1229,8 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
                 yield f"A precondition allows only one value: {show(row)}.{_each(row)}"
     if leaves_array and promises_bytes(question):
         yield ("Where a condition says how many bytes a pointer leads to, they have to end where the array, member or object "
-               "ends that the pointer is for. If a condition also counts bytes behind that, the model does not report an "
-               "access there, and the statement could be true although the finding is.")
+               "ends that the pointer is for. The code cannot check this. If a condition also counts bytes behind that, the "
+               "model does not report an access there, and the statement could be true although the finding is real.")
     for outside in question.outside:
         yield from outside.warnings(unset)
     if question.allocations_succeed:

@@ -16,7 +16,7 @@ from appsec_review.lean.determination.statement_check import assumption_task
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, Target, claim
 from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene, ensures, left_open
 
-R = V.UndecidedReason
+R, K = V.UndecidedReason, V.ModelErrorKind
 RECV_TYPE = "i64 (i32, ptr, i64, i32)"
 RECV = ("returns; changes arg2, arg3.toNat; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toNat ∧ "
         "(result.toInt > 0 → plain(arg2, result.toInt))")
@@ -106,6 +106,12 @@ def test_printf_is_covered_only_if_the_arguments_fit_the_format() -> None:
     assert ("(format' mem' arg3 [.int 32 arg4, .ptr arg5, .int 1 (CxxModel.b2i 1 arg6)] "
             "[(arg1, (BitVec.toNat arg2 : Int)), (arg5, if ((BitVec.toInt arg4) > (0 : Int)) then (4 : Int) else 0)] "
             "= true)") in covered
+
+
+def test_format_that_does_not_fit_can_also_be_seen_as_a_write() -> None:
+    """A %n stores through the argument, so the native run may report a write out of bounds there."""
+    assert K.OUT_OF_BOUNDS_WRITE in described("printf", "returns; format arg1").detects
+    assert K.OUT_OF_BOUNDS_WRITE not in described("printf", "returns; requires lacks(arg1, 0x25)").detects
 
 
 FIXED = " It takes {} fixed arguments and then a variable number of others."
