@@ -46,6 +46,8 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "missingReturn": ("execution reached the end of a value-returning function",),
     "unreachable": ("execution reached an unreachable program point",),
     "writeConst": ("SEGV",),
+    # libstdc++ marks what cannot happen in a valid std::string this way.
+    "libPrecondition": ("execution reached an unreachable program point",),
 }
 #: Kinds that no address or undefined-behaviour check reports, with why.
 UNOBSERVED = {
@@ -350,6 +352,9 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     if model.status == "fuel" or timed_out:
         if model.status == "fuel" and timed_out:
             return Verdict("inconclusive", "neither side finished within its limit")
+        if native.status == "report" and "stack-overflow" in native.report.get("message", ""):
+            # The model has no stack. Its limit says nothing about how much of it the program needs.
+            return Verdict("inconclusive", "the model ran out of steps, native ran out of stack")
         why = "the model ran out of steps" if model.status == "fuel" else "native reached its time or memory limit"
         return Verdict("failed", why)
     if model.status == "stuck":

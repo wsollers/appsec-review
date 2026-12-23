@@ -103,7 +103,7 @@ def function_id(row: FunctionFingerprint) -> str:
 def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
-    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "ssa", "statics", "translate")
+    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "recursion", "ssa", "statics", "translate")
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
 
 
@@ -259,6 +259,22 @@ def one_thread(name: str, qualified_name: str, graph: CallGraph) -> ExternalAssu
     )
 
 
+def nested_calls(name: str, qualified_name: str, nested: list[str], code: Dependency) -> ExternalAssumption:
+    """Asked for each function, because here the stack that is needed can grow with the input."""
+    more = f" and {len(nested) - 5} more" if len(nested) > 5 else ""
+    shown = ", ".join(n[:200] for n in nested[:5])
+    return _assumption(
+        _external_id("model:nested-calls", name),
+        AssumptionKind.MODEL_ABSTRACTION,
+        f"While {qualified_name[:1000]} runs, the thread has enough stack for every nested call of functions that can "
+        f"call themselves: {shown}{more}.",
+        Guarantor.DEPLOYMENT,
+        "How deep these calls nest can depend on the input. The model has no stack limit, so it never reports a stack "
+        "overflow.",
+        [code],
+    )
+
+
 def _external_id(prefix: str, symbol: str) -> str:
     if len(symbol) > 150 or re.search(r"[^A-Za-z0-9._:@/+-]", symbol):
         symbol = f"{re.sub(r'[^A-Za-z0-9_]+', '-', symbol)[:120]}-{hashlib.sha256(symbol.encode()).hexdigest()[:10]}"
@@ -400,7 +416,8 @@ class _Outside:
         return _assumption(
             _external_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
-            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws.",
+            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws."
+            + contracts.AT_EXIT.get(symbol, ""),
             Guarantor.LIBRARY,
             f"The code declares it as a function that does not return. {detail}",
             rows,
@@ -564,11 +581,16 @@ class _Builder:
                 used.add(self.note(self.outside.unread(t.unit, s, self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key))))
         if contracts.BLOCK.intersection(t.contracts):
             used.add(self.note(_zero_length()))
+        if nested := self.library.recursive(self.program.by_key[key]):
+            code = self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key)
+            names = sorted({self.called(k) for k in nested})
+            used.add(self.note(nested_calls(name, self.graph.rows[key].qualified_name, names, code)))
         return tuple(sorted(used))
 
-    def parameters(self, t: Translated, needs_ext: bool, needs_fuel: bool) -> tuple[ModelParameter, ...]:
+    def parameters(self, t: Translated, needs_ext: bool, needs_fuel: bool, nested: bool) -> tuple[ModelParameter, ...]:
         rows = [ModelParameter("ext", "behavior of functions that are not modeled", "Ext")] * needs_ext
-        rows += [ModelParameter("fuel", "limit on loop iterations", "Nat")] * needs_fuel
+        limit = "limit on loop iterations and on how deep calls nest" if nested else "limit on loop iterations"
+        rows += [ModelParameter("fuel", limit, "Nat")] * needs_fuel
         unit = self.program.project.units[t.unit]
         shown = parameter_types(unit.module, unit.layout, t.function, self.program.places[t.unit].scope)
         for (name, ty), text in zip(t.program.params, shown, strict=True):
@@ -602,7 +624,8 @@ class _Builder:
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             model_digest(self.library, definition, self.support.sha256),
-            self.parameters(t, module.needs_ext, module.needs_fuel), lean_type(t.program.ret), callees, names,
+            self.parameters(t, module.needs_ext, module.needs_fuel, bool(self.library.recursive(definition))),
+            lean_type(t.program.ret), callees, names,
             error_kinds(errors), None, None, self.depends(key, names),
         )  # fmt: skip
 
