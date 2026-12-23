@@ -33,7 +33,7 @@ def score(native: list[str], model: list[str], *wrong: list[str], ran: list[int]
     here = {f"0.{i}.{k}": parse(line)[1] for k, runs in enumerate((model, *wrong)) for i, line in enumerate(runs)}
     there = {f"0.{i}": parse(line)[1] for i, line in enumerate(native)}
     taken = {f"0.{i}": p for i, p in enumerate(ran or [0] * len(native))}
-    comparer.score(0, plan, there, here, lambda site: None, {}, Coverage(BLOCKS, PATHS, taken))
+    comparer.score(0, plan, there, here, lambda site: None, (), {}, Coverage(BLOCKS, PATHS, taken))
     return result
 
 

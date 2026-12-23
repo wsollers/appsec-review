@@ -33,7 +33,7 @@ from typing import Any, ClassVar, NamedTuple, Protocol
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, plain, read_lines
+from ._fields import Document, Fields, optional_field, plain, read_lines
 from .component import ComponentContract, ExternalAssumption, Precondition, split_name
 from .expressions import ERRNO, ExpressionError, Scope, Term, condition, parameters_of, say, show, variables_of
 from .identity import Cost, Dependency, DocumentRef, Tool, read_cost, read_dependencies, read_ref
@@ -42,7 +42,14 @@ from .model import ModelManifest, assumption_index
 from .proposition import LeanStatement, used_assumptions
 from .render import ALLOCATIONS_SUCCEED, NotRendered, fact_question, render_statement
 from .result import ProofEvidence, SatisfiabilityCheck
-from .vocabulary import AssumptionKind, DependencyKind, FactPart, PropertyTemplate, UndecidedReason
+from .vocabulary import (
+    AssumptionKind,
+    DependencyKind,
+    FactPart,
+    PropertyTemplate,
+    StandingAssumption,
+    UndecidedReason,
+)
 
 FACT_STATEMENT_SCHEMA = "appsec-review/lean-fact-statement/1"
 FACT_PROOF_SCHEMA = "appsec-review/lean-fact-proof/1"
@@ -60,7 +67,7 @@ class FactStatement(Document):
 
     It names no contract and no manifest, so it stays the same document until something it rests on
     changes. ``assumption_ids`` are what the proof relies on, the fact itself included when it is
-    needed on entry.
+    needed on entry. ``standing_assumptions`` is what relying on any fact takes for granted.
     """
 
     SCHEMA: ClassVar[str] = FACT_STATEMENT_SCHEMA
@@ -74,6 +81,7 @@ class FactStatement(Document):
     statement: LeanStatement
     reading: tuple[str, ...]
     depends_on: tuple[Dependency, ...]
+    standing_assumptions: tuple[StandingAssumption, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> FactStatement:
@@ -84,12 +92,15 @@ class FactStatement(Document):
                      read.scalars("model_functions", "identifier", limit=100_000, minimum=1),
                      read.scalars("assumption_ids", "identifier"),
                      LeanStatement.from_mapping(read.take("statement"), "fact_statement.statement"),
-                     read_lines(read, "reading", 1), read_dependencies(read, "depends_on", 1))
+                     read_lines(read, "reading", 1), read_dependencies(read, "depends_on", 1),
+                     read.optional("standing_assumptions", lambda name: read.enums(name, StandingAssumption)) or ())
         read.done()
         if result.function_id not in result.model_functions:
             raise ValueError("fact_statement.model_functions must include its own function")
         if (result.fact in result.assumption_ids) != (result.part is FactPart.KEPT):
             raise ValueError("fact_statement relies on its own fact exactly when the function has to keep it")
+        if result.part is FactPart.KEPT and not result.standing_assumptions:
+            raise ValueError("fact_statement relies on a fact, so it must say what that takes for granted")
         return result
 
     @property
@@ -191,6 +202,11 @@ class ContractNeeds:
     needs: tuple[FactNeed, ...]
 
 
+def relying_on_facts(relies: bool) -> tuple[StandingAssumption, ...]:
+    """What goes with everything that relies on a proved fact about an object."""
+    return (StandingAssumption.NO_EARLIER_MEMORY_ERROR,) if relies else ()
+
+
 def _statement_id(fact: str, function_id: str) -> str:
     name = f"fact:{fact}:{function_id}"
     return name if len(name) <= 200 else f"fact:{hashlib.sha256(name.encode()).hexdigest()}"
@@ -236,7 +252,8 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
             *(Dependency(DependencyKind.MODEL, row.function_id, row.model_sha256) for row in covered)]
     return FactStatement(_statement_id(fact.assumption_id, function_id), fact.assumption_id, part, function_id,
                          tuple(row.function_id for row in covered), used, render_statement(question), tuple(reading),
-                         tuple(sorted(rows, key=lambda row: row.key)))
+                         tuple(sorted(rows, key=lambda row: row.key)),
+                         relying_on_facts(any(known[item].internal for item in used)))
 
 
 def facts_needed(relied: Mapping[str, Iterable[str]], components: Mapping[str, Modeled],
