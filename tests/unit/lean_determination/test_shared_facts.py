@@ -15,6 +15,7 @@ from appsec_review.lean.determination.component import ExternalAssumption, FactK
 from appsec_review.lean.determination.dependencies import DecisionState, Grounds
 from appsec_review.lean.determination.facts import fact_needs
 from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.searching import NameUse
 from appsec_review.lean.determination.shared import shared_problems
 from appsec_review.lean.determination.statement_check import assumption_task
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
@@ -34,6 +35,7 @@ from tests.unit.lean_determination.examples import (
     function,
     part_checks,
     refuted,
+    searching,
     shared,
     throwing,
 )
@@ -100,6 +102,16 @@ def test_an_exception_that_the_other_contract_leaves_out_has_to_end_the_program_
     found = obstacles(shared(buffers={**buffers, "facts": (*shared().beside[0].facts, *buffers["facts"])}))
     assert [(reason, subject) for reason, subject, _ in found] == ([] if ends else [(UNPROVED, "buffer-count")])
     assert all("contract buffers, whose functions keep buffer-count: external:recv leaves out exceptions" in text
+               for _, _, text in found)
+
+
+@pytest.mark.parametrize("uses", [(), (NameUse("set_recv_hook", "serve", "src/packet.cpp", 205, None),)],
+                         ids=["used-nowhere", "used"])
+def test_what_a_description_in_the_other_contract_takes_for_granted_has_to_hold_too(uses: tuple[NameUse, ...]) -> None:
+    buffers = searching(("server", uses), caller="buffer_add")
+    found = obstacles(shared(buffers={**buffers, "facts": (*shared().beside[0].facts, *buffers["facts"])}))
+    assert [(reason, subject) for reason, subject, _ in found] == ([(UNPROVED, "buffer-count")] if uses else [])
+    assert all("contract buffers, whose functions keep buffer-count: no-hook is not shown to hold for external:recv" in text
                for _, _, text in found)
 
 
