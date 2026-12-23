@@ -47,3 +47,5 @@ def test_the_example_answers_have_the_format_the_proof_writer_must_use() -> None
     assert examples
     for row in examples:
         assert not list(validate_lean_document("lean-proof-answer.schema.json", row, ROOT))
+    # Lean's brackets and arrows turn into question marks when the file is saved in the wrong encoding.
+    assert "\u27e8" in skill and not re.search(r"\?(?!_)", skill)

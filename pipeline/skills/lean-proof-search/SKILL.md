@@ -28,7 +28,7 @@ The available tactics are those of Lean itself, such as `simp`, `omega`, `grind`
 
 ## How to work
 
-1. Decide first whether the statement is true. Follow every path of the model. Each `if ? then M.ub ?`, each memory access and each loop has to be shown harmless for every input that `Allowed` permits. If a permitted input breaks the statement, give up and describe that input.
+1. Decide first whether the statement is true. Follow every path of the model. Each `if … then M.ub …`, each memory access and each loop has to be shown harmless for every input that `Allowed` permits. If a permitted input breaks the statement, give up and describe that input.
 2. Name the hypotheses that `Allowed` contains, and turn them into facts about numbers and blocks. For example, a readable range means that the block exists, is alive, and is at least that long.
 3. Unfold the model and go through it in order: one lemma for each memory operation, loop or called function, then the theorem from the lemmas.
 4. Repair one error at a time. `attempts` has your earlier proofs with the messages of the checker, and sometimes `advice`. Keep what worked, and don't send the same proof twice.
@@ -37,7 +37,7 @@ To see the goals at some point, leave them open there, without `sorry`. Lean the
 
 ## How the models work
 
-- `M ?` is `Mem ? Outcome ?`. An outcome is `ok value memory`, `threw`, `ub`, `aborted`, `stuck` or `outOfFuel`. A statement about a normal return is false for every other outcome.
+- `M α` is `Mem → Outcome α`. An outcome is `ok value memory`, `threw`, `ub`, `aborted`, `stuck` or `outOfFuel`. A statement about a normal return is false for every other outcome.
 - `simp only [M.bind_apply, M.pure_apply]` moves a `do` block forward. `M.bind_of_ok h` replaces a call by its result when `h : x m = .ok a m'`. Use `split` or `by_cases` for each `if`, with the condition named.
 - Integers are `BitVec w`. To use `omega`, change conditions to `toNat` or `toInt` with `BitVec.ult`, `BitVec.lt_def`, `BitVec.toNat_add`, `BitVec.toNat_mul`, `BitVec.toNat_setWidth` and similar lemmas. `omega` does not multiply two variables, so bound such a product first with `Nat.mul_le_mul`.
 - `Mem.access` decides whether a memory access is allowed. Prove `m.access p n al write = .ok (b, off)` once for each access, by unfolding it and discharging every condition.
@@ -69,7 +69,7 @@ Give up when a permitted input makes the statement false, or when the proof need
 A proof of a statement about a function with one checked addition:
 
 ```json
-{"schema":"appsec-review/lean-proof-answer/1","answer":"proof","proof":"open CxxModel Determination.of_next_1a2b\n\ntheorem statement_holds : Determination.of_next_1a2b.statement := by\n  intro mem' n h\n  obtain ?_, _, hn? := h\n  refine ?0, ?_?\n  have small : n.toNat + 1 < 2 ^ 32 := by omega\n  simp [Holds, outcome, Model.next.run, addU, BitVec.uaddOverflow, returned', Claimed]\n  omega\n","missing":null,"rationale":"The contract keeps n below the largest value, so the addition does not overflow."}
+{"schema":"appsec-review/lean-proof-answer/1","answer":"proof","proof":"open CxxModel Determination.of_next_1a2b\n\ntheorem statement_holds : Determination.of_next_1a2b.statement := by\n  intro mem' n h\n  obtain ⟨_, _, hn⟩ := h\n  refine ⟨0, ?_⟩\n  have small : n.toNat + 1 < 2 ^ 32 := by omega\n  simp [Holds, outcome, Model.next.run, addU, BitVec.uaddOverflow, returned', Claimed]\n  omega\n","missing":null,"rationale":"The contract keeps n below the largest value, so the addition does not overflow."}
 ```
 
 A statement that needs a fact nobody stated:
