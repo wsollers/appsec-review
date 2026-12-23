@@ -1,0 +1,18 @@
+{
+  "sources": [
+    "gameserver/src/udp_server.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::close_net_sock": "s:32",
+    "(anonymous namespace)::poll_net": "fds:Ptr nfds:64 timeout_ms:32",
+    "(anonymous namespace)::set_nonblocking_sock": "s:32",
+    "(anonymous namespace)::format_endpoint": "agg_result:Ptr addr:Ptr",
+    "(anonymous namespace)::sanitize_http_segment": "agg_result:Ptr raw:Ptr",
+    "(anonymous namespace)::post_camera_rig": "host:Ptr port:Ptr session_id:Ptr rig_body:Ptr"
+  },
+  "outside": {
+    "__errno_location": "ptr ()",
+    "inet_ntop": "ptr (i32, ptr, ptr, i32)",
+    "ntohs": "i16 (i16)"
+  }
+}

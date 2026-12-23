@@ -1,0 +1,19 @@
+{
+  "sources": [
+    "src/codec.cpp"
+  ],
+  "parameters": {
+    "parse_route_envelope": "json_text:Ptr len:64",
+    "read_correlation_id": "json_text:Ptr out_buf:Ptr out_cap:64",
+    "unpack_frame_meta": "pkt:Ptr pkt_len:64 meta_out:Ptr",
+    "inflate_frame_block": "src:Ptr src_len:64 actual_out:Ptr",
+    "evaluate_json_filter": "json_text:Ptr candidate:Ptr",
+    "decode_tile_block": "data:Ptr data_len:64",
+    "decode_percent_escapes": "src:Ptr dst:Ptr dst_cap:64",
+    "(anonymous namespace)::hex_nibble": "c:8",
+    "(anonymous namespace)::JsonDocGuard::~JsonDocGuard": "this_:Ptr"
+  },
+  "outside": {
+    "uncompress": "i32 (ptr, ptr, ptr, i64)"
+  }
+}

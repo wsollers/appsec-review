@@ -47,7 +47,7 @@ from appsec_review.runtime.artifacts import current_link_path
 from tests.capture_fakes import build_capture_toml
 from tests.unit.job_lean_claim_intake.review import Checkout, Review, toml
 from tests.unit.lean_determination.examples import claim_set
-from tests.unit.lean_determination.scenes import COPY
+from tests.unit.lean_determination.scenes import COPY, left_open
 
 ANSWER = "appsec-review/lean-statement-choice/1"
 RESULT = "BitVec 32"
@@ -65,6 +65,7 @@ class Modeled(Checkout):
     edited: str = ""
     own: tuple[tuple[str, str, str], ...] = ()  # inputs that only the model has
     memcpy: str | None = None  # the installed library whose memcpy parse relies on
+    ends: tuple[str, ...] = ()  # functions parse can call that end the program
 
     @property
     def contract(self) -> ComponentContract:
@@ -89,6 +90,7 @@ class Modeled(Checkout):
             "library:memcpy", AssumptionKind.LIBRARY_BEHAVIOR, "memcpy copies the bytes.", Guarantor.LIBRARY,
             "As installed in the image.", FormalRole.AMBIENT, None, AuthorKind.DETERMINISTIC, (),
             (Dependency(DependencyKind.LIBRARY, "memcpy", sha256(self.memcpy.encode()).hexdigest()),)),)
+        relied += tuple(left_open(symbol, None, ends=True) for symbol in self.ends)
         rows = tuple(replace(row, assumption_ids=(*row.assumption_ids, *(item.assumption_id for item in relied)))
                      if row.function_id == "parse" else row for row in rows)
         return replace(given, functions=rows, generated_assumptions=relied, support_library=replace(
@@ -98,9 +100,9 @@ class Modeled(Checkout):
 
 
 def answer(function_id: str = "parse", template: str = "no_undefined_behavior", **changes: Any) -> dict[str, Any]:
-    """A usable answer. Expression names and ``may_throw`` go into the property, the rest stays outside."""
+    """A usable answer. Expression names, ``may_throw`` and ``may_abort`` go into the property, the rest stays outside."""
     chosen: dict[str, Any] = {"template": template, "ensures": None, "effect": None, "guard": None,
-                              "measure": None, "bound": None, "may_throw": False}
+                              "measure": None, "bound": None, "may_throw": False, "may_abort": False}
     outside: dict[str, Any] = {"schema": ANSWER, "answer": "property", "function_id": function_id,
                                "claimed_failure": None, "error_kinds": [], "disputed_assumption_ids": [],
                                "rationale": "It is where the failure would show."}

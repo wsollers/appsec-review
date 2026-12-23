@@ -36,10 +36,6 @@ def ensures(text: str, **changes: Any) -> dict[str, Any]:
     return answer(template="postcondition", ensures=text, **changes)
 
 
-def tries(outcome: Outcome) -> list[tuple[str, bool]]:
-    return [(row.result.value, bool(row.may_throw)) for row in outcome.row().tries]
-
-
 def rejecting(reason: str, *names: str) -> Callable[[], Lean]:
     return lambda: Lean(refuse=lambda name, text: reason if name.startswith(names) else None)
 
@@ -141,7 +137,8 @@ def test_after_lean_rejects_a_statement_only_its_expression_may_change(repositor
     assert [row.result for row in outcome.row().tries] == ["compile_failed", "refused", "refused", "frozen"]
     assert "n.toNat * 3" in str(outcome.frozen["V-1"].property.ensures)
     second = model.asked[1].summary
-    assert second["fixed"]["template"] == "postcondition" and second["fixed"]["may_throw"] is False
+    assert second["fixed"]["template"] == "postcondition"
+    assert second["fixed"]["may_throw"] is second["fixed"]["may_abort"] is False
     assert "error: no such term" in json.dumps(second["rejected_answers"])
 
 
@@ -152,14 +149,23 @@ def test_a_claim_whose_statement_never_compiles_is_undecided(repository: Bench) 
     assert outcome.unfrozen["V-1"].explanation == "Lean rejected the statement: error: no"
 
 
-def test_an_exception_is_not_accepted_as_an_end_when_the_finding_is_about_one(repository: Bench) -> None:
-    target = repository.target()
-    row = claim(target, title="An uncaught exception ends the server")
-    model = Model([answer(may_throw=True), answer(may_throw=True), answer()])
-    outcome = repository.freeze(target, [row], model)
-    assert tries(outcome) == [("refused", True), ("refused", True), ("frozen", False)]
-    assert model.asked[1].summary["fixed"] == {"may_throw": False}
-    assert outcome.frozen["V-1"].property.may_throw is False
+@pytest.mark.parametrize("option, title", [
+    ("may_throw", "An uncaught exception ends the server"), ("may_abort", "A failed assertion ends the server")])
+def test_an_end_is_not_accepted_when_the_finding_is_about_it(repository: Bench, option: str, title: str) -> None:
+    target = repository.target(ends=("abort",))
+    model = Model([answer(**{option: True}), answer(**{option: True}), answer()])
+    outcome = repository.freeze(target, [claim(target, title=title)], model)
+    assert [(row.result, getattr(row, option)) for row in outcome.row().tries] == [
+        ("refused", True), ("refused", True), ("frozen", False)]
+    assert model.asked[1].summary["fixed"] == {option: False}
+    assert getattr(outcome.frozen["V-1"].property, option) is False
+
+
+def test_a_stop_can_be_accepted_when_the_finding_is_about_something_else(repository: Bench) -> None:
+    target = repository.target(ends=("abort",))
+    outcome = repository.freeze(target, [claim(target)], Model([answer(may_abort=True)]))
+    assert outcome.frozen["V-1"].property.may_abort
+    assert [(row.may_throw, row.may_abort) for row in outcome.row().tries] == [(False, True)]
 
 
 def test_a_wrong_accepted_exception_that_no_word_gives_away_is_left_to_the_statement_check(repository: Bench) -> None:
