@@ -44,6 +44,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "new-response",
+          "statement": "res is as the HTTP server made it.",
+          "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "new-response"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -92,6 +101,15 @@
           "assumption_ids": [
             "client-object"
           ]
+        },
+        {
+          "precondition_id": "new-client",
+          "statement": "client still has the time limits it was made with.",
+          "lean_expr": "initialized(client + 40, 24) ∧ u64(client + 40) = 2 ∧ u64(client + 48) = 10 ∧ u64(client + 56) = 10",
+          "assumption_ids": [
+            "new-client"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -208,6 +226,15 @@
           "assumption_ids": [
             "forwarded-route"
           ]
+        },
+        {
+          "precondition_id": "storage-client",
+          "statement": "The captured client is the one for the storage service, and there is one header.",
+          "lean_expr": "u64(ptr(this_ + 8) + 8) = 7 ∧ u32(ptr(ptr(this_ + 8))) = 0x726f7473 ∧ u16(ptr(ptr(this_ + 8)) + 4) = 0x6761 ∧ u8(ptr(ptr(this_ + 8)) + 6) = 101 ∧ initialized(ptr(this_ + 8) + 32, 4) ∧ u32(ptr(this_ + 8) + 32) = 8090 ∧ initialized(ptr(this_ + 8) + 40, 24) ∧ u64(ptr(this_ + 8) + 40) = 2 ∧ u64(ptr(this_ + 8) + 48) = 10 ∧ u64(ptr(this_ + 8) + 56) = 10 ∧ initialized(ptr(this_ + 24) + 40, 8) ∧ u64(ptr(this_ + 24) + 40) = 1",
+          "assumption_ids": [
+            "storage-client"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -324,6 +351,32 @@
       ]
     },
     {
+      "assumption_id": "new-client",
+      "kind": "caller_obligation",
+      "statement": "client is new and still has the time limits it was made with. In the analysed build these are 2 seconds for connecting and 10 seconds each for reading and writing. subject and handle make their client and call this function next.",
+      "guarantor": "caller",
+      "guarantor_detail": "subject and handle, which make the client just before the call",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(client + 40, 24) ∧ u64(client + 40) = 2 ∧ u64(client + 48) = 10 ∧ u64(client + 56) = 10",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: subject, handle",
+        "third_party/studio_compat/httplib.h: Client"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE@app/src/api.cpp",
+          "sha256": "0fb73bf26d9d9d8096c992446ff399dc9c1e4cf37f0d761a62ae3241f52c5396"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE@app/src/api.cpp",
+          "sha256": "f46e29fff6d6e9a61b47e2e09c842f8f46447a86def2e7738ff4075d588b39af"
+        }
+      ]
+    },
+    {
       "assumption_id": "photo-request",
       "kind": "caller_obligation",
       "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap res. Its method, path and body are live strings. Only Server::handle_connection calls handle, once for each request that matches one of the four photo routes that main registers, and it builds req from what it received. Anyone who can reach port 8443 chooses the path within its pattern, the query, the headers and the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say.",
@@ -383,6 +436,32 @@
         "third_party/studio_compat/httplib.h: Server::handle_connection, res"
       ],
       "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-response",
+      "kind": "caller_obligation",
+      "statement": "res is still as the HTTP server made it for this request. In the analysed build it then has the status 200, no headers and an empty body. The server makes one response for each request and calls the handler without changing it again. handle changes it only at its end.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for a response that nothing has written to yet",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res; Response",
+        "app/src/api.cpp: handle"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE@app/src/api.cpp",
@@ -496,6 +575,37 @@
           "kind": "transitive_callers",
           "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "storage-client",
+      "kind": "caller_obligation",
+      "statement": "The captured client is for the host storage and port 8090, with 2 seconds for connecting and 10 seconds each for reading and writing. The captured header map holds one entry. The condition uses the object layouts of the analysed build. handle makes both with constants and calls timeout before it calls the lambda.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle, which sets up the client and the headers just before the call",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(ptr(this_ + 8) + 8) = 7 ∧ u32(ptr(ptr(this_ + 8))) = 0x726f7473 ∧ u16(ptr(ptr(this_ + 8)) + 4) = 0x6761 ∧ u8(ptr(ptr(this_ + 8)) + 6) = 101 ∧ initialized(ptr(this_ + 8) + 32, 4) ∧ u32(ptr(this_ + 8) + 32) = 8090 ∧ initialized(ptr(this_ + 8) + 40, 24) ∧ u64(ptr(this_ + 8) + 40) = 2 ∧ u64(ptr(this_ + 8) + 48) = 10 ∧ u64(ptr(this_ + 8) + 56) = 10 ∧ initialized(ptr(this_ + 24) + 40, 8) ∧ u64(ptr(this_ + 24) + 40) = 1",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, headers, store and the timeout call",
+        "third_party/studio_compat/httplib.h: Client, Headers"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "268f0b17aaf241eaa49e3ca17c5ed01570c0c655a1a8f68fce8d4044401c886a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE@app/src/api.cpp",
+          "sha256": "f46e29fff6d6e9a61b47e2e09c842f8f46447a86def2e7738ff4075d588b39af"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
         }
       ]
     },
@@ -709,6 +819,45 @@
     {
       "subject": "the standard library (std::regex, std::smatch, std::exception_ptr and std::cerr)",
       "reason": "subject relies on its pattern to accept only a token of 43 letters, digits, underscores and hyphens, and on C++ to set the pattern up once and completely. No expression can state what such an object holds before a call. The exception handler writes one constant line to std::cerr. Identical calls of the regular expressions give identical results."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL, nlohmann-json, TurboJPEG and libzip from third_party/studio_compat.",
+      "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "assumptions": [
+        "login-request",
+        "client-object",
+        "new-client",
+        "photo-request",
+        "handler-response",
+        "new-response",
+        "captured-request",
+        "captured-locals",
+        "storage-client",
+        "failed-request",
+        "failed-response"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang without optimization.",
+      "deployed": "app/Dockerfile builds the server with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
     }
   ]
 }

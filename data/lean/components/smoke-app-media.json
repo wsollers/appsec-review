@@ -160,6 +160,15 @@
           ]
         },
         {
+          "precondition_id": "jpeg-start",
+          "statement": "bytes starts like a JPEG file.",
+          "lean_expr": "4 ≤ size.toNat ∧ u8(bytes) = 255 ∧ u8(bytes + 1) = 216",
+          "assumption_ids": [
+            "jpeg-start"
+          ],
+          "confirms_only": true
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -515,6 +524,32 @@
       ]
     },
     {
+      "assumption_id": "jpeg-start",
+      "kind": "caller_obligation",
+      "statement": "bytes starts with FF D8, the first two bytes of every JPEG file, and has at least 4 bytes. photo encodes its input only after tjDecompressHeader3 has read its header, and then the picture that tjCompress2 made.",
+      "guarantor": "caller",
+      "guarantor_detail": "photo, which reads the JPEG header first",
+      "formal_role": "hypothesis",
+      "lean_expr": "4 ≤ size.toNat ∧ u8(bytes) = 255 ∧ u8(bytes + 1) = 216",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.cpp: photo, the tjDecompressHeader3 and tjCompress2 calls",
+        "third_party/studio_compat/turbojpeg.h: parse_jpeg, tjCompress2"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera12_GLOBAL__N_16base64B5cxx11EPKhm@app/src/media.cpp",
+          "sha256": "ea1207692ae0605420e123c85321422fced7ba5f22a1dafe1a3638a1e37de22d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
       "assumption_id": "problem-inputs",
       "kind": "caller_obligation",
       "statement": "this_ is new, live storage of 24 bytes, and message is a zero-terminated text that does not overlap it. Every caller is a throw expression, for which the C++ runtime provides the storage. The message is a constant or the text of a local std::string that holds an error message of the storage service, so it can have any length and content.",
@@ -723,12 +758,16 @@
   "differences": [
     {
       "difference_id": "libraries",
-      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat.",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL, nlohmann-json, TurboJPEG and libzip from third_party/studio_compat.",
       "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "assumptions": [
+        "coordinate-text-size",
+        "location-value",
+        "coordinate-memory"
+      ],
       "source_paths": [
         "third_party/studio_compat"
-      ],
-      "assumptions": []
+      ]
     },
     {
       "difference_id": "compiler",
