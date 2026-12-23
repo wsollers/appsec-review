@@ -1,0 +1,471 @@
+"""What a run decided about each supplied finding, checked so that no report can lose one.
+
+``LeanDecisions.of`` joins the published run record with the bundle of every contract. It fails when a
+finding is missing, listed twice or decided for another text than the one that was read. The report
+pages and the marks in the older reports are both made from it.
+
+Nothing here reads files, runs Lean or changes a decision.
+"""
+from __future__ import annotations
+
+import hashlib
+from collections import Counter
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import TypeVar
+
+from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, by_ref
+from appsec_review.lean.determination.claims import Claim, ClaimSet
+from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption
+from appsec_review.lean.determination.identity import Cost, DocumentRef
+from appsec_review.lean.determination.model import ModelManifest, assumption_index
+from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.result import AssumptionUse, CheckUse, DeterminationResult, FactUse
+from appsec_review.lean.determination.rounds import RefutationCount, RoundItem, total_cost
+from appsec_review.lean.determination.run_record import RunRecord, SavedRun
+from appsec_review.lean.determination.statement_check import StatementCheck
+from appsec_review.lean.determination.vocabulary import (
+    AssumptionKind,
+    AssumptionSupport,
+    DependencyKind,
+    Guarantor,
+    Outcome,
+    RemainingEffect,
+    UndecidedReason,
+)
+
+
+class LeanReportError(ValueError):
+    """The findings that would leave the report are not the ones that entered the run."""
+
+
+class Ground(StrEnum):
+    """What kind of thing a decision rests on."""
+
+    PROVED = "proved"
+    JUDGED = "judged"
+    DESCRIBED = "described"
+    LIBRARY = "library"
+    OTHER = "other"
+
+
+@dataclass(frozen=True, slots=True)
+class Reliance:
+    """One assumption of a decision, with its text and the names of the callers that were judged.
+
+    ``text`` is null when the record that has it is not part of this run. ``contract_id`` is set when
+    the assumption belongs to another contract whose functions keep the same fact.
+    """
+
+    ground: Ground
+    use: AssumptionUse
+    text: ExternalAssumption | None
+    callers: tuple[str, ...]
+    from_build_image: bool
+    contract_id: str | None = None
+
+    @property
+    def judged(self) -> bool:
+        return self.use.support is AssumptionSupport.JUDGED
+
+
+@dataclass(frozen=True, slots=True)
+class CheckAnswerRow:
+    """One answer of the independent check, with the record that has the reason and both agents."""
+
+    use: CheckUse
+    record: StatementCheck | None
+    contract_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FindingDecision:
+    """A finding with its result and everything that a reader needs to follow it."""
+
+    claim: Claim
+    result: DeterminationResult
+    contract_id: str | None
+    contract: ComponentContract | None
+    proposition: FrozenProposition | None
+    reliances: tuple[Reliance, ...]
+    checks: tuple[CheckAnswerRow, ...]
+    withdrawn: DeterminationResult | None
+    function_names: Mapping[str, str]
+
+    @property
+    def anchor(self) -> str:
+        return anchor_of(self.claim.claim_id)
+
+    @property
+    def facts(self) -> tuple[tuple[str | None, FactUse], ...]:
+        """What had to be proved about objects, with the other contract it was proved in, if any."""
+        return tuple((None, row) for row in self.result.facts) + tuple(
+            (part.contract.id, row) for part in self.result.shared for row in part.facts)
+
+    @property
+    def limits(self) -> tuple[str, ...]:
+        return limits_of(self.result)
+
+    def function_name(self, key: str) -> str:
+        return self.function_names.get(key, key)
+
+    def resting_on(self, ground: Ground) -> tuple[Reliance, ...]:
+        return tuple(row for row in self.reliances if row.ground is ground)
+
+
+@dataclass(frozen=True, slots=True)
+class LeanDecisions:
+    """Every finding of a run with its decision, in the order in which the run read them.
+
+    ``ended`` are findings of the run before that this one stopped following, each with its reason.
+    ``titles`` has the title of each contract.
+    """
+
+    record: RunRecord
+    claims: ClaimSet
+    findings: tuple[FindingDecision, ...]
+    ended: tuple[RoundItem, ...]
+    uncovered_cost: Cost
+    titles: Mapping[str, str]
+
+    @classmethod
+    def of(cls, run: SavedRun, bundles: Sequence[RoundBundle]) -> LeanDecisions:
+        parts: tuple[SavedPart, ...] = (*bundles, run.uncovered)
+        found: dict[str, tuple[SavedPart, DeterminationResult]] = {}
+        for part in parts:
+            for row in part.results:
+                if row.claim.id in found:
+                    raise LeanReportError(f"finding {row.claim.id} has two decisions")
+                found[row.claim.id] = (part, row)
+        known = {row.claim_id: row for row in run.claims.claims}
+        if missing := sorted(known.keys() - found.keys()):
+            raise LeanReportError(f"{len(missing)} findings have no decision, the first is {missing[0]}")
+        if extra := sorted(found.keys() - known.keys()):
+            raise LeanReportError(f"{len(extra)} decisions are about unknown findings, the first is {extra[0]}")
+        for name, (_, row) in found.items():
+            if row.claim != known[name].ref:
+                raise LeanReportError(f"the decision about finding {name} is about another text of it")
+        views = {id(part): _View(part) for part in parts}
+        others = {row.contract.ref: views[id(row)] for row in bundles}
+        items = (*(item for row in bundles for item in row.record.items), *run.uncovered.items)
+        result = cls(run.record, run.claims,
+                     tuple(views[id(part)].finding(row, result, others) for row in run.claims.claims
+                           for part, result in (found[row.claim_id],)),
+                     tuple(row for row in items if row.ended is not None), total_cost(run.uncovered.items),
+                     {row.contract.contract_id: row.contract.title for row in bundles})
+        result._check_counts()
+        return result
+
+    def _check_counts(self) -> None:
+        if len(self.findings) != self.record.claim_count:
+            raise LeanReportError(f"the run counted {self.record.claim_count} findings, the report has "
+                                  f"{len(self.findings)}")
+        listed = Counter(row.claim.source_id for row in self.findings)
+        listed.update(row.source_id for row in self.claims.excluded)
+        for source in self.claims.sources:
+            if listed[source.source_id] != source.records:
+                raise LeanReportError(f"source {source.source_id} had {source.records} records, the report accounts for "
+                                      f"{listed[source.source_id]}")
+
+    def with_outcome(self, outcome: Outcome) -> tuple[FindingDecision, ...]:
+        return tuple(row for row in self.findings if row.result.outcome is outcome)
+
+    @property
+    def outcomes(self) -> Counter[Outcome]:
+        return Counter(row.result.outcome for row in self.findings)
+
+    @property
+    def refutations(self) -> RefutationCount:
+        return RefutationCount.of(row.result for row in self.findings)
+
+    @property
+    def reasons(self) -> tuple[tuple[UndecidedReason, int], ...]:
+        """Why findings are undecided, the most frequent reason first."""
+        counts = Counter(row.result.undecided_reason for row in self.findings if row.result.undecided_reason)
+        return tuple(sorted(counts.items(), key=lambda item: (-item[1], item[0].value)))
+
+
+def anchor_of(claim_id: str) -> str:
+    """The place of a finding on the page. Claim IDs may hold characters that a link cannot."""
+    return "f-" + hashlib.sha256(claim_id.encode()).hexdigest()[:16]
+
+
+class _View:
+    """One saved part with its records by reference. Finding a record's reference hashes it, so do it once."""
+
+    def __init__(self, part: SavedPart) -> None:
+        self.part = part
+        self.contract, self.manifest = (
+            (part.contract, part.manifest) if isinstance(part, RoundBundle) else (None, None))
+        self.texts = assumption_index(self.contract, self.manifest) if self.contract and self.manifest else {}
+        self.compiled = {item.key: item.qualified_name for row in part.inventories for item in row.functions}
+        self.names = {**{item.key: item.qualified_name for row in part.kept_inventories for item in row.functions},
+                      **self.compiled}
+        self.in_target = frozenset(item.key for row in part.inventories for item in row.functions if item.in_target)
+        self.propositions, self.checks = by_ref(part.propositions), by_ref(part.statement_checks)
+        self.kept, self.history = by_ref(part.kept_results), {row.claim_id: row for row in part.history}
+
+    def finding(self, claim: Claim, result: DeterminationResult, others: Mapping[DocumentRef, _View]) -> FindingDecision:
+        reliances = [*self.reliances(result.assumptions)]
+        checks = [CheckAnswerRow(use, self.checks.get(use.record) if use.record else None) for use in result.checks]
+        for shared in result.shared:
+            other = others.get(shared.contract)
+            if other is None:
+                raise LeanReportError(f"the decision about {claim.claim_id} rests on contract {shared.contract.id}, "
+                                      "which the run did not publish")
+            reliances.extend(other.reliances(shared.assumptions, shared.contract.id))
+            checks.extend(CheckAnswerRow(use, other.checks.get(use.record) if use.record else None, shared.contract.id)
+                          for use in shared.checks)
+        kept = self.history[claim.claim_id].decision if claim.claim_id in self.history else None
+        return FindingDecision(
+            claim, result, self.part.contract_id, self.contract,
+            self.propositions.get(result.proposition) if result.proposition else None,
+            tuple(reliances), tuple(checks), self.kept.get(kept.result) if kept else None, self.names)
+
+    def reliances(self, uses: Iterable[AssumptionUse], contract_id: str | None = None) -> Iterable[Reliance]:
+        for use in uses:
+            text = self.texts.get(use.assumption_id)
+            if text is not None and text.content_sha256 != use.content_sha256:
+                text = None
+            ground = _ground(use, text, self.manifest, self.in_target)
+            yield Reliance(ground, use, text, tuple(sorted({self.names.get(key, key) for key in use.callers})),
+                           ground is Ground.LIBRARY and _in_build_image(text, self.compiled), contract_id)
+
+
+def _ground(use: AssumptionUse, text: ExternalAssumption | None, manifest: ModelManifest | None,
+            in_target: Collection[str]) -> Ground:
+    """The heading under which a report shows an assumption.
+
+    A function of the target that the models leave out is described instead of modeled. That is a gap
+    in the model of the reviewed code, so it is never shown as a library.
+    """
+    if use.support is AssumptionSupport.PROVED:
+        return Ground.PROVED
+    if manifest is not None and any(row.in_target and use.assumption_id in row.assumption_ids
+                                    for row in manifest.boundary_functions):
+        return Ground.DESCRIBED
+    if text is not None and text.kind is AssumptionKind.LIBRARY_BEHAVIOR and any(
+            row.kind in (DependencyKind.LIBRARY, DependencyKind.FUNCTION_CLOSURE) and row.subject in in_target
+            for row in text.describes):
+        return Ground.DESCRIBED
+    if use.support is AssumptionSupport.JUDGED:
+        return Ground.JUDGED
+    if text is not None and (text.kind is AssumptionKind.LIBRARY_BEHAVIOR or text.guarantor is Guarantor.LIBRARY):
+        return Ground.LIBRARY
+    return Ground.OTHER
+
+
+def _in_build_image(text: ExternalAssumption | None, compiled: Collection[str]) -> bool:
+    """Whether the function is one the build links and does not compile."""
+    pins = [row for row in text.describes if row.kind is DependencyKind.LIBRARY] if text else []
+    return bool(pins) and all(row.subject not in compiled and row.sha256 is not None for row in pins)
+
+
+def library_note(row: Reliance) -> str:
+    """Whether vulnerabilities are known for the library behind an assumption.
+
+    The records do not name the library or its version yet, so nothing can have been looked up. That
+    has to stay different from a lookup that found none.
+    """
+    return ("Known vulnerabilities not looked up: the analysed build links the system's copy." if row.from_build_image
+            else "Known vulnerabilities not looked up: the records do not name the library and its version.")
+
+
+@dataclass(frozen=True, slots=True)
+class ReasonText:
+    label: str
+    meaning: str
+
+
+_R = UndecidedReason
+REASONS: Mapping[UndecidedReason, ReasonText] = {
+    _R.INCOMPLETE_CLAIM: ReasonText("The finding is incomplete", "It names no snapshot or no place in the code."),
+    _R.NO_CLAIMED_FAILURE: ReasonText(
+        "The finding names no failure", "It does not say what goes wrong, and no failure was chosen for it."),
+    _R.RULE_NOT_MAPPED: ReasonText(
+        "No statement form for this rule", "Nothing says which kind of statement would answer what the rule reports."),
+    _R.NO_COMPONENT_CONTRACT: ReasonText(
+        "No contract covers the code", "Nobody has written a component contract for this code yet."),
+    _R.SNAPSHOT_MISMATCH: ReasonText(
+        "The source is not the same", "The finding is about other source than the contract, the model or the build."),
+    _R.CODE_NOT_TRACEABLE: ReasonText(
+        "The code was not found in the build", "No compiled function is known to contain the place the finding names."),
+    _R.FUNCTION_NOT_IN_SCOPE: ReasonText(
+        "The function is outside the contract", "The contract would have to list this function."),
+    _R.FUNCTION_NOT_MODELED: ReasonText(
+        "A function has no model", "The translator does not handle something in a function that the statement needs."),
+    _R.PROPERTY_NOT_EXPRESSIBLE: ReasonText(
+        "The failure cannot be stated", "No statement about the model says what the finding claims."),
+    _R.STOP_NOT_ACCEPTED: ReasonText(
+        "A stop would count as safe", "The statement would have accepted that the program stops, with no reason for it."),
+    _R.DISPUTED_ASSUMPTION: ReasonText(
+        "The finding disputes an assumption", "The statement takes for granted what the finding questions."),
+    _R.ASSUMPTIONS_NOT_SATISFIABLE: ReasonText(
+        "The assumptions may contradict each other", "No input was found that meets them all, so a proof would be empty."),
+    _R.CORRESPONDENCE_MISSING: ReasonText(
+        "The model was not compared with the code", "No current test shows that the model does what the compiled code does."),
+    _R.CORRESPONDENCE_DISAGREES: ReasonText(
+        "The model differs from the code", "A test gave other results for the model than for the compiled code."),
+    _R.NO_PROOF_OR_COUNTEREXAMPLE: ReasonText(
+        "No proof and no failing input", "The search ended without either."),
+    _R.RESOURCE_LIMIT: ReasonText("A limit was reached", "The work stopped at its limit for time, tries or cost."),
+    _R.STATEMENT_NOT_BOUND: ReasonText(
+        "The proof is not of the fixed statement", "What was proved is not exactly the statement that was fixed before."),
+    _R.STATEMENT_NOT_ACCEPTED: ReasonText(
+        "The check did not accept the statement", "The checking agent did not agree that the statement answers the finding."),
+    _R.ASSUMPTION_NOT_SUPPORTED: ReasonText(
+        "The check did not accept an assumption", "The checking agent did not find support for it in the source."),
+    _R.OBJECT_STATE_ASSUMED: ReasonText(
+        "The state of an object was assumed", "The component's own code decides it, so it has to be proved."),
+    _R.INTERNAL_FACT_NOT_PROVED: ReasonText(
+        "A fact about an object is not proved", "A function that has to keep the fact true was not shown to do so."),
+    _R.CALLERS_NOT_COVERED: ReasonText(
+        "Callers in a program were not looked at", "Another program contains the code, or the list of programs is missing."),
+    _R.OUTSIDE_ANSWER_NOT_SUPPORTED: ReasonText(
+        "The check did not accept a scripted answer",
+        "The failing run needs an outside function to do something that it may never do."),
+    _R.WAITING_FOR_RECHECK: ReasonText(
+        "Waiting to be checked again", "Something the earlier decision rests on changed, and the run did not get to it."),
+    _R.AXIOM_NOT_ALLOWED: ReasonText("The proof uses a forbidden axiom", "It rests on an axiom that is not on the list."),
+    _R.SENSITIVITY_NOT_SHOWN: ReasonText(
+        "The statement may not notice the failure", "It was not shown to fail on code that has the claimed failure."),
+    _R.COUNTEREXAMPLE_NOT_REPRODUCED: ReasonText(
+        "The failing input did not fail in the real code", "The model fails on it and the compiled code did not."),
+    _R.COUNTEREXAMPLE_NOT_FROM_ENTRY: ReasonText(
+        "The failure was seen only below an entry",
+        "It happened when an inner function was called directly. Nothing shows that the program gets there."),
+    _R.INPUT_LIMITS_NOT_ACCEPTED: ReasonText(
+        "The input limits may be incomplete", "The failing input may be one that the program never passes."),
+    _R.COUNTEREXAMPLE_OUTSIDE_CLAIM: ReasonText(
+        "Another failure was found", "The failing input shows a different failure from the one the finding claims."),
+    _R.CONFLICTING_EVIDENCE: ReasonText("The evidence disagrees", "There is evidence for and against the finding."),
+    _R.TOOL_FAILURE: ReasonText("A tool failed", "This says nothing about the finding. The run is incomplete."),
+}
+
+
+def words(value: StrEnum | str) -> str:
+    """A code as words. Every value has to print, also one that was added after this was written."""
+    return str(value).replace("_", " ")
+
+
+def reason_text(reason: UndecidedReason) -> ReasonText:
+    return REASONS.get(reason) or ReasonText(words(reason).capitalize(), "This reason has no description yet.")
+
+
+OUTCOME_WORDS: Mapping[Outcome, str] = {
+    Outcome.CONFIRMED: "Confirmed", Outcome.REFUTED: "Refuted",
+    Outcome.UNDECIDED: "Undecided", Outcome.CODE_REMOVED: "Code removed",
+}
+
+
+def outcome_word(outcome: Outcome) -> str:
+    return OUTCOME_WORDS.get(outcome) or words(outcome).capitalize()
+
+
+_EFFECTS = {
+    RemainingEffect.MAY_ABORT: "The program may still stop here, which can be a denial of service.",
+    RemainingEffect.MAY_THROW: "The code may still end with an exception.",
+}
+
+
+def limits_of(result: DeterminationResult) -> tuple[str, ...]:
+    """What a reader has to know before relying on a refutation. Uses no text of the target."""
+    if result.outcome is not Outcome.REFUTED:
+        return ()
+    limits = []
+    if judged := len(result.judged):
+        limits.append(f"Rests on {judged} assumption{'s' * (judged > 1)} about the target that an agent judged and "
+                      "nothing proved.")
+    if not result.carries_over:
+        limits.append("Holds for the analysed build and does not carry over to the deployed program.")
+    limits.extend(_EFFECTS.get(row) or f"Still possible: {words(row)}." for row in result.remaining_effects)
+    return tuple(limits)
+
+
+def summary_line(result: DeterminationResult) -> str:
+    """The decision in one line without any text of the target, so that it is safe in every report."""
+    if result.outcome is Outcome.CONFIRMED:
+        return "Confirmed. The failure was reproduced in the compiled code."
+    if result.outcome is Outcome.REFUTED:
+        return " ".join(("Refuted by a proof about the generated model.", *limits_of(result)))
+    if result.outcome is Outcome.CODE_REMOVED:
+        return "Code removed. This does not say that the finding was wrong."
+    if result.undecided_reason is not None:
+        return f"Undecided. {reason_text(result.undecided_reason).label}."
+    return f"{outcome_word(result.outcome)}."
+
+
+@dataclass(frozen=True, slots=True)
+class FindingMark:
+    """What an older report shows next to one of its own findings."""
+
+    text: str
+    refuted: bool = False
+
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True, slots=True)
+class LeanMarks:
+    """The decisions as marks for a report that lists the run's own findings.
+
+    With ``move_refuted`` the refuted findings leave the report's main list for a section of their
+    own, and nothing else moves. ``details`` names the report that shows each decision in full.
+    """
+
+    marks: Mapping[str, FindingMark]
+    move_refuted: bool
+    complete: bool
+    details: str
+
+    def mark(self, finding_id: str) -> FindingMark:
+        return self.marks.get(finding_id) or FindingMark("No decision. The finding was not given to the Lean jobs.")
+
+    def notice(self, finding_ids: Iterable[str]) -> tuple[str, ...]:
+        """What the marks mean, for the top of a report that lists these findings."""
+        refuted = sum(self.mark(name).refuted for name in set(finding_ids))
+        what = f"{refuted} refuted finding{'s' if refuted != 1 else ''}"
+        lines = [
+            "Each finding shows its Lean decision. It is an automatic decision, and no person checked it.",
+            "Confirmed means that the failure was reproduced in the compiled code. Refuted means that a proof about a "
+            "generated model was checked, under the assumptions that the decision lists.",
+            f"This report lists {what}. "
+            + ("Refuted findings have their own section, apart from the main list." if self.move_refuted
+               else "Refuted findings stay in their usual place."),
+            f"Every decision in full: {self.details}.",
+        ]
+        if not self.complete:
+            lines.append("The Lean jobs did not finish all their work, so some findings have no decision for that "
+                         "reason alone.")
+        return tuple(lines)
+
+    def split(self, rows: Sequence[T], finding_ids: Sequence[str]) -> tuple[list[T], list[T]]:
+        """The rows that stay in the main list and those that move out of it. None is dropped."""
+        if len(rows) != len(finding_ids):
+            raise LeanReportError("each listed finding needs exactly one ID")
+        kept: list[T] = []
+        moved: list[T] = []
+        for row, name in zip(rows, finding_ids, strict=True):
+            (moved if self.move_refuted and self.mark(name).refuted else kept).append(row)
+        return kept, moved
+
+
+def make_marks(decisions: LeanDecisions, claims_of: Mapping[str, Sequence[str]], left_out: Mapping[str, str],
+               move_refuted: bool, details: str) -> LeanMarks:
+    """Marks for the findings of a review.
+
+    ``claims_of`` has the claims that each finding of the review became, and ``left_out`` says why a
+    finding became none. A finding counts as refuted only when every claim made from it is.
+    """
+    results = {row.claim.claim_id: row.result for row in decisions.findings}
+    marks = {name: FindingMark(f"No decision. Left out when the findings were read: {why}.")
+             for name, why in left_out.items()}
+    for name, claim_ids in claims_of.items():
+        rows = [results[item] for item in claim_ids]
+        texts = list(dict.fromkeys(map(summary_line, rows)))
+        marks[name] = FindingMark(
+            texts[0] if len(texts) == 1 else " ".join(f"({at}) {text}" for at, text in enumerate(texts, 1)),
+            all(row.outcome is Outcome.REFUTED for row in rows))
+    return LeanMarks(marks, move_refuted, decisions.record.complete, details)
