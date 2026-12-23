@@ -23,6 +23,7 @@ _ABOUT_RELEASE = frozenset(f"CWE-{number}" for number in (401, 404, 459, 771, 77
 _ABOUT_OTHERS = frozenset(f"CWE-{number}" for number in (
     362, 364, 366, 367, 412, 413, 414, 543, 557, 567, 609, 662, 663, 667, 764, 765, 820, 821, 832, 833))
 _ABOUT_COST = frozenset(f"CWE-{number}" for number in (208, 385, 405, 407, 834, 920, 1050, 1176, 1325, 1333))
+RULES_NOT_MODELED = _ABOUT_RELEASE | _ABOUT_OTHERS | _ABOUT_COST
 _ENDLESS = "CWE-835"
 _READS = frozenset({ModelErrorKind.OUT_OF_BOUNDS_READ, ModelErrorKind.UNINITIALIZED_READ, ModelErrorKind.DANGLING_POINTER})
 
