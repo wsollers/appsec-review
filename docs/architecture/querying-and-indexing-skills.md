@@ -91,7 +91,7 @@ flowchart LR
 | **Scanner & Supply-Chain Evidence** | `job_evidence_collection`, `job_clang_static_analysis`, `job_cpp_compiled_analysis`, `job_dependency_intelligence`, `job_ci_configuration_analysis`, `job_artifact_security_analysis` | Scanner observations and reported `codeFlows`, OSV/NVD advisory context and scoped static symbol-use records; imports/FFI declarations alone are not vulnerable-symbol calls | `query_observations`, `query_ci_configuration`, `query_precomputed`, `query_sca_reachability` |
 | **Engineering & Behavioural Context** | `job_source_history_analysis`, `job_change_context_analysis`, `job_test_coverage`, `job_profile_data`, `job_review_prioritization` | Proportional bug-fix hotspots, guard-removal diffs, uncovered high-exposure lines, hot runtime execution paths, SAST-silence hunt priorities | `query_hotspots`, `coverage`, `query_precomputed` |
 | **Architecture, Controls & Spec Drift** | `job_threat_model_generation`, `job_owasp_control_assessment`, `job_document_issue_analysis` | Routing-only boundaries, scoped independently assessed `not_satisfied` controls, provisional literal API registration/auth drift; unsupported mappings remain gaps | `query_threat_boundaries`, `query_owasp_gaps`, `query_doc_drift` |
-| **Bounded native analysis and readiness** | `job_cbmc_analysis`, `job_sanitizer_build` via indexing | Conditional exact-seed CBMC results; per-unit sanitizer build/catalog/runtime-reference evidence, never runtime verification | `find` for admitted CBMC context; `query_sanitizer_readiness` |
+| **Bounded native analysis and readiness** | `job_esbmc_analysis`, `job_cbmc_analysis`, `job_sanitizer_build` via indexing | Conditional exact-seed ESBMC and CBMC results; per-unit sanitizer build/catalog/runtime-reference evidence, never runtime verification | `find` for admitted ESBMC and CBMC context; `query_sanitizer_readiness` |
 
 ## Coherent tool catalog and role grants
 
@@ -115,6 +115,13 @@ the remediation reviewer is final-only. The table describes retrieval responsibi
 | `query_threat_boundaries` / `query_owasp_gaps` / `query_doc_drift` | Separate routing hypotheses, independently assessed scoped gap candidates and provisional document drift. |
 | `query_sca_reachability` / `query_sanitizer_readiness` | Read static dependency context and build-readiness evidence; neither provides whole-program absence or runtime proof. |
 | `query_precomputed` / `resolve_evidence` | Retrieve bounded derived context and re-resolve evidence; derived interpretations do not inherit direct authority. |
+
+One index is deliberately outside this catalog.
+[`job_lean_coverage_indexing`](../operations/job_lean_coverage_indexing.md) writes a private index that only the
+operator tools and the two report jobs can read. Review cells must not learn that it exists, so never
+add its tool to `TOOLS` in `src/appsec_review/mcp/schema.py`, to a role grant, to a capability card or
+to a runtime skill. Neither report job calls a model, so it has no runtime skill. If a job that calls a
+model is ever allowed, register one for that job alone.
 
 ## Runtime worker skill registration (`pipeline/skills/`)
 

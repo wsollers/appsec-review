@@ -14,6 +14,12 @@ class AssumptionKind(StrEnum):
     MODEL_ABSTRACTION = "model_abstraction"
 
 
+# What callers pass, what the component stores and what a library does can be read. The order of threads,
+# the environment and the compiler can always do what a finding says.
+SHOWN_BY_SOURCE = frozenset({
+    AssumptionKind.CALLER_OBLIGATION, AssumptionKind.DATA_INVARIANT, AssumptionKind.LIBRARY_BEHAVIOR})
+
+
 class Guarantor(StrEnum):
     CALLER = "caller"
     COMPONENT_OWNER = "component_owner"
@@ -36,8 +42,56 @@ class CheckSubject(StrEnum):
 
     LEAN_STATEMENT = "lean_statement"
     ASSUMPTION = "assumption"
+    ASSUMPTION_KIND = "assumption_kind"
+    REPORTED_INPUT = "reported_input"
     HARNESS = "harness"
     HARNESS_CONDITION = "harness_condition"
+    INPUT_LIMITS = "input_limits"
+    HARNESS_LIMITS = "harness_limits"
+    HARNESS_SETUP = "harness_setup"
+    OUTSIDE_ANSWER = "outside_answer"
+
+
+class FactPart(StrEnum):
+    """What a function does for a fact about an object: makes it true, or leaves it true."""
+
+    ESTABLISHED = "established"
+    KEPT = "kept"
+
+
+class AssumptionSupport(StrEnum):
+    """What a decision has for an assumption besides its text.
+
+    ``proved`` is a kernel-checked proof about the generated models. ``judged`` means that code in
+    the target could break it and only the independent check read that code. ``assumed`` is about
+    something outside the target.
+    """
+
+    ASSUMED = "assumed"
+    JUDGED = "judged"
+    PROVED = "proved"
+
+
+class RemainingEffect(StrEnum):
+    """What a refuted claim's proof still allows to happen instead of the claimed failure."""
+
+    MAY_THROW = "may_throw"
+    MAY_ABORT = "may_abort"
+
+
+class StandingAssumption(StrEnum):
+    """What code adds to everything that relies on a proof of a certain kind. No author states it and nobody checks it.
+
+    It blocks nothing, but whoever reads the decision has to see it.
+    """
+
+    NO_EARLIER_MEMORY_ERROR = "no_earlier_memory_error"
+
+    @property
+    def text(self) -> str:
+        return ("No memory error happened earlier in the same run of the program. A write that leaves another object, "
+                "or goes through a dead pointer, could change an object whose functions all keep the fact about it. "
+                "Such an error is a finding of its own.")
 
 
 class CheckAnswer(StrEnum):
@@ -49,8 +103,11 @@ class CheckAnswer(StrEnum):
 
 
 class HarnessEngine(StrEnum):
+    """``native`` runs the compiled code on chosen inputs, so it can show a failure and never rule one out."""
+
     CBMC = "cbmc"
     ESBMC = "esbmc"
+    NATIVE = "native"
 
 
 class AuthorKind(StrEnum):
@@ -62,6 +119,52 @@ class AuthorKind(StrEnum):
 class FunctionRole(StrEnum):
     ENTRY = "entry"
     INTERNAL = "internal"
+
+
+class TypeForm(StrEnum):
+    """How a library's type behaves. An object is made and destroyed and can own memory."""
+
+    OBJECT = "object"
+    VALUE = "value"
+
+
+class AnswerKind(StrEnum):
+    TRUTH = "truth"
+    NUMBER = "number"
+    POINTER = "pointer"
+
+
+class BoundarySource(StrEnum):
+    """What says that an assumption describes a compiled function instead of a model."""
+
+    CONTRACT = "contract"
+    SETTING = "setting"
+
+
+class ReturnKind(StrEnum):
+    """Why the compiled code of a function is not known to end the program. Only the first two say that it can return."""
+
+    RETURNS = "returns"
+    RUNS_OFF_END = "runs_off_end"
+    ENDLESS_LOOP = "endless_loop"
+    THROWS = "throws"
+    JUMPS = "jumps"
+    UNKNOWN = "unknown"
+
+
+class UncaughtKind(StrEnum):
+    """Why an exception that leaves a function is not known to end the program at once.
+
+    With ``ends_late`` the program does end, but destructors further down the stack run first.
+    """
+
+    HANDLER = "handler"
+    ENDS_LATE = "ends_late"
+    UNKNOWN_CALLER = "unknown_caller"
+    NOT_CALLED = "not_called"
+    UNREAD = "unread"
+    CALLERS_NOT_CHECKED = "callers_not_checked"
+    TERMINATE_HANDLER = "terminate_handler"
 
 
 class ModelGeneration(StrEnum):
@@ -107,6 +210,19 @@ class FunctionModelStatus(StrEnum):
     NOT_MODELED = "not_modeled"
 
 
+class LimitAccess(StrEnum):
+    """What a function does at a place where the model may not notice that a part of an object ends.
+
+    ``address`` goes from a pointer to a member of what it points to, and reads and writes nothing.
+    """
+
+    READ = "read"
+    WRITE = "write"
+    LIBRARY_CALL = "library_call"
+    OUTSIDE_CALL = "outside_call"
+    ADDRESS = "address"
+
+
 class NotModeledReason(StrEnum):
     UNSUPPORTED_INSTRUCTION = "unsupported_instruction"
     UNSUPPORTED_TYPE = "unsupported_type"
@@ -135,7 +251,10 @@ class CorrespondenceLevel(StrEnum):
 
 
 class PropertyTemplate(StrEnum):
-    """What the frozen proposition says. Every template also requires a normal return."""
+    """What the frozen proposition says.
+
+    Each also requires a normal return, or allows an exception or a stop of the program if it says so.
+    """
 
     NO_UNDEFINED_BEHAVIOR = "no_undefined_behavior"
     POSTCONDITION = "postcondition"
@@ -150,9 +269,48 @@ class VariantKind(StrEnum):
 
 
 class ReproductionLevel(StrEnum):
+    """Where a native run let its input in.
+
+    ``function_harness`` calls any function directly. ``component_entry`` is test code that calls a
+    contract function with the entry role, which includes every test executable linked to the
+    target. ``program`` is the target's own program, unmodified except for compiler and sanitizer
+    flags, with configuration inside the contract's assumptions and input arriving only through an
+    outside interface that the contract names.
+    """
+
     FUNCTION_HARNESS = "function_harness"
     COMPONENT_ENTRY = "component_entry"
     PROGRAM = "program"
+
+
+class FailureClass(StrEnum):
+    """What goes wrong, as a finding's text says it. Asked for when neither its rule nor its CWE says so.
+
+    ``failures.py`` says what each one means and which statements would notice it.
+    """
+
+    # A statement can cover these.
+    OUT_OF_BOUNDS = "out_of_bounds"
+    NULL_POINTER = "null_pointer"
+    RELEASED_MEMORY = "released_memory"
+    UNSET_DATA = "unset_data"
+    UNDEFINED_OPERATION = "undefined_operation"
+    INVALID_CALL = "invalid_call"
+    ENDLESS_LOOP = "endless_loop"
+    PROGRAM_STOPS = "program_stops"
+    WRONG_VALUE = "wrong_value"
+    CHECK_BYPASSED = "check_bypassed"
+    OVER_LIMIT = "over_limit"
+    # No statement covers these.
+    RESOURCE_NOT_RELEASED = "resource_not_released"
+    CONCURRENCY = "concurrency"
+    EXHAUSTION = "exhaustion"
+    INJECTION = "injection"
+    ACCESS_POLICY = "access_policy"
+    WEAK_PROTECTION = "weak_protection"
+    DISCLOSURE = "disclosure"
+    SEVERAL_CALLS = "several_calls"
+    OTHER = "other"
 
 
 class Outcome(StrEnum):
@@ -182,21 +340,40 @@ class UndecidedReason(StrEnum):
     SNAPSHOT_MISMATCH = "snapshot_mismatch"
     CODE_NOT_TRACEABLE = "code_not_traceable"
     FUNCTION_NOT_IN_SCOPE = "function_not_in_scope"
+    NO_ANSWERING_CONTRACT = "no_answering_contract"
     FUNCTION_NOT_MODELED = "function_not_modeled"
     PROPERTY_NOT_EXPRESSIBLE = "property_not_expressible"
+    STOP_NOT_ACCEPTED = "stop_not_accepted"
+    UNSET_DATA_NOT_COVERED = "unset_data_not_covered"
+    STACK_USE_NOT_MODELED = "stack_use_not_modeled"
+    RELEASE_NOT_MODELED = "release_not_modeled"
+    CONCURRENCY_NOT_MODELED = "concurrency_not_modeled"
+    COST_NOT_MODELED = "cost_not_modeled"
+    FAILURE_NOT_COVERED = "failure_not_covered"
+    FAILURE_CLASS_NOT_CONFIRMED = "failure_class_not_confirmed"
+    MEMBER_BOUNDS_NOT_CHECKED = "member_bounds_not_checked"
     DISPUTED_ASSUMPTION = "disputed_assumption"
+    INPUT_NOT_RULED_OUT = "input_not_ruled_out"
     ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"
     CORRESPONDENCE_MISSING = "correspondence_missing"
     CORRESPONDENCE_DISAGREES = "correspondence_disagrees"
     NO_PROOF_OR_COUNTEREXAMPLE = "no_proof_or_counterexample"
     RESOURCE_LIMIT = "resource_limit"
+    NOT_REACHED = "not_reached"
     STATEMENT_NOT_BOUND = "statement_not_bound"
     STATEMENT_NOT_ACCEPTED = "statement_not_accepted"
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
+    ASSUMPTION_UNCONFIRMED = "assumption_unconfirmed"
+    OBJECT_STATE_ASSUMED = "object_state_assumed"
+    INTERNAL_FACT_NOT_PROVED = "internal_fact_not_proved"
+    CALLERS_NOT_COVERED = "callers_not_covered"
+    OUTSIDE_ANSWER_NOT_SUPPORTED = "outside_answer_not_supported"
     WAITING_FOR_RECHECK = "waiting_for_recheck"
     AXIOM_NOT_ALLOWED = "axiom_not_allowed"
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
     COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
+    COUNTEREXAMPLE_NOT_FROM_ENTRY = "counterexample_not_from_entry"
+    INPUT_LIMITS_NOT_ACCEPTED = "input_limits_not_accepted"
     COUNTEREXAMPLE_OUTSIDE_CLAIM = "counterexample_outside_claim"
     CONFLICTING_EVIDENCE = "conflicting_evidence"
     TOOL_FAILURE = "tool_failure"
@@ -211,6 +388,7 @@ class DependencyKind(StrEnum):
     ASSUMPTION = "assumption"
     MODEL = "model"
     FUNCTION_CLOSURE = "function_closure"
+    CLAIMED_CODE = "claimed_code"
     DIRECT_CALLERS = "direct_callers"
     TRANSITIVE_CALLERS = "transitive_callers"
     PROGRAM = "program"
@@ -222,6 +400,10 @@ class DependencyKind(StrEnum):
     CORRESPONDENCE = "correspondence"
     STATEMENT = "statement"
     STATEMENT_CHECK = "statement_check"
+    FACT_PROOF = "fact_proof"
+    CALLER_COVERAGE = "caller_coverage"
+    UNCAUGHT_EXCEPTIONS = "uncaught_exceptions"
+    SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
     SETTINGS = "settings"
 
@@ -267,6 +449,7 @@ class ItemKind(StrEnum):
     ASSUMPTION = "assumption"
     PROPOSITION = "proposition"
     STATEMENT_CHECK = "statement_check"
+    FACT = "fact"
     EVIDENCE = "evidence"
     DECISION = "decision"
 
@@ -287,6 +470,15 @@ class ClaimEndReason(StrEnum):
 
     WITHDRAWN_BY_SOURCE = "withdrawn_by_source"
     MERGED = "merged"
+
+
+class MoveReason(StrEnum):
+    """Why a claim is with another component contract than in the previous run, or with none."""
+
+    CONTRACT_ADDED = "contract_added"
+    CONTRACT_REMOVED = "contract_removed"
+    NO_MODEL = "no_model"
+    COVERAGE_CHANGED = "coverage_changed"
 
 
 class ClaimSourceKind(StrEnum):

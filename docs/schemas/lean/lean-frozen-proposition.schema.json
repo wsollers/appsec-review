@@ -20,8 +20,10 @@
     "assumption_ids",
     "disputed_assumption_ids",
     "statement",
+    "reading",
     "mapping",
-    "depends_on"
+    "depends_on",
+    "other_versions"
   ],
   "properties": {
     "schema": {
@@ -114,6 +116,18 @@
     "statement": {
       "$ref": "#/$defs/statement"
     },
+    "reading": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 10000,
+        "pattern": "\\S"
+      },
+      "description": "The statement in words, worked out by code from its parts."
+    },
     "mapping": {
       "$ref": "#/$defs/mapping"
     },
@@ -124,6 +138,16 @@
       "items": {
         "$ref": "#/$defs/dependency"
       }
+    },
+    "other_versions": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+      },
+      "uniqueItems": true,
+      "description": "Compiled versions of the same source function, besides function_id, that the statement also covers."
     }
   },
   "$defs": {
@@ -204,6 +228,7 @@
             "assumption",
             "model",
             "function_closure",
+            "claimed_code",
             "direct_callers",
             "transitive_callers",
             "program",
@@ -215,6 +240,10 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
+            "caller_coverage",
+            "uncaught_exceptions",
+            "shared_facts",
             "checker",
             "settings"
           ]
@@ -235,6 +264,7 @@
       }
     },
     "property": {
+      "description": "may_throw accepts an exception that leaves the function. When it is absent, an exception makes the statement false. may_abort accepts that the whole program stops, which can be a denial of service. When it is absent, a stop makes the statement false.",
       "oneOf": [
         {
           "type": "object",
@@ -260,6 +290,12 @@
             },
             "bound": {
               "type": "null"
+            },
+            "may_throw": {
+              "type": "boolean"
+            },
+            "may_abort": {
+              "type": "boolean"
             }
           }
         },
@@ -291,6 +327,12 @@
             },
             "bound": {
               "type": "null"
+            },
+            "may_throw": {
+              "type": "boolean"
+            },
+            "may_abort": {
+              "type": "boolean"
             }
           }
         },
@@ -326,6 +368,12 @@
             },
             "bound": {
               "type": "null"
+            },
+            "may_throw": {
+              "type": "boolean"
+            },
+            "may_abort": {
+              "type": "boolean"
             }
           }
         },
@@ -361,6 +409,12 @@
             },
             "guard": {
               "type": "null"
+            },
+            "may_throw": {
+              "type": "boolean"
+            },
+            "may_abort": {
+              "type": "boolean"
             }
           }
         }
@@ -403,6 +457,32 @@
           "minLength": 1,
           "maxLength": 200000,
           "pattern": "\\S"
+        },
+        "modules": {
+          "type": "array",
+          "maxItems": 64,
+          "description": "Modules printed by code that the statement needs besides the model and its support library.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "source"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200000,
+                "pattern": "\\S"
+              }
+            }
+          }
         }
       }
     },

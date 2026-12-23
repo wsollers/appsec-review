@@ -12,8 +12,11 @@
     "snapshot",
     "build_profile",
     "functions",
+    "interfaces",
     "assumptions",
-    "exclusions"
+    "exclusions",
+    "differences",
+    "programs"
   ],
   "properties": {
     "schema": {
@@ -44,6 +47,13 @@
         "$ref": "#/$defs/contract_function"
       }
     },
+    "interfaces": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/outside_interface"
+      }
+    },
     "assumptions": {
       "type": "array",
       "maxItems": 1024,
@@ -56,6 +66,35 @@
       "maxItems": 1024,
       "items": {
         "$ref": "#/$defs/exclusion"
+      }
+    },
+    "differences": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/build_difference"
+      }
+    },
+    "programs": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/program"
+      },
+      "description": "Every program of the default build that contains functions of the component. A refutation that relies on callers needs each of them to be checked, so with an empty list there is none."
+    },
+    "libraries": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/library_use"
+      }
+    },
+    "bundled": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/bundled_library"
       }
     }
   },
@@ -118,6 +157,7 @@
             "assumption",
             "model",
             "function_closure",
+            "claimed_code",
             "direct_callers",
             "transitive_callers",
             "program",
@@ -129,6 +169,10 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
+            "caller_coverage",
+            "uncaught_exceptions",
+            "shared_facts",
             "checker",
             "settings"
           ]
@@ -150,7 +194,7 @@
     },
     "external_assumption": {
       "type": "object",
-      "description": "Something relied on that the component does not establish. describes pins the code the statement is about; a change there needs a new check.",
+      "description": "Something relied on that the statement does not establish. describes pins the code the statement is about; a change there needs a new check. keepers is given exactly for a data_invariant.",
       "additionalProperties": false,
       "required": [
         "assumption_id",
@@ -245,6 +289,59 @@
           "items": {
             "$ref": "#/$defs/dependency"
           }
+        },
+        "keepers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fact_keepers"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "library": {
+          "anyOf": [
+            {
+              "type": "object",
+              "description": "The entry of a library's descriptions that this was copied from.",
+              "additionalProperties": false,
+              "required": [
+                "library_id",
+                "entry_id",
+                "sha256",
+                "compiled"
+              ],
+              "properties": {
+                "library_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+                },
+                "entry_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "compiled": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "^[^()\\s][^()]* \\([^()]*\\)$",
+                  "description": "The type a generated assumption gives after \"compiled as\", with ... for variable arguments."
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ends_by_exception": {
+          "type": "boolean",
+          "description": "The description leaves out calls that throw, because an exception that nothing catches ends the program."
         }
       }
     },
@@ -285,6 +382,13 @@
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
           },
           "uniqueItems": true
+        },
+        "confirms_only": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "True for a limit that only the order of calls keeps. A proof does not use it; a counterexample has to meet it."
         }
       }
     },
@@ -326,6 +430,16 @@
           "maxLength": 4096,
           "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
         },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "description": "The compiled unit, when a function has several compiled versions."
+        },
         "source_path": {
           "type": "string",
           "minLength": 1,
@@ -351,6 +465,37 @@
         }
       }
     },
+    "outside_interface": {
+      "type": "object",
+      "description": "A way into the target from outside its source. calls names the contract functions that something outside the source calls directly.",
+      "additionalProperties": false,
+      "required": [
+        "interface_id",
+        "description",
+        "calls"
+      ],
+      "properties": {
+        "interface_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "calls": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
     "exclusion": {
       "type": "object",
       "additionalProperties": false,
@@ -370,6 +515,518 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "fact_keepers": {
+      "type": "object",
+      "description": "The functions that make a fact about an object true, leave it true, or end it. classes are the classes whose members can reach the object.",
+      "additionalProperties": false,
+      "required": [
+        "classes",
+        "established_by",
+        "kept_by",
+        "ended_by",
+        "wordings"
+      ],
+      "properties": {
+        "classes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "established_by": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "kept_by": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "ended_by": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "wordings": {
+          "type": "array",
+          "maxItems": 1024,
+          "description": "The same fact about the same object, for each function whose parameters name the object differently.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "function_id",
+              "lean_expr"
+            ],
+            "properties": {
+              "function_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+              },
+              "lean_expr": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
+              },
+              "object": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*$",
+                "description": "What lean_expr calls the object, for a function that does not receive it. Set together with apart_by."
+              },
+              "apart_by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+                "description": "The caller_obligation that says the function's own memory is not part of the object."
+              }
+            }
+          }
+        },
+        "contracts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The other contracts whose functions keep the same fact. Each states it with the same ID, words, expression and classes."
+        },
+        "starts_by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+          "description": "The caller_obligation that says who outside every contract creates the object with the fact already true."
+        }
+      }
+    },
+    "build_difference": {
+      "type": "object",
+      "description": "One way the deployed program differs from the analysed build. With no assumptions and no source_paths it applies to every decision.",
+      "additionalProperties": false,
+      "required": [
+        "difference_id",
+        "analysed",
+        "deployed",
+        "assumptions",
+        "source_paths"
+      ],
+      "properties": {
+        "difference_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "analysed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "deployed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "source_paths": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "program": {
+      "type": "object",
+      "description": "A program built from the target that contains functions of the component. Test programs are left out.",
+      "additionalProperties": false,
+      "required": [
+        "program_id",
+        "main_path",
+        "callers_checked",
+        "function_ids"
+      ],
+      "properties": {
+        "program_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "main_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "description": "The file with its main function."
+        },
+        "callers_checked": {
+          "type": "boolean",
+          "description": "Whether every C and C++ source file of the program is in the analysed build, so that nothing in it calls the component unseen."
+        },
+        "function_ids": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The functions of the contract whose compiled code is linked into the program, called or not. Null stands for all of them."
+        }
+      }
+    },
+    "library_type": {
+      "type": "object",
+      "description": "An object is made and destroyed. A value is only its bytes.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "cxx",
+        "form",
+        "meaning"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 100,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*$"
+        },
+        "cxx": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "form": {
+          "type": "string",
+          "enum": [
+            "object",
+            "value"
+          ]
+        },
+        "meaning": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "library_question": {
+      "type": "object",
+      "description": "What can be asked of an object. Either result or values says what the answer is.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "parameters",
+        "meaning"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 100,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*$"
+        },
+        "parameters": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "description": "type is a type of the library, or text, number or pointer.",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*$"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*$"
+              }
+            }
+          }
+        },
+        "result": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "truth",
+            "number",
+            "pointer",
+            null
+          ]
+        },
+        "values": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "minItems": 2,
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+          },
+          "uniqueItems": true
+        },
+        "meaning": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "stand_in": {
+      "type": "object",
+      "description": "A Lean file whose theorem shows that something satisfies all of the descriptions together.",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "theorem"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "theorem": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+        }
+      }
+    },
+    "library_terms": {
+      "type": "object",
+      "description": "The words that the descriptions use. No refutation may rest on descriptions without a stand_in.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "types",
+        "questions"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "\\S"
+        },
+        "types": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/library_type"
+          }
+        },
+        "questions": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/library_question"
+          }
+        },
+        "stand_in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/stand_in"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "library_use": {
+      "type": "object",
+      "description": "Shared descriptions of a library, by ID and identity_sha256. terms is absent in the file an author writes, and present in the contract that belongs to a model.",
+      "additionalProperties": false,
+      "required": [
+        "library_id",
+        "sha256",
+        "sizes"
+      ],
+      "properties": {
+        "library_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sizes": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "description": "The bytes of a type that carry meaning in the analysed build, and where such a value may start.",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "bytes",
+              "align"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*$"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967296
+              },
+              "align": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4096
+              }
+            }
+          }
+        },
+        "terms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/library_terms"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "bundled_library": {
+      "type": "object",
+      "description": "A copy of a library in the target's repository that was compared with its releases. A copy that nobody compared is the project's own code, so it is not listed.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "path",
+        "compared_with",
+        "changed"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "\\S"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "compared_with": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "The releases it was compared with."
+        },
+        "changed": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Qualified names of the functions that the project changed. They are its own code."
         }
       }
     }

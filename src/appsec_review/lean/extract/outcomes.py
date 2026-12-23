@@ -52,12 +52,11 @@ ERROR_KINDS: dict[str, frozenset[Kind]] = {
 #: Refused constructs that are not simply an instruction the translator lacks.
 REFUSALS: dict[Reason, tuple[str, ...]] = {
     Reason.DEPENDS_ON_UNMODELED: ("call to a function that is not modeled",),
-    Reason.UNBOUNDED_RECURSION: ("recursion",),
     Reason.FLOATING_POINT: ("floating point",),
     Reason.INDIRECT_CALL: ("indirect call",),
     Reason.INLINE_ASSEMBLY: ("inline assembly",),
     Reason.EXCEPTION_HANDLING: ("exception handler", "typed exception handler", "exception specification"),
-    Reason.CONCURRENCY: ("atomic access", "thread-local variable"),
+    Reason.CONCURRENCY: ("atomic access",),
     Reason.SIZE_LIMIT: ("large constant table", "large stack object"),
     Reason.TRANSLATOR_FAILURE: ("compiled form that could not be read",),
     Reason.UNSUPPORTED_CALL: (
@@ -66,14 +65,15 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
         "external function returning an aggregate",
         "aggregate passed to an external function",
         "declaration that disagrees with its contract",
-        "function-local static with dynamic initialization",
+        "result that the model leaves out",
         "call to a function with several different definitions",
         "format ",
+        "jump out of the function",
+        "call that can return twice",
     ),
     Reason.UNSUPPORTED_TYPE: (
         "value of type ",
         "index into ",
-        "function pointer value",
         "aggregate load",
         "aggregate passed in registers with padding",
         "nested aggregate value",
@@ -81,6 +81,101 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
         "bit-field",
     ),
 }
+
+
+#: Each refused construct as something the function does, for a reader who does not know LLVM.
+#: ``{0}`` is the recorded detail and ``{1}`` the rest of a construct whose name ends in a space here.
+PLAIN: dict[str, str] = {
+    "floating point": "uses floating-point numbers in a way that the model does not cover ({0})",
+    "value of type ": "uses a value of a type that the model has no form for ({1})",
+    "variadic function definition": "takes a variable number of arguments, as printf does",
+    "compiled form that could not be read": "has a compiled form that the generator cannot read ({0})",
+    "irreducible control flow": "jumps into the middle of a loop",
+    "value that is not assigned on every path": "may use a variable that is not set on every path",
+    "pointer converted to an integer": "uses an address as a number",
+    "indeterminate aggregate member": "may use a struct member that was never set",
+    "undefined operand": "uses a value that was never set",
+    "constant address expression": "uses an address computed at compile time in a form the model does not cover",
+    "constant address outside its object": "uses a constant address outside the object it belongs to",
+    "external global variable": "uses the global variable {0}, whose size the build does not show",
+    "large constant table": "uses a constant table that is too large for the model ({0})",
+    "constant that contains an address": "uses constant data that contains an address in a form the model does not cover",
+    "constant that refers to itself": "uses constant data that contains its own address ({0})",
+    "global variable with several different declarations": "uses the global variable {0}, which the build declares in several different ways",
+    "global variable with several different definitions": "uses the global variable {0}, which the build defines in several different ways",
+    "symbol that may be absent": "uses the address of {0}, which only exists if the program is linked with it",
+    "variable structure index": "selects a struct member with a value known only at run time",
+    "index into ": "indexes a type that the model has no form for ({1})",
+    "vector instruction": "uses instructions that work on several values at once",
+    "aggregate load": "copies a whole struct in one step ({0})",
+    "aggregate passed in registers with padding": "receives or returns a struct with unused bytes inside ({0})",
+    "atomic access": "uses an atomic operation that the model does not cover ({0})",
+    "bit-field": "uses bit-fields that cross a byte boundary",
+    "unsupported instruction": "uses a machine-level operation that the generator does not support ({0})",
+    "integer converted to a pointer": "turns a number into an address",
+    "bitcast": "reinterprets the bits of a value as another type",
+    "variable-length array": "has a local array whose size is known only at run time",
+    "large stack object": "has a local object that is too large for the model ({0})",
+    "nested aggregate value": "returns or passes a struct that contains another struct",
+    "exception specification": "limits which C++ exceptions may leave it",
+    "typed exception handler": "catches C++ exceptions of a certain type",
+    "exception handler": "catches C++ exceptions",
+    "instruction ": "uses a machine-level operation that the generator does not support ({1})",
+    "one-bit arithmetic": "does arithmetic on single bits",
+    "exact ": "divides with a rule that the model does not cover (exact {1})",
+    "flagged ": "does arithmetic with a rule that the model does not cover ({1})",
+    "comparison ": "compares values in a way that the model does not cover ({1})",
+    "signed pointer comparison": "compares addresses as signed numbers",
+    "inline assembly": "contains assembly code",
+    "indirect call": "makes a call through a pointer {0}, which the model does not cover",
+    "result that the model leaves out": "uses the result of {0}, which the model does not cover",
+    "call to a function with several different definitions": "calls {0}, which the build defines in several different ways",
+    "call to a function that is not modeled": "calls {0}, which is not modeled",
+    "external function returning an aggregate": "receives a struct from {0}, whose code is outside the build",
+    "aggregate passed to an external function": "passes a struct to {0}, whose code is outside the build",
+    "declaration that disagrees with its contract": "declares {0} differently from the library rule for it",
+    "format directive": "formats text with a directive that the model does not cover ({0})",
+    "format string with too few arguments": "formats text with fewer arguments than the pattern needs ({0})",
+    "format argument of the wrong type": "formats text with an argument that does not fit the pattern ({0})",
+    "format function other than vsnprintf": "formats text through a function that the model does not know ({0})",
+    "jump out of the function": "can leave without returning while the program goes on ({0})",
+    "call that can return twice": "calls {0}, which can return a second time",
+    "compiler intrinsic": "uses a compiler operation that the generator does not support ({0})",
+}
+#: Compiler operations with a meaning of their own to a reader.
+INTRINSICS = (
+    ("llvm.eh.typeid.for", "catches C++ exceptions of a certain type"),
+)
+OPERAND = re.compile(r"\w+ operand of type (.*)")
+
+
+def short_name(name: str) -> str:
+    """A C++ name without the template arguments that every string and container carries."""
+    for part in (", std::char_traits<", ", std::allocator<"):
+        while (i := name.find(part)) >= 0:
+            depth, j = 1, i + len(part)
+            while j < len(name) and depth:
+                depth += {"<": 1, ">": -1}.get(name[j], 0)
+                j += 1
+            name = name[:i] + name[j:]
+    name = re.sub(r"\s+>", ">", name)
+    return re.sub(r"std::(__cxx11::)?basic_string<char>", "std::string", name).replace("std::__cxx11::", "std::")
+
+
+def plain(construct: str, detail: str) -> str:
+    """What a refused function does, as the rest of a sentence that starts with its name."""
+    if construct == "compiler intrinsic":
+        for name, text in INTRINSICS:
+            if detail.startswith(name):
+                return text
+    if construct in PLAIN:
+        return PLAIN[construct].format(detail or "unnamed", "")
+    for name, text in PLAIN.items():
+        if name.endswith(" ") and construct.startswith(name):
+            return text.format(detail, construct[len(name) :])
+    if m := OPERAND.fullmatch(construct):
+        return f"uses a constant that the model has no form for ({m[1]})"
+    return f"uses {construct}{f' ({detail})' if detail else ''}, which the generator does not support"
 
 
 def refusal_reason(construct: str) -> Reason:

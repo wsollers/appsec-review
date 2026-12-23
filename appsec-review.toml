@@ -1947,6 +1947,51 @@ workers = 1
 workers = 1
 [jobs.job_cbmc_analysis.steps.acceptance.tasks.publish_handoff]
 
+# ESBMC reads modern C++ through Clang, which CBMC cannot. It starts from scanner findings, runs no
+# target code and creates no findings of its own. Turn it off with enabled = false (base or profile
+# TOML), APPSEC_REVIEW_ESBMC=false (or stack-restart --no-esbmc), or --no-esbmc on CLI / review-start.
+[jobs.job_esbmc_analysis]
+name = "esbmc_analysis"
+workers = 1
+
+[jobs.job_esbmc_analysis.settings]
+enabled = true
+# Names the catalog tool rather than an image tag: a host without the image records a gap and goes on.
+tool_id = "tool-esbmc"
+max_scopes = 512
+max_seeds_per_scope = 512
+max_translation_units = 512
+max_functions = 1024
+max_output_bytes = 16777216
+max_source_bytes = 134217728
+max_source_files = 200000
+max_instructions = 2000000
+max_properties = 5000
+max_property_summaries = 16
+max_trace_steps = 24
+max_trace_value_chars = 200
+max_dependencies = 64
+memory_mib = 4096
+command_timeout_seconds = 60
+function_timeout_seconds = 240
+total_timeout_seconds = 1200
+# One round per position: inputs of up to 4 elements with 6 loop iterations, then 16 with 20, then 80 with 84.
+input_limits = [4, 16, 80]
+unwind_limits = [6, 20, 84]
+max_proof_runs = 4096
+
+[jobs.job_esbmc_analysis.steps.load]
+workers = 1
+[jobs.job_esbmc_analysis.steps.load.tasks.accepted_inputs]
+
+[jobs.job_esbmc_analysis.steps.analyze]
+workers = 1
+[jobs.job_esbmc_analysis.steps.analyze.tasks.bounded_checks]
+
+[jobs.job_esbmc_analysis.steps.acceptance]
+workers = 1
+[jobs.job_esbmc_analysis.steps.acceptance.tasks.publish_handoff]
+
 # Baseline Lean 4 formalization verification and .olean cache producer. When no formalization/
 # Lake package exists in the target snapshot, publishes NOT_APPLICABLE with zero container calls.
 # Any runtime, image, or Lean fault degrades cleanly to COMPLETED_WITH_GAPS without halting the run.
@@ -2001,6 +2046,99 @@ declarations = []
 [jobs.job_lean_history.steps.compare]
 workers = 1
 [jobs.job_lean_history.steps.compare.tasks.declaration_history]
+
+# Lean models of the components a contract in contracts_dir names for this target. Opt-in; see
+# docs/operations/job_lean_model_generation.md. previous_rounds names the saved round of an earlier
+# run for each contract: contract_id, path and the SHA-256 of its bundle.json. previous_run names the
+# record of that run: path and the SHA-256 of its run.json. It is needed when the rounds do not have
+# every claim. boundary_functions is for experiments: the contract's external:<symbol> assumptions
+# already say what gets no model.
+[jobs.job_lean_model_generation]
+name = "lean_model_generation"
+description = "Generate Lean models from compiled C and C++ for contracted components and keep what did not change."
+workers = 1
+
+[jobs.job_lean_model_generation.settings]
+enabled = false
+contracts_dir = "data/lean/components"
+target = ""
+previous_rounds = []
+boundary_functions = []
+tool_id = "tool-lean"
+memory = "4g"
+memory_swap = "4g"
+lean_num_threads = 2
+lean_memory_mb = 3072
+lean_max_heartbeats = 200000
+
+[jobs.job_lean_model_generation.steps.generate]
+workers = 1
+[jobs.job_lean_model_generation.steps.generate.tasks.component_models]
+
+[jobs.job_lean_statement_check]
+name = "lean_statement_check"
+description = "Ask an independent model whether each frozen Lean statement matches its finding and whether the source supports each assumption."
+workers = 1
+
+[jobs.job_lean_statement_check.settings]
+enabled = false
+# Source characters shown with one question. What does not fit is listed in the request as left out.
+max_source_characters = 60000
+parallel_questions = 4
+
+# Must differ from the model that writes the statements, here and in every profile.
+[jobs.job_lean_statement_check.settings.models.default]
+provider = "claude-cli"
+model = "claude-sonnet-5-5"
+reasoning = "high"
+max_input_tokens = 128000
+max_output_tokens = 16384
+max_queries = 0
+max_turns = 2
+timeout_seconds = 360
+
+[jobs.job_lean_statement_check.settings.retry]
+max_attempts = 3
+retry_on_timeout = true
+retry_on_provider_error = true
+retry_on_invalid_output = true
+
+[jobs.job_lean_statement_check.steps.check]
+workers = 1
+[jobs.job_lean_statement_check.steps.check.tasks.statement_questions]
+
+# Compares each generated model with its native code. Opt-in; see docs/operations/job_lean_correspondence.md.
+# Changing cases, seed or controls makes every earlier record out of date.
+[jobs.job_lean_correspondence]
+name = "lean_correspondence"
+description = "Compare generated Lean models with their native code and keep the records that still hold."
+workers = 1
+
+[jobs.job_lean_correspondence.settings]
+enabled = false
+total_seconds = 7200
+group_size = 6
+cases = 500
+seed = 1
+controls = 12
+
+[jobs.job_lean_correspondence.steps.compare]
+workers = 1
+[jobs.job_lean_correspondence.steps.compare.tasks.function_correspondence]
+
+# Indexes what Lean covers, for the final reports and the operator only. Opt-in; see
+# docs/operations/job_lean_coverage_indexing.md.
+[jobs.job_lean_coverage_indexing]
+name = "lean_coverage_indexing"
+description = "Index which functions and findings Lean covers, and what the build really contains of them."
+workers = 1
+
+[jobs.job_lean_coverage_indexing.settings]
+enabled = false
+
+[jobs.job_lean_coverage_indexing.steps.index]
+workers = 1
+[jobs.job_lean_coverage_indexing.steps.index.tasks.lean_coverage]
 
 # SVF points-to cross-check producer (docs/architecture/svf-alias-producer.md). Opt-in: its records
 # only add doubt to graph facts, and large C++ modules may exceed the central 1 GiB/600 s tool policy,
@@ -4088,6 +4226,116 @@ workers = 2
 workers = 1
 [jobs.job_lean_finding_verification.steps.acceptance.tasks.publish_handoff]
 
+# Collects findings as claims for Lean to decide. Supplied files are named by their path in this
+# repository and their SHA-256. See docs/operations/job_lean_claim_intake.md for the formats.
+[jobs.job_lean_claim_intake]
+name = "lean_claim_intake"
+description = "Turn supplied, scanned, reviewed and earlier findings into one set of claims about this source."
+workers = 1
+
+[jobs.job_lean_claim_intake.settings]
+enabled = false
+run_findings = true
+run_states = []
+lists = []
+sarif = []
+
+[jobs.job_lean_claim_intake.steps.collect]
+workers = 1
+[jobs.job_lean_claim_intake.steps.collect.tasks.claims]
+
+# Gives every claim a Lean statement and freezes it before anything looks for a proof. A model chooses
+# what to state and code writes the Lean text. See docs/operations/job_lean_proposition_freeze.md.
+[jobs.job_lean_proposition_freeze]
+name = "lean_proposition_freeze"
+description = "Freeze one Lean statement for each claim, or record why there is none, before any proof search."
+workers = 1
+
+[jobs.job_lean_proposition_freeze.settings]
+enabled = false
+tool_id = "tool-lean"
+workers = 2
+max_statement_tries = 3
+max_excerpt_lines = 400
+memory = "4g"
+memory_swap = "4g"
+lean_num_threads = 2
+lean_memory_mb = 3072
+lean_max_heartbeats = 200000
+
+[jobs.job_lean_proposition_freeze.settings.models.default]
+provider = "claude-cli"
+model = "claude-sonnet-4-6"
+reasoning = "high"
+max_input_tokens = 128000
+max_output_tokens = 16384
+max_queries = 0
+max_turns = 2
+timeout_seconds = 900
+thinking_min_output_tokens = 2048
+
+[jobs.job_lean_proposition_freeze.settings.retry]
+max_attempts = 3
+retry_on_timeout = true
+retry_on_provider_error = true
+retry_on_invalid_output = true
+
+[jobs.job_lean_proposition_freeze.steps.publish]
+workers = 1
+[jobs.job_lean_proposition_freeze.steps.publish.tasks.statements]
+
+# Lean image, limits and earlier rounds are settings of job_lean_model_generation.
+[jobs.job_lean_determination]
+name = "lean_determination"
+description = "Decide each claim by an accepted proof or a reproduced failing input, or record why neither exists."
+workers = 1
+
+[jobs.job_lean_determination.settings]
+enabled = false
+workers = 2
+tries_per_function = 8
+proof_seconds = 7200
+rounds = 3
+cases = 300
+seed = 1
+edits = 12
+total_seconds = 14400
+
+[jobs.job_lean_determination.settings.models.default]
+provider = "claude-cli"
+model = "claude-sonnet-5-5"
+reasoning = "high"
+max_input_tokens = 128000
+max_output_tokens = 32768
+max_queries = 0
+max_turns = 2
+timeout_seconds = 600
+thinking_min_output_tokens = 4096
+
+[jobs.job_lean_determination.settings.retry]
+max_attempts = 3
+retry_on_timeout = true
+retry_on_provider_error = true
+retry_on_invalid_output = true
+
+[jobs.job_lean_determination.steps.publish]
+workers = 1
+[jobs.job_lean_determination.steps.publish.tasks.decisions]
+
+# Saves the finished round of every contract for a later run. The next run is told where to continue in
+# the settings of job_lean_model_generation. See docs/operations/job_lean_round_record.md.
+[jobs.job_lean_round_record]
+name = "lean_round_record"
+description = "Save the round of each component contract, and the claims no contract covers, so that a later run can continue from them."
+workers = 1
+
+[jobs.job_lean_round_record.settings]
+enabled = false
+
+[jobs.job_lean_round_record.steps.publish]
+workers = 1
+[jobs.job_lean_round_record.steps.publish.tasks.round_record]
+
 # Confirmed-only remediation proposes inert exact-byte patches and never changes the target. Validation
 # replays only the bounded native syntax adapter; build_checked never means runtime-fixed.
 [jobs.job_remediation_planning]
@@ -4230,6 +4478,11 @@ workers = 1
 # rendering failure retains the LaTeX and a named gap, never an invented PDF. Protected dossier PDFs are
 # certified by the gate; the executive PDF reads their JSON only through the gate's hashes and never
 # includes a source excerpt.
+#
+# If the Lean determination jobs ran, this job and the detailed finding report also mark each finding in
+# the Markdown, HTML and PDF with its Lean decision, and this job writes lean-decisions.md and .html.
+# Refuted findings stay in the main lists. The optional setting move_refuted_findings = true, in either
+# job, lists them in a section of their own instead. The JSON never has a decision.
 [jobs.job_final_report_publication]
 name = "final_report_publication"
 workers = 1

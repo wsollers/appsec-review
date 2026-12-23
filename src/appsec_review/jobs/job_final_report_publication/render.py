@@ -22,6 +22,19 @@ from appsec_review.observability.funnel import (
 )
 from appsec_review.reporting.dimensions import build_radar_tracker
 from appsec_review.reporting.dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
+from appsec_review.reporting.lean_marks import (
+    NONE_LEFT,
+    NOTICE,
+    NOTICE_TITLE,
+    PAGE_HTML,
+    PAGE_MARKDOWN,
+    SECTION,
+    SEE_PAGE,
+    main_list,
+    mark_fields,
+    notice_lines,
+    set_apart,
+)
 from appsec_review.reporting.text import metric_text
 from appsec_review.reporting.executive_posture import (
     SUPPLY_CHAIN_REACHABILITY_REASON,
@@ -105,6 +118,7 @@ def _finding(index: int, item: Mapping[str, Any], settings: Mapping[str, int], *
              f"- ship-block status {code(block['status'])} under {code(block['policy'])}; reasons: "
              f"{', '.join(code(reason) for reason in block['reasons']) or 'none'}",
              f"- technical severity used by the policy: {'unrated' if block['technical_severity'] is None else code(block['technical_severity'])}",
+             *(f"- {label}: {plain(text)}" for label, text in mark_fields(item)),
              *_pending_lines(block),
              f"- independence: independent verifier {'yes' if independence['independent'] else 'no'}, provider distinct "
              f"{'yes' if independence['provider_distinct'] else 'no'}, verifier model distinct "
@@ -144,6 +158,22 @@ def _section(title: str, items: Iterable[Mapping[str, Any]], settings: Mapping[s
         return lines + [empty, ""]
     for index, item in enumerate(items, 1):
         lines.extend(_finding(index, item, settings, unconfirmed=unconfirmed))
+    return lines
+
+
+def _marked_section(title: str, items: Sequence[Mapping[str, Any]], settings: Mapping[str, int], empty: str,
+                    *, unconfirmed: bool = False) -> list[str]:
+    """A main list without the findings that have a section of their own."""
+    return _section(title, main_list(items), settings, NONE_LEFT if items else empty, unconfirmed=unconfirmed)
+
+
+def _set_apart_lines(report: Mapping[str, Any], settings: Mapping[str, int]) -> list[str]:
+    findings, backlog = set_apart(report["findings"]), set_apart(report["verification_backlog"])
+    if not findings and not backlog:
+        return []
+    lines = [f"## {SECTION}", "", SEE_PAGE, ""]
+    for index, item in enumerate([*findings, *backlog], 1):
+        lines += _finding(index, item, settings, unconfirmed=index > len(findings))
     return lines
 
 
@@ -591,6 +621,9 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     if radar.get("schema") == "appsec-review/security-radar-tracker/1":
         lines += ["> Legacy radar /1 estimates are retained as recorded, not certified exposure or inspection measurements.", ""]
     lines += _effectiveness_funnel_lines(funnel)
+    if NOTICE in report:
+        lines += [f"## {NOTICE_TITLE}", "", *(f"- {plain(text)}" for text in notice_lines(report)),
+                  f"- Details of the Lean run: [{PAGE_MARKDOWN}]({PAGE_MARKDOWN}), [{PAGE_HTML}]({PAGE_HTML})", ""]
     lines += ["## Summary", "",
               f"- executive risk posture: confirmed critical {sev['critical']}, high {sev['high']}, "
               f"medium {sev['medium']}, low {sev['low']}, unrated {sev['unrated']}; "
@@ -614,7 +647,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
               f"gaps by class: {_counts({k: v for k, v in accounting['gaps_by_class'].items() if v})}", ""]
     lines += _dimensions(radar)
     lines += _roadmap(report)
-    lines += _section("Findings (confirmed)", report["findings"], settings, "No confirmed finding packages are publishable.")
+    lines += _marked_section("Findings (confirmed)", report["findings"], settings, "No confirmed finding packages are publishable.")
     lines += ["## Attack chains", "", f"Status {code(report['attack_chains']['status'])}: {plain(report['attack_chains']['reason'])}"]
     chain_cards = report.get("attack_chain_cards")
     if chain_cards is None:
@@ -675,15 +708,17 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += [f"- {code(name)}: {code(record['disposition'])}; outcomes {record['item_count']}, "
               f"omitted {record['omitted_count']}, gaps {record['gap_count']}"
               for name, record in sorted(report["capabilities"].items())] + [""]
-    lines += _section("Verification backlog (unconfirmed)", report["verification_backlog"], settings,
-                      "The verification backlog is empty.", unconfirmed=True)
+    lines += _marked_section("Verification backlog (unconfirmed)", report["verification_backlog"], settings,
+                             "The verification backlog is empty.", unconfirmed=True)
+    lines += _set_apart_lines(report, settings)
     lines += ["## Withheld packages", ""]
     if not report["withheld"]:
         lines += ["No finding package is withheld.", ""]
     for item in report["withheld"]:
         lines += [f"- {code(item['finding_package_id'])}, claim {code(item['claim_id'])}, lane {code(item['lane'])}, "
                   f"state {code(item['state'])}, ship-block status {code(item['ship_block']['status'])}; withheld because: "
-                  + ", ".join(code(reason) for reason in item["withheld_reasons"])]
+                  + ", ".join(code(reason) for reason in item["withheld_reasons"])
+                  + "".join(f"; {label}: {plain(text)}" for label, text in mark_fields(item))]
     if report["withheld"]:
         lines += [""]
     lines += ["## Limitations and gaps", ""]

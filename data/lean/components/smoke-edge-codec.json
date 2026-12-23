@@ -1,0 +1,752 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-codec",
+  "title": "Smoke C++ edge daemon: JSON envelopes, filters, frame metadata and compressed blocks",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.JsonDocGuard.-JsonDocGuard:e6538c48a5",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::JsonDocGuard::~JsonDocGuard",
+      "linkage_name": "_ZN12_GLOBAL__N_112JsonDocGuardD2Ev",
+      "unit": "src/codec.cpp",
+      "source_path": "src/codec.cpp",
+      "start_line": 17,
+      "end_line": 21,
+      "preconditions": [
+        {
+          "precondition_id": "guard-storage",
+          "statement": "this_ points to an aligned object of 8 bytes.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "guard-storage"
+          ]
+        },
+        {
+          "precondition_id": "guard-root",
+          "statement": "The root is null or the start of a live malloc block of 64 bytes.",
+          "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), 64))",
+          "assumption_ids": [
+            "guard-root"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.hex_nibble:6f9baa9d0f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hex_nibble",
+      "linkage_name": "_ZN12_GLOBAL__N_110hex_nibbleEc",
+      "unit": "src/codec.cpp",
+      "source_path": "src/codec.cpp",
+      "start_line": 32,
+      "end_line": 37,
+      "preconditions": [
+        {
+          "precondition_id": "escape-digit",
+          "statement": "c is not zero. decode_percent_escapes is the only caller and passes a character only after it has checked that the character does not end the text. The client can choose any other value.",
+          "lean_expr": "c.toNat ≠ 0",
+          "assumption_ids": [
+            "escape-digit"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "decode_percent_escapes:962f2dd655",
+      "role": "entry",
+      "qualified_name": "decode_percent_escapes",
+      "linkage_name": "_Z22decode_percent_escapesPKcPcm",
+      "source_path": "src/codec.cpp",
+      "start_line": 166,
+      "end_line": 185,
+      "preconditions": [
+        {
+          "precondition_id": "escaped-path",
+          "statement": "src is a zero-terminated string of 24 to 511 bytes in an array of 512, and it starts with /var/lib/smoke/bundles/.",
+          "lean_expr": "writable(src, 512) ∧ terminated(src) ∧ 24 ≤ strlen(src) ∧ strlen(src) ≤ 511 ∧ u64(src) = 0x62696c2f7261762f ∧ u64(src + 8) = 0x622f656b6f6d732f ∧ u32(src + 16) = 0x6c646e75 ∧ u16(src + 20) = 0x7365 ∧ u8(src + 22) = 0x2f",
+          "assumption_ids": [
+            "escaped-path"
+          ]
+        },
+        {
+          "precondition_id": "decoded-output",
+          "statement": "dst has 512 writable bytes apart from src, and dst_cap is 512.",
+          "lean_expr": "writable(dst, 512) ∧ dst_cap.toNat = 512 ∧ separate(src, 512, dst, 512)",
+          "assumption_ids": [
+            "decoded-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "decode_tile_block:a808868881",
+      "role": "entry",
+      "qualified_name": "decode_tile_block",
+      "linkage_name": "_Z17decode_tile_blockPKhm",
+      "source_path": "src/codec.cpp",
+      "start_line": 147,
+      "end_line": 164,
+      "preconditions": [
+        {
+          "precondition_id": "tile-block",
+          "statement": "data is a zero-terminated string of at most 1018 bytes, and data_len is its length.",
+          "lean_expr": "terminated(data) ∧ strlen(data) ≤ 1018 ∧ strlen(data) = data_len.toNat",
+          "assumption_ids": [
+            "tile-block"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "evaluate_json_filter:6f6ec0841d",
+      "role": "entry",
+      "qualified_name": "evaluate_json_filter",
+      "linkage_name": "_Z20evaluate_json_filterPKcS0_",
+      "source_path": "src/codec.cpp",
+      "start_line": 118,
+      "end_line": 145,
+      "preconditions": [
+        {
+          "precondition_id": "filter-text",
+          "statement": "json_text is a zero-terminated string of at most 1016 bytes.",
+          "lean_expr": "terminated(json_text) ∧ strlen(json_text) ≤ 1016",
+          "assumption_ids": [
+            "filter-text"
+          ]
+        },
+        {
+          "precondition_id": "filter-candidate",
+          "statement": "candidate points to at least 8 readable bytes.",
+          "lean_expr": "readable(candidate, 8)",
+          "assumption_ids": [
+            "filter-candidate"
+          ]
+        },
+        {
+          "precondition_id": "filter-session-name",
+          "statement": "candidate is the zero-terminated text \"default\".",
+          "lean_expr": "terminated(candidate) ∧ u64(candidate) = 0x00746c7561666564",
+          "assumption_ids": [
+            "filter-session-name"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "inflate_frame_block:534e9c1793",
+      "role": "entry",
+      "qualified_name": "inflate_frame_block",
+      "linkage_name": "_Z19inflate_frame_blockPKhmPm",
+      "source_path": "src/codec.cpp",
+      "start_line": 98,
+      "end_line": 116,
+      "preconditions": [
+        {
+          "precondition_id": "inflate-block",
+          "statement": "src is a zero-terminated string of at most 1015 bytes, and src_len is its length.",
+          "lean_expr": "terminated(src) ∧ strlen(src) ≤ 1015 ∧ strlen(src) = src_len.toNat",
+          "assumption_ids": [
+            "inflate-block"
+          ]
+        },
+        {
+          "precondition_id": "inflate-output",
+          "statement": "actual_out points to a writable 8-byte number that is zero and apart from src.",
+          "lean_expr": "writable(actual_out, 8) ∧ aligned(actual_out, 8) ∧ u64(actual_out) = 0 ∧ separate(src, strlen(src) + 1, actual_out, 8)",
+          "assumption_ids": [
+            "inflate-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "parse_route_envelope:6a7dd50498",
+      "role": "entry",
+      "qualified_name": "parse_route_envelope",
+      "linkage_name": "_Z20parse_route_envelopePKcm",
+      "source_path": "src/codec.cpp",
+      "start_line": 41,
+      "end_line": 62,
+      "preconditions": [
+        {
+          "precondition_id": "route-text",
+          "statement": "json_text is a zero-terminated string of at most 1017 bytes, and len is its length.",
+          "lean_expr": "terminated(json_text) ∧ strlen(json_text) ≤ 1017 ∧ strlen(json_text) = len.toNat",
+          "assumption_ids": [
+            "route-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "read_correlation_id:ca55a52b81",
+      "role": "entry",
+      "qualified_name": "read_correlation_id",
+      "linkage_name": "_Z19read_correlation_idPKcPcm",
+      "source_path": "src/codec.cpp",
+      "start_line": 64,
+      "end_line": 84,
+      "preconditions": [
+        {
+          "precondition_id": "trace-text",
+          "statement": "json_text is a zero-terminated string of at most 1017 bytes.",
+          "lean_expr": "terminated(json_text) ∧ strlen(json_text) ≤ 1017",
+          "assumption_ids": [
+            "trace-text"
+          ]
+        },
+        {
+          "precondition_id": "trace-output",
+          "statement": "out_buf has 512 writable bytes apart from json_text, and out_cap is 512.",
+          "lean_expr": "writable(out_buf, 512) ∧ out_cap.toNat = 512 ∧ separate(json_text, strlen(json_text) + 1, out_buf, 512)",
+          "assumption_ids": [
+            "trace-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "unpack_frame_meta:2e86cba1f9",
+      "role": "entry",
+      "qualified_name": "unpack_frame_meta",
+      "linkage_name": "_Z17unpack_frame_metaPKhmPc",
+      "source_path": "src/codec.cpp",
+      "start_line": 86,
+      "end_line": 96,
+      "preconditions": [
+        {
+          "precondition_id": "meta-packet",
+          "statement": "pkt is a zero-terminated string of at most 1018 bytes, and pkt_len is its length.",
+          "lean_expr": "terminated(pkt) ∧ strlen(pkt) ≤ 1018 ∧ strlen(pkt) = pkt_len.toNat",
+          "assumption_ids": [
+            "meta-packet"
+          ]
+        },
+        {
+          "precondition_id": "meta-output",
+          "statement": "meta_out has 128 writable bytes apart from pkt.",
+          "lean_expr": "writable(meta_out, 128) ∧ separate(pkt, strlen(pkt) + 1, meta_out, 128)",
+          "assumption_ids": [
+            "meta-output"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "route-text",
+      "kind": "caller_obligation",
+      "statement": "json_text is a zero-terminated string of at most 1017 bytes. len is the strlen of the argument. handle_request passes the argument of the ROUTE command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 6. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(json_text) ∧ strlen(json_text) ≤ 1017 ∧ strlen(json_text) = len.toNat",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ROUTE branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z20parse_route_envelopePKcm",
+          "sha256": "52e062ffea184e2a2a9bc35a84fe6672baf485e445b1991cb1681940e4d80406"
+        }
+      ]
+    },
+    {
+      "assumption_id": "trace-text",
+      "kind": "caller_obligation",
+      "statement": "json_text is a zero-terminated string of at most 1017 bytes. handle_request passes the argument of the TRACE command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 6. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(json_text) ∧ strlen(json_text) ≤ 1017",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: TRACE branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z19read_correlation_idPKcPcm",
+          "sha256": "9a7172005461bd6238293ef6af70b8c638017715732d0496ac6825091d707ddb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "trace-output",
+      "kind": "caller_obligation",
+      "statement": "out_buf points to 512 writable bytes that do not overlap json_text, and out_cap is 512. handle_request passes its local array reply with sizeof(reply). json_text lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out_buf, 512) ∧ out_cap.toNat = 512 ∧ separate(json_text, strlen(json_text) + 1, out_buf, 512)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: reply and TRACE branch",
+        "src/request.cpp serve_once: static char line"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z19read_correlation_idPKcPcm",
+          "sha256": "9a7172005461bd6238293ef6af70b8c638017715732d0496ac6825091d707ddb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "meta-packet",
+      "kind": "caller_obligation",
+      "statement": "pkt is a zero-terminated string of at most 1018 bytes. pkt_len is the strlen of the argument. handle_request passes the argument of the META command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 5. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(pkt) ∧ strlen(pkt) ≤ 1018 ∧ strlen(pkt) = pkt_len.toNat",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: META branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17unpack_frame_metaPKhmPc",
+          "sha256": "3dffb6c2bd04f0542775032c5c42ca49c9f601af1ef40798103d31069f566ee0"
+        }
+      ]
+    },
+    {
+      "assumption_id": "meta-output",
+      "kind": "caller_obligation",
+      "statement": "meta_out points to 128 writable bytes that do not overlap pkt. handle_request passes its local array meta_buf. pkt lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes meta_buf",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(meta_out, 128) ∧ separate(pkt, strlen(pkt) + 1, meta_out, 128)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: META branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17unpack_frame_metaPKhmPc",
+          "sha256": "3dffb6c2bd04f0542775032c5c42ca49c9f601af1ef40798103d31069f566ee0"
+        }
+      ]
+    },
+    {
+      "assumption_id": "inflate-block",
+      "kind": "caller_obligation",
+      "statement": "src is a zero-terminated string of at most 1015 bytes. src_len is the strlen of the argument. handle_request passes the argument of the INFLATE command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 8. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(src) ∧ strlen(src) ≤ 1015 ∧ strlen(src) = src_len.toNat",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: INFLATE branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z19inflate_frame_blockPKhmPm",
+          "sha256": "423fc7656c3cf9e7af75963b612f498cb43cb760c515761d457aeb5229b2c202"
+        }
+      ]
+    },
+    {
+      "assumption_id": "inflate-output",
+      "kind": "caller_obligation",
+      "statement": "actual_out points to an aligned 8-byte number that is writable, holds zero and does not overlap src. handle_request passes the address of its local variable out_sz. src lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes out_sz",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(actual_out, 8) ∧ aligned(actual_out, 8) ∧ u64(actual_out) = 0 ∧ separate(src, strlen(src) + 1, actual_out, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: INFLATE branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z19inflate_frame_blockPKhmPm",
+          "sha256": "423fc7656c3cf9e7af75963b612f498cb43cb760c515761d457aeb5229b2c202"
+        }
+      ]
+    },
+    {
+      "assumption_id": "filter-text",
+      "kind": "caller_obligation",
+      "statement": "json_text is a zero-terminated string of at most 1016 bytes. handle_request passes the argument of the FILTER command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 7. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(json_text) ∧ strlen(json_text) ≤ 1016",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: FILTER branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z20evaluate_json_filterPKcS0_",
+          "sha256": "d61536284956b4ce1502fe90a559a857c58d6da78faf1f3afd68e592cf3fa1be"
+        }
+      ]
+    },
+    {
+      "assumption_id": "filter-candidate",
+      "kind": "caller_obligation",
+      "statement": "candidate points to at least 8 readable bytes. handle_request passes the name of the session that serve_once opened for this request, a field of 32 bytes, or the literal \"default\" when there is no session. The session is still open, and no other command has used it.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which opens a session for each request, and handle_request, which runs one command with it",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(candidate, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: FILTER branch",
+        "src/request.cpp serve_once: session_open",
+        "src/cache.h struct Session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z20evaluate_json_filterPKcS0_",
+          "sha256": "d61536284956b4ce1502fe90a559a857c58d6da78faf1f3afd68e592cf3fa1be"
+        }
+      ]
+    },
+    {
+      "assumption_id": "filter-session-name",
+      "kind": "data_invariant",
+      "statement": "The name of an open session is the zero-terminated text \"default\". session_open makes this true. session_touch, session_set_tag, session_rekey and emit_session_audit have to leave the name alone, and session_close ends it. In this build, only session_open writes Session.name. The literal that is passed when there is no session has the same text.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(candidate) ∧ u64(candidate) = 0x00746c7561666564",
+      "origin": "model",
+      "source_refs": [
+        "src/session.cpp session_open",
+        "src/request.cpp serve_once: session_open(\"default\")",
+        "src/request.cpp handle_request: FILTER branch"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "c205d4e7b4769ee79f656ab17645c647c4ff8a580a9f1a24243da29001a006f0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "216afa22437efaae6f28471c71a24df0579229cef0ce9057bbcfca7d253205ca"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "1add9d0626b439d9dbce69d5b6c58c8cf6c2fec6eeae6ac7dabdfb89982bdd02"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "c6913b89640aa14d66f5b2f7dda9c4783d5e476df2af6aff06ab3f5c518f693f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "evaluate_json_filter:6f6ec0841d"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [
+          "smoke-edge-request",
+          "smoke-edge-session"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tile-block",
+      "kind": "caller_obligation",
+      "statement": "data is a zero-terminated string of at most 1018 bytes. data_len is the strlen of the argument. handle_request passes the argument of the TILE command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 5. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(data) ∧ strlen(data) ≤ 1018 ∧ strlen(data) = data_len.toNat",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: TILE branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17decode_tile_blockPKhm",
+          "sha256": "c0588c62d5a8df55395b790f37c5a44e4ce9cd8cecba2f25f9057372f8bed37f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "escaped-path",
+      "kind": "caller_obligation",
+      "statement": "src is a zero-terminated string of 24 to 511 bytes in an array of 512 writable bytes, and it starts with /var/lib/smoke/bundles/. open_bundle_entry is the only caller. It passes its local array normalized after collapse_lexical_dots has filled it and returned true. That function writes the folder and at least one name of one byte or more, stays below 512 bytes and ends the text with a zero. What follows the zero may never have been written. The client chooses the names.",
+      "guarantor": "caller",
+      "guarantor_detail": "open_bundle_entry, which passes normalized after collapse_lexical_dots",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(src, 512) ∧ terminated(src) ∧ 24 ≤ strlen(src) ∧ strlen(src) ≤ 511 ∧ u64(src) = 0x62696c2f7261762f ∧ u64(src + 8) = 0x622f656b6f6d732f ∧ u32(src + 16) = 0x6c646e75 ∧ u16(src + 20) = 0x7365 ∧ u8(src + 22) = 0x2f",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp open_bundle_entry: collapse_lexical_dots, strncmp, decode_percent_escapes",
+        "src/archive.cpp collapse_lexical_dots: snprintf and the loop after it"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_121collapse_lexical_dotsEPKcPcm@src/archive.cpp",
+          "sha256": "516fa7eb4534eced3c44d479621738366fe9fe6337e805ce78218c5c188cfd46"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z22decode_percent_escapesPKcPcm",
+          "sha256": "30e25e302f3f4354f67bb4faaf652316c34fa2e6f6f12f767cd6cf4a9ed2e439"
+        }
+      ]
+    },
+    {
+      "assumption_id": "decoded-output",
+      "kind": "caller_obligation",
+      "statement": "dst points to 512 writable bytes that do not overlap src, and dst_cap is 512. open_bundle_entry passes its local array decoded with its size. Nothing has written to that array before.",
+      "guarantor": "caller",
+      "guarantor_detail": "open_bundle_entry, which passes decoded and sizeof(decoded)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(dst, 512) ∧ dst_cap.toNat = 512 ∧ separate(src, 512, dst, 512)",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp open_bundle_entry: normalized, decoded, decode_percent_escapes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z22decode_percent_escapesPKcPcm",
+          "sha256": "c1ad187dd1beef16846ba6b865bdae5a9b8e83699d91bbaff8cfe6ecf33a16f5"
+        }
+      ]
+    },
+    {
+      "assumption_id": "escape-digit",
+      "kind": "caller_obligation",
+      "statement": "c is not zero. decode_percent_escapes is the only caller and passes a character only after it has checked that the character does not end the text. The client can choose any other value.",
+      "guarantor": "caller",
+      "guarantor_detail": "decode_percent_escapes, which checks both characters first",
+      "formal_role": "hypothesis",
+      "lean_expr": "c.toNat ≠ 0",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp decode_percent_escapes: src[i + 1] and src[i + 2]"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110hex_nibbleEc@src/codec.cpp",
+          "sha256": "aff72fd0f60839e9c080989ebeb41c4a47a846ed9dd806a4a4a1174e3820da32"
+        }
+      ]
+    },
+    {
+      "assumption_id": "guard-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ points to an aligned object of 8 bytes. parse_route_envelope and evaluate_json_filter each have one as a local variable, and it is destroyed once, when they return.",
+      "guarantor": "caller",
+      "guarantor_detail": "parse_route_envelope and evaluate_json_filter, whose local variable it is",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 8) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp parse_route_envelope: JsonDocGuard doc",
+        "src/codec.cpp evaluate_json_filter: JsonDocGuard doc"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112JsonDocGuardD2Ev@src/codec.cpp",
+          "sha256": "ab4ac32b4317f863a8a7b6863cf9d21417d56d64968a93babebfe4eb5cb29962"
+        }
+      ]
+    },
+    {
+      "assumption_id": "guard-root",
+      "kind": "data_invariant",
+      "statement": "The root of a guard is null or the start of a live malloc block of 64 bytes, the size of a cJSON item. parse_route_envelope and evaluate_json_filter make this true when they set up the guard with what cJSON returned, and they have to keep it until they return. The destructor ends it by releasing the item. In this build, nothing else writes the root.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "parse_route_envelope and evaluate_json_filter, which set up a guard and use its root",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), 64))",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp parse_route_envelope: JsonDocGuard doc",
+        "src/codec.cpp evaluate_json_filter: JsonDocGuard doc",
+        "third_party/cjson/cJSON.c cJSON_New_Item",
+        "third_party/cjson/cJSON.h struct cJSON"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z20evaluate_json_filterPKcS0_",
+          "sha256": "8233bb0340862c2fe85588acc905d32a9e62c95f7378204a7d5149ec4dc02b16"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z20parse_route_envelopePKcm",
+          "sha256": "82d5269aecf2889f920643072dd537a726f562eb57f6e578f560cfa7eb563eea"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::JsonDocGuard"
+        ],
+        "established_by": [],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.JsonDocGuard.-JsonDocGuard:e6538c48a5"
+        ],
+        "wordings": [],
+        "starts_by": "guard-set-up"
+      }
+    },
+    {
+      "assumption_id": "guard-set-up",
+      "kind": "caller_obligation",
+      "statement": "parse_route_envelope and evaluate_json_filter each create one guard as a local variable. Its root is what cJSON_ParseWithLength or cJSON_Parse returned: null, or an item that cJSON_New_Item allocated with malloc and that is 64 bytes long. Nothing in the program calls cJSON_InitHooks, which could replace malloc. Neither function changes or releases the root before the guard's destructor runs.",
+      "guarantor": "caller",
+      "guarantor_detail": "parse_route_envelope and evaluate_json_filter, the only functions that create a guard",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp parse_route_envelope: JsonDocGuard doc",
+        "src/codec.cpp evaluate_json_filter: JsonDocGuard doc",
+        "third_party/cjson/cJSON.c cJSON_ParseWithLengthOpts",
+        "third_party/cjson/cJSON.c cJSON_New_Item",
+        "third_party/cjson/cJSON.h struct cJSON"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112JsonDocGuardD2Ev@src/codec.cpp",
+          "sha256": "ab4ac32b4317f863a8a7b6863cf9d21417d56d64968a93babebfe4eb5cb29962"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:uncompress",
+      "kind": "library_behavior",
+      "statement": "uncompress of zlib 1.2.11 unpacks the arg4 bytes at arg3 into the buffer arg1. The 8-byte number at arg2 says how much room that buffer has. The input, the buffer and the number must not overlap, and the input has to be set. The call returns for any input. It returns 0 if it unpacked all of the data, and a negative number otherwise. Afterwards the number at arg2 is how many bytes it unpacked, never more than the room there was, and after a 0 those bytes are set. The rest of the buffer can hold anything. It changes nothing else except errno. The memory it needs while it works is released before it returns. If it cannot get that memory, it returns a negative number.",
+      "guarantor": "library",
+      "guarantor_detail": "zlib 1.2.11, which the project includes in third_party/zlib. The files used here are the same as in the release by its authors.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires plain(arg3, arg4.toNat) ∧ separate(arg1, u64(arg2), arg2, 8) ∧ separate(arg3, arg4.toNat, arg2, 8) ∧ separate(arg3, arg4.toNat, arg1, u64(arg2)); changes arg1, u64(arg2); changes arg2, 8; ensures result.toInt ≤ 0 ∧ u64(arg2) ≤ old(u64(arg2)) ∧ (result.toInt = 0 → plain(arg1, u64(arg2)))",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp inflate_frame_block: uncompress",
+        "third_party/zlib/zlib.h: uncompress",
+        "third_party/zlib/uncompr.c uncompress2"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "uncompress",
+          "sha256": "03471a6d65920bb2b3afd5fda7f935b7b3d8c2c9f2e3481ae557ce1985017792"
+        },
+        {
+          "kind": "library",
+          "subject": "uncompress",
+          "sha256": "03471a6d65920bb2b3afd5fda7f935b7b3d8c2c9f2e3481ae557ce1985017792"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the JSON library (cJSON in third_party/cjson)",
+      "reason": "Four functions use cJSON, and none of them has a model yet: cJSON calls itself, gets its memory through function pointers in a global variable and computes with floating-point numbers. A cJSON document is a tree of memory blocks. The conditions here describe only its first item, and nothing says which text leads to which tree."
+    },
+    {
+      "subject": "the zlib library (third_party/zlib)",
+      "reason": "The model of inflate_frame_block does not contain the code of zlib. external:uncompress says what the call does, and nothing says what the unpacked bytes are. Whether zlib keeps to that description is not checked here."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    },
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

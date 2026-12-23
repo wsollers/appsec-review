@@ -1,0 +1,98 @@
+"""The native calls have to reach the target's own functions, not another copy of them."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from appsec_review.lean.compare import run
+from appsec_review.lean.compare.calls import native_shims, native_symbols
+from appsec_review.lean.compare.judge import report_location
+
+from ..lean_extract.programs import project
+
+HERE = Path(run.__file__).resolve().parent
+MIN = "_ZSt3minImERKT_S2_S2_"
+IR = f"""define ptr @{MIN}(ptr %a, ptr %b) {{
+  ret ptr %b
+}}
+"""
+#: A target whose ``std::min<unsigned long>`` answers differently from the library's, and a caller.
+TARGET = f"""#include <stdint.h>
+extern "C" const uint64_t *target_min(const uint64_t *a, const uint64_t *b) __asm__("{MIN}");
+extern "C" __attribute__((weak)) const uint64_t *target_min(const uint64_t *, const uint64_t *b) {{ return b; }}
+"""
+CALLER = """#include "native_case.h"
+[[noreturn]] void lx_bad(const char *) { __builtin_trap(); }
+int main() {
+  uint64_t small = 1, large = 2;
+  LxValue a[2], r[2];
+  a[0].p = &small, a[1].p = &large;
+  lx_functions[0].call(a, r);
+  return lx_function_count == 1 && !lx_symbols[0].name && r[0].p == &large ? 0 : 1;
+}
+"""
+
+
+def generated() -> str:
+    module = project(IR)
+    translated = module.translate("0.cpp", MIN)
+    return native_shims([(translated.function, module.units["0.cpp"].layout)]) + native_symbols({})
+
+
+def test_a_call_runs_the_copy_of_the_target(tmp_path: Path) -> None:
+    compiler = shutil.which("g++")
+    if compiler is None:
+        pytest.skip("g++ is not on this machine")
+    shutil.copyfile(HERE / "native_case.h", tmp_path / "native_case.h")
+    for name, text in {"calls.cpp": generated(), "target.cpp": TARGET, "caller.cpp": CALLER}.items():
+        (tmp_path / name).write_text(text)
+    build = [compiler, "-std=gnu++17", "-O1", "calls.cpp", "target.cpp", "caller.cpp", "-o", "check"]
+    done = subprocess.run(build, cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert not done.returncode, done.stderr
+    assert subprocess.run([tmp_path / "check"], check=False).returncode == 0
+
+
+def shims(result: str) -> str:
+    unit = project(f"define {result} @f() {{\n  ret {result} zeroinitializer\n}}\n").units["0.cpp"]
+    return native_shims([(unit.module.function("f"), unit.layout)])
+
+
+@pytest.mark.parametrize(
+    ("result", "fields"),
+    [
+        ("{ ptr, i32 }", "void * v0; uint32_t v1;"),
+        ("{ i8, i64 }", "uint8_t v0; uint64_t v1;"),
+        ("{ ptr, ptr }", "void * v0; void * v1;"),
+    ],
+)
+def test_a_result_in_two_registers_is_a_structure_that_uses_both(result: str, fields: str) -> None:
+    assert f"struct LxR0 {{ {fields} }};" in shims(result)
+
+
+#: Headers that define no function template of the C++ library, which this code would keep a copy of.
+PLAIN = re.compile(r"c[a-z]+|new|typeinfo|(?:sys/|sanitizer/)?\w+\.h")
+
+
+def test_the_harness_has_no_copy_of_a_library_template() -> None:
+    includes = {
+        name: re.findall(r'#include [<"](.+)[>"]', text)
+        for name, text in [*((n, (HERE / n).read_text()) for n in run.RUNTIME), (run.CALLS, generated())]
+    }
+    assert includes[run.CALLS] == ["native_case.h"] and includes["native_case.h"] == ["stdint.h"]
+    assert [h for h in includes["native_runtime.cpp"] if not PLAIN.fullmatch(h)] == []
+
+
+@pytest.mark.parametrize("file", [run.RUNTIME[0], run.CALLS])
+def test_a_report_never_blames_the_harness(file: str) -> None:
+    frames = [["lx_c0(LxValue const*, LxValue*)", f"/work/{file}", 9], ["caller", "/target/a.cpp", 4]]
+    assert report_location({"frames": frames}, set()) == ("/target/a.cpp", 4)
+
+
+def test_a_target_with_a_main_function_does_not_hide_every_frame() -> None:
+    frames = [["fail", "/target/a.c", 3], ["main", f"/work/{run.RUNTIME[0]}", 9]]
+    assert report_location({"frames": frames}, {"main"}) == ("/target/a.c", 3)

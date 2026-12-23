@@ -1,0 +1,746 @@
+"""Accesses through a pointer into a part of an object whose end the model does not check.
+
+A model checks every access against the allocation. The end of a member inside it is only checked
+where the code names the member right at the access. Once a pointer to a member is stored, passed on
+or returned, an access past the member that stays inside the object is no error in the model, so a
+proof about the model says nothing about it. This module lists those accesses.
+
+For each pointer it computes how many bytes around it certainly belong to the innermost part it was
+formed from. Everything the analysis cannot follow counts as having none.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from functools import cached_property, reduce
+from math import inf, isinf
+from typing import NamedTuple
+
+from . import contracts
+from .library import Key, Library
+from .llir import Instr, IRSyntaxError, Layout, Type, Value
+from .pointees import HINT, Declared, Pointees, Types, empty
+from .ssa import callee_name, promote
+from .statics import GlobalData
+from .translate import Project, Refused, Translated, _Translator, call_type, check_results
+
+
+class Reach(NamedTuple):
+    """What is certain about the surroundings of a pointer.
+
+    ``before`` and ``after`` count the bytes up to the nearest limit that the model does not check,
+    infinite if there is none. ``start`` and ``end`` are the largest possible distances to the ends of
+    the allocation, which it does check."""
+
+    before: float
+    after: float
+    start: float
+    end: float
+
+    def moved(self, low: float, high: float) -> Reach:
+        return Reach(_add(self.before, low), _add(self.after, -high), _add(self.start, high), _add(self.end, -low))
+
+    def part(self, size: float) -> Reach:
+        """The same address as the start of a part of ``size`` bytes."""
+        return Reach(
+            self.before if self.start <= 0 else min(self.before, 0),
+            self.after if self.end <= size else min(self.after, size),
+            self.start,
+            self.end,
+        )
+
+    def join(self, other: Reach) -> Reach:
+        return Reach(
+            min(self.before, other.before), min(self.after, other.after), max(self.start, other.start), max(self.end, other.end)
+        )
+
+    @property
+    def limited(self) -> bool:
+        return not (self.before == self.after == inf)
+
+    def covers(self, size: float) -> bool:
+        return size == 0 or (self.before >= 0 and self.after >= size)
+
+
+def _add(x: float, y: float) -> float:
+    return x if isinf(x) else x + y
+
+
+#: No address at all, such as null.
+NOTHING = Reach(inf, inf, -inf, -inf)
+#: An address from outside the model.
+OUTSIDE = Reach(inf, inf, inf, inf)
+UNKNOWN = Reach(-inf, -inf, inf, inf)
+INLINE_TEXT = 16
+STRING = 32
+STRING_TYPES = ("class.std::__cxx11::basic_string", "struct.std::__cxx11::basic_string")
+
+
+def whole(size: float) -> Reach:
+    return Reach(inf, inf, 0, size)
+
+
+#: Which argument bounds an access: position of the pointer to position of the length.
+LENGTHS = {
+    "Libc.memcmp": {0: 2, 1: 2},
+    "Libc.bcmp": {0: 2, 1: 2},
+    "Libc.snprintf": {0: 1},
+    "Zlib.crc32": {1: 2},
+    "StdString.appendN": {1: 2},
+    "StdString.assignN": {1: 2},
+    "StdString.ctorCstrN": {1: 2},
+    "StdString.insertN": {2: 3},
+}
+#: Bytes that a rule for std::string uses at the pointer to its object.
+OBJECTS = {"setData": 8, "createAt": 8}
+#: Intrinsics that access nothing through their arguments.
+HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap", "expect"}
+UNREAD = {"Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
+FRESH = {"Libc.malloc": 0, "Libc.opNew": 0, "Libc.cxaAllocate": 0, "Libc.calloc": None, "Libc.realloc": None, "StdString.createAt": None}
+#: Rules that return a pointer into the text of a string, and how far from its start.
+TEXT = {"data": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
+
+Path = tuple[tuple[str, float, float], ...]
+#: A register, or an address that is known without running the code.
+Operand = str | Reach
+
+
+@dataclass(frozen=True)
+class Step:
+    """One effect on pointers. ``op`` is one of join, move, take, put, touch, call, through, outside, give."""
+
+    op: str
+    dst: str | None = None
+    src: tuple[Operand, ...] = ()
+    path: Path = ()
+    size: float = 0
+    kind: str = ""
+    dbg: int | None = None
+    target: Key | None = None
+    #: The type of the function that a call through a pointer expects.
+    type: str = ""
+
+
+@dataclass(frozen=True)
+class Place:
+    """An access that may leave a part of an object unnoticed."""
+
+    function: Key
+    dbg: int | None
+    access: str
+    #: Where the function under study calls what leads there. Empty if the access is its own.
+    called_from: tuple[int | None, ...] = ()
+
+
+def carries(lay: Layout, ty: Type | None) -> bool:
+    """Whether a value of this type contains a pointer."""
+    if ty is None or ty[0] in ("int", "float", "void", "opaque", "label", "metadata"):
+        return False
+    ty = lay.m.expand(ty)
+    if ty[0] == "struct":
+        return any(carries(lay, t) for t in ty[2])
+    if ty[0] in ("array", "vector"):
+        return carries(lay, ty[2])
+    return ty[0] not in ("int", "float", "void", "opaque")
+
+
+#: Types that programs only use through the C library, which never gives out a pointer to a part of one.
+NO_NAMED_PARTS = {"_IO_FILE"}
+
+
+class _Reader:
+    """Turns one function into its effects on pointers."""
+
+    def __init__(self, library: Library, key: Key, types: Types) -> None:
+        self.library, self.key, self.types = library, key, types
+        self.p: Project = library.project
+        self.unit = self.p.units[key[0]]
+        self.lay = self.unit.layout
+        fn = self.unit.module.function(key[1])
+        assert fn is not None
+        self.fn = fn
+        self.t = _Translator(self.p, self.unit, fn)
+        self.t.g = promote(check_results(fn))
+        self.t.index(self.t.g)
+        self.declared = Pointees(types, self.lay, fn)
+        self.g = promote(self.declared.convert(check_results(fn)))
+        self.declared.use(self.g)
+        self.steps: list[Step] = []
+        #: The parameters that are pointers passed as integers.
+        self.numbers = {fn.params[k].name for k in self.p.registers(*key).pointers}
+
+    def add(self, op: str, *src: Operand, **more: object) -> None:
+        self.steps.append(Step(op, src=src, **more))  # type: ignore[arg-type]
+
+    def plain(self, v: Value) -> Value:
+        """The value behind the marks for conversions, as the model sees it."""
+        while v.kind == "local" and (i := self.declared.defs.get(v.data)) is not None and i.op == HINT:
+            assert i.args
+            v = i.args[0]
+        return v
+
+    # -- conversions
+
+    def seen_as(self, v: Value, x: Operand, target: Declared | None, n: float = inf) -> Operand:
+        """``x``, the address ``v``, used as a pointer to ``target`` or for ``n`` bytes of anything.
+
+        If ``target`` is a part of the object that ``v`` points to, the address is one of that part."""
+        size = self.converted(v, target, n)
+        return x if size is None else self.part(x, size)
+
+    def part(self, x: Operand, size: float) -> Operand:
+        """``x`` as the address of a part of ``size`` bytes."""
+        if isinstance(x, Reach):
+            return x.part(size)
+        name = f"{x} part{len(self.steps)}"
+        self.add("move", x, dst=name, path=(("part", size, 0),))
+        return name
+
+    def converted(self, v: Value, target: Declared | None, n: float) -> float | None:
+        """The size of the part that ``v`` stands for when it is used that way, or None if it isn't one.
+
+        A conversion to a first member or base class leaves no instruction. Without a ``target``, an access
+        that fits into the whole object is fine. A longer one may mean any part that starts there. The parts
+        of a type without a definition are unknown, so there any access may mean one. If nothing shows what
+        ``v`` points to, only the first byte certainly belongs to the part, or the first ``target``."""
+        if v.kind not in ("local", "global", "gep"):
+            return None
+        source = self.types.full(self.declared.of(v))
+        if target is not None and source is not None and target.identity == source.identity:
+            return None
+        if source is None:
+            if target is None or not target.is_object:
+                first = max(self.types.size(target), 1) if target is not None else 1
+                return first if n > first else None
+            return self.types.size(target) if self.types.can_be_part(target) else None
+        if source.is_object and not source.complete:
+            if target is not None and target.is_object:
+                return self.types.size(target)
+            return 0 if n > 0 and source.name not in NO_NAMED_PARTS else None
+        parts = list(self.types.hidden(source, v.kind != "local"))
+        if target is not None:
+            for size, t in parts:
+                if t.identity == target.identity:
+                    return size
+        return None if n <= source.size else min((size for size, t in parts if not empty(t)), default=None)
+
+    # -- integers
+
+    def span(self, v: Value, depth: int = 4) -> tuple[float, float]:
+        """The smallest and largest signed value that ``v`` can have."""
+        if v.kind == "int":
+            return v.data, v.data
+        if v.kind in ("zero", "null"):
+            return 0, 0
+        ins = self.t.defs[v.data][2] if v.kind == "local" and v.data in self.t.defs else None
+        if ins is None or not ins.args or v.ty[0] != "int" or depth == 0:
+            return -inf, inf
+        a = ins.args
+        width = a[0].ty[1] if a[0].ty[0] == "int" else 64
+        low, high = self.span(a[0], depth - 1)
+        if ins.op == "zext":
+            return (low, high) if low >= 0 else (0, (1 << width) - 1)
+        if ins.op == "sext":
+            return max(low, -(1 << (width - 1))), min(high, (1 << (width - 1)) - 1)
+        constant = a[1].data if len(a) > 1 and a[1].kind == "int" else None
+        if constant is None or constant < 0:
+            return -inf, inf
+        if ins.op == "and":
+            return 0, constant
+        if ins.op == "urem" and constant:
+            return 0, constant - 1
+        if ins.op == "lshr" and 0 < constant < width:
+            return 0, (1 << (width - constant)) - 1
+        return -inf, inf
+
+    # -- addresses
+
+    def path(self, source: Type, index: list[Value], past: bool, checked: bool = True) -> Path:
+        """The parts that an address computation goes through.
+
+        The model checks the index of an array if ``checked``. ``past`` allows the end of the last one."""
+        out: list[tuple[str, float, float]] = []
+        ty: Type | None = None
+        for k, v in enumerate(index):
+            low, high = self.span(v)
+            if ty is None:
+                size, ty = self.lay.size(source), source
+            else:
+                ty = self.lay.m.expand(ty)
+                if ty[0] == "struct":
+                    offset, ty = self.lay.fields(ty)[int(low)], ty[2][int(low)]
+                    assert ty is not None
+                    out += [("move", offset, offset), ("part", self.lay.size(ty), 0)]
+                    continue
+                size, count, ty = self.lay.size(ty[2]), ty[1], ty[2]
+                # An array without a length is the end of its object, which only the allocation bounds.
+                out.append(("part", count * size if count else inf, 0))
+                if count > 1 and checked:
+                    top = count - 1 + int(past and k == len(index) - 1)
+                    low, high = min(max(low, 0), top), max(min(high, top), 0)
+            if size and (low or high):
+                out.append(("move", low * size, high * size))
+            if k and k == len(index) - 1 and self.lay.m.expand(ty)[0] == "array":
+                out.append(("part", self.lay.size(ty), 0))
+        return tuple(out)
+
+    def operand(self, v: Value) -> Operand:
+        if v.kind == "local":
+            return v.data
+        if v.kind in ("null", "zero", "undef", "poison", "int"):
+            return NOTHING
+        if v.kind == "global":
+            return self.storage(v.data)
+        if v.kind == "gep":
+            source, _, args = v.data
+            base = args[0]
+            while base.kind == "gep":
+                base = base.data[2][0]
+            if base.kind == "global" and base.data.startswith("_ZTV"):
+                return whole(inf)
+            at, end = self.moved(args[0], source, args[1])
+            assert isinstance(at, Reach)
+            return along(at, (*self.path(source, args[1:], True, checked=False), *end))
+        if v.kind == "agg":
+            found = NOTHING
+            for x in v.data:
+                y = self.operand(x)
+                if isinstance(y, str):
+                    name = f"agg.{len(self.steps)}"
+                    self.add("join", *[self.operand(z) for z in v.data], dst=name)
+                    return name
+                found = found.join(y)
+            return found
+        return UNKNOWN
+
+    def storage(self, symbol: str) -> Reach:
+        m = self.lay.m
+        name = m.resolve(symbol)
+        if name in m.defines or name in m.declares:
+            return NOTHING
+        gv = m.global_var(name)
+        if gv is None:
+            return UNKNOWN
+        try:
+            return whole(self.lay.size(gv.ty) or inf)
+        except IRSyntaxError:
+            return whole(inf)
+
+    def is_text_field(self, v: Value) -> bool:
+        """Whether ``v`` is the address of the text pointer inside a std::string."""
+        v = self.plain(v)
+        d = self.t.defs.get(v.data) if v.kind == "local" else None
+        return d is not None and d[2].op == "getelementptr" and str(d[2].info["source"][1:2]).startswith(
+            tuple(f"('{t}" for t in STRING_TYPES)
+        )
+
+    # -- instructions
+
+    def read(self) -> list[Step]:
+        g = self.g
+        for n in g.order:
+            for phi in g.phis[n]:
+                if carries(self.lay, phi.ty):
+                    self.add("join", *[self.operand(v) for v in phi.incoming.values() if v is not None], dst=phi.name)
+            for ins in g.blocks[n].instrs:
+                self.instruction(ins)
+        return self.steps
+
+    def instruction(self, ins: Instr) -> None:
+        a = ins.args
+        op = ins.op
+        pointer = ins.name is not None and carries(self.lay, ins.ty)
+        if op == "load":
+            assert a and ins.ty
+            self.add("touch", self.operand(a[0]), size=self.lay.size(ins.ty), kind="read", dbg=ins.dbg)
+            if pointer:
+                self.add("take", dst=ins.name, kind="text" if self.is_text_field(a[0]) else "memory")
+        elif op == "store":
+            assert a
+            self.add("touch", self.operand(a[1]), size=self.lay.size(a[0].ty), kind="write", dbg=ins.dbg)
+            if carries(self.lay, a[0].ty):
+                x = self.operand(a[0])
+                if a[0].ty == ("ptr",):
+                    slot = self.declared.of(a[1])
+                    x = self.seen_as(a[0], x, slot.pointee if slot is not None else None)
+                self.add("put", x, kind="text" if self.is_text_field(a[1]) else "memory")
+        elif op in ("atomicrmw", "cmpxchg") and a and not carries(self.lay, a[1].ty):
+            self.add("touch", self.operand(a[0]), size=self.lay.size(a[1].ty), kind="write", dbg=ins.dbg)
+        elif op == HINT:
+            assert a
+            self.add("join", self.seen_as(a[0], self.operand(a[0]), ins.info["type"]), dst=ins.name)
+        elif op == "getelementptr":
+            assert a
+            past = not self.t.accessed(ins.name or "")
+            x, end = self.moved(a[0], ins.info["source"], a[1])
+            self.add("move", x, dst=ins.name, path=(*self.path(ins.info["source"], a[1:], past), *end))
+        elif op == "alloca":
+            self.add("give", whole(self.lay.size(ins.info["alloc"])), dst=ins.name)
+        elif op == "select":
+            if pointer:
+                assert a
+                self.add("join", self.operand(a[1]), self.operand(a[2]), dst=ins.name)
+        elif op in ("extractvalue", "insertvalue"):
+            if pointer:
+                assert a
+                self.add("join", *[self.operand(v) for v in a if carries(self.lay, v.ty)], dst=ins.name)
+        elif op == "inttoptr" and a and a[0].kind == "local" and a[0].data in self.numbers:
+            self.add("join", a[0].data, dst=ins.name)
+        elif op == "landingpad":
+            self.add("give", whole(inf), dst=ins.name)
+        elif op in ("call", "invoke"):
+            self.call(ins)
+        elif op == "ret":
+            if a and carries(self.lay, a[0].ty):
+                x = self.operand(a[0])
+                result = self.declared.result
+                if a[0].ty == ("ptr",) and result is not None:
+                    x = self.seen_as(a[0], x, self.types.pointed(result))
+                self.add("join", x, dst="ret ")
+        elif op not in ("checkref", "resume", "icmp", "fcmp", "fence", "ptrtoint", "br", "switch", "unreachable"):
+            # Anything new counts as an access of unknown length until it is described here.
+            for x in [UNKNOWN] if a is None else [self.operand(v) for v in a if carries(self.lay, v.ty)]:
+                self.add("touch", x, size=inf, kind="write", dbg=ins.dbg)
+                self.add("put", x, kind="lost")
+            if ins.name is not None and (pointer or ins.ty is None):
+                self.add("give", UNKNOWN, dst=ins.name)
+
+    def moved(self, v: Value, source: Type, first: Value) -> tuple[Operand, Path]:
+        """The address ``v`` where the code moves it by ``first`` times a ``source``, and where that ends."""
+        x = self.stepped(v, source)
+        if v.kind not in ("local", "global", "gep") or (first.kind == "int" and first.data == 0):
+            return x, ()
+        if self.declared.is_virtual_offset(first):
+            return x, ()
+        owner = self.types.full(self.declared.of(v))
+        if owner is None:
+            return self.part(x, self.lay.size(source)), ()
+        if source != ("int", 8) or not owner.is_object:
+            return x, ()
+        # Either the compiler goes to a base class, or the code goes through the bytes of the object.
+        base = self.types.base_at(owner, first.data) if first.kind == "int" else None
+        return (x, (("part", base[0], 0),)) if base else (self.seen_as(v, x, None), ())
+
+    def stepped(self, v: Value, source: Type) -> Operand:
+        """The address ``v`` where the code steps through it as an object of type ``source``."""
+        x = self.operand(v)
+        owner = self.types.full(self.declared.of(v)) if source[0] == "named" else None
+        if owner is None or not owner.is_object:
+            return x
+        size = self.lay.size(source)
+        for n, t in self.types.hidden(owner, v.kind != "local"):
+            if size != owner.size and t.size == size:
+                return self.seen_as(v, x, t)
+        return x
+
+    def call(self, ins: Instr) -> None:
+        a = ins.args
+        assert a is not None
+        name = callee_name(ins)
+        result = ins.name if ins.name is not None and carries(self.lay, ins.ty) else None
+        if name.startswith("llvm."):
+            self.intrinsic(name, ins, a, result)
+            return
+        if name == "__cxa_throw":
+            return
+        rule = contracts.lookup(name) if name else None
+        if rule is not None and not (name not in contracts.OWN_COPY and self.p.written(self.key[0], name)):
+            self.rule(rule, ins, a, result)
+            return
+        target = self.p.find(self.key[0], name) if name else None
+        given = []
+        types = self.parameters(target) if target else []
+        numbers = self.p.registers(*target).pointers if target else frozenset()
+        for k, (v, at) in enumerate(zip(a, ins.info["attrs"], strict=True)):
+            x = self.operand(v) if carries(self.lay, v.ty) else NOTHING
+            if v.ty == ("ptr",) and "byval" not in at and "sret" not in at:
+                x = self.seen_as(v, x, types[k] if k < len(types) else None)
+            if "byval" in at:
+                size = self.lay.size(at["byval"])
+                self.add("touch", x, size=size, kind="read", dbg=ins.dbg)
+                x = whole(size)
+            elif k in numbers:
+                x = self.behind_number(v)
+            given.append(x)
+        if not name:
+            self.add("through", *given, dst=result, dbg=ins.dbg, type=call_type(ins))
+            return
+        if target is None:
+            self.add("outside", *given, dst=result, dbg=ins.dbg)
+            return
+        self.add("call", *given, dst=result, dbg=ins.dbg, target=self.library.canonical(target))
+
+    def behind_number(self, v: Value) -> Operand:
+        """The pointer that was converted to the integer ``v``."""
+        if v.kind == "ptrtoint":
+            return self.operand(v.data)
+        d = self.t.defs.get(v.data) if v.kind == "local" else None
+        return self.operand(d[2].args[0]) if d is not None and d[2].op == "ptrtoint" and d[2].args else UNKNOWN
+
+    def parameters(self, target: Key) -> list[Declared | None]:
+        unit = self.p.units[target[0]]
+        fn = unit.module.function(target[1])
+        assert fn is not None
+        found = Pointees(self.types, unit.layout, fn)
+        return [found.parameter(k) for k in range(len(fn.params))]
+
+    def intrinsic(self, name: str, ins: Instr, a: list[Value], result: str | None) -> None:
+        kind = name.split(".")[1]
+        if kind in ("memcpy", "memmove", "memset"):
+            n = self.span(a[2])[1]
+            for v in a[:1] if kind == "memset" else a[:2]:
+                self.library_access(v, n, ins.dbg)
+            return
+        if kind == "threadlocal":
+            self.add("join", self.operand(a[0]), dst=result)
+            return
+        for v in a if kind not in HARMLESS else ():
+            if v.ty == ("ptr",):
+                self.add("touch", self.operand(v), size=inf, kind="library_call", dbg=ins.dbg)
+        if result is not None:
+            self.add("give", UNKNOWN, dst=result)
+
+    def library_access(self, v: Value, n: float, dbg: int | None) -> None:
+        left = self.t.member_limit(self.plain(v))
+        n = n if left is None else min(n, left)
+        self.add("touch", self.seen_as(v, self.operand(v), None, n), size=n, kind="library_call", dbg=dbg)
+
+    def rule(self, rule: contracts.Contract, ins: Instr, a: list[Value], result: str | None) -> None:
+        op = rule.op
+        kind, _, short = op.partition(".")
+        lengths = LENGTHS.get(op, {})
+        for i, v in enumerate(a):
+            code = rule.args[i] if i < len(rule.args) else "f" if rule.args.endswith("f") else "-"
+            if v.ty[0] != "ptr" or code == "-" or op in UNREAD:
+                continue
+            if code == "p" and kind == "StdString" and short != "copyChars" and not (short == "setData" and i == 1):
+                self.add("touch", self.operand(v), size=OBJECTS.get(short, STRING), kind="library_call", dbg=ins.dbg)
+            elif short == "setData":
+                self.add("put", self.operand(v), kind="text")
+            else:
+                self.library_access(v, self.span(a[lengths[i]])[1] if i in lengths else inf, ins.dbg)
+        if result is None:
+            return
+        first = self.operand(a[0]) if a and a[0].ty[0] == "ptr" else UNKNOWN
+        if op in FRESH:
+            size = FRESH[op]
+            self.add("give", whole(self.span(a[size])[1] if size is not None else inf), dst=result)
+        elif kind == "StdString" and short in TEXT:
+            low, high = self.span(a[1]) if short == "index" else (0, TEXT[short])
+            low, high = max(low, 0), min(high, TEXT[short])
+            path = (("move", INLINE_TEXT, INLINE_TEXT), ("part", INLINE_TEXT, 0), ("move", low, high))
+            own = f"{result} inline"
+            self.add("move", first, dst=own, path=path)
+            self.add("join", own, *(() if short == "localData" else (whole(inf),)), dst=result)
+        elif op == "Libc.strchr":
+            left = self.t.member_limit(self.plain(a[0]))
+            self.add("move", first, dst=result, path=(("move", 0, inf if left is None else left - 1),))
+        elif kind == "StdString" or op == "Libc.strcpy":
+            self.add("join", first, dst=result)
+        else:
+            self.add("give", UNKNOWN, dst=result)
+
+
+def along(at: Reach, path: Path) -> Reach:
+    for op, x, y in path:
+        at = at.moved(x, y) if op == "move" else at.part(x)
+    return at
+
+
+def widened(old: Reach, new: Reach) -> Reach:
+    """``new`` with every part that got worse replaced by the worst possible."""
+    return Reach(*(b if a == b else w for a, b, w in zip(old, new, UNKNOWN, strict=True)))
+
+
+@dataclass
+class _Cell:
+    """A value that several places add to."""
+
+    value: Reach = NOTHING
+    changes: int = 0
+
+    def add(self, x: Reach) -> bool:
+        new = self.value.join(x)
+        if new == self.value:
+            return False
+        self.changes += 1
+        self.value = widened(self.value, new) if self.changes > 6 else new
+        return True
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    """What one function does with the pointers it gets."""
+
+    result: Reach
+    calls: tuple[tuple[Key, tuple[Reach, ...]], ...]
+    memory: Reach
+    text: Reach
+    touched: tuple[tuple[int | None, str], ...]
+
+
+@dataclass
+class Limits:
+    """The unchecked places of each function of a library, with everything the function calls."""
+
+    library: Library
+    steps: dict[Key, list[Step]] = field(default_factory=dict)
+    _known: dict[tuple[object, ...], _Outcome] = field(default_factory=dict)
+    _reached: dict[tuple[Key, Key | None], dict[Key, None]] = field(default_factory=dict)
+    _globals: dict[Key, Reach] = field(default_factory=dict)
+
+    @cached_property
+    def types(self) -> Types:
+        return Types(u.module for u in self.library.project.units.values())
+
+    def params(self, key: Key) -> list[str]:
+        fn = self.library.project.units[key[0]].module.function(key[1])
+        assert fn is not None
+        return [q.name or "" for q in fn.params]
+
+    def body(self, key: Key) -> list[Step]:
+        if key not in self.steps:
+            self.steps[key] = _Reader(self.library, key, self.types).read()
+        return self.steps[key]
+
+    def targets(self, step: Step, root: Key) -> list[Key]:
+        """The modeled functions that a call can lead to while ``root`` runs."""
+        if step.target is not None:
+            return [step.target]
+        return self.library.behind(root, step.type) if step.op == "through" else []
+
+    def reached(self, key: Key, root: Key) -> dict[Key, None]:
+        """The function and everything that it calls directly or through others while ``root`` runs."""
+        place = key, root if self.library.table(root) else None
+        if place not in self._reached:
+            found, todo = {key: None}, [key]
+            while todo:
+                for s in self.body(todo.pop()):
+                    for k in self.targets(s, root):
+                        if k not in found:
+                            found[k] = None
+                            todo.append(k)
+            self._reached[place] = found
+        return self._reached[place]
+
+    def constants(self, key: Key) -> Reach:
+        """The addresses inside the constants that a function can read."""
+        if key in self._globals:
+            return self._globals[key]
+        t = self.library.translated(key)
+        assert isinstance(t, Translated)
+        found = NOTHING
+        for data in t.globals.values():
+            assert isinstance(data, GlobalData)
+            for x in data.data:
+                if isinstance(x, tuple) and not x[0].code and x[0].offset and not x[0].name.startswith("_ZTV"):
+                    found = UNKNOWN
+        self._globals[key] = found
+        return found
+
+    def run(
+        self, key: Key, root: Key, params: tuple[Reach, ...], memory: Reach, text: Reach, results: dict[Key, _Cell]
+    ) -> _Outcome:
+        steps = self.body(key)
+        returned = [reduce(Reach.join, (results[k].value for k in self.targets(s, root)), NOTHING) for s in steps]
+        known = (key, params, memory, text, tuple(x for s, x in zip(steps, returned, strict=True) if s.op in ("call", "through")))
+        if known not in self._known:
+            self._known[known] = self._run(key, steps, params, memory, text, returned)
+        return self._known[known]
+
+    def _run(
+        self, key: Key, steps: list[Step], params: tuple[Reach, ...], memory: Reach, text: Reach, returned: list[Reach]
+    ) -> _Outcome:
+        cells: dict[str, _Cell] = {name: _Cell(x) for name, x in zip(self.params(key), params, strict=True)}
+        stored, in_text = _Cell(), _Cell()
+
+        def value(x: Operand) -> Reach:
+            return x if isinstance(x, Reach) else cells[x].value if x in cells else NOTHING
+
+        def exposed(given: list[Reach]) -> bool:
+            """Whether a function outside the model may use a pointer into a part.
+
+            It can get one as an argument or find one in memory through any pointer it gets."""
+            return any(x.limited for x in given) or (memory.limited and any(x != NOTHING for x in given))
+
+        changed = True
+        while changed:
+            changed = False
+            for s, back in zip(steps, returned, strict=True):
+                new: Reach | None = None
+                values = [value(x) for x in s.src]
+                if s.op in ("join", "give"):
+                    new = NOTHING
+                    for x in values:
+                        new = new.join(x)
+                elif s.op == "move":
+                    new = along(values[0], s.path)
+                elif s.op == "take":
+                    new = text if s.kind == "text" else memory
+                elif s.op == "put":
+                    lost = s.kind == "lost" and values[0].limited
+                    (in_text if s.kind == "text" else stored).add(UNKNOWN if lost else values[0])
+                elif s.op == "call":
+                    new = back
+                elif s.op in ("outside", "through"):
+                    new = OUTSIDE.join(back)
+                    if exposed(values):
+                        new = UNKNOWN
+                        stored.add(UNKNOWN)
+                if s.dst is not None and new is not None:
+                    changed |= cells.setdefault(s.dst, _Cell()).add(new)
+        calls: list[tuple[Key, tuple[Reach, ...]]] = []
+        touched: list[tuple[int | None, str]] = []
+        for s in steps:
+            values = [value(x) for x in s.src]
+            if s.op == "touch" and not values[0].covers(s.size):
+                touched.append((s.dbg, s.kind))
+            elif s.op in ("outside", "through") and exposed(values):
+                touched.append((s.dbg, "outside_call"))
+            elif s.op == "call":
+                assert s.target is not None
+                calls.append((s.target, tuple(values)))
+        return _Outcome(value("ret "), tuple(calls), stored.value, in_text.value, tuple(dict.fromkeys(touched)))
+
+    def places(self, key: Key) -> list[Place]:
+        """The unchecked accesses in ``key`` and in everything it calls."""
+        key = self.library.canonical(key)
+        closure = self.library.closure(key)
+        nodes = dict(self.reached(key, key))
+        table = self.library.table(key)
+        # Nothing is known about what these get: a pointer leads to them, or nothing calls them by name.
+        loose = {k: None for k in closure if k not in nodes or (table is not None and k in table.functions)}
+        rank = {k: n for n, k in enumerate(closure)}
+        order = sorted({**nodes, **loose}, key=lambda k: -rank[k])
+        results = {k: _Cell() for k in order}
+        given = {k: [_Cell(UNKNOWN if k in loose else NOTHING) for _ in self.params(k)] for k in order}
+        for c in given[key]:
+            c.add(OUTSIDE)
+        memory, text = _Cell(OUTSIDE), _Cell(whole(inf).join(OUTSIDE.part(INLINE_TEXT)))
+        for k in closure:
+            memory.add(self.constants(k))
+        outcomes: dict[Key, _Outcome] = {}
+        changed = True
+        while changed:
+            changed = False
+            for node in order:
+                out = self.run(node, key, tuple(c.value for c in given[node]), memory.value, text.value, results)
+                outcomes[node] = out
+                changed |= results[node].add(out.result) | memory.add(out.memory) | text.add(out.text)
+                for target, values in out.calls:
+                    for c, x in zip(given[target], values, strict=False):
+                        changed |= c.add(x)
+        return self._collect(key, outcomes, loose)
+
+    def _collect(self, key: Key, outcomes: dict[Key, _Outcome], loose: Iterable[Key]) -> list[Place]:
+        own = [Place(key, dbg, access) for dbg, access in outcomes[key].touched]
+        sites: dict[tuple[Key, int | None, str], dict[int | None, None]] = {}
+        for s in self.body(key):
+            for target in self.targets(s, key):
+                within = set(self.library.closure(target))
+                for k in dict.fromkeys((*self.reached(target, key), *(n for n in loose if n in within))):
+                    if k != key:
+                        for dbg, access in outcomes[k].touched:
+                            sites.setdefault((k, dbg, access), {})[s.dbg] = None
+        return own + [Place(*place, tuple(calls)) for place, calls in sites.items()]

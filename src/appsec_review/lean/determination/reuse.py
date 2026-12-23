@@ -8,13 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, replace
 
-from .acceptance import (
-    assumption_uses,
-    check_determination,
-    check_uses,
-    correspondence_use,
-    result_id,
-)
+from .acceptance import check_determination, derived, result_id
 from .claims import Claim, ClaimSet
 from .dependencies import (
     DecisionState,
@@ -22,7 +16,9 @@ from .dependencies import (
     compare_dependencies,
     decision_dependencies,
 )
+from .facts import NOT_ATTEMPTED
 from .identity import Cost
+from .inventory import CallGraph
 from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision, decision_basis
 from .vocabulary import DecisionBasis, DependencyKind, Outcome, UndecidedReason
@@ -83,15 +79,33 @@ def check_basis(result: DeterminationResult, previous: DeterminationResult | Non
     if any(row.kind is DependencyKind.STATEMENT for row in changes):
         problems.append("the earlier evidence was for a different statement")
     before, after = evidence_from, result
-    if carried and (before.proof, before.satisfiability, before.sensitivity, before.counterexample) != (
-            after.proof, after.satisfiability, after.sensitivity, after.counterexample):
+    if carried and (before.proof, before.satisfiability, before.sensitivity, before.counterexample,
+                    before.other_versions) != (
+            after.proof, after.satisfiability, after.sensitivity, after.counterexample, after.other_versions):
         problems.append("a carried result must keep the earlier evidence exactly")
-    if (before.proof and before.proof.proof_source_sha256) != (after.proof and after.proof.proof_source_sha256):
+    if (before.proof and before.proof.modules) != (after.proof and after.proof.modules):
         problems.append("a different proof was used, so the decision was redone")
     if (before.counterexample and before.counterexample.inputs) != (
             after.counterexample and after.counterexample.inputs):
         problems.append("a different counterexample was used, so the decision was redone")
     return tuple(problems)
+
+
+_CODE_AND_CALLERS = (DependencyKind.FUNCTION_CLOSURE, DependencyKind.DIRECT_CALLERS,
+                     DependencyKind.TRANSITIVE_CALLERS)
+
+
+def check_reversal(confirmed: DeterminationResult, result: DeterminationResult,
+                   graph: CallGraph) -> tuple[str, ...]:
+    """A confirmed issue may be refuted later only when its code, or what calls it, was seen to change."""
+    if (confirmed.outcome, result.outcome) != (Outcome.CONFIRMED, Outcome.REFUTED):
+        return ()
+    for row in confirmed.depends_on:
+        if row.kind in _CODE_AND_CALLERS and row.sha256 is not None and (
+                row.subject not in graph.rows
+                or graph.digest(row.kind, row.subject) not in (None, row.sha256)):
+            return ()
+    return ("an earlier round confirmed this in the same code, so it stays undecided with conflicting_evidence",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,11 +130,16 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         return CarryDecision(None, "the earlier result never reached a proposition")
     if previous.undecided_reason is UndecidedReason.TOOL_FAILURE:
         return CarryDecision(None, "the earlier attempt failed")
+    if previous.undecided_reason is UndecidedReason.NOT_REACHED:
+        return CarryDecision(None, "the time of the earlier run ended before anyone looked for a proof")
     if previous.undecided_reason is UndecidedReason.WAITING_FOR_RECHECK:
         return CarryDecision(None, "the claim is still waiting to be checked again")
+    if previous.undecided_reason is UndecidedReason.INTERNAL_FACT_NOT_PROVED and any(
+            row.problem == NOT_ATTEMPTED for part in (previous, *previous.shared) for row in part.facts):
+        return CarryDecision(None, "nobody tried to prove a fact that it needs")
     if claim.content_sha256 in repeated:
         return CarryDecision(None, "several claims are identical, so the earlier one cannot be identified")
-    current = decision_dependencies(claim, proposition, state)
+    current = decision_dependencies(claim, proposition, state, previous.run_use)
     changes = compare_dependencies(previous.depends_on, current)
     if changes:
         return CarryDecision(None, "something the decision depended on changed or is unknown", changes)
@@ -131,9 +150,7 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
     carried = replace(
         previous, result_id=result_id(claim), claim=claim.ref, snapshot=claim.snapshot,
         contract=state.contract.ref, model=state.manifest.ref,
-        assumptions=assumption_uses(proposition, state),
-        correspondence=tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions)),
-        checks=check_uses(proposition, state), depends_on=current,
+        **derived(claim, proposition, state, previous.outcome, previous.run_use),
         basis=DecisionBasis.CARRIED_OVER, basis_reason=reason, previous=earlier, evidence_from=earlier,
         cost=Cost())
     problems = check_determination(carried, claim, proposition, state)

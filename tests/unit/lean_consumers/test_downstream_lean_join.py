@@ -880,7 +880,13 @@ def test_downstream_jobs_declare_optional_lean_consumes() -> None:
         LEAN_FINDING_RESULTS,
         LEAN_FINDING_WITNESSES,
     } <= set(gate_job.CONSUMES)
-    # Final report and detailed finding report read gate-bound Lean artifacts strictly through PUBLICATION_GATE_DECISIONS
+    # Final report and detailed finding report read these four gate-bound Lean artifacts strictly through PUBLICATION_GATE_DECISIONS
     from appsec_review.jobs.artifacts import PUBLICATION_GATE_DECISIONS
-    assert final_report_job.CONSUMES == (PUBLICATION_GATE_DECISIONS,)
-    assert PUBLICATION_GATE_DECISIONS in set(detailed_report_job.CONSUMES)
+    for report in (final_report_job, detailed_report_job):
+        assert PUBLICATION_GATE_DECISIONS in report.CONSUMES
+        assert not {
+            LEAN_FORMALIZATION_SUMMARY,
+            LEAN_FINDING_VERIFICATION_SUMMARY,
+            LEAN_FINDING_RESULTS,
+            LEAN_FINDING_WITNESSES,
+        } & set(report.CONSUMES)

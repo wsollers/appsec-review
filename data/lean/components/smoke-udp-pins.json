@@ -1,0 +1,1707 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-pins",
+  "title": "Smoke C++ game server: the board of map pins",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.MapPin.MapPin:d9a7666318",
+      "role": "internal",
+      "qualified_name": "studio_udp::MapPin::MapPin",
+      "linkage_name": "_ZN10studio_udp6MapPinC2EOS0_",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 12,
+      "end_line": 12,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "pin-storage"
+          ]
+        },
+        {
+          "precondition_id": "source",
+          "statement": "x0 is a live MapPin with an owner text that it owns.",
+          "lean_expr": "writable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2))) ∧ initialized(x0 + 32, 16)",
+          "assumption_ids": [
+            "pin-to-move"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The two pins and their texts do not overlap.",
+          "lean_expr": "separate(this_, 48, x0, 48) ∧ separate(this_, 48, ptr(x0), u64(x0 + 8) + 1)",
+          "assumption_ids": [
+            "pin-move-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.MapPin.MapPin:01ff708e35",
+      "role": "internal",
+      "qualified_name": "studio_udp::MapPin::MapPin",
+      "linkage_name": "_ZN10studio_udp6MapPinC2ERKS0_",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 12,
+      "end_line": 12,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "pin-storage"
+          ]
+        },
+        {
+          "precondition_id": "source",
+          "statement": "x0 is a live MapPin with an owner text of fewer than 65535 bytes.",
+          "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ initialized(x0 + 32, 16)",
+          "assumption_ids": [
+            "pin-to-copy"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The two pins and their texts do not overlap.",
+          "lean_expr": "separate(this_, 48, x0, 48) ∧ separate(this_, 48, ptr(x0), u64(x0 + 8) + 1)",
+          "assumption_ids": [
+            "pin-copy-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "pin-copy-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.MapPin.MapPin:771cc5cb4e",
+      "role": "internal",
+      "qualified_name": "studio_udp::MapPin::MapPin",
+      "linkage_name": "_ZN10studio_udp6MapPinC2Ev",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 12,
+      "end_line": 15,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "pin-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.MapPin.-MapPin:bfab1ace1f",
+      "role": "internal",
+      "qualified_name": "studio_udp::MapPin::~MapPin",
+      "linkage_name": "_ZN10studio_udp6MapPinD2Ev",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 12,
+      "end_line": 12,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "pin-storage"
+          ]
+        },
+        {
+          "precondition_id": "owner",
+          "statement": "The owner text of the pin is live and stored as a std::string stores it, and both coordinates are set.",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2))) ∧ initialized(this_ + 32, 16)",
+          "assumption_ids": [
+            "pin-owner"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.MapPin.operator:180dcedd1c",
+      "role": "internal",
+      "qualified_name": "studio_udp::MapPin::operator=",
+      "linkage_name": "_ZN10studio_udp6MapPinaSEOS0_",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 12,
+      "end_line": 12,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "pin-storage"
+          ]
+        },
+        {
+          "precondition_id": "owner",
+          "statement": "The owner text of the pin is live and stored as a std::string stores it, and both coordinates are set.",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2))) ∧ initialized(this_ + 32, 16)",
+          "assumption_ids": [
+            "pin-owner"
+          ]
+        },
+        {
+          "precondition_id": "source",
+          "statement": "x0 is a new, empty MapPin.",
+          "lean_expr": "writable(x0, 48) ∧ aligned(x0, 8) ∧ initialized(x0, 16) ∧ ptr(x0) = x0 + 16 ∧ u64(x0 + 8) = 0 ∧ plain(x0 + 16, 1) ∧ u8(x0 + 16) = 0 ∧ plain(x0 + 32, 16) ∧ u64(x0 + 32) = 0 ∧ u64(x0 + 40) = 0",
+          "assumption_ids": [
+            "pin-to-clear"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The two pins and their texts do not overlap.",
+          "lean_expr": "separate(this_, 48, x0, 48) ∧ separate(x0, 48, ptr(this_), u64(this_ + 8) + 1)",
+          "assumption_ids": [
+            "pin-clear-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.MapPin.operator:d644e004cb",
+      "role": "internal",
+      "qualified_name": "studio_udp::MapPin::operator=",
+      "linkage_name": "_ZN10studio_udp6MapPinaSERKS0_",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 12,
+      "end_line": 12,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 48 bytes.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "pin-storage"
+          ]
+        },
+        {
+          "precondition_id": "owner",
+          "statement": "The owner text of the pin is live and stored as a std::string stores it, and both coordinates are set.",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2))) ∧ initialized(this_ + 32, 16)",
+          "assumption_ids": [
+            "pin-owner"
+          ]
+        },
+        {
+          "precondition_id": "source",
+          "statement": "x0 is a live MapPin with an owner text of fewer than 65535 bytes.",
+          "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ initialized(x0 + 32, 16)",
+          "assumption_ids": [
+            "pin-to-store"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The two pins and their texts do not overlap.",
+          "lean_expr": "separate(this_, 48, x0, 48) ∧ separate(this_, 48, ptr(x0), u64(x0 + 8) + 1) ∧ separate(x0, 48, ptr(this_), u64(this_ + 8) + 1) ∧ separate(ptr(x0), u64(x0 + 8) + 1, ptr(this_), u64(this_ + 8) + 1)",
+          "assumption_ids": [
+            "pin-store-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "pin-store-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.admit:6b1b0c3678",
+      "role": "internal",
+      "qualified_name": "studio_udp::PinBoard::admit",
+      "linkage_name": "_ZN10studio_udp8PinBoard5admitERKNS_6MapPinE",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 68,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        },
+        {
+          "precondition_id": "count",
+          "statement": "Only the lowest eight bits of taken_ can be set, and count_ is the number of bits that are set.",
+          "lean_expr": "initialized(this_ + 384, 4) ∧ initialized(this_ + 392, 8) ∧ u32(this_ + 384) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 392) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "board-count"
+          ]
+        },
+        {
+          "precondition_id": "owners",
+          "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "assumption_ids": [
+            "board-owners"
+          ]
+        },
+        {
+          "precondition_id": "free",
+          "statement": "The board holds fewer than eight pins.",
+          "lean_expr": "u64(this_ + 392) < 8",
+          "assumption_ids": [
+            "free-slot"
+          ]
+        },
+        {
+          "precondition_id": "pin",
+          "statement": "pin is a live MapPin with an owner text of fewer than 65535 bytes.",
+          "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ initialized(pin + 32, 16)",
+          "assumption_ids": [
+            "pin-to-place"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The pin and its text are no part of the board.",
+          "lean_expr": "separate(this_, 400, pin, 48) ∧ separate(this_, 400, ptr(pin), u64(pin + 8) + 1)",
+          "assumption_ids": [
+            "pin-apart"
+          ]
+        },
+        {
+          "precondition_id": "separate-texts",
+          "statement": "The pin and its text are apart from the texts of the board.",
+          "lean_expr": "every(i, 8, separate(pin, 48, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ separate(ptr(pin), u64(pin + 8) + 1, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1))",
+          "assumption_ids": [
+            "pin-text-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "admit-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.place:5be558020c",
+      "role": "entry",
+      "qualified_name": "studio_udp::PinBoard::place",
+      "linkage_name": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 20,
+      "end_line": 26,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        },
+        {
+          "precondition_id": "count",
+          "statement": "Only the lowest eight bits of taken_ can be set, and count_ is the number of bits that are set.",
+          "lean_expr": "initialized(this_ + 384, 4) ∧ initialized(this_ + 392, 8) ∧ u32(this_ + 384) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 392) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "board-count"
+          ]
+        },
+        {
+          "precondition_id": "owners",
+          "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "assumption_ids": [
+            "board-owners"
+          ]
+        },
+        {
+          "precondition_id": "limit",
+          "statement": "limit is from 1 to 8.",
+          "lean_expr": "1 ≤ limit.toNat ∧ limit.toNat ≤ 8",
+          "assumption_ids": [
+            "pin-limit"
+          ]
+        },
+        {
+          "precondition_id": "slot",
+          "statement": "slot is a live, aligned number of 8 bytes apart from the board and the pin.",
+          "lean_expr": "writable(slot, 8) ∧ aligned(slot, 8) ∧ separate(slot, 8, this_, 400) ∧ separate(slot, 8, pin, 32) ∧ separate(slot, 8, ptr(pin), u64(pin + 8) + 1)",
+          "assumption_ids": [
+            "pin-slot-out"
+          ]
+        },
+        {
+          "precondition_id": "pin",
+          "statement": "pin is a live MapPin with an owner text of fewer than 65535 bytes.",
+          "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ initialized(pin + 32, 16)",
+          "assumption_ids": [
+            "pin-to-place"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The pin and its text are no part of the board.",
+          "lean_expr": "separate(this_, 400, pin, 48) ∧ separate(this_, 400, ptr(pin), u64(pin + 8) + 1)",
+          "assumption_ids": [
+            "pin-apart"
+          ]
+        },
+        {
+          "precondition_id": "separate-texts",
+          "statement": "The pin and its text are apart from the texts of the board.",
+          "lean_expr": "every(i, 8, separate(pin, 48, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ separate(ptr(pin), u64(pin + 8) + 1, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1))",
+          "assumption_ids": [
+            "pin-text-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "place-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.store:cbdb8710f2",
+      "role": "internal",
+      "qualified_name": "studio_udp::PinBoard::store",
+      "linkage_name": "_ZN10studio_udp8PinBoard5storeEmRKNS_6MapPinE",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 75,
+      "end_line": 78,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        },
+        {
+          "precondition_id": "count",
+          "statement": "Only the lowest eight bits of taken_ can be set, and count_ is the number of bits that are set.",
+          "lean_expr": "initialized(this_ + 384, 4) ∧ initialized(this_ + 392, 8) ∧ u32(this_ + 384) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 392) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "board-count"
+          ]
+        },
+        {
+          "precondition_id": "owners",
+          "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "assumption_ids": [
+            "board-owners"
+          ]
+        },
+        {
+          "precondition_id": "slot",
+          "statement": "slot is from 0 to 7 and its bit is not set.",
+          "lean_expr": "slot.toNat < 8 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → (slot.toNat = 0 → a = 0) ∧ (slot.toNat = 1 → b = 0) ∧ (slot.toNat = 2 → c = 0) ∧ (slot.toNat = 3 → d = 0) ∧ (slot.toNat = 4 → e = 0) ∧ (slot.toNat = 5 → f = 0) ∧ (slot.toNat = 6 → g = 0) ∧ (slot.toNat = 7 → h = 0)))))))))",
+          "assumption_ids": [
+            "slot-to-fill"
+          ]
+        },
+        {
+          "precondition_id": "pin",
+          "statement": "pin is a live MapPin with an owner text of fewer than 65535 bytes.",
+          "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ initialized(pin + 32, 16)",
+          "assumption_ids": [
+            "pin-to-place"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The pin and its text are no part of the board.",
+          "lean_expr": "separate(this_, 400, pin, 48) ∧ separate(this_, 400, ptr(pin), u64(pin + 8) + 1)",
+          "assumption_ids": [
+            "pin-apart"
+          ]
+        },
+        {
+          "precondition_id": "separate-texts",
+          "statement": "The pin and its text are apart from the texts of the board.",
+          "lean_expr": "every(i, 8, separate(pin, 48, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ separate(ptr(pin), u64(pin + 8) + 1, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1))",
+          "assumption_ids": [
+            "pin-text-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "store-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.sweep:c3ac645b04",
+      "role": "entry",
+      "qualified_name": "studio_udp::PinBoard::sweep",
+      "linkage_name": "_ZN10studio_udp8PinBoard5sweepERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 36,
+      "end_line": 45,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        },
+        {
+          "precondition_id": "count",
+          "statement": "Only the lowest eight bits of taken_ can be set, and count_ is the number of bits that are set.",
+          "lean_expr": "initialized(this_ + 384, 4) ∧ initialized(this_ + 392, 8) ∧ u32(this_ + 384) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 392) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "board-count"
+          ]
+        },
+        {
+          "precondition_id": "owners",
+          "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "assumption_ids": [
+            "board-owners"
+          ]
+        },
+        {
+          "precondition_id": "owner",
+          "statement": "owner is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(owner, 8) ∧ u64(owner + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(owner), u64(owner + 8) + 1) ∧ u64(owner + 8) < 65535",
+          "assumption_ids": [
+            "sweep-owner"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "owner and its text are apart from the board and its texts.",
+          "lean_expr": "separate(this_, 400, owner, 32) ∧ separate(this_, 400, ptr(owner), u64(owner + 8) + 1) ∧ every(i, 8, separate(owner, 32, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ separate(ptr(owner), u64(owner + 8) + 1, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1))",
+          "assumption_ids": [
+            "sweep-owner-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.remove:6cd7b52017",
+      "role": "entry",
+      "qualified_name": "studio_udp::PinBoard::remove",
+      "linkage_name": "_ZN10studio_udp8PinBoard6removeEm",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 28,
+      "end_line": 34,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        },
+        {
+          "precondition_id": "count",
+          "statement": "Only the lowest eight bits of taken_ can be set, and count_ is the number of bits that are set.",
+          "lean_expr": "initialized(this_ + 384, 4) ∧ initialized(this_ + 392, 8) ∧ u32(this_ + 384) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 392) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "board-count"
+          ]
+        },
+        {
+          "precondition_id": "owners",
+          "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "assumption_ids": [
+            "board-owners"
+          ]
+        },
+        {
+          "precondition_id": "slot",
+          "statement": "slot is from 0 to 255.",
+          "lean_expr": "slot.toNat ≤ 255",
+          "assumption_ids": [
+            "pin-number"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.release:3d072f25d7",
+      "role": "internal",
+      "qualified_name": "studio_udp::PinBoard::release",
+      "linkage_name": "_ZN10studio_udp8PinBoard7releaseEm",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 80,
+      "end_line": 84,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        },
+        {
+          "precondition_id": "count",
+          "statement": "Only the lowest eight bits of taken_ can be set, and count_ is the number of bits that are set.",
+          "lean_expr": "initialized(this_ + 384, 4) ∧ initialized(this_ + 392, 8) ∧ u32(this_ + 384) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 392) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "board-count"
+          ]
+        },
+        {
+          "precondition_id": "owners",
+          "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "assumption_ids": [
+            "board-owners"
+          ]
+        },
+        {
+          "precondition_id": "slot",
+          "statement": "slot is from 0 to 7 and its bit is set.",
+          "lean_expr": "slot.toNat < 8 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → (slot.toNat = 0 → a = 1) ∧ (slot.toNat = 1 → b = 1) ∧ (slot.toNat = 2 → c = 1) ∧ (slot.toNat = 3 → d = 1) ∧ (slot.toNat = 4 → e = 1) ∧ (slot.toNat = 5 → f = 1) ∧ (slot.toNat = 6 → g = 1) ∧ (slot.toNat = 7 → h = 1)))))))))",
+          "assumption_ids": [
+            "slot-to-empty"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.PinBoard:8e4868f45b",
+      "role": "internal",
+      "qualified_name": "studio_udp::PinBoard::PinBoard",
+      "linkage_name": "_ZN10studio_udp8PinBoardC2Ev",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 18,
+      "end_line": 88,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.-PinBoard:8942d521a5",
+      "role": "internal",
+      "qualified_name": "studio_udp::PinBoard::~PinBoard",
+      "linkage_name": "_ZN10studio_udp8PinBoardD2Ev",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 18,
+      "end_line": 18,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        },
+        {
+          "precondition_id": "owners",
+          "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "assumption_ids": [
+            "board-owners"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.pins:081dc9eb09",
+      "role": "internal",
+      "qualified_name": "studio_udp::PinBoard::pins",
+      "linkage_name": "_ZNK10studio_udp8PinBoard4pinsEv",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 47,
+      "end_line": 55,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        },
+        {
+          "precondition_id": "count",
+          "statement": "Only the lowest eight bits of taken_ can be set, and count_ is the number of bits that are set.",
+          "lean_expr": "initialized(this_ + 384, 4) ∧ initialized(this_ + 392, 8) ∧ u32(this_ + 384) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 392) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "board-count"
+          ]
+        },
+        {
+          "precondition_id": "owners",
+          "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "assumption_ids": [
+            "board-owners"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 24 bytes for the returned list, apart from the board.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 24, this_, 400)",
+          "assumption_ids": [
+            "pins-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "pins-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.PinBoard.next_slot:cf54789c26",
+      "role": "internal",
+      "qualified_name": "studio_udp::PinBoard::next_slot",
+      "linkage_name": "_ZNK10studio_udp8PinBoard9next_slotEv",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 60,
+      "end_line": 66,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 400 bytes.",
+          "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "board-storage"
+          ]
+        },
+        {
+          "precondition_id": "count",
+          "statement": "Only the lowest eight bits of taken_ can be set, and count_ is the number of bits that are set.",
+          "lean_expr": "initialized(this_ + 384, 4) ∧ initialized(this_ + 392, 8) ∧ u32(this_ + 384) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 392) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "board-count"
+          ]
+        },
+        {
+          "precondition_id": "owners",
+          "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "assumption_ids": [
+            "board-owners"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp::PinBoard::count",
+      "role": "internal",
+      "qualified_name": "studio_udp::PinBoard::count",
+      "linkage_name": "_ZNK10studio_udp8PinBoard5countEv",
+      "source_path": "gameserver/src/pin_board.hpp",
+      "start_line": 57,
+      "end_line": 57,
+      "preconditions": []
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port. main passes it to handle_datagram, which decodes its JSON text, and SessionTools::handle passes values from it on. Any host that can reach the port chooses them.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings-table",
+      "description": "The table of settings that SessionTools::handle receives. The diagnostic console of the same port (on_diag_console, set_cvar) can write any name and any text into it.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "board-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is a live, aligned PinBoard, 400 bytes in the analysed build. The only one is a member of SessionTools, which is a member of the server object, a local variable of main.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools and main",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 400) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: class SessionTools, pins_",
+        "gameserver/src/udp_server.cpp: main, server"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard5admitERKNS_6MapPinE",
+          "sha256": "3cd1c5457bdb0de27019c3e03e769fc6f59fb7dac67ae4bd0dc3df536e08f912"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+          "sha256": "b31c8d469ef9a193ac80f73b380deaae60570894dd4f6d49dbd7b4417185a41d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard5storeEmRKNS_6MapPinE",
+          "sha256": "cfd2e7e86299fd73a7caa283f1de6483f98135be8a96c8c8b0322a35474c91be"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard5sweepERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "cd90375085ba3eea5af7a94d7a0dbdc58843b67421e68b78230bcf08435ad711"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard6removeEm",
+          "sha256": "78dbd8184897345b0234be6f9e80bf7a88f21a0cd027d62c51657ad30404a1c3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard7releaseEm",
+          "sha256": "6c3eb4b25fa9f7cab350354a180e99b3b0d84e86ea69cb7507b08e05a30609e4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoardC2Ev",
+          "sha256": "069ec80ce0c78f79f7fad26b58faefcbf23324ab9207e14461834f86c5d25f65"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoardD2Ev",
+          "sha256": "81652ee35854b88297f95e57b1f908e1360fdf3f6af7c267cca71fcf0a873ad3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp8PinBoard4pinsEv",
+          "sha256": "1a23cfe43bbef89c2cf471928222b5086bf38bb79422045f6654a1ec1f9557c8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp8PinBoard9next_slotEv",
+          "sha256": "7ce612987c5c98033024f3be74e1e99258c25378ce27d8112fe883977deac041"
+        }
+      ]
+    },
+    {
+      "assumption_id": "board-count",
+      "kind": "data_invariant",
+      "statement": "Between calls, only the lowest eight bits of taken_ can be set, one for each of the eight slots, and count_ is the number of bits that are set. taken_ is at offset 384 and count_ at offset 392 in the analysed build. A new board has no bit set and count 0. store sets a bit and leaves the count one too low, until its only caller, admit, adds one before it returns. release clears a bit and lowers the count by one.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "PinBoard: store, admit and release are its only functions that change them",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 384, 4) ∧ initialized(this_ + 392, 8) ∧ u32(this_ + 384) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 392) = a + b + c + d + e + f + g + h))))))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: class PinBoard, taken_, count_"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+          "sha256": "3fac746f9999c8bd1c26c04a2c15d51613f7cf819f92012bb62b9b43c0baa45a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoard5sweepERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ee5c69cfad0b2592d76dd892b4ac4fd0599abef5bed3273ff7db8371fb184b10"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoard6removeEm",
+          "sha256": "128b2119d7b16cebb589e7cb4d9fa8a6b67f7628b912c364fc0df96885a8da9f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoardC2Ev",
+          "sha256": "2fa47596ea4b0df50e6d24952a2ebd3c61d0315716d25e0e6a4810b645cbf609"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::PinBoard"
+        ],
+        "established_by": [
+          "studio_udp.PinBoard.PinBoard:8e4868f45b"
+        ],
+        "kept_by": [
+          "studio_udp.PinBoard.place:5be558020c",
+          "studio_udp.PinBoard.remove:6cd7b52017",
+          "studio_udp.PinBoard.sweep:c3ac645b04",
+          "studio_udp.PinBoard.pins:081dc9eb09",
+          "studio_udp.PinBoard.next_slot:cf54789c26",
+          "studio_udp.PinBoard.admit:6b1b0c3678",
+          "studio_udp.PinBoard.release:3d072f25d7"
+        ],
+        "ended_by": [
+          "studio_udp.PinBoard.store:cbdb8710f2",
+          "studio_udp.PinBoard.-PinBoard:8942d521a5"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "board-owners",
+      "kind": "data_invariant",
+      "statement": "Between calls, each of the eight slots holds a pin with a live owner text of fewer than 65535 bytes and with both coordinates set. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Such a block belongs to one slot only and isn't part of the board. An unused slot holds a pin with an empty text and coordinates 0. A slot has 48 bytes in the analysed build, with the text first and the coordinates at offsets 32 and 40. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "PinBoard: store and release, through the assignments of MapPin and the allocator of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: struct MapPin, class PinBoard, pins_",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+          "sha256": "3fac746f9999c8bd1c26c04a2c15d51613f7cf819f92012bb62b9b43c0baa45a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoard5sweepERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ee5c69cfad0b2592d76dd892b4ac4fd0599abef5bed3273ff7db8371fb184b10"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoard6removeEm",
+          "sha256": "128b2119d7b16cebb589e7cb4d9fa8a6b67f7628b912c364fc0df96885a8da9f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoardC2Ev",
+          "sha256": "2fa47596ea4b0df50e6d24952a2ebd3c61d0315716d25e0e6a4810b645cbf609"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoardD2Ev",
+          "sha256": "f23fea6245b862f66985d755e862be5ebbcc09505e9b5da8584b19e9d0668282"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::PinBoard"
+        ],
+        "established_by": [
+          "studio_udp.PinBoard.PinBoard:8e4868f45b"
+        ],
+        "kept_by": [
+          "studio_udp.PinBoard.place:5be558020c",
+          "studio_udp.PinBoard.remove:6cd7b52017",
+          "studio_udp.PinBoard.sweep:c3ac645b04",
+          "studio_udp.PinBoard.pins:081dc9eb09",
+          "studio_udp.PinBoard.next_slot:cf54789c26",
+          "studio_udp.PinBoard.admit:6b1b0c3678",
+          "studio_udp.PinBoard.store:cbdb8710f2",
+          "studio_udp.PinBoard.release:3d072f25d7"
+        ],
+        "ended_by": [
+          "studio_udp.PinBoard.-PinBoard:8942d521a5"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "pin-limit",
+      "kind": "caller_obligation",
+      "statement": "limit is from 1 to 8. on_map_pin takes it from the setting sv_max_pins, and cvar_int moves a number outside these limits to the nearest one and gives 8 when the setting is missing.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_map_pin, through cvar_int",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ limit.toNat ∧ limit.toNat ≤ 8",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "gameserver/src/session_tools.hpp: cvar_int"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+          "sha256": "b31c8d469ef9a193ac80f73b380deaae60570894dd4f6d49dbd7b4417185a41d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-slot-out",
+      "kind": "caller_obligation",
+      "statement": "slot refers to a live, aligned number of 8 bytes apart from the board, the pin and the pin's text. It is a local variable of on_map_pin.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_map_pin",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(slot, 8) ∧ aligned(slot, 8) ∧ separate(slot, 8, this_, 400) ∧ separate(slot, 8, pin, 32) ∧ separate(slot, 8, ptr(pin), u64(pin + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+          "sha256": "b31c8d469ef9a193ac80f73b380deaae60570894dd4f6d49dbd7b4417185a41d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-number",
+      "kind": "caller_obligation",
+      "statement": "slot is from 0 to 255. The client chooses it, and on_map_pin moves a number outside these limits to the nearest one.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_map_pin, through field_clamped",
+      "formal_role": "hypothesis",
+      "lean_expr": "slot.toNat ≤ 255",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "gameserver/src/session_tools.hpp: field_clamped"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard6removeEm",
+          "sha256": "78dbd8184897345b0234be6f9e80bf7a88f21a0cd027d62c51657ad30404a1c3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "free-slot",
+      "kind": "caller_obligation",
+      "statement": "The board holds fewer than eight pins. place makes this call only when the count is below its limit, which is at most 8.",
+      "guarantor": "caller",
+      "guarantor_detail": "PinBoard::place and SessionTools::on_map_pin",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 392) < 8",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::place",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5admitERKNS_6MapPinE",
+          "sha256": "957e9d2866b4473ed8b0bfdd3a204bd0a080bcc2f64944da67831e0d230abab3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "slot-to-fill",
+      "kind": "caller_obligation",
+      "statement": "slot is from 0 to 7 and its bit in taken_ is not set. admit passes the first such slot that next_slot finds, and place calls admit only when fewer than eight pins are on the board.",
+      "guarantor": "caller",
+      "guarantor_detail": "PinBoard::admit and PinBoard::place",
+      "formal_role": "hypothesis",
+      "lean_expr": "slot.toNat < 8 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → (slot.toNat = 0 → a = 0) ∧ (slot.toNat = 1 → b = 0) ∧ (slot.toNat = 2 → c = 0) ∧ (slot.toNat = 3 → d = 0) ∧ (slot.toNat = 4 → e = 0) ∧ (slot.toNat = 5 → f = 0) ∧ (slot.toNat = 6 → g = 0) ∧ (slot.toNat = 7 → h = 0)))))))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::place, PinBoard::admit, PinBoard::next_slot"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp8PinBoard9next_slotEv",
+          "sha256": "7fb3981107a567f89438a9c97ad2625be26dd0a9a060d4cf355230e01b519b21"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5storeEmRKNS_6MapPinE",
+          "sha256": "303573ab13a28f5193e0f72799a5f90fccf5e968012c23cadf8ebf480f1a72de"
+        }
+      ]
+    },
+    {
+      "assumption_id": "slot-to-empty",
+      "kind": "caller_obligation",
+      "statement": "slot is from 0 to 7 and its bit in taken_ is set. remove and sweep test both before they make this call.",
+      "guarantor": "caller",
+      "guarantor_detail": "PinBoard::remove and PinBoard::sweep",
+      "formal_role": "hypothesis",
+      "lean_expr": "slot.toNat < 8 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 384) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → (slot.toNat = 0 → a = 1) ∧ (slot.toNat = 1 → b = 1) ∧ (slot.toNat = 2 → c = 1) ∧ (slot.toNat = 3 → d = 1) ∧ (slot.toNat = 4 → e = 1) ∧ (slot.toNat = 5 → f = 1) ∧ (slot.toNat = 6 → g = 1) ∧ (slot.toNat = 7 → h = 1)))))))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::remove, PinBoard::sweep"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard7releaseEm",
+          "sha256": "6c3eb4b25fa9f7cab350354a180e99b3b0d84e86ea69cb7507b08e05a30609e4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-to-place",
+      "kind": "caller_obligation",
+      "statement": "pin is a live MapPin with an owner text of fewer than 65535 bytes and both coordinates set. on_map_pin builds it as a local variable. The client chooses the text and both coordinates, which can be any numbers of 64 bits. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_map_pin, PinBoard::place and PinBoard::admit",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ initialized(pin + 32, 16)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "gameserver/src/pin_board.hpp: PinBoard::place, PinBoard::admit",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5admitERKNS_6MapPinE",
+          "sha256": "957e9d2866b4473ed8b0bfdd3a204bd0a080bcc2f64944da67831e0d230abab3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+          "sha256": "60d2c6150a851265716c89ee1a2d543e72a3577491714cb5e6a1c84ec4a3e5ca"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5storeEmRKNS_6MapPinE",
+          "sha256": "303573ab13a28f5193e0f72799a5f90fccf5e968012c23cadf8ebf480f1a72de"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-apart",
+      "kind": "caller_obligation",
+      "statement": "The pin and its text are no part of the board. The pin is a local variable of on_map_pin, and the board is a member of SessionTools.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_map_pin",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 400, pin, 48) ∧ separate(this_, 400, ptr(pin), u64(pin + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5admitERKNS_6MapPinE",
+          "sha256": "957e9d2866b4473ed8b0bfdd3a204bd0a080bcc2f64944da67831e0d230abab3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+          "sha256": "60d2c6150a851265716c89ee1a2d543e72a3577491714cb5e6a1c84ec4a3e5ca"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5storeEmRKNS_6MapPinE",
+          "sha256": "303573ab13a28f5193e0f72799a5f90fccf5e968012c23cadf8ebf480f1a72de"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-text-apart",
+      "kind": "caller_obligation",
+      "statement": "The pin and its text are apart from the texts of the board. The pin has a text of its own, which on_map_pin has just built from the request.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_map_pin and the C++ library's allocator",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 8, separate(pin, 48, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ separate(ptr(pin), u64(pin + 8) + 1, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5admitERKNS_6MapPinE",
+          "sha256": "957e9d2866b4473ed8b0bfdd3a204bd0a080bcc2f64944da67831e0d230abab3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+          "sha256": "60d2c6150a851265716c89ee1a2d543e72a3577491714cb5e6a1c84ec4a3e5ca"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8PinBoard5storeEmRKNS_6MapPinE",
+          "sha256": "303573ab13a28f5193e0f72799a5f90fccf5e968012c23cadf8ebf480f1a72de"
+        }
+      ]
+    },
+    {
+      "assumption_id": "place-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The board keeps one copy of the owner text, which has fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::store",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoard5placeERKNS_6MapPinEmRm",
+          "sha256": "3fac746f9999c8bd1c26c04a2c15d51613f7cf819f92012bb62b9b43c0baa45a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "admit-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The board keeps one copy of the owner text, which has fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::store",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoard5admitERKNS_6MapPinE",
+          "sha256": "8b41f7250137d283f9de2527b4c1dea0e35a35d22afbe16bb0b72c25b494efdd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "store-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The board keeps one copy of the owner text, which has fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::store",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8PinBoard5storeEmRKNS_6MapPinE",
+          "sha256": "cdb16b21be19594eee70f35a4d02537a405d0480df51457bcd1db038ab02b1b1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sweep-owner",
+      "kind": "caller_obligation",
+      "statement": "owner is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. on_map_pin passes a text that the client chooses. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_map_pin",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(owner, 8) ∧ u64(owner + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(owner), u64(owner + 8) + 1) ∧ u64(owner + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard5sweepERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "cd90375085ba3eea5af7a94d7a0dbdc58843b67421e68b78230bcf08435ad711"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sweep-owner-apart",
+      "kind": "caller_obligation",
+      "statement": "owner and its text are apart from the board and its texts. owner is a temporary value of on_map_pin with a text of its own.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_map_pin and the C++ library's allocator",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 400, owner, 32) ∧ separate(this_, 400, ptr(owner), u64(owner + 8) + 1) ∧ every(i, 8, separate(owner, 32, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ separate(ptr(owner), u64(owner + 8) + 1, ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8PinBoard5sweepERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "cd90375085ba3eea5af7a94d7a0dbdc58843b67421e68b78230bcf08435ad711"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pins-result",
+      "kind": "caller_obligation",
+      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result. It is not part of the board.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 24, this_, 400)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::pins",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp8PinBoard4pinsEv",
+          "sha256": "1a23cfe43bbef89c2cf471928222b5086bf38bb79422045f6654a1ec1f9557c8"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pins-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The list has at most eight pins of 48 bytes, each with an owner text of fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::pins",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp8PinBoard4pinsEv",
+          "sha256": "bceb32e9729993e1b57a12984c06bec921d1a1a6b924cc66023df5546cdbaf63"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for one MapPin, 48 bytes in the analysed build. It is a local variable of on_map_pin or release, a slot of the board, or one place in the storage of the std::vector that pins returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_map_pin, PinBoard and the std::vector code of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: struct MapPin, class PinBoard",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinC2EOS0_",
+          "sha256": "247890c9938a0881c8d275edd99eaf7f998544b2c414416c5ea0c78711d32a5b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinC2ERKS0_",
+          "sha256": "530f62d532eea461ac6f36e1d16eff01802a72f7ddeb71d2e046db2f1a75f9b2"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinC2Ev",
+          "sha256": "1eaa2fe2dc382c6282f88fb6ba90c506e9b09772c2aa01dd5f4924937149f496"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinD2Ev",
+          "sha256": "620be27c23a78fec8350713ff8d78ebb15264c046955153562b0851c70e3c8e1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinaSEOS0_",
+          "sha256": "308e4d8dc55d999720ff1fa71992b5b86274f8b24e3e3b55225b3bb51480cb52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinaSERKS0_",
+          "sha256": "972474cd9afc0d9d71a7efe7e99e6528b88584b3916b1facaa3e48a92065b1e3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-owner",
+      "kind": "data_invariant",
+      "statement": "Between calls, the owner text of a MapPin is live and has fewer than 65535 bytes, and both coordinates are set. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. A new pin has an empty text and coordinates 0, and a copy has the text of its source. on_map_pin writes a text that the client chooses. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "MapPin and SessionTools::on_map_pin, which writes its members",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2))) ∧ initialized(this_ + 32, 16)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: struct MapPin",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6MapPinC2EOS0_",
+          "sha256": "aca24a8e6d639dbbd8f79f363b97e69d59802e352d928552cdecc8fc200a5437"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6MapPinC2ERKS0_",
+          "sha256": "004b62a99e17867ea8a549f2131d54ad990ca8e2a065ba3208ab5ed6799c0678"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6MapPinC2Ev",
+          "sha256": "2aa990a09ce0dd69de12e7ddf7a8190781b8bf42d8875afea9a41a1173c55dc0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6MapPinD2Ev",
+          "sha256": "cb89736cb8f4c9a5ca16305f46a0e202d615d47e3d438190b7aa1a387ee0fb3d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6MapPinaSEOS0_",
+          "sha256": "1e08bb797f8eb12da9241a4c624227146dd8f21c1cdced51988b4f3ee64282f6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6MapPinaSERKS0_",
+          "sha256": "30520489e31974c63714850d06bd628d3e33cbfa61fc6fceaa74bf52fe55da19"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::MapPin",
+          "studio_udp::PinBoard",
+          "studio_udp::SessionTools"
+        ],
+        "established_by": [
+          "studio_udp.MapPin.MapPin:771cc5cb4e",
+          "studio_udp.MapPin.MapPin:01ff708e35",
+          "studio_udp.MapPin.MapPin:d9a7666318"
+        ],
+        "kept_by": [
+          "studio_udp.MapPin.operator:d644e004cb",
+          "studio_udp.MapPin.operator:180dcedd1c"
+        ],
+        "ended_by": [
+          "studio_udp.MapPin.-MapPin:bfab1ace1f"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "pin-to-copy",
+      "kind": "caller_obligation",
+      "statement": "x0 is a live MapPin with an owner text of fewer than 65535 bytes and both coordinates set. pins copies the slots of the board that are in use.",
+      "guarantor": "caller",
+      "guarantor_detail": "PinBoard::pins and the std::vector code of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ initialized(x0 + 32, 16)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::pins, struct MapPin",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinC2ERKS0_",
+          "sha256": "530f62d532eea461ac6f36e1d16eff01802a72f7ddeb71d2e046db2f1a75f9b2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-copy-apart",
+      "kind": "caller_obligation",
+      "statement": "The new pin overlaps neither the source nor its text. The new pin is a free place in the storage of the std::vector, and the source is a slot of the board.",
+      "guarantor": "caller",
+      "guarantor_detail": "PinBoard::pins and the std::vector code of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 48, x0, 48) ∧ separate(this_, 48, ptr(x0), u64(x0 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::pins",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinC2ERKS0_",
+          "sha256": "530f62d532eea461ac6f36e1d16eff01802a72f7ddeb71d2e046db2f1a75f9b2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-copy-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The copy needs one block of at most 65535 bytes for the text. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: struct MapPin",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6MapPinC2ERKS0_",
+          "sha256": "004b62a99e17867ea8a549f2131d54ad990ca8e2a065ba3208ab5ed6799c0678"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-to-move",
+      "kind": "caller_obligation",
+      "statement": "x0 is a live MapPin with an owner text of fewer than 65535 bytes and both coordinates set. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. It is a pin in the old storage of the std::vector, which moves its pins when it needs more room.",
+      "guarantor": "caller",
+      "guarantor_detail": "The std::vector code of the C++ library, for PinBoard::pins",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2))) ∧ initialized(x0 + 32, 16)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::pins, struct MapPin",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinC2EOS0_",
+          "sha256": "247890c9938a0881c8d275edd99eaf7f998544b2c414416c5ea0c78711d32a5b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-move-apart",
+      "kind": "caller_obligation",
+      "statement": "The new pin overlaps neither the source nor its text. The std::vector moves its pins into new storage.",
+      "guarantor": "caller",
+      "guarantor_detail": "The std::vector code of the C++ library, for PinBoard::pins",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 48, x0, 48) ∧ separate(this_, 48, ptr(x0), u64(x0 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::pins",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinC2EOS0_",
+          "sha256": "247890c9938a0881c8d275edd99eaf7f998544b2c414416c5ea0c78711d32a5b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-to-store",
+      "kind": "caller_obligation",
+      "statement": "x0 is a live MapPin with an owner text of fewer than 65535 bytes and both coordinates set. store passes the pin that on_map_pin has built from the request. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "PinBoard::store, for SessionTools::on_map_pin",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ initialized(x0 + 32, 16)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::store",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinaSERKS0_",
+          "sha256": "972474cd9afc0d9d71a7efe7e99e6528b88584b3916b1facaa3e48a92065b1e3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-store-apart",
+      "kind": "caller_obligation",
+      "statement": "The two pins and their texts do not overlap. The target is a slot of the board, and the source is a local variable of on_map_pin with a text of its own.",
+      "guarantor": "caller",
+      "guarantor_detail": "PinBoard::store, for SessionTools::on_map_pin",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 48, x0, 48) ∧ separate(this_, 48, ptr(x0), u64(x0 + 8) + 1) ∧ separate(x0, 48, ptr(this_), u64(this_ + 8) + 1) ∧ separate(ptr(x0), u64(x0 + 8) + 1, ptr(this_), u64(this_ + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::store",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinaSERKS0_",
+          "sha256": "972474cd9afc0d9d71a7efe7e99e6528b88584b3916b1facaa3e48a92065b1e3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-store-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The copy needs one block for a text of fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::store",
+        "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6MapPinaSERKS0_",
+          "sha256": "30520489e31974c63714850d06bd628d3e33cbfa61fc6fceaa74bf52fe55da19"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-to-clear",
+      "kind": "caller_obligation",
+      "statement": "x0 is a new MapPin with an empty text and coordinates 0. release makes it as a temporary value to empty a slot.",
+      "guarantor": "caller",
+      "guarantor_detail": "PinBoard::release",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(x0, 48) ∧ aligned(x0, 8) ∧ initialized(x0, 16) ∧ ptr(x0) = x0 + 16 ∧ u64(x0 + 8) = 0 ∧ plain(x0 + 16, 1) ∧ u8(x0 + 16) = 0 ∧ plain(x0 + 32, 16) ∧ u64(x0 + 32) = 0 ∧ u64(x0 + 40) = 0",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::release, struct MapPin",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinaSEOS0_",
+          "sha256": "308e4d8dc55d999720ff1fa71992b5b86274f8b24e3e3b55225b3bb51480cb52"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pin-clear-apart",
+      "kind": "caller_obligation",
+      "statement": "The two pins and their texts do not overlap. The target is a slot of the board, and the source is a temporary value of release.",
+      "guarantor": "caller",
+      "guarantor_detail": "PinBoard::release",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 48, x0, 48) ∧ separate(x0, 48, ptr(this_), u64(this_ + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/pin_board.hpp: PinBoard::release"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6MapPinaSEOS0_",
+          "sha256": "308e4d8dc55d999720ff1fa71992b5b86274f8b24e3e3b55225b3bb51480cb52"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

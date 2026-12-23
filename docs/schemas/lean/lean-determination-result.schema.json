@@ -18,7 +18,10 @@
     "depends_on",
     "basis",
     "basis_reason",
-    "cost"
+    "cost",
+    "facts",
+    "remaining_effects",
+    "other_versions"
   ],
   "properties": {
     "schema": {
@@ -72,21 +75,40 @@
         "snapshot_mismatch",
         "code_not_traceable",
         "function_not_in_scope",
+        "no_answering_contract",
         "function_not_modeled",
         "property_not_expressible",
+        "stop_not_accepted",
+        "unset_data_not_covered",
+        "stack_use_not_modeled",
+        "release_not_modeled",
+        "concurrency_not_modeled",
+        "cost_not_modeled",
+        "failure_not_covered",
+        "failure_class_not_confirmed",
+        "member_bounds_not_checked",
         "disputed_assumption",
+        "input_not_ruled_out",
         "assumptions_not_satisfiable",
         "correspondence_missing",
         "correspondence_disagrees",
         "no_proof_or_counterexample",
         "resource_limit",
+        "not_reached",
         "statement_not_bound",
         "statement_not_accepted",
         "assumption_not_supported",
+        "assumption_unconfirmed",
+        "object_state_assumed",
+        "internal_fact_not_proved",
+        "callers_not_covered",
         "waiting_for_recheck",
         "axiom_not_allowed",
         "sensitivity_not_shown",
         "counterexample_not_reproduced",
+        "counterexample_not_from_entry",
+        "input_limits_not_accepted",
+        "outside_answer_not_supported",
         "counterexample_outside_claim",
         "conflicting_evidence",
         "tool_failure",
@@ -255,6 +277,71 @@
     },
     "cost": {
       "$ref": "#/$defs/cost"
+    },
+    "facts": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "$ref": "#/$defs/fact_use"
+      }
+    },
+    "build": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/build_use"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "remaining_effects": {
+      "type": "array",
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "may_throw",
+          "may_abort"
+        ]
+      },
+      "description": "What a refutation leaves possible. may_abort: the whole program may stop, a possible denial of service."
+    },
+    "other_versions": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/version_evidence"
+      }
+    },
+    "shared": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/shared_part"
+      },
+      "description": "What the decision rests on in other contracts, whose functions keep the same facts."
+    },
+    "ruled_out_inputs": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/ruled_out_input"
+      },
+      "description": "Only in a refutation, and in every one: the conditions of the contract that it needs because they leave out the reported input. The finding is then not real because no caller passes that input, not because the code handles it. An empty list means that no condition leaves it out."
+    },
+    "standing_assumptions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "no_earlier_memory_error"
+        ]
+      },
+      "description": "Only in a refutation that relies on a proved fact about an object, and in every one of those. Added by code and checked by nobody. no_earlier_memory_error: no write that leaves another object, or goes through a dead pointer, happened earlier in the same run of the program. Such an error is a finding of its own."
     }
   },
   "$defs": {
@@ -391,6 +478,7 @@
             "assumption",
             "model",
             "function_closure",
+            "claimed_code",
             "direct_callers",
             "transitive_callers",
             "program",
@@ -402,6 +490,10 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
+            "caller_coverage",
+            "uncaught_exceptions",
+            "shared_facts",
             "checker",
             "settings"
           ]
@@ -518,11 +610,13 @@
     },
     "assumption_use": {
       "type": "object",
-      "description": "checks says whether the source was found to support it.",
+      "description": "proved: a fact with accepted proofs. judged: believed about code in the target because the independent check read it. assumed: about something outside the target.",
       "additionalProperties": false,
       "required": [
         "assumption_id",
-        "content_sha256"
+        "content_sha256",
+        "support",
+        "callers"
       ],
       "properties": {
         "assumption_id": {
@@ -532,6 +626,26 @@
         "content_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "support": {
+          "type": "string",
+          "enum": [
+            "assumed",
+            "judged",
+            "proved"
+          ]
+        },
+        "callers": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "The target's own functions that have to keep to it. Only when it is judged."
         }
       }
     },
@@ -568,6 +682,37 @@
         }
       }
     },
+    "ruled_out_input": {
+      "type": "object",
+      "description": "A condition that leaves out the reported input, with the two answers that allowed it: that the condition is true, and that the source shows the input never arrives.",
+      "additionalProperties": false,
+      "required": [
+        "assumption_id",
+        "kind",
+        "assumption_check",
+        "input_check"
+      ],
+      "properties": {
+        "assumption_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "caller_obligation",
+            "library_behavior",
+            "data_invariant"
+          ]
+        },
+        "assumption_check": {
+          "$ref": "#/$defs/reference"
+        },
+        "input_check": {
+          "$ref": "#/$defs/reference"
+        }
+      }
+    },
     "check_use": {
       "type": "object",
       "description": "What the independent check answered. It is a model's judgement, never a person's approval. A null answer means it was not asked.",
@@ -582,8 +727,14 @@
           "enum": [
             "lean_statement",
             "assumption",
+            "assumption_kind",
+            "reported_input",
+            "outside_answer",
             "harness",
-            "harness_condition"
+            "harness_condition",
+            "input_limits",
+            "harness_limits",
+            "harness_setup"
           ]
         },
         "subject_id": {
@@ -622,6 +773,7 @@
       "required": [
         "proposition_sha256",
         "satisfiable",
+        "exercised",
         "inputs",
         "log_sha256"
       ],
@@ -632,6 +784,10 @@
         },
         "satisfiable": {
           "type": "boolean"
+        },
+        "exercised": {
+          "type": "boolean",
+          "description": "An allowed input reaches the situation the statement is about."
         },
         "inputs": {
           "type": "array",
@@ -653,7 +809,8 @@
       "required": [
         "proposition_sha256",
         "theorem",
-        "proof_source_sha256",
+        "modules",
+        "library_sha256",
         "type_is_frozen_statement",
         "kernel_replayed",
         "axioms",
@@ -670,9 +827,42 @@
           "maxLength": 4096,
           "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
         },
-        "proof_source_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+        "modules": {
+          "type": "array",
+          "description": "The modules of the proof in the order they were compiled. The last one has the theorem.",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "module",
+              "sha256"
+            ],
+            "properties": {
+              "module": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "library_sha256": {
+          "description": "The digest of the lemma library, or null when the proof doesn't use it.",
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "type_is_frozen_statement": {
           "type": "boolean"
@@ -704,10 +894,13 @@
       "additionalProperties": false,
       "required": [
         "level",
+        "started_at",
+        "setup",
         "reproduced",
         "observation",
         "binary_sha256",
-        "log_sha256"
+        "log_sha256",
+        "scripted"
       ],
       "properties": {
         "level": {
@@ -717,6 +910,21 @@
             "component_entry",
             "program"
           ]
+        },
+        "started_at": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+          "description": "The contract function the run called, or for program the outside interface its input came through."
+        },
+        "setup": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "Contract assumptions about state or configuration that the run set up itself."
         },
         "reproduced": {
           "type": "boolean"
@@ -734,6 +942,14 @@
         "log_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "scripted": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/scripted_answer"
+          },
+          "description": "What stand-ins for outside functions answered in this run. Empty when nothing was replaced."
         }
       }
     },
@@ -815,6 +1031,10 @@
         "log_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "still_running": {
+          "type": "boolean",
+          "description": "The original code ended within the step limit, and the variant did not, neither in the model nor in the native run within its time limit. Only for a claim about a call that never ends."
         }
       }
     },
@@ -888,6 +1108,21 @@
               "type": "null"
             }
           ]
+        },
+        "satisfies_limits": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the native run started with inputs that keep to the confirms_only preconditions of the function it started in. Null when there are none."
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+          "description": "The other compiled version that failed. Null for the statement's own function."
         }
       }
     },
@@ -988,6 +1223,277 @@
         "round_id": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        }
+      }
+    },
+    "scripted_answer": {
+      "type": "object",
+      "description": "One answer of a stand-in for a function outside the target, with the values of that run.",
+      "additionalProperties": false,
+      "required": [
+        "symbol",
+        "arguments",
+        "result",
+        "writes"
+      ],
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "arguments": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        },
+        "result": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "writes": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "fact_use": {
+      "type": "object",
+      "description": "One thing that has to be proved for a fact about an object. problem is null exactly when proof proves it.",
+      "additionalProperties": false,
+      "required": [
+        "fact"
+      ],
+      "properties": {
+        "fact": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "function_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "proof": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 20000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "build_difference": {
+      "type": "object",
+      "description": "One way the deployed program differs from the analysed build. With no assumptions and no source_paths it applies to every decision.",
+      "additionalProperties": false,
+      "required": [
+        "difference_id",
+        "analysed",
+        "deployed",
+        "assumptions",
+        "source_paths"
+      ],
+      "properties": {
+        "difference_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "analysed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "deployed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "source_paths": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "build_use": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "build_profile",
+        "differences",
+        "rests_on",
+        "programs"
+      ],
+      "properties": {
+        "build_profile": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "differences": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/build_difference"
+          }
+        },
+        "rests_on": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The differences that touch what this decision uses. A refutation with any does not carry over to the deployed program."
+        },
+        "programs": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The programs listed in the contract that contain the claimed code."
+        }
+      }
+    },
+    "version_evidence": {
+      "type": "object",
+      "description": "Evidence for another compiled version that the statement covers.",
+      "additionalProperties": false,
+      "required": [
+        "function_id"
+      ],
+      "properties": {
+        "function_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "satisfiability": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/satisfiability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sensitivity": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sensitivity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "shared_part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "model",
+        "facts",
+        "assumptions",
+        "correspondence",
+        "checks",
+        "rests_on"
+      ],
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/reference"
+        },
+        "model": {
+          "$ref": "#/$defs/reference"
+        },
+        "facts": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/fact_use"
+          }
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/assumption_use"
+          }
+        },
+        "correspondence": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/correspondence_use"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/check_use"
+          }
+        },
+        "rests_on": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The differences to the deployed program that touch any of this."
         }
       }
     }

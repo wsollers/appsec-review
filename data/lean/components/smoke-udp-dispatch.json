@@ -1,0 +1,3184 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-dispatch",
+  "title": "Smoke C++ game server: from a datagram to its operation",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::StudioUdpServer::handle_datagram",
+      "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 344,
+      "end_line": 393,
+      "preconditions": [
+        {
+          "precondition_id": "server",
+          "statement": "this_ is a live, aligned object of 1576 bytes.",
+          "lean_expr": "writable(this_, 1576) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "server-object"
+          ]
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "The start time and the counters are set.",
+          "lean_expr": "0 ≤ i64(this_) ∧ i64(this_) ≤ 9223372036854 ∧ initialized(this_ + 8, 16)",
+          "assumption_ids": [
+            "server-counters"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "The address of the storage service is two live texts.",
+          "lean_expr": "u64(this_ + 32) < 0x20000 ∧ plain(ptr(this_ + 24), u64(this_ + 32) + 1) ∧ ((ptr(this_ + 24) = this_ + 40 ∧ u64(this_ + 32) ≤ 15) ∨ (from_new(ptr(this_ + 24)) ∧ writable(ptr(this_ + 24), u64(this_ + 40) + 1) ∧ ¬ writable(ptr(this_ + 24), u64(this_ + 40) + 2))) ∧ u64(this_ + 64) < 0x20000 ∧ plain(ptr(this_ + 56), u64(this_ + 64) + 1) ∧ ((ptr(this_ + 56) = this_ + 72 ∧ u64(this_ + 64) ≤ 15) ∨ (from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), u64(this_ + 72) + 1) ∧ ¬ writable(ptr(this_ + 56), u64(this_ + 72) + 2)))",
+          "assumption_ids": [
+            "server-address"
+          ]
+        },
+        {
+          "precondition_id": "address-text",
+          "statement": "The address contains no zero byte, and the port is not empty.",
+          "lean_expr": "terminated(ptr(this_ + 24)) ∧ strlen(ptr(this_ + 24)) = u64(this_ + 32) ∧ terminated(ptr(this_ + 56)) ∧ strlen(ptr(this_ + 56)) = u64(this_ + 64) ∧ 1 ≤ u64(this_ + 64) ∧ ptr(this_ + 24) ≠ ptr(this_ + 56)",
+          "assumption_ids": [
+            "server-address-text"
+          ]
+        },
+        {
+          "precondition_id": "sessions-root",
+          "statement": "The map of sessions is set up.",
+          "lean_expr": "initialized(this_ + 104, 32) ∧ u64(this_ + 128) < 0x4000000000 ∧ (u64(this_ + 128) = 0 → ptr(this_ + 104) = null ∧ ptr(this_ + 112) = this_ + 96 ∧ ptr(this_ + 120) = this_ + 96)",
+          "assumption_ids": [
+            "sessions-root"
+          ]
+        },
+        {
+          "precondition_id": "sessions-node",
+          "statement": "The root of the tree of sessions is a live node.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → from_new(ptr(this_ + 104)) ∧ writable(ptr(this_ + 104), 512) ∧ ¬ writable(ptr(this_ + 104), 513) ∧ aligned(ptr(this_ + 104), 8) ∧ initialized(ptr(this_ + 104), 4) ∧ u32(ptr(this_ + 104)) = 1 ∧ initialized(ptr(this_ + 104) + 8, 24) ∧ ptr(ptr(this_ + 104) + 8) = this_ + 96 ∧ readable(ptr(this_ + 112), 512) ∧ readable(ptr(this_ + 120), 512)",
+          "assumption_ids": [
+            "sessions-node"
+          ]
+        },
+        {
+          "precondition_id": "sessions-tree",
+          "statement": "The shape of the tree fits the number of sessions.",
+          "lean_expr": "(u64(this_ + 128) = 1 → ptr(ptr(this_ + 104) + 16) = null ∧ ptr(ptr(this_ + 104) + 24) = null ∧ ptr(this_ + 112) = ptr(this_ + 104) ∧ ptr(this_ + 120) = ptr(this_ + 104)) ∧ (u64(this_ + 128) = 2 → (ptr(ptr(this_ + 104) + 16) = null ∧ ptr(ptr(this_ + 104) + 24) ≠ null) ∨ (ptr(ptr(this_ + 104) + 16) ≠ null ∧ ptr(ptr(this_ + 104) + 24) = null)) ∧ (3 ≤ u64(this_ + 128) → ptr(ptr(this_ + 104) + 16) ≠ null ∧ ptr(ptr(this_ + 104) + 24) ≠ null)",
+          "assumption_ids": [
+            "sessions-tree"
+          ]
+        },
+        {
+          "precondition_id": "sessions-id",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
+          "assumption_ids": [
+            "sessions-id"
+          ]
+        },
+        {
+          "precondition_id": "sessions-names",
+          "statement": "The names in the session at the root are live texts.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 104) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 96), u64(ptr(this_ + 104) + 104) + 1) ∧ u64(ptr(this_ + 104) + 136) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 128), u64(ptr(this_ + 104) + 136) + 1) ∧ u64(ptr(this_ + 104) + 168) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 160), u64(ptr(this_ + 104) + 168) + 1) ∧ u64(ptr(this_ + 104) + 200) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 192), u64(ptr(this_ + 104) + 200) + 1) ∧ u64(ptr(this_ + 104) + 232) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 224), u64(ptr(this_ + 104) + 232) + 1)",
+          "assumption_ids": [
+            "sessions-names"
+          ]
+        },
+        {
+          "precondition_id": "sessions-texts",
+          "statement": "The other texts in the session at the root are live.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 264) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 256), u64(ptr(this_ + 104) + 264) + 1) ∧ u64(ptr(this_ + 104) + 296) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 288), u64(ptr(this_ + 104) + 296) + 1) ∧ u64(ptr(this_ + 104) + 328) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 320), u64(ptr(this_ + 104) + 328) + 1) ∧ u64(ptr(this_ + 104) + 488) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 480), u64(ptr(this_ + 104) + 488) + 1)",
+          "assumption_ids": [
+            "sessions-texts"
+          ]
+        },
+        {
+          "precondition_id": "sessions-motion",
+          "statement": "The position and the speed are finite.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → (u64(ptr(this_ + 104) + 352) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 352) ∧ u64(ptr(this_ + 104) + 352) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 360) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 360) ∧ u64(ptr(this_ + 104) + 360) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 368) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 368) ∧ u64(ptr(this_ + 104) + 368) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 376) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 376) ∧ u64(ptr(this_ + 104) + 376) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 384) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 384) ∧ u64(ptr(this_ + 104) + 384) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 392) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 392) ∧ u64(ptr(this_ + 104) + 392) < 0xfff0000000000000))",
+          "assumption_ids": [
+            "sessions-motion"
+          ]
+        },
+        {
+          "precondition_id": "sessions-camera",
+          "statement": "The field of view and the camera position are finite.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → (u64(ptr(this_ + 104) + 424) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 424) ∧ u64(ptr(this_ + 104) + 424) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 432) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 432) ∧ u64(ptr(this_ + 104) + 432) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 440) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 440) ∧ u64(ptr(this_ + 104) + 440) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 448) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 448) ∧ u64(ptr(this_ + 104) + 448) < 0xfff0000000000000))",
+          "assumption_ids": [
+            "sessions-camera"
+          ]
+        },
+        {
+          "precondition_id": "sessions-rotation",
+          "statement": "The camera rotation is finite.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → (u64(ptr(this_ + 104) + 456) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 456) ∧ u64(ptr(this_ + 104) + 456) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 464) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 464) ∧ u64(ptr(this_ + 104) + 464) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 472) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 472) ∧ u64(ptr(this_ + 104) + 472) < 0xfff0000000000000))",
+          "assumption_ids": [
+            "sessions-rotation"
+          ]
+        },
+        {
+          "precondition_id": "sessions-state",
+          "statement": "The score, sequence number and time are set.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → initialized(ptr(this_ + 104) + 400, 12) ∧ 0 ≤ i64(ptr(this_ + 104) + 416) ∧ i64(ptr(this_ + 104) + 416) ≤ 9223372036854",
+          "assumption_ids": [
+            "sessions-state"
+          ]
+        },
+        {
+          "precondition_id": "settings-root",
+          "statement": "The map of settings holds at least 5 entries.",
+          "lean_expr": "initialized(this_ + 152, 32) ∧ 5 ≤ u64(this_ + 176) ∧ u64(this_ + 176) < 0x20000000000 ∧ readable(ptr(this_ + 160), 96) ∧ readable(ptr(this_ + 168), 96)",
+          "assumption_ids": [
+            "settings-root"
+          ]
+        },
+        {
+          "precondition_id": "settings-node",
+          "statement": "The root of the tree of settings is a live node.",
+          "lean_expr": "from_new(ptr(this_ + 152)) ∧ writable(ptr(this_ + 152), 96) ∧ ¬ writable(ptr(this_ + 152), 97) ∧ aligned(ptr(this_ + 152), 8) ∧ initialized(ptr(this_ + 152), 4) ∧ u32(ptr(this_ + 152)) = 1 ∧ initialized(ptr(this_ + 152) + 8, 24) ∧ ptr(ptr(this_ + 152) + 8) = this_ + 144 ∧ readable(ptr(ptr(this_ + 152) + 16), 96) ∧ readable(ptr(ptr(this_ + 152) + 24), 96)",
+          "assumption_ids": [
+            "settings-node"
+          ]
+        },
+        {
+          "precondition_id": "settings-text",
+          "statement": "The setting at the root has a name and a value.",
+          "lean_expr": "u64(ptr(this_ + 152) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 152) + 32), u64(ptr(this_ + 152) + 40) + 1) ∧ 1 ≤ u64(ptr(this_ + 152) + 40) ∧ u64(ptr(this_ + 152) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 152) + 64), u64(ptr(this_ + 152) + 72) + 1)",
+          "assumption_ids": [
+            "settings-text"
+          ]
+        },
+        {
+          "precondition_id": "tools-tick",
+          "statement": "tick_ is set.",
+          "lean_expr": "initialized(this_ + 184, 8)",
+          "assumption_ids": [
+            "tools-tick"
+          ]
+        },
+        {
+          "precondition_id": "tools-rails",
+          "statement": "rails_ holds at most 64 sessions.",
+          "lean_expr": "initialized(this_ + 200, 4) ∧ initialized(this_ + 208, 32) ∧ u64(this_ + 232) ≤ 64 ∧ (u64(this_ + 232) = 0 → ptr(this_ + 208) = null ∧ ptr(this_ + 216) = this_ + 200 ∧ ptr(this_ + 224) = this_ + 200)",
+          "assumption_ids": [
+            "tools-rails"
+          ]
+        },
+        {
+          "precondition_id": "tools-leads",
+          "statement": "leads_ holds at most 64 sessions.",
+          "lean_expr": "initialized(this_ + 248, 4) ∧ initialized(this_ + 256, 32) ∧ u64(this_ + 280) ≤ 64 ∧ (u64(this_ + 280) = 0 → ptr(this_ + 256) = null ∧ ptr(this_ + 264) = this_ + 248 ∧ ptr(this_ + 272) = this_ + 248)",
+          "assumption_ids": [
+            "tools-leads"
+          ]
+        },
+        {
+          "precondition_id": "tools-links",
+          "statement": "links_ holds at most 64 sessions.",
+          "lean_expr": "initialized(this_ + 296, 4) ∧ initialized(this_ + 304, 32) ∧ u64(this_ + 328) ≤ 64 ∧ (u64(this_ + 328) = 0 → ptr(this_ + 304) = null ∧ ptr(this_ + 312) = this_ + 296 ∧ ptr(this_ + 320) = this_ + 296)",
+          "assumption_ids": [
+            "tools-links"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-squads",
+          "statement": "squads_ holds at most 16 squads.",
+          "lean_expr": "initialized(this_ + 344, 4) ∧ initialized(this_ + 352, 32) ∧ u64(this_ + 376) ≤ 16 ∧ (u64(this_ + 376) = 0 → ptr(this_ + 352) = null ∧ ptr(this_ + 360) = this_ + 344 ∧ ptr(this_ + 368) = this_ + 344) ∧ initialized(this_ + 408, 4)",
+          "assumption_ids": [
+            "tools-table-squads"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-invites",
+          "statement": "The list of invitations is empty or a block of its own.",
+          "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))",
+          "assumption_ids": [
+            "tools-table-invites"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-invited",
+          "statement": "Every invitation has a live player text.",
+          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → u64(ptr(this_ + 384) + 40 * i + 8) < 65535 ∧ plain(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 8) + 1) ∧ initialized(ptr(this_ + 384) + 40 * i + 32, 8)))",
+          "assumption_ids": [
+            "tools-table-invited"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-invite-owners",
+          "statement": "Every player text is stored as std::string stores it.",
+          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))",
+          "assumption_ids": [
+            "tools-table-invite-owners"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-invite-texts",
+          "statement": "No two invitations share a player text.",
+          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 384), ptr(this_ + 392)) → ptr(ptr(this_ + 384) + 40 * i) ≠ ptr(ptr(this_ + 384) + 40 * j))))",
+          "assumption_ids": [
+            "tools-table-invite-texts"
+          ]
+        },
+        {
+          "precondition_id": "tools-board-count",
+          "statement": "count_ is the number of slots in use.",
+          "lean_expr": "initialized(this_ + 800, 4) ∧ initialized(this_ + 808, 8) ∧ u32(this_ + 800) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 800) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 808) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "tools-board-count"
+          ]
+        },
+        {
+          "precondition_id": "tools-board-owners",
+          "statement": "Every slot holds a live owner text of its own.",
+          "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))",
+          "assumption_ids": [
+            "tools-board-owners"
+          ]
+        },
+        {
+          "precondition_id": "tools-ledger-players",
+          "statement": "points_ holds at most 256 players.",
+          "lean_expr": "initialized(this_ + 824, 4) ∧ initialized(this_ + 832, 32) ∧ u64(this_ + 856) ≤ 256 ∧ (u64(this_ + 856) = 0 → ptr(this_ + 832) = null ∧ ptr(this_ + 840) = this_ + 824 ∧ ptr(this_ + 848) = this_ + 824)",
+          "assumption_ids": [
+            "tools-ledger-players"
+          ]
+        },
+        {
+          "precondition_id": "tools-hub-feeds",
+          "statement": "feeds_ holds at most 16 feeds.",
+          "lean_expr": "initialized(this_ + 872, 4) ∧ initialized(this_ + 880, 32) ∧ u64(this_ + 904) ≤ 16 ∧ (u64(this_ + 904) = 0 → ptr(this_ + 880) = null ∧ ptr(this_ + 888) = this_ + 872 ∧ ptr(this_ + 896) = this_ + 872)",
+          "assumption_ids": [
+            "tools-hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "tools-hub-viewers",
+          "statement": "watching_ holds at most 256 viewers.",
+          "lean_expr": "initialized(this_ + 920, 4) ∧ initialized(this_ + 928, 32) ∧ u64(this_ + 952) ≤ 256 ∧ (u64(this_ + 952) = 0 → ptr(this_ + 928) = null ∧ ptr(this_ + 936) = this_ + 920 ∧ ptr(this_ + 944) = this_ + 920)",
+          "assumption_ids": [
+            "tools-hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "tools-log-used",
+          "statement": "The log is set, and at most 512 bytes are in use.",
+          "lean_expr": "plain(this_ + 960, 512) ∧ initialized(this_ + 1472, 8) ∧ u64(this_ + 1472) ≤ 512",
+          "assumption_ids": [
+            "tools-log-used"
+          ]
+        },
+        {
+          "precondition_id": "tools-log-oldest",
+          "statement": "The log is empty, or its first byte is from 4 to 244.",
+          "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)",
+          "assumption_ids": [
+            "tools-log-oldest"
+          ]
+        },
+        {
+          "precondition_id": "tools-ballot-roll",
+          "statement": "roll_ holds at most 64 voters.",
+          "lean_expr": "initialized(this_ + 1528, 4) ∧ initialized(this_ + 1536, 32) ∧ u64(this_ + 1560) ≤ 64 ∧ (u64(this_ + 1560) = 0 → ptr(this_ + 1536) = null ∧ ptr(this_ + 1544) = this_ + 1528 ∧ ptr(this_ + 1552) = this_ + 1528)",
+          "assumption_ids": [
+            "tools-ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "tools-ballot-counts",
+          "statement": "The counts fit the phase and the voters.",
+          "lean_expr": "initialized(this_ + 1480, 4) ∧ 0 ≤ i32(this_ + 1480) ∧ i32(this_ + 1480) ≤ 2 ∧ initialized(this_ + 1568, 8) ∧ 0 ≤ i32(this_ + 1572) ∧ i32(this_ + 1572) ≤ u64(this_ + 1560) ∧ u64(this_ + 1560) ≤ i32(this_ + 1568) ∧ (i32(this_ + 1480) = 2 → 1 ≤ i32(this_ + 1568))",
+          "assumption_ids": [
+            "tools-ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "tools-ballot-topic",
+          "statement": "The topic is a live text of its own.",
+          "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))",
+          "assumption_ids": [
+            "tools-ballot-topic"
+          ]
+        },
+        {
+          "precondition_id": "tools-voters-counted",
+          "statement": "voters_ is the number of entries in roll_.",
+          "lean_expr": "i32(this_ + 1568) = u64(this_ + 1560)",
+          "assumption_ids": [
+            "tools-voters-counted"
+          ]
+        },
+        {
+          "precondition_id": "whole-entries",
+          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "log-history"
+          ]
+        },
+        {
+          "precondition_id": "result-storage",
+          "statement": "The storage for the reply is live and aligned.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "datagram-reply"
+          ]
+        },
+        {
+          "precondition_id": "datagram",
+          "statement": "data is a buffer of 65535 initialized bytes, of which 1 to 65535 are the datagram.",
+          "lean_expr": "1 ≤ len.toNat ∧ len.toNat ≤ 65535 ∧ plain(data, 65535)",
+          "assumption_ids": [
+            "datagram-buffer"
+          ]
+        },
+        {
+          "precondition_id": "peer",
+          "statement": "peer_endpoint is a live text of 1 to 53 characters.",
+          "lean_expr": "aligned(peer_endpoint, 8) ∧ u64(peer_endpoint + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(peer_endpoint), u64(peer_endpoint + 8) + 1) ∧ 1 ≤ u64(peer_endpoint + 8) ∧ u64(peer_endpoint + 8) ≤ 53 ∧ terminated(ptr(peer_endpoint)) ∧ strlen(ptr(peer_endpoint)) = u64(peer_endpoint + 8)",
+          "assumption_ids": [
+            "peer-text"
+          ]
+        },
+        {
+          "precondition_id": "result-separate",
+          "statement": "The reply does not overlap the server or the inputs.",
+          "lean_expr": "separate(agg_result, 24, this_, 1576) ∧ (1 ≤ u64(this_ + 128) → separate(agg_result, 24, ptr(this_ + 104), 512)) ∧ separate(agg_result, 24, ptr(this_ + 152), 96) ∧ separate(agg_result, 24, data, 65535) ∧ separate(agg_result, 24, peer_endpoint, 32) ∧ separate(agg_result, 24, ptr(peer_endpoint), u64(peer_endpoint + 8) + 1)",
+          "assumption_ids": [
+            "datagram-reply-apart"
+          ]
+        },
+        {
+          "precondition_id": "server-separate",
+          "statement": "The server does not overlap the receive buffer.",
+          "lean_expr": "separate(data, 65535, this_, 1576) ∧ (1 ≤ u64(this_ + 128) → separate(data, 65535, ptr(this_ + 104), 512)) ∧ separate(data, 65535, ptr(this_ + 152), 96)",
+          "assumption_ids": [
+            "datagram-apart"
+          ]
+        },
+        {
+          "precondition_id": "peer-separate",
+          "statement": "The server does not overlap the sender's address.",
+          "lean_expr": "separate(this_, 1576, peer_endpoint, 32) ∧ separate(this_, 1576, ptr(peer_endpoint), u64(peer_endpoint + 8) + 1) ∧ (1 ≤ u64(this_ + 128) → separate(peer_endpoint, 32, ptr(this_ + 104), 512)) ∧ separate(peer_endpoint, 32, ptr(this_ + 152), 96) ∧ (1 ≤ u64(this_ + 128) → separate(ptr(peer_endpoint), u64(peer_endpoint + 8) + 1, ptr(this_ + 104), 512)) ∧ separate(ptr(peer_endpoint), u64(peer_endpoint + 8) + 1, ptr(this_ + 152), 96)",
+          "assumption_ids": [
+            "peer-apart"
+          ]
+        },
+        {
+          "precondition_id": "session-decoded-text",
+          "statement": "The key, ID, display tag, build, camera preset and peer address of the session at the root contain no zero byte.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+          "assumption_ids": [
+            "sessions-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-finished",
+          "statement": "ensure_session has finished for the session at the root.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+          "assumption_ids": [
+            "sessions-finished"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "setting-decoded-text",
+          "statement": "The setting at the root contains no zero byte.",
+          "lean_expr": "terminated(ptr(ptr(this_ + 152) + 32)) ∧ strlen(ptr(ptr(this_ + 152) + 32)) = u64(ptr(this_ + 152) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 152) + 64)) ∧ strlen(ptr(ptr(this_ + 152) + 64)) = u64(ptr(this_ + 152) + 64 + 8)",
+          "assumption_ids": [
+            "settings-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "counters-started-low",
+          "statement": "The counters of ticks and session numbers are below 2^60.",
+          "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+          "assumption_ids": [
+            "server-counters-low"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::StudioUdpServer::StudioUdpServer",
+      "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 333,
+      "end_line": 652,
+      "preconditions": [
+        {
+          "precondition_id": "server",
+          "statement": "this_ is a live, aligned object of 1576 bytes.",
+          "lean_expr": "writable(this_, 1576) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "server-object"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "Both arguments are live strings that own their text.",
+          "lean_expr": "writable(storage_host, 32) ∧ aligned(storage_host, 8) ∧ u64(storage_host + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(storage_host), u64(storage_host + 8) + 1) ∧ ((ptr(storage_host) = storage_host + 16 ∧ u64(storage_host + 8) ≤ 15) ∨ (from_new(ptr(storage_host)) ∧ writable(ptr(storage_host), u64(storage_host + 16) + 1) ∧ ¬ writable(ptr(storage_host), u64(storage_host + 16) + 2))) ∧ writable(storage_port, 32) ∧ aligned(storage_port, 8) ∧ u64(storage_port + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(storage_port), u64(storage_port + 8) + 1) ∧ ((ptr(storage_port) = storage_port + 16 ∧ u64(storage_port + 8) ≤ 15) ∨ (from_new(ptr(storage_port)) ∧ writable(ptr(storage_port), u64(storage_port + 16) + 1) ∧ ¬ writable(ptr(storage_port), u64(storage_port + 16) + 2))) ∧ ptr(storage_host) ≠ ptr(storage_port)",
+          "assumption_ids": [
+            "address-objects"
+          ]
+        },
+        {
+          "precondition_id": "address-text",
+          "statement": "Neither argument contains a zero byte.",
+          "lean_expr": "terminated(ptr(storage_host)) ∧ strlen(ptr(storage_host)) = u64(storage_host + 8) ∧ terminated(ptr(storage_port)) ∧ strlen(ptr(storage_port)) = u64(storage_port + 8)",
+          "assumption_ids": [
+            "address-text"
+          ]
+        },
+        {
+          "precondition_id": "address-size",
+          "statement": "Each argument is shorter than 128 KiB.",
+          "lean_expr": "u64(storage_host + 8) < 0x20000 ∧ u64(storage_port + 8) < 0x20000",
+          "assumption_ids": [
+            "address-size"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The object and the arguments do not overlap.",
+          "lean_expr": "separate(this_, 1576, storage_host, 32) ∧ separate(this_, 1576, ptr(storage_host), u64(storage_host + 8) + 1) ∧ separate(this_, 1576, storage_port, 32) ∧ separate(this_, 1576, ptr(storage_port), u64(storage_port + 8) + 1) ∧ separate(storage_host, 32, storage_port, 32)",
+          "assumption_ids": [
+            "address-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "constructor-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::StudioUdpServer::~StudioUdpServer",
+      "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServerD2Ev",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 331,
+      "end_line": 331,
+      "preconditions": [
+        {
+          "precondition_id": "server",
+          "statement": "this_ is a live, aligned object of 1576 bytes.",
+          "lean_expr": "writable(this_, 1576) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "server-object"
+          ]
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "The start time and the counters are set.",
+          "lean_expr": "0 ≤ i64(this_) ∧ i64(this_) ≤ 9223372036854 ∧ initialized(this_ + 8, 16)",
+          "assumption_ids": [
+            "server-counters"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "The address of the storage service is two live texts.",
+          "lean_expr": "u64(this_ + 32) < 0x20000 ∧ plain(ptr(this_ + 24), u64(this_ + 32) + 1) ∧ ((ptr(this_ + 24) = this_ + 40 ∧ u64(this_ + 32) ≤ 15) ∨ (from_new(ptr(this_ + 24)) ∧ writable(ptr(this_ + 24), u64(this_ + 40) + 1) ∧ ¬ writable(ptr(this_ + 24), u64(this_ + 40) + 2))) ∧ u64(this_ + 64) < 0x20000 ∧ plain(ptr(this_ + 56), u64(this_ + 64) + 1) ∧ ((ptr(this_ + 56) = this_ + 72 ∧ u64(this_ + 64) ≤ 15) ∨ (from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), u64(this_ + 72) + 1) ∧ ¬ writable(ptr(this_ + 56), u64(this_ + 72) + 2)))",
+          "assumption_ids": [
+            "server-address"
+          ]
+        },
+        {
+          "precondition_id": "address-text",
+          "statement": "The address contains no zero byte, and the port is not empty.",
+          "lean_expr": "terminated(ptr(this_ + 24)) ∧ strlen(ptr(this_ + 24)) = u64(this_ + 32) ∧ terminated(ptr(this_ + 56)) ∧ strlen(ptr(this_ + 56)) = u64(this_ + 64) ∧ 1 ≤ u64(this_ + 64) ∧ ptr(this_ + 24) ≠ ptr(this_ + 56)",
+          "assumption_ids": [
+            "server-address-text"
+          ]
+        },
+        {
+          "precondition_id": "sessions-root",
+          "statement": "The map of sessions is set up.",
+          "lean_expr": "initialized(this_ + 104, 32) ∧ u64(this_ + 128) < 0x4000000000 ∧ (u64(this_ + 128) = 0 → ptr(this_ + 104) = null ∧ ptr(this_ + 112) = this_ + 96 ∧ ptr(this_ + 120) = this_ + 96)",
+          "assumption_ids": [
+            "sessions-root"
+          ]
+        },
+        {
+          "precondition_id": "sessions-node",
+          "statement": "The root of the tree of sessions is a live node.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → from_new(ptr(this_ + 104)) ∧ writable(ptr(this_ + 104), 512) ∧ ¬ writable(ptr(this_ + 104), 513) ∧ aligned(ptr(this_ + 104), 8) ∧ initialized(ptr(this_ + 104), 4) ∧ u32(ptr(this_ + 104)) = 1 ∧ initialized(ptr(this_ + 104) + 8, 24) ∧ ptr(ptr(this_ + 104) + 8) = this_ + 96 ∧ readable(ptr(this_ + 112), 512) ∧ readable(ptr(this_ + 120), 512)",
+          "assumption_ids": [
+            "sessions-node"
+          ]
+        },
+        {
+          "precondition_id": "sessions-tree",
+          "statement": "The shape of the tree fits the number of sessions.",
+          "lean_expr": "(u64(this_ + 128) = 1 → ptr(ptr(this_ + 104) + 16) = null ∧ ptr(ptr(this_ + 104) + 24) = null ∧ ptr(this_ + 112) = ptr(this_ + 104) ∧ ptr(this_ + 120) = ptr(this_ + 104)) ∧ (u64(this_ + 128) = 2 → (ptr(ptr(this_ + 104) + 16) = null ∧ ptr(ptr(this_ + 104) + 24) ≠ null) ∨ (ptr(ptr(this_ + 104) + 16) ≠ null ∧ ptr(ptr(this_ + 104) + 24) = null)) ∧ (3 ≤ u64(this_ + 128) → ptr(ptr(this_ + 104) + 16) ≠ null ∧ ptr(ptr(this_ + 104) + 24) ≠ null)",
+          "assumption_ids": [
+            "sessions-tree"
+          ]
+        },
+        {
+          "precondition_id": "sessions-id",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
+          "assumption_ids": [
+            "sessions-id"
+          ]
+        },
+        {
+          "precondition_id": "sessions-names",
+          "statement": "The names in the session at the root are live texts.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 104) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 96), u64(ptr(this_ + 104) + 104) + 1) ∧ u64(ptr(this_ + 104) + 136) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 128), u64(ptr(this_ + 104) + 136) + 1) ∧ u64(ptr(this_ + 104) + 168) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 160), u64(ptr(this_ + 104) + 168) + 1) ∧ u64(ptr(this_ + 104) + 200) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 192), u64(ptr(this_ + 104) + 200) + 1) ∧ u64(ptr(this_ + 104) + 232) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 224), u64(ptr(this_ + 104) + 232) + 1)",
+          "assumption_ids": [
+            "sessions-names"
+          ]
+        },
+        {
+          "precondition_id": "sessions-texts",
+          "statement": "The other texts in the session at the root are live.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 264) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 256), u64(ptr(this_ + 104) + 264) + 1) ∧ u64(ptr(this_ + 104) + 296) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 288), u64(ptr(this_ + 104) + 296) + 1) ∧ u64(ptr(this_ + 104) + 328) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 320), u64(ptr(this_ + 104) + 328) + 1) ∧ u64(ptr(this_ + 104) + 488) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 480), u64(ptr(this_ + 104) + 488) + 1)",
+          "assumption_ids": [
+            "sessions-texts"
+          ]
+        },
+        {
+          "precondition_id": "sessions-motion",
+          "statement": "The position and the speed are finite.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → (u64(ptr(this_ + 104) + 352) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 352) ∧ u64(ptr(this_ + 104) + 352) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 360) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 360) ∧ u64(ptr(this_ + 104) + 360) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 368) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 368) ∧ u64(ptr(this_ + 104) + 368) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 376) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 376) ∧ u64(ptr(this_ + 104) + 376) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 384) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 384) ∧ u64(ptr(this_ + 104) + 384) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 392) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 392) ∧ u64(ptr(this_ + 104) + 392) < 0xfff0000000000000))",
+          "assumption_ids": [
+            "sessions-motion"
+          ]
+        },
+        {
+          "precondition_id": "sessions-camera",
+          "statement": "The field of view and the camera position are finite.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → (u64(ptr(this_ + 104) + 424) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 424) ∧ u64(ptr(this_ + 104) + 424) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 432) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 432) ∧ u64(ptr(this_ + 104) + 432) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 440) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 440) ∧ u64(ptr(this_ + 104) + 440) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 448) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 448) ∧ u64(ptr(this_ + 104) + 448) < 0xfff0000000000000))",
+          "assumption_ids": [
+            "sessions-camera"
+          ]
+        },
+        {
+          "precondition_id": "sessions-rotation",
+          "statement": "The camera rotation is finite.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → (u64(ptr(this_ + 104) + 456) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 456) ∧ u64(ptr(this_ + 104) + 456) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 464) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 464) ∧ u64(ptr(this_ + 104) + 464) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 472) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 472) ∧ u64(ptr(this_ + 104) + 472) < 0xfff0000000000000))",
+          "assumption_ids": [
+            "sessions-rotation"
+          ]
+        },
+        {
+          "precondition_id": "sessions-state",
+          "statement": "The score, sequence number and time are set.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → initialized(ptr(this_ + 104) + 400, 12) ∧ 0 ≤ i64(ptr(this_ + 104) + 416) ∧ i64(ptr(this_ + 104) + 416) ≤ 9223372036854",
+          "assumption_ids": [
+            "sessions-state"
+          ]
+        },
+        {
+          "precondition_id": "settings-root",
+          "statement": "The map of settings holds at least 5 entries.",
+          "lean_expr": "initialized(this_ + 152, 32) ∧ 5 ≤ u64(this_ + 176) ∧ u64(this_ + 176) < 0x20000000000 ∧ readable(ptr(this_ + 160), 96) ∧ readable(ptr(this_ + 168), 96)",
+          "assumption_ids": [
+            "settings-root"
+          ]
+        },
+        {
+          "precondition_id": "settings-node",
+          "statement": "The root of the tree of settings is a live node.",
+          "lean_expr": "from_new(ptr(this_ + 152)) ∧ writable(ptr(this_ + 152), 96) ∧ ¬ writable(ptr(this_ + 152), 97) ∧ aligned(ptr(this_ + 152), 8) ∧ initialized(ptr(this_ + 152), 4) ∧ u32(ptr(this_ + 152)) = 1 ∧ initialized(ptr(this_ + 152) + 8, 24) ∧ ptr(ptr(this_ + 152) + 8) = this_ + 144 ∧ readable(ptr(ptr(this_ + 152) + 16), 96) ∧ readable(ptr(ptr(this_ + 152) + 24), 96)",
+          "assumption_ids": [
+            "settings-node"
+          ]
+        },
+        {
+          "precondition_id": "settings-text",
+          "statement": "The setting at the root has a name and a value.",
+          "lean_expr": "u64(ptr(this_ + 152) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 152) + 32), u64(ptr(this_ + 152) + 40) + 1) ∧ 1 ≤ u64(ptr(this_ + 152) + 40) ∧ u64(ptr(this_ + 152) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 152) + 64), u64(ptr(this_ + 152) + 72) + 1)",
+          "assumption_ids": [
+            "settings-text"
+          ]
+        },
+        {
+          "precondition_id": "tools-tick",
+          "statement": "tick_ is set.",
+          "lean_expr": "initialized(this_ + 184, 8)",
+          "assumption_ids": [
+            "tools-tick"
+          ]
+        },
+        {
+          "precondition_id": "tools-rails",
+          "statement": "rails_ holds at most 64 sessions.",
+          "lean_expr": "initialized(this_ + 200, 4) ∧ initialized(this_ + 208, 32) ∧ u64(this_ + 232) ≤ 64 ∧ (u64(this_ + 232) = 0 → ptr(this_ + 208) = null ∧ ptr(this_ + 216) = this_ + 200 ∧ ptr(this_ + 224) = this_ + 200)",
+          "assumption_ids": [
+            "tools-rails"
+          ]
+        },
+        {
+          "precondition_id": "tools-leads",
+          "statement": "leads_ holds at most 64 sessions.",
+          "lean_expr": "initialized(this_ + 248, 4) ∧ initialized(this_ + 256, 32) ∧ u64(this_ + 280) ≤ 64 ∧ (u64(this_ + 280) = 0 → ptr(this_ + 256) = null ∧ ptr(this_ + 264) = this_ + 248 ∧ ptr(this_ + 272) = this_ + 248)",
+          "assumption_ids": [
+            "tools-leads"
+          ]
+        },
+        {
+          "precondition_id": "tools-links",
+          "statement": "links_ holds at most 64 sessions.",
+          "lean_expr": "initialized(this_ + 296, 4) ∧ initialized(this_ + 304, 32) ∧ u64(this_ + 328) ≤ 64 ∧ (u64(this_ + 328) = 0 → ptr(this_ + 304) = null ∧ ptr(this_ + 312) = this_ + 296 ∧ ptr(this_ + 320) = this_ + 296)",
+          "assumption_ids": [
+            "tools-links"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-squads",
+          "statement": "squads_ holds at most 16 squads.",
+          "lean_expr": "initialized(this_ + 344, 4) ∧ initialized(this_ + 352, 32) ∧ u64(this_ + 376) ≤ 16 ∧ (u64(this_ + 376) = 0 → ptr(this_ + 352) = null ∧ ptr(this_ + 360) = this_ + 344 ∧ ptr(this_ + 368) = this_ + 344) ∧ initialized(this_ + 408, 4)",
+          "assumption_ids": [
+            "tools-table-squads"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-invites",
+          "statement": "The list of invitations is empty or a block of its own.",
+          "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))",
+          "assumption_ids": [
+            "tools-table-invites"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-invited",
+          "statement": "Every invitation has a live player text.",
+          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → u64(ptr(this_ + 384) + 40 * i + 8) < 65535 ∧ plain(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 8) + 1) ∧ initialized(ptr(this_ + 384) + 40 * i + 32, 8)))",
+          "assumption_ids": [
+            "tools-table-invited"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-invite-owners",
+          "statement": "Every player text is stored as std::string stores it.",
+          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))",
+          "assumption_ids": [
+            "tools-table-invite-owners"
+          ]
+        },
+        {
+          "precondition_id": "tools-table-invite-texts",
+          "statement": "No two invitations share a player text.",
+          "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 384), ptr(this_ + 392)) → ptr(ptr(this_ + 384) + 40 * i) ≠ ptr(ptr(this_ + 384) + 40 * j))))",
+          "assumption_ids": [
+            "tools-table-invite-texts"
+          ]
+        },
+        {
+          "precondition_id": "tools-board-count",
+          "statement": "count_ is the number of slots in use.",
+          "lean_expr": "initialized(this_ + 800, 4) ∧ initialized(this_ + 808, 8) ∧ u32(this_ + 800) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 800) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 808) = a + b + c + d + e + f + g + h))))))))",
+          "assumption_ids": [
+            "tools-board-count"
+          ]
+        },
+        {
+          "precondition_id": "tools-board-owners",
+          "statement": "Every slot holds a live owner text of its own.",
+          "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))",
+          "assumption_ids": [
+            "tools-board-owners"
+          ]
+        },
+        {
+          "precondition_id": "tools-ledger-players",
+          "statement": "points_ holds at most 256 players.",
+          "lean_expr": "initialized(this_ + 824, 4) ∧ initialized(this_ + 832, 32) ∧ u64(this_ + 856) ≤ 256 ∧ (u64(this_ + 856) = 0 → ptr(this_ + 832) = null ∧ ptr(this_ + 840) = this_ + 824 ∧ ptr(this_ + 848) = this_ + 824)",
+          "assumption_ids": [
+            "tools-ledger-players"
+          ]
+        },
+        {
+          "precondition_id": "tools-hub-feeds",
+          "statement": "feeds_ holds at most 16 feeds.",
+          "lean_expr": "initialized(this_ + 872, 4) ∧ initialized(this_ + 880, 32) ∧ u64(this_ + 904) ≤ 16 ∧ (u64(this_ + 904) = 0 → ptr(this_ + 880) = null ∧ ptr(this_ + 888) = this_ + 872 ∧ ptr(this_ + 896) = this_ + 872)",
+          "assumption_ids": [
+            "tools-hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "tools-hub-viewers",
+          "statement": "watching_ holds at most 256 viewers.",
+          "lean_expr": "initialized(this_ + 920, 4) ∧ initialized(this_ + 928, 32) ∧ u64(this_ + 952) ≤ 256 ∧ (u64(this_ + 952) = 0 → ptr(this_ + 928) = null ∧ ptr(this_ + 936) = this_ + 920 ∧ ptr(this_ + 944) = this_ + 920)",
+          "assumption_ids": [
+            "tools-hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "tools-log-used",
+          "statement": "The log is set, and at most 512 bytes are in use.",
+          "lean_expr": "plain(this_ + 960, 512) ∧ initialized(this_ + 1472, 8) ∧ u64(this_ + 1472) ≤ 512",
+          "assumption_ids": [
+            "tools-log-used"
+          ]
+        },
+        {
+          "precondition_id": "tools-log-oldest",
+          "statement": "The log is empty, or its first byte is from 4 to 244.",
+          "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)",
+          "assumption_ids": [
+            "tools-log-oldest"
+          ]
+        },
+        {
+          "precondition_id": "tools-ballot-roll",
+          "statement": "roll_ holds at most 64 voters.",
+          "lean_expr": "initialized(this_ + 1528, 4) ∧ initialized(this_ + 1536, 32) ∧ u64(this_ + 1560) ≤ 64 ∧ (u64(this_ + 1560) = 0 → ptr(this_ + 1536) = null ∧ ptr(this_ + 1544) = this_ + 1528 ∧ ptr(this_ + 1552) = this_ + 1528)",
+          "assumption_ids": [
+            "tools-ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "tools-ballot-counts",
+          "statement": "The counts fit the phase and the voters.",
+          "lean_expr": "initialized(this_ + 1480, 4) ∧ 0 ≤ i32(this_ + 1480) ∧ i32(this_ + 1480) ≤ 2 ∧ initialized(this_ + 1568, 8) ∧ 0 ≤ i32(this_ + 1572) ∧ i32(this_ + 1572) ≤ u64(this_ + 1560) ∧ u64(this_ + 1560) ≤ i32(this_ + 1568) ∧ (i32(this_ + 1480) = 2 → 1 ≤ i32(this_ + 1568))",
+          "assumption_ids": [
+            "tools-ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "tools-ballot-topic",
+          "statement": "The topic is a live text of its own.",
+          "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))",
+          "assumption_ids": [
+            "tools-ballot-topic"
+          ]
+        },
+        {
+          "precondition_id": "tools-voters-counted",
+          "statement": "voters_ is the number of entries in roll_.",
+          "lean_expr": "i32(this_ + 1568) = u64(this_ + 1560)",
+          "assumption_ids": [
+            "tools-voters-counted"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port, which main receives and passes to handle_datagram. Any host that can reach the port chooses its bytes and its length.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings",
+      "description": "The command line and the environment variables the program is started with, which include the key for session tickets and the address of the storage service. Whoever starts the program chooses them.",
+      "calls": []
+    },
+    {
+      "interface_id": "service-replies",
+      "description": "The answer of the storage service to a saved camera rig. Whoever runs that service, or can answer in its place, chooses the bytes.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "server-object",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for the one StudioUdpServer object, 1576 bytes in the analysed build. main keeps it in a local variable for as long as it handles datagrams.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, through its local variable server",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 1576) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, server",
+        "gameserver/src/udp_server.cpp: StudioUdpServer"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "f5c632a4f61c62472d21830f69b51a864b8899f00ebd1585fb89c626e02b6170"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerD2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "6bd3d4ed5398c22b7725538ba566e4ea9cf60b7815ef21ee8d22e4d7bfa907b4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "address-objects",
+      "kind": "caller_obligation",
+      "statement": "storage_host and storage_port are two live std::string objects of the caller that the constructor may empty. main passes a copy of each of its two texts. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator.",
+      "guarantor": "caller",
+      "guarantor_detail": "main",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(storage_host, 32) ∧ aligned(storage_host, 8) ∧ u64(storage_host + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(storage_host), u64(storage_host + 8) + 1) ∧ ((ptr(storage_host) = storage_host + 16 ∧ u64(storage_host + 8) ≤ 15) ∨ (from_new(ptr(storage_host)) ∧ writable(ptr(storage_host), u64(storage_host + 16) + 1) ∧ ¬ writable(ptr(storage_host), u64(storage_host + 16) + 2))) ∧ writable(storage_port, 32) ∧ aligned(storage_port, 8) ∧ u64(storage_port + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(storage_port), u64(storage_port + 8) + 1) ∧ ((ptr(storage_port) = storage_port + 16 ∧ u64(storage_port + 8) ≤ 15) ∨ (from_new(ptr(storage_port)) ∧ writable(ptr(storage_port), u64(storage_port + 16) + 1) ∧ ¬ writable(ptr(storage_port), u64(storage_port + 16) + 2))) ∧ ptr(storage_host) ≠ ptr(storage_port)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, storage_host and storage_port",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "f5c632a4f61c62472d21830f69b51a864b8899f00ebd1585fb89c626e02b6170"
+        }
+      ]
+    },
+    {
+      "assumption_id": "address-text",
+      "kind": "caller_obligation",
+      "statement": "storage_host and storage_port contain no zero byte. main builds both as zero-terminated text from the environment variables STORAGE_HOST and STORAGE_PORT, with an empty host and port 8090 for a missing variable. Either may be empty. Nothing here says that they name a host and a port.",
+      "guarantor": "caller",
+      "guarantor_detail": "main",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(storage_host)) ∧ strlen(ptr(storage_host)) = u64(storage_host + 8) ∧ terminated(ptr(storage_port)) ∧ strlen(ptr(storage_port)) = u64(storage_port + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, storage_host and storage_port",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "f5c632a4f61c62472d21830f69b51a864b8899f00ebd1585fb89c626e02b6170"
+        }
+      ]
+    },
+    {
+      "assumption_id": "address-size",
+      "kind": "environment",
+      "statement": "storage_host and storage_port are each shorter than 128 KiB. Each comes from one environment variable, and Linux refuses to start a program with a longer one, or from a constant of 4 characters.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(storage_host + 8) < 0x20000 ∧ u64(storage_port + 8) < 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, storage_host and storage_port",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer",
+        "execve(2): MAX_ARG_STRLEN, 131072 bytes for each argument and environment string"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "f5c632a4f61c62472d21830f69b51a864b8899f00ebd1585fb89c626e02b6170"
+        }
+      ]
+    },
+    {
+      "assumption_id": "address-apart",
+      "kind": "caller_obligation",
+      "statement": "The new object, the two arguments and their texts do not overlap. They are three objects of main, and each argument is a copy with its own text.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage for local variables and arguments in main",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 1576, storage_host, 32) ∧ separate(this_, 1576, ptr(storage_host), u64(storage_host + 8) + 1) ∧ separate(this_, 1576, storage_port, 32) ∧ separate(this_, 1576, ptr(storage_port), u64(storage_port + 8) + 1) ∧ separate(storage_host, 32, storage_port, 32)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, storage_host and storage_port",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "f5c632a4f61c62472d21830f69b51a864b8899f00ebd1585fb89c626e02b6170"
+        }
+      ]
+    },
+    {
+      "assumption_id": "constructor-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The constructor takes over two texts of less than 128 KiB each and stores five settings of at most 16 characters. It needs less than 1 MiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 1 MiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "f5c632a4f61c62472d21830f69b51a864b8899f00ebd1585fb89c626e02b6170"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        }
+      ]
+    },
+    {
+      "assumption_id": "server-counters",
+      "kind": "data_invariant",
+      "statement": "The start time is between 0 and 9223372036854 milliseconds after 1970, and the counters of ticks and session numbers are set. The constructor makes this true, every other member function has to keep it, and the destructor ends it. The start time comes from now_epoch_ms, and x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds, which ends in the year 2262. In this build, only the constructor writes the start time, only on_state_tick the ticks and only ensure_session the session numbers. Nothing here says that the clock was right.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ i64(this_) ∧ i64(this_) ≤ 9223372036854 ∧ initialized(this_ + 8, 16)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, start_time_ms_, server_tick_ and next_session_num_",
+        "gameserver/src/udp_server.cpp: now_epoch_ms"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "server-address",
+      "kind": "data_invariant",
+      "statement": "The host and the port of the storage service are two live texts of less than 128 KiB each. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. The constructor makes this true, every other member function has to keep it, and the destructor ends it. It takes over the texts that main read from the environment, which Linux limits to that size. In this build, only the constructor writes them.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 32) < 0x20000 ∧ plain(ptr(this_ + 24), u64(this_ + 32) + 1) ∧ ((ptr(this_ + 24) = this_ + 40 ∧ u64(this_ + 32) ≤ 15) ∨ (from_new(ptr(this_ + 24)) ∧ writable(ptr(this_ + 24), u64(this_ + 40) + 1) ∧ ¬ writable(ptr(this_ + 24), u64(this_ + 40) + 2))) ∧ u64(this_ + 64) < 0x20000 ∧ plain(ptr(this_ + 56), u64(this_ + 64) + 1) ∧ ((ptr(this_ + 56) = this_ + 72 ∧ u64(this_ + 64) ≤ 15) ∨ (from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), u64(this_ + 72) + 1) ∧ ¬ writable(ptr(this_ + 56), u64(this_ + 72) + 2)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, storage_host_ and storage_port_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync, post_camera_rig call"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "server-address-text",
+      "kind": "data_invariant",
+      "statement": "The host and the port of the storage service contain no zero byte, the port is not empty, and they do not share a text. The constructor makes this true, every other member function has to keep it, and the destructor ends it. It takes over zero-terminated text and replaces an empty port by 8090. The host may be empty, and on_camera_sync then does not call the service. In this build, only the constructor writes them. Nothing here says that they name a host and a port.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(this_ + 24)) ∧ strlen(ptr(this_ + 24)) = u64(this_ + 32) ∧ terminated(ptr(this_ + 56)) ∧ strlen(ptr(this_ + 56)) = u64(this_ + 64) ∧ 1 ≤ u64(this_ + 64) ∧ ptr(this_ + 24) ≠ ptr(this_ + 56)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, storage_host_ and storage_port_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync, post_camera_rig call"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-root",
+      "kind": "data_invariant",
+      "statement": "The map of sessions is set up. Without a session its tree is empty. The constructor makes this true with an empty map. ensure_session adds a session when the ID of the request is new, and it has to keep this true. No other function adds or removes a session, and the destructor ends it. There are fewer than 2^38 sessions, because each takes a node of 512 bytes and a 64-bit Linux process has 2^47 bytes of addresses.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 104, 32) ∧ u64(this_ + 128) < 0x4000000000 ∧ (u64(this_ + 128) = 0 → ptr(this_ + 104) = null ∧ ptr(this_ + 112) = this_ + 96 ∧ ptr(this_ + 120) = this_ + 96)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, sessions_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session",
+        "libstdc++ of GCC 13, bits/stl_tree.h",
+        "Linux kernel documentation, x86_64 memory map: 47 bits of user addresses"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-node",
+      "kind": "data_invariant",
+      "statement": "When there are sessions, the root of their tree is a live black node of 512 bytes from operator new that points back to the map, and the first and the last node are live. The same holds for every other node, with its own colour and parent, which no expression can say. The constructor makes this true with an empty map. ensure_session adds a session when the ID of the request is new, and it has to keep this true. No other function adds or removes a session, and the destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → from_new(ptr(this_ + 104)) ∧ writable(ptr(this_ + 104), 512) ∧ ¬ writable(ptr(this_ + 104), 513) ∧ aligned(ptr(this_ + 104), 8) ∧ initialized(ptr(this_ + 104), 4) ∧ u32(ptr(this_ + 104)) = 1 ∧ initialized(ptr(this_ + 104) + 8, 24) ∧ ptr(ptr(this_ + 104) + 8) = this_ + 96 ∧ readable(ptr(this_ + 112), 512) ∧ readable(ptr(this_ + 120), 512)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, sessions_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session",
+        "libstdc++ of GCC 13, bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-tree",
+      "kind": "data_invariant",
+      "statement": "When there is one session, the root of the tree has no nodes below it and is both the first and the last. With two there is a node on one side of the root, and with more there are nodes on both sides, because the library keeps the tree balanced. The constructor makes this true with an empty map. ensure_session adds a session when the ID of the request is new, and it has to keep this true. No other function adds or removes a session, and the destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "(u64(this_ + 128) = 1 → ptr(ptr(this_ + 104) + 16) = null ∧ ptr(ptr(this_ + 104) + 24) = null ∧ ptr(this_ + 112) = ptr(this_ + 104) ∧ ptr(this_ + 120) = ptr(this_ + 104)) ∧ (u64(this_ + 128) = 2 → (ptr(ptr(this_ + 104) + 16) = null ∧ ptr(ptr(this_ + 104) + 24) ≠ null) ∨ (ptr(ptr(this_ + 104) + 16) ≠ null ∧ ptr(ptr(this_ + 104) + 24) = null)) ∧ (3 ≤ u64(this_ + 128) → ptr(ptr(this_ + 104) + 16) ≠ null ∧ ptr(ptr(this_ + 104) + 24) ≠ null)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, sessions_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session",
+        "libstdc++ of GCC 13, bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-id",
+      "kind": "data_invariant",
+      "statement": "The key of the session at the root of the tree is a live text of 1 to 65534 bytes, and its ID is a live text that is empty or equal to the key. The same holds for every other session, which no expression can say. ensure_session makes this true for a new session, whose key the client chooses or the server makes from a counter. The ID of a new session is empty until ensure_session copies the key. Every other member function has to keep this, and the destructor ends it. In this build, only ensure_session writes the key and the ID.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-names",
+      "kind": "data_invariant",
+      "statement": "The player, display tag, subject, role and region of the session at the root of the tree are live texts of fewer than 65535 bytes. The same holds for every other session, which no expression can say. Each text comes from a constant or from one datagram of at most 65535 bytes. The constructor of SessionState makes this true for a new session. ensure_session writes the player and the display tag and on_ticket_join the player, subject, role and region, and both have to keep it. The destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 104) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 96), u64(ptr(this_ + 104) + 104) + 1) ∧ u64(ptr(this_ + 104) + 136) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 128), u64(ptr(this_ + 104) + 136) + 1) ∧ u64(ptr(this_ + 104) + 168) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 160), u64(ptr(this_ + 104) + 168) + 1) ∧ u64(ptr(this_ + 104) + 200) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 192), u64(ptr(this_ + 104) + 200) + 1) ∧ u64(ptr(this_ + 104) + 232) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 224), u64(ptr(this_ + 104) + 232) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: struct SessionState",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session and on_ticket_join"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-texts",
+      "kind": "data_invariant",
+      "statement": "The playlist, build, peer address and camera preset of the session at the root of the tree are live texts of fewer than 65535 bytes. The same holds for every other session, which no expression can say. Each text comes from a constant, from one datagram of at most 65535 bytes or, for the peer address, from format_endpoint. The constructor of SessionState makes this true for a new session. on_ticket_join writes the playlist, ensure_session the build and the peer address and on_camera_sync the preset, and all three have to keep it. The destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 264) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 256), u64(ptr(this_ + 104) + 264) + 1) ∧ u64(ptr(this_ + 104) + 296) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 288), u64(ptr(this_ + 104) + 296) + 1) ∧ u64(ptr(this_ + 104) + 328) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 320), u64(ptr(this_ + 104) + 328) + 1) ∧ u64(ptr(this_ + 104) + 488) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 480), u64(ptr(this_ + 104) + 488) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: struct SessionState, struct CameraRig",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, on_ticket_join and on_camera_sync"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-motion",
+      "kind": "data_invariant",
+      "statement": "The three numbers of the position and of the speed of the session at the root of the tree are finite. The same holds for every other session, which no expression can say. The constructor of SessionState makes this true for a new session. on_state_tick writes later values from a request, which parse discards when a number is not finite, and has to keep this true. The destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → (u64(ptr(this_ + 104) + 352) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 352) ∧ u64(ptr(this_ + 104) + 352) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 360) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 360) ∧ u64(ptr(this_ + 104) + 360) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 368) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 368) ∧ u64(ptr(this_ + 104) + 368) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 376) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 376) ∧ u64(ptr(this_ + 104) + 376) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 384) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 384) ∧ u64(ptr(this_ + 104) + 384) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 392) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 392) ∧ u64(ptr(this_ + 104) + 392) < 0xfff0000000000000))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: struct SessionState",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_state_tick",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_number_token"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-camera",
+      "kind": "data_invariant",
+      "statement": "The field of view and the three numbers of the camera position of the session at the root of the tree are finite. The same holds for every other session, which no expression can say. The constructor of SessionState makes this true for a new session. on_camera_sync writes later values from a request, which parse discards when a number is not finite, and has to keep this true. The destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → (u64(ptr(this_ + 104) + 424) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 424) ∧ u64(ptr(this_ + 104) + 424) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 432) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 432) ∧ u64(ptr(this_ + 104) + 432) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 440) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 440) ∧ u64(ptr(this_ + 104) + 440) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 448) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 448) ∧ u64(ptr(this_ + 104) + 448) < 0xfff0000000000000))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: struct CameraRig",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_number_token"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-rotation",
+      "kind": "data_invariant",
+      "statement": "The three numbers of the camera rotation of the session at the root of the tree are finite. The same holds for every other session, which no expression can say. The constructor of SessionState makes this true for a new session. on_camera_sync writes later values from a request, which parse discards when a number is not finite, and has to keep this true. The destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → (u64(ptr(this_ + 104) + 456) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 456) ∧ u64(ptr(this_ + 104) + 456) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 464) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 464) ∧ u64(ptr(this_ + 104) + 464) < 0xfff0000000000000)) ∧ (u64(ptr(this_ + 104) + 472) < 0x7ff0000000000000 ∨ (0x8000000000000000 ≤ u64(ptr(this_ + 104) + 472) ∧ u64(ptr(this_ + 104) + 472) < 0xfff0000000000000))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: struct CameraRig",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_number_token"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "sessions-state",
+      "kind": "data_invariant",
+      "statement": "The score and the last sequence number of the session at the root of the tree are set, and its last change was between 0 and 9223372036854 milliseconds after 1970, the range of now_epoch_ms on x86-64 Linux. The same holds for every other session, which no expression can say. The constructor of SessionState makes this true for a new session with 0 for all three. on_state_tick writes the score and ensure_session the other two, and both have to keep it. The destructor ends it. Nothing here limits the score or says that the clock is right.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → initialized(ptr(this_ + 104) + 400, 12) ∧ 0 ≤ i64(ptr(this_ + 104) + 416) ∧ i64(ptr(this_ + 104) + 416) ≤ 9223372036854",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: struct SessionState",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session and on_state_tick",
+        "gameserver/src/udp_server.cpp: now_epoch_ms"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "settings-root",
+      "kind": "data_invariant",
+      "statement": "The map of settings holds at least 5 entries, and the first and the last are live. The constructor makes this true with five settings. on_diag_console adds or changes one for the command set_cvar, and it has to keep this true. No other function changes the settings, and the destructor ends it. No function removes a setting. There are fewer than 2^41, because each takes a node of 96 bytes and a 64-bit Linux process has 2^47 bytes of addresses.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 152, 32) ∧ 5 ≤ u64(this_ + 176) ∧ u64(this_ + 176) < 0x20000000000 ∧ readable(ptr(this_ + 160), 96) ∧ readable(ptr(this_ + 168), 96)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, cvars_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_[key]",
+        "libstdc++ of GCC 13, bits/stl_tree.h",
+        "Linux kernel documentation, x86_64 memory map: 47 bits of user addresses"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "settings-node",
+      "kind": "data_invariant",
+      "statement": "The root of the tree of settings is a live black node of 96 bytes from operator new that points back to the map and has nodes on both sides, because the library keeps the tree balanced. The same holds for every other node, with its own colour, parent and neighbours, which no expression can say. The constructor makes this true with five settings. on_diag_console adds or changes one for the command set_cvar, and it has to keep this true. No other function changes the settings, and the destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "from_new(ptr(this_ + 152)) ∧ writable(ptr(this_ + 152), 96) ∧ ¬ writable(ptr(this_ + 152), 97) ∧ aligned(ptr(this_ + 152), 8) ∧ initialized(ptr(this_ + 152), 4) ∧ u32(ptr(this_ + 152)) = 1 ∧ initialized(ptr(this_ + 152) + 8, 24) ∧ ptr(ptr(this_ + 152) + 8) = this_ + 144 ∧ readable(ptr(ptr(this_ + 152) + 16), 96) ∧ readable(ptr(ptr(this_ + 152) + 24), 96)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, cvars_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_[key]",
+        "libstdc++ of GCC 13, bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "settings-text",
+      "kind": "data_invariant",
+      "statement": "The name and the value of the setting at the root of the tree are live texts of fewer than 65535 bytes, and the name is not empty. The same holds for every other setting, which no expression can say. The constructor makes this true with five settings. on_diag_console adds or changes one for the command set_cvar, and it has to keep this true. No other function changes the settings, and the destructor ends it. Each text is a constant or comes from one datagram of at most 65535 bytes.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(ptr(this_ + 152) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 152) + 32), u64(ptr(this_ + 152) + 40) + 1) ∧ 1 ≤ u64(ptr(this_ + 152) + 40) ∧ u64(ptr(this_ + 152) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 152) + 64), u64(ptr(this_ + 152) + 72) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, cvars_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_[key]",
+        "libstdc++ of GCC 13, bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "tools-tick",
+      "kind": "data_invariant",
+      "statement": "Between calls, tick_ is set. It starts at 0, and handle, the only function that changes it, adds one on every call. tick_ is at offset 0 of SessionTools in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SessionTools: its initial value and handle",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::tick_ and handle"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 184, 8)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 184, 8)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 184, 8)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-rails",
+      "kind": "data_invariant",
+      "statement": "Between calls, rails_ is a std::map with at most 64 entries, one RailPlayer for each session. session_slot adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. rails_ is at offset 8 of SessionTools in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SessionTools: session_slot is its only function that adds an entry, and none removes one",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 4) ∧ initialized(this_ + 24, 32) ∧ u64(this_ + 48) ≤ 64 ∧ (u64(this_ + 48) = 0 → ptr(this_ + 24) = null ∧ ptr(this_ + 32) = this_ + 16 ∧ ptr(this_ + 40) = this_ + 16)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::rails_, session_slot, kMaxToolSessions",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 200, 4) ∧ initialized(this_ + 208, 32) ∧ u64(this_ + 232) ≤ 64 ∧ (u64(this_ + 232) = 0 → ptr(this_ + 208) = null ∧ ptr(this_ + 216) = this_ + 200 ∧ ptr(this_ + 224) = this_ + 200)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 200, 4) ∧ initialized(this_ + 208, 32) ∧ u64(this_ + 232) ≤ 64 ∧ (u64(this_ + 232) = 0 → ptr(this_ + 208) = null ∧ ptr(this_ + 216) = this_ + 200 ∧ ptr(this_ + 224) = this_ + 200)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 200, 4) ∧ initialized(this_ + 208, 32) ∧ u64(this_ + 232) ≤ 64 ∧ (u64(this_ + 232) = 0 → ptr(this_ + 208) = null ∧ ptr(this_ + 216) = this_ + 200 ∧ ptr(this_ + 224) = this_ + 200)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-leads",
+      "kind": "data_invariant",
+      "statement": "Between calls, leads_ is a std::map with at most 64 entries, one LeadEstimator for each session. session_slot adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. leads_ is at offset 56 of SessionTools in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SessionTools: session_slot is its only function that adds an entry, and none removes one",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 64, 4) ∧ initialized(this_ + 72, 32) ∧ u64(this_ + 96) ≤ 64 ∧ (u64(this_ + 96) = 0 → ptr(this_ + 72) = null ∧ ptr(this_ + 80) = this_ + 64 ∧ ptr(this_ + 88) = this_ + 64)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::leads_, session_slot, kMaxToolSessions",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 248, 4) ∧ initialized(this_ + 256, 32) ∧ u64(this_ + 280) ≤ 64 ∧ (u64(this_ + 280) = 0 → ptr(this_ + 256) = null ∧ ptr(this_ + 264) = this_ + 248 ∧ ptr(this_ + 272) = this_ + 248)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 248, 4) ∧ initialized(this_ + 256, 32) ∧ u64(this_ + 280) ≤ 64 ∧ (u64(this_ + 280) = 0 → ptr(this_ + 256) = null ∧ ptr(this_ + 264) = this_ + 248 ∧ ptr(this_ + 272) = this_ + 248)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 248, 4) ∧ initialized(this_ + 256, 32) ∧ u64(this_ + 280) ≤ 64 ∧ (u64(this_ + 280) = 0 → ptr(this_ + 256) = null ∧ ptr(this_ + 264) = this_ + 248 ∧ ptr(this_ + 272) = this_ + 248)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-links",
+      "kind": "data_invariant",
+      "statement": "Between calls, links_ is a std::map with at most 64 entries, one LinkStats for each session. session_slot adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. links_ is at offset 104 of SessionTools in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SessionTools: session_slot is its only function that adds an entry, and none removes one",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 112, 4) ∧ initialized(this_ + 120, 32) ∧ u64(this_ + 144) ≤ 64 ∧ (u64(this_ + 144) = 0 → ptr(this_ + 120) = null ∧ ptr(this_ + 128) = this_ + 112 ∧ ptr(this_ + 136) = this_ + 112)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::links_, session_slot, kMaxToolSessions",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 296, 4) ∧ initialized(this_ + 304, 32) ∧ u64(this_ + 328) ≤ 64 ∧ (u64(this_ + 328) = 0 → ptr(this_ + 304) = null ∧ ptr(this_ + 312) = this_ + 296 ∧ ptr(this_ + 320) = this_ + 296)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 296, 4) ∧ initialized(this_ + 304, 32) ∧ u64(this_ + 328) ≤ 64 ∧ (u64(this_ + 328) = 0 → ptr(this_ + 304) = null ∧ ptr(this_ + 312) = this_ + 296 ∧ ptr(this_ + 320) = this_ + 296)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 296, 4) ∧ initialized(this_ + 304, 32) ∧ u64(this_ + 328) ≤ 64 ∧ (u64(this_ + 328) = 0 → ptr(this_ + 304) = null ∧ ptr(this_ + 312) = this_ + 296 ∧ ptr(this_ + 320) = this_ + 296)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-table-squads",
+      "kind": "data_invariant",
+      "statement": "The member squads_ is a SquadTable at offset 152 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, squads_ is a std::map with at most 16 entries, one for each squad. create adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. squads_ is at offset 0, its number of entries at offset 40 and next_id_ at offset 72 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SquadTable: create, leave, merge and disband are its only functions that add or remove squads",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 160, 4) ∧ initialized(this_ + 168, 32) ∧ u64(this_ + 192) ≤ 16 ∧ (u64(this_ + 192) = 0 → ptr(this_ + 168) = null ∧ ptr(this_ + 176) = this_ + 160 ∧ ptr(this_ + 184) = this_ + 160) ∧ initialized(this_ + 224, 4)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::squads_",
+        "gameserver/src/squad_table.hpp: class SquadTable, squads_, next_id_, create, kMaxSquads",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 344, 4) ∧ initialized(this_ + 352, 32) ∧ u64(this_ + 376) ≤ 16 ∧ (u64(this_ + 376) = 0 → ptr(this_ + 352) = null ∧ ptr(this_ + 360) = this_ + 344 ∧ ptr(this_ + 368) = this_ + 344) ∧ initialized(this_ + 408, 4)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 344, 4) ∧ initialized(this_ + 352, 32) ∧ u64(this_ + 376) ≤ 16 ∧ (u64(this_ + 376) = 0 → ptr(this_ + 352) = null ∧ ptr(this_ + 360) = this_ + 344 ∧ ptr(this_ + 368) = this_ + 344) ∧ initialized(this_ + 408, 4)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 344, 4) ∧ initialized(this_ + 352, 32) ∧ u64(this_ + 376) ≤ 16 ∧ (u64(this_ + 376) = 0 → ptr(this_ + 352) = null ∧ ptr(this_ + 360) = this_ + 344 ∧ ptr(this_ + 368) = this_ + 344) ∧ initialized(this_ + 408, 4)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-table-invites",
+      "kind": "data_invariant",
+      "statement": "The member squads_ is a SquadTable at offset 152 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, invites_ is a std::vector with at most 64 invitations of 40 bytes each. It has no storage when it is new, and otherwise a block of its own from operator new. invite adds an invitation only when there are fewer. invites_ is at offset 48 in the analysed build. Memory that it owns is no part of the SessionTools object.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SquadTable: its functions are the only ones that change the list",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::squads_",
+        "gameserver/src/squad_table.hpp: class SquadTable, invites_, invite, kMaxSquadInvites",
+        "libstdc++ of GCC 13, bits/stl_vector.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 384, 24) ∧ (ptr(this_ + 384) = null ∧ ptr(this_ + 392) = null ∧ ptr(this_ + 400) = null ∨ aligned(ptr(this_ + 384), 8) ∧ 0 ≤ distance(ptr(this_ + 392), ptr(this_ + 400)) ∧ (distance(ptr(this_ + 384), ptr(this_ + 392)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 384), ptr(this_ + 392)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 384)) ∧ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))) ∧ ¬ writable(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)) + 1) ∧ separate(this_ + 184, 1392, ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400))))"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-table-invited",
+      "kind": "data_invariant",
+      "statement": "The member squads_ is a SquadTable at offset 152 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, every invitation in invites_ has a live player text of fewer than 65535 bytes and a squad pointer that is set. In an invitation the text is at offset 0 and the pointer at offset 32 in the analysed build. The client chooses the text. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SquadTable: invite is its only function that adds invitations",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → u64(ptr(this_ + 200) + 40 * i + 8) < 65535 ∧ plain(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 8) + 1) ∧ initialized(ptr(this_ + 200) + 40 * i + 32, 8)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::squads_",
+        "gameserver/src/squad_table.hpp: class SquadTable, invites_, invite, kMaxSquadInvites",
+        "libstdc++ of GCC 13, bits/stl_vector.h",
+        "gameserver/src/squad_table.hpp: struct SquadInvite",
+        "gameserver/src/session_tools.hpp: SessionTools::on_squad",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → u64(ptr(this_ + 384) + 40 * i + 8) < 65535 ∧ plain(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 8) + 1) ∧ initialized(ptr(this_ + 384) + 40 * i + 32, 8)))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → u64(ptr(this_ + 384) + 40 * i + 8) < 65535 ∧ plain(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 8) + 1) ∧ initialized(ptr(this_ + 384) + 40 * i + 32, 8)))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → u64(ptr(this_ + 384) + 40 * i + 8) < 65535 ∧ plain(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 8) + 1) ∧ initialized(ptr(this_ + 384) + 40 * i + 32, 8)))"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-table-invite-owners",
+      "kind": "data_invariant",
+      "statement": "The member squads_ is a SquadTable at offset 152 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, every player text in invites_ is stored as a std::string stores it. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. The block is no part of the table or of the list. Memory that it owns is no part of the SessionTools object.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SquadTable and the std::string code of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)), ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1)))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::squads_",
+        "gameserver/src/squad_table.hpp: class SquadTable, invites_, invite, kMaxSquadInvites",
+        "libstdc++ of GCC 13, bits/stl_vector.h",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 384), ptr(this_ + 392)) → ((ptr(ptr(this_ + 384) + 40 * i) = ptr(this_ + 384) + 40 * i + 16 ∧ u64(ptr(this_ + 384) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 384) + 40 * i)) ∧ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 384), distance(ptr(this_ + 384), ptr(this_ + 400)), ptr(ptr(this_ + 384) + 40 * i), u64(ptr(this_ + 384) + 40 * i + 16) + 1)))))"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-table-invite-texts",
+      "kind": "data_invariant",
+      "statement": "The member squads_ is a SquadTable at offset 152 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, no two invitations in invites_ share the bytes of their player texts, because every std::string has its bytes to itself.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SquadTable and the std::string code of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 200), ptr(this_ + 208)) → ptr(ptr(this_ + 200) + 40 * i) ≠ ptr(ptr(this_ + 200) + 40 * j))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::squads_",
+        "gameserver/src/squad_table.hpp: class SquadTable, invites_, invite, kMaxSquadInvites",
+        "libstdc++ of GCC 13, bits/stl_vector.h",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 384), ptr(this_ + 392)) → ptr(ptr(this_ + 384) + 40 * i) ≠ ptr(ptr(this_ + 384) + 40 * j))))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 384), ptr(this_ + 392)) → ptr(ptr(this_ + 384) + 40 * i) ≠ ptr(ptr(this_ + 384) + 40 * j))))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "(ptr(this_ + 384) = null ∨ every(i, 64, every(j, 64, i < j → 40 * j < distance(ptr(this_ + 384), ptr(this_ + 392)) → ptr(ptr(this_ + 384) + 40 * i) ≠ ptr(ptr(this_ + 384) + 40 * j))))"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-board-count",
+      "kind": "data_invariant",
+      "statement": "The member pins_ is a PinBoard at offset 232 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, only the lowest eight bits of taken_ can be set, one for each of the eight slots, and count_ is the number of bits that are set. taken_ is at offset 384 and count_ at offset 392 in the analysed build. A new board has no bit set and count 0. store sets a bit and leaves the count one too low, until its only caller, admit, adds one before it returns. release clears a bit and lowers the count by one.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "PinBoard: store, admit and release are its only functions that change them",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 616, 4) ∧ initialized(this_ + 624, 8) ∧ u32(this_ + 616) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 616) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 624) = a + b + c + d + e + f + g + h))))))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::pins_",
+        "gameserver/src/pin_board.hpp: class PinBoard, taken_, count_"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 800, 4) ∧ initialized(this_ + 808, 8) ∧ u32(this_ + 800) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 800) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 808) = a + b + c + d + e + f + g + h))))))))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 800, 4) ∧ initialized(this_ + 808, 8) ∧ u32(this_ + 800) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 800) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 808) = a + b + c + d + e + f + g + h))))))))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 800, 4) ∧ initialized(this_ + 808, 8) ∧ u32(this_ + 800) < 256 ∧ every(a, 2, every(b, 2, every(c, 2, every(d, 2, every(e, 2, every(f, 2, every(g, 2, every(h, 2, u32(this_ + 800) = a + 2 * b + 4 * c + 8 * d + 16 * e + 32 * f + 64 * g + 128 * h → u64(this_ + 808) = a + b + c + d + e + f + g + h))))))))"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-board-owners",
+      "kind": "data_invariant",
+      "statement": "The member pins_ is a PinBoard at offset 232 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, each of the eight slots holds a pin with a live owner text of fewer than 65535 bytes and with both coordinates set. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Such a block belongs to one slot only and isn't part of the board. An unused slot holds a pin with an empty text and coordinates 0. A slot has 48 bytes in the analysed build, with the text first and the coordinates at offsets 32 and 40. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer. Memory that it owns is no part of the SessionTools object.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "PinBoard: store and release, through the assignments of MapPin and the allocator of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::pins_",
+        "gameserver/src/pin_board.hpp: struct MapPin, class PinBoard, pins_",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "every(i, 8, u64(this_ + 416 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 416 + 48 * i) = this_ + 416 + 48 * i + 16 ∧ u64(this_ + 416 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 416 + 48 * i)) ∧ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 416 + 48 * i), u64(this_ + 416 + 48 * i + 16) + 1))) ∧ initialized(this_ + 416 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 416 + 48 * i) ≠ ptr(this_ + 416 + 48 * j)))"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-ledger-players",
+      "kind": "data_invariant",
+      "statement": "The member points_ is a PointLedger at offset 632 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, points_ is a std::map with at most 256 entries, one for each player with points. award adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. The number of entries is at offset 40 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "PointLedger: award is its only function that changes the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 640, 4) ∧ initialized(this_ + 648, 32) ∧ u64(this_ + 672) ≤ 256 ∧ (u64(this_ + 672) = 0 → ptr(this_ + 648) = null ∧ ptr(this_ + 656) = this_ + 640 ∧ ptr(this_ + 664) = this_ + 640)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::points_",
+        "gameserver/src/rank_board.hpp: class PointLedger, award, kMaxRankedPlayers",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 824, 4) ∧ initialized(this_ + 832, 32) ∧ u64(this_ + 856) ≤ 256 ∧ (u64(this_ + 856) = 0 → ptr(this_ + 832) = null ∧ ptr(this_ + 840) = this_ + 824 ∧ ptr(this_ + 848) = this_ + 824)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 824, 4) ∧ initialized(this_ + 832, 32) ∧ u64(this_ + 856) ≤ 256 ∧ (u64(this_ + 856) = 0 → ptr(this_ + 832) = null ∧ ptr(this_ + 840) = this_ + 824 ∧ ptr(this_ + 848) = this_ + 824)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 824, 4) ∧ initialized(this_ + 832, 32) ∧ u64(this_ + 856) ≤ 256 ∧ (u64(this_ + 856) = 0 → ptr(this_ + 832) = null ∧ ptr(this_ + 840) = this_ + 824 ∧ ptr(this_ + 848) = this_ + 824)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-hub-feeds",
+      "kind": "data_invariant",
+      "statement": "The member hub_ is a SpectatorHub at offset 680 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, feeds_ is a std::map with at most 16 entries, one for each feed. publish adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. feeds_ is at offset 0 and its number of entries at offset 40 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SpectatorHub: publish, retire and detach are its only functions that add or remove feeds",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 688, 4) ∧ initialized(this_ + 696, 32) ∧ u64(this_ + 720) ≤ 16 ∧ (u64(this_ + 720) = 0 → ptr(this_ + 696) = null ∧ ptr(this_ + 704) = this_ + 688 ∧ ptr(this_ + 712) = this_ + 688)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::hub_",
+        "gameserver/src/spectator.hpp: class SpectatorHub, feeds_, publish, kMaxFeeds",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 872, 4) ∧ initialized(this_ + 880, 32) ∧ u64(this_ + 904) ≤ 16 ∧ (u64(this_ + 904) = 0 → ptr(this_ + 880) = null ∧ ptr(this_ + 888) = this_ + 872 ∧ ptr(this_ + 896) = this_ + 872)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 872, 4) ∧ initialized(this_ + 880, 32) ∧ u64(this_ + 904) ≤ 16 ∧ (u64(this_ + 904) = 0 → ptr(this_ + 880) = null ∧ ptr(this_ + 888) = this_ + 872 ∧ ptr(this_ + 896) = this_ + 872)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 872, 4) ∧ initialized(this_ + 880, 32) ∧ u64(this_ + 904) ≤ 16 ∧ (u64(this_ + 904) = 0 → ptr(this_ + 880) = null ∧ ptr(this_ + 888) = this_ + 872 ∧ ptr(this_ + 896) = this_ + 872)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-hub-viewers",
+      "kind": "data_invariant",
+      "statement": "The member hub_ is a SpectatorHub at offset 680 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, watching_ is a std::map with at most 256 entries, one for each viewer with a feed. A feed has at most 16 viewers, and there are at most 16 feeds. A map without entries has no root, and its first and last links point back to its own header. watching_ is at offset 48 and its number of entries at offset 88 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SpectatorHub: attach and detach are its only functions that change the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 736, 4) ∧ initialized(this_ + 744, 32) ∧ u64(this_ + 768) ≤ 256 ∧ (u64(this_ + 768) = 0 → ptr(this_ + 744) = null ∧ ptr(this_ + 752) = this_ + 736 ∧ ptr(this_ + 760) = this_ + 736)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::hub_",
+        "gameserver/src/spectator.hpp: class SpectatorHub, watching_, attach, detach, kMaxFeedViewers",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 920, 4) ∧ initialized(this_ + 928, 32) ∧ u64(this_ + 952) ≤ 256 ∧ (u64(this_ + 952) = 0 → ptr(this_ + 928) = null ∧ ptr(this_ + 936) = this_ + 920 ∧ ptr(this_ + 944) = this_ + 920)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 920, 4) ∧ initialized(this_ + 928, 32) ∧ u64(this_ + 952) ≤ 256 ∧ (u64(this_ + 952) = 0 → ptr(this_ + 928) = null ∧ ptr(this_ + 936) = this_ + 920 ∧ ptr(this_ + 944) = this_ + 920)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 920, 4) ∧ initialized(this_ + 928, 32) ∧ u64(this_ + 952) ≤ 256 ∧ (u64(this_ + 952) = 0 → ptr(this_ + 928) = null ∧ ptr(this_ + 936) = this_ + 920 ∧ ptr(this_ + 944) = this_ + 920)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-log-used",
+      "kind": "data_invariant",
+      "statement": "The member events_ is an EventLog at offset 776 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, every byte of the log is set and at most 512 bytes of it are in use. The 512 bytes come first and the number of bytes in use, 8 bytes, follows them in the analysed build. A new log has 512 zero bytes and none in use. append makes room before it adds an entry, put adds one byte, and drop_oldest takes the first entry away.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "EventLog: append, put and drop_oldest are its only functions that change it",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_ + 776, 512) ∧ initialized(this_ + 1288, 8) ∧ u64(this_ + 1288) ≤ 512",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::events_",
+        "gameserver/src/event_log.hpp: class EventLog"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "plain(this_ + 960, 512) ∧ initialized(this_ + 1472, 8) ∧ u64(this_ + 1472) ≤ 512"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "plain(this_ + 960, 512) ∧ initialized(this_ + 1472, 8) ∧ u64(this_ + 1472) ≤ 512"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "plain(this_ + 960, 512) ∧ initialized(this_ + 1472, 8) ∧ u64(this_ + 1472) ≤ 512"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-log-oldest",
+      "kind": "data_invariant",
+      "statement": "The member events_ is an EventLog at offset 776 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, the log is empty or its first byte is from 4 to 244. The first byte is the length of the oldest entry, which append wrote as 4 plus a text length of at most 240. After drop_oldest it is the length of the next entry. The number of bytes in use is at offset 512 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "EventLog: append, put and drop_oldest are its only functions that change it",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::events_",
+        "gameserver/src/event_log.hpp: class EventLog, append, put, drop_oldest, clip_length"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "u64(this_ + 1472) = 0 ∨ (4 ≤ u8(this_ + 960) ∧ u8(this_ + 960) ≤ 244)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-ballot-roll",
+      "kind": "data_invariant",
+      "statement": "The member ballot_ is a Ballot at offset 1296 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, roll_ is a std::map with at most 64 entries, one for each voter. cast adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. roll_ is at offset 40 and its number of entries at offset 80 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: open, cast and withdraw are its only functions that change the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 1344, 4) ∧ initialized(this_ + 1352, 32) ∧ u64(this_ + 1376) ≤ 64 ∧ (u64(this_ + 1376) = 0 → ptr(this_ + 1352) = null ∧ ptr(this_ + 1360) = this_ + 1344 ∧ ptr(this_ + 1368) = this_ + 1344)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::ballot_",
+        "gameserver/src/ballot.hpp: class Ballot, roll_, cast, kMaxVoters",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 1528, 4) ∧ initialized(this_ + 1536, 32) ∧ u64(this_ + 1560) ≤ 64 ∧ (u64(this_ + 1560) = 0 → ptr(this_ + 1536) = null ∧ ptr(this_ + 1544) = this_ + 1528 ∧ ptr(this_ + 1552) = this_ + 1528)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 1528, 4) ∧ initialized(this_ + 1536, 32) ∧ u64(this_ + 1560) ≤ 64 ∧ (u64(this_ + 1560) = 0 → ptr(this_ + 1536) = null ∧ ptr(this_ + 1544) = this_ + 1528 ∧ ptr(this_ + 1552) = this_ + 1528)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 1528, 4) ∧ initialized(this_ + 1536, 32) ∧ u64(this_ + 1560) ≤ 64 ∧ (u64(this_ + 1560) = 0 → ptr(this_ + 1536) = null ∧ ptr(this_ + 1544) = this_ + 1528 ∧ ptr(this_ + 1552) = this_ + 1528)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-ballot-counts",
+      "kind": "data_invariant",
+      "statement": "The member ballot_ is a Ballot at offset 1296 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, phase_ is 0 for idle, 1 for open or 2 for closed. approvals_ is not negative and at most the number of entries in roll_, and voters_ is at least that number. A closed ballot has at least one voter, because close refuses a ballot without voters and withdraw makes a ballot idle when its last voter leaves. finish leaves the counts as they are, and open sets them to 0. phase_ is at offset 0, voters_ at offset 88 and approvals_ at offset 92 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: its functions are the only ones that change these members",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 1296, 4) ∧ 0 ≤ i32(this_ + 1296) ∧ i32(this_ + 1296) ≤ 2 ∧ initialized(this_ + 1384, 8) ∧ 0 ≤ i32(this_ + 1388) ∧ i32(this_ + 1388) ≤ u64(this_ + 1376) ∧ u64(this_ + 1376) ≤ i32(this_ + 1384) ∧ (i32(this_ + 1296) = 2 → 1 ≤ i32(this_ + 1384))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::ballot_",
+        "gameserver/src/ballot.hpp: class Ballot"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "initialized(this_ + 1480, 4) ∧ 0 ≤ i32(this_ + 1480) ∧ i32(this_ + 1480) ≤ 2 ∧ initialized(this_ + 1568, 8) ∧ 0 ≤ i32(this_ + 1572) ∧ i32(this_ + 1572) ≤ u64(this_ + 1560) ∧ u64(this_ + 1560) ≤ i32(this_ + 1568) ∧ (i32(this_ + 1480) = 2 → 1 ≤ i32(this_ + 1568))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "initialized(this_ + 1480, 4) ∧ 0 ≤ i32(this_ + 1480) ∧ i32(this_ + 1480) ≤ 2 ∧ initialized(this_ + 1568, 8) ∧ 0 ≤ i32(this_ + 1572) ∧ i32(this_ + 1572) ≤ u64(this_ + 1560) ∧ u64(this_ + 1560) ≤ i32(this_ + 1568) ∧ (i32(this_ + 1480) = 2 → 1 ≤ i32(this_ + 1568))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "initialized(this_ + 1480, 4) ∧ 0 ≤ i32(this_ + 1480) ∧ i32(this_ + 1480) ≤ 2 ∧ initialized(this_ + 1568, 8) ∧ 0 ≤ i32(this_ + 1572) ∧ i32(this_ + 1572) ≤ u64(this_ + 1560) ∧ u64(this_ + 1560) ≤ i32(this_ + 1568) ∧ (i32(this_ + 1480) = 2 → 1 ≤ i32(this_ + 1568))"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-ballot-topic",
+      "kind": "data_invariant",
+      "statement": "The member ballot_ is a Ballot at offset 1296 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, topic_ is a live text of fewer than 65535 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. A new ballot has an empty topic. open copies the topic that on_ballot passes, which the client chooses. topic_ is at offset 8 in the analysed build. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer. Memory that it owns is no part of the SessionTools object.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: open is its only function that changes the topic",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::ballot_",
+        "gameserver/src/ballot.hpp: class Ballot, topic_, open",
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "u64(this_ + 1496) < 65535 ∧ plain(ptr(this_ + 1488), u64(this_ + 1496) + 1) ∧ ((ptr(this_ + 1488) = this_ + 1504 ∧ u64(this_ + 1496) ≤ 15) ∨ (from_new(ptr(this_ + 1488)) ∧ writable(ptr(this_ + 1488), u64(this_ + 1504) + 1) ∧ ¬ writable(ptr(this_ + 1488), u64(this_ + 1504) + 2) ∧ separate(this_ + 184, 1392, ptr(this_ + 1488), u64(this_ + 1504) + 1)))"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "tools-voters-counted",
+      "kind": "data_invariant",
+      "statement": "The member ballot_ is a Ballot at offset 1296 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, voters_ is the number of entries in roll_. Both start at 0. cast and withdraw change both by one, open sets both to 0, and no other function changes them. cast counts a voter before the map makes the entry, so this rests on the condition that requests for memory succeed. voters_ is at offset 88 and the number of entries at offset 80 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: open, cast and withdraw are its only functions that change the map or voters_",
+      "formal_role": "hypothesis",
+      "lean_expr": "i32(this_ + 1384) = u64(this_ + 1376)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::ballot_",
+        "gameserver/src/ballot.hpp: class Ballot, open, cast, withdraw"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SessionTools",
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+            "lean_expr": "i32(this_ + 1568) = u64(this_ + 1560)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+            "lean_expr": "i32(this_ + 1568) = u64(this_ + 1560)"
+          },
+          {
+            "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+            "lean_expr": "i32(this_ + 1568) = u64(this_ + 1560)"
+          }
+        ],
+        "contracts": [
+          "smoke-udp-tools"
+        ]
+      }
+    },
+    {
+      "assumption_id": "log-history",
+      "kind": "caller_obligation",
+      "statement": "Between calls, the bytes of the log in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244. This is what the log itself holds, not something that a caller passes: the log starts empty, and only its own functions append, put and drop_oldest change it. No expression can say this, because the place of an entry depends on the lengths of all entries before it.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools, which uses its log only through append, records and used",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::events_",
+        "gameserver/src/event_log.hpp: EventLog::append, EventLog::put, EventLog::drop_oldest",
+        "gameserver/src/session_tools.hpp: class SessionTools, events_"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-reply",
+      "kind": "caller_obligation",
+      "statement": "The returned vector is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, reply"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-buffer",
+      "kind": "caller_obligation",
+      "statement": "data is the receive buffer of main, 65535 initialized bytes, and len is the size of the datagram, from 1 to 65535. main sets the buffer to zero once, passes its size to recvfrom and handles only results above 0. The sender chooses the first len bytes. The rest is zero or left over from earlier datagrams.",
+      "guarantor": "caller",
+      "guarantor_detail": "main",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ len.toNat ∧ len.toNat ≤ 65535 ∧ plain(data, 65535)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, recv_buf and received",
+        "gameserver/src/udp_server.cpp: kMaxDatagramSize",
+        "recvfrom(2)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "peer-text",
+      "kind": "caller_obligation",
+      "statement": "peer_endpoint is a live std::string of 1 to 53 characters without a zero byte. main builds it with format_endpoint, as the sender's address, a colon and a port, with brackets around an IPv6 address, or as the word unknown. inet_ntop writes at most 45 characters for an address, and a port has at most 5. handle_datagram passes it on unchanged.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, through format_endpoint",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(peer_endpoint, 8) ∧ u64(peer_endpoint + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(peer_endpoint), u64(peer_endpoint + 8) + 1) ∧ 1 ≤ u64(peer_endpoint + 8) ∧ u64(peer_endpoint + 8) ≤ 53 ∧ terminated(ptr(peer_endpoint)) ∧ strlen(ptr(peer_endpoint)) = u64(peer_endpoint + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: format_endpoint",
+        "gameserver/src/udp_server.cpp: main, peer",
+        "inet_ntop(3): INET6_ADDRSTRLEN, 46 bytes with the terminator"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-reply-apart",
+      "kind": "caller_obligation",
+      "statement": "The storage for the reply does not overlap the server object, the roots of its trees, the receive buffer or the text of the sender's address. It is new storage of the caller, and all of these exist before the call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 24, this_, 1576) ∧ (1 ≤ u64(this_ + 128) → separate(agg_result, 24, ptr(this_ + 104), 512)) ∧ separate(agg_result, 24, ptr(this_ + 152), 96) ∧ separate(agg_result, 24, data, 65535) ∧ separate(agg_result, 24, peer_endpoint, 32) ∧ separate(agg_result, 24, ptr(peer_endpoint), u64(peer_endpoint + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, reply"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-apart",
+      "kind": "caller_obligation",
+      "statement": "The server object and the roots of its trees do not overlap the receive buffer. main keeps the object in a local variable and the buffer in a vector.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, through separate variables",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(data, 65535, this_, 1576) ∧ (1 ≤ u64(this_ + 128) → separate(data, 65535, ptr(this_ + 104), 512)) ∧ separate(data, 65535, ptr(this_ + 152), 96)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, server and recv_buf"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "peer-apart",
+      "kind": "caller_obligation",
+      "statement": "The server object and the roots of its trees do not overlap the text of the sender's address, which is a local variable of main.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, through separate variables",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 1576, peer_endpoint, 32) ∧ separate(this_, 1576, ptr(peer_endpoint), u64(peer_endpoint + 8) + 1) ∧ (1 ≤ u64(this_ + 128) → separate(peer_endpoint, 32, ptr(this_ + 104), 512)) ∧ separate(peer_endpoint, 32, ptr(this_ + 152), 96) ∧ (1 ≤ u64(this_ + 128) → separate(ptr(peer_endpoint), u64(peer_endpoint + 8) + 1, ptr(this_ + 104), 512)) ∧ separate(ptr(peer_endpoint), u64(peer_endpoint + 8) + 1, ptr(this_ + 152), 96)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, server and peer"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sessions-decoded-text",
+      "kind": "caller_obligation",
+      "statement": "The key, the ID, the display tag, the build, the camera preset and the peer address of the session at the root of the tree contain no zero byte. The first four and the preset are constants, a number after sess- or texts that json_string read from a request. The peer address comes from format_endpoint. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build. Nothing is said about the player, subject, role, region and playlist, which on_ticket_join can take from the decoded ticket.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::ensure_session and on_camera_sync, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session and on_camera_sync",
+        "gameserver/src/udp_server.cpp: format_endpoint",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sessions-finished",
+      "kind": "caller_obligation",
+      "statement": "ensure_session has finished for the session at the root of the tree. Its ID then equals its key, and its peer address is the text that format_endpoint made, 1 to 53 characters without a zero byte. Each handler calls ensure_session to the end before it uses a session. Only an exception can stop it earlier. The program catches none, so it ends then and handles no further datagram. The same holds for every other session, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "main and the handlers of StudioUdpServer, through the order of their calls",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session",
+        "gameserver/src/udp_server.cpp: format_endpoint",
+        "gameserver/src/udp_server.cpp: main, the handle_datagram call"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "settings-decoded-text",
+      "kind": "caller_obligation",
+      "statement": "The name and the value of the setting at the root of the tree contain no zero byte. Each is a constant of the constructor or a text that json_string read from a request. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build. The same holds for every other setting, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The constructor of StudioUdpServer and StudioUdpServer::on_diag_console, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(ptr(this_ + 152) + 32)) ∧ strlen(ptr(ptr(this_ + 152) + 32)) = u64(ptr(this_ + 152) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 152) + 64)) ∧ strlen(ptr(ptr(this_ + 152) + 64)) = u64(ptr(this_ + 152) + 64 + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, cvars_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_[key]",
+        "libstdc++ of GCC 13, bits/stl_tree.h",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "server-counters-low",
+      "kind": "caller_obligation",
+      "statement": "The counters of ticks and session numbers are below 2^60. Both start at 0, and handling one datagram raises each by at most 1. A server that handles a billion datagrams a second would need more than 36 years to get there.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, through the number of datagrams it handles",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, server_tick_ and next_session_num_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_state_tick and ensure_session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "0b938ea738aa7c5be0df77ba976684ac52c273c08c2520c844fe757cd72ebc50"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "179ffed914f8a3a708681e520a133d1045f4d194eca79fb2a3378808979407db"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "41862b8d5ab42d768663c67e310a350bae4911737e9eb108bc610a655154ce3c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "map-entries",
+      "kind": "library_behavior",
+      "statement": "The server keeps its sessions and its settings in two maps. The JSON library of the analysed build keeps the members of an object in a std::map, and the server keeps its settings in one. The C++ library keeps the entries of a std::map in a valid tree. Every entry is a live block of its own from operator new that holds the complete key and value, the links between the entries agree with each other and with the header, the keys are in order, and the map's count is the number of entries.",
+      "guarantor": "library",
+      "guarantor_detail": "std::map of the C++ library",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "gameserver/src/udp_server.cpp: StudioUdpServer, sessions_ and cvars_",
+        "gameserver/src/session_tools.hpp: SessionTools::rails_, leads_, links_, squads_, points_, hub_ and ballot_"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEN12_GLOBAL__N_112SessionStateESt4lessIS5_ESaISt4pairIKS5_S7_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "0089980cf7aba3b9536d53d8f35cbe631c820e12d6d86c79c4e26feb60a17432"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES5_St4lessIS5_ESaISt4pairIKS5_S5_EEED2Ev@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "127e3442def58cfbd0f59ae1eab030c5205f52449bcda35baa5e08060c058808"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the entries of a std::map",
+      "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+    },
+    {
+      "subject": "sessions and settings beyond the root of their trees",
+      "reason": "The conditions describe the map without a session and with one session completely, except for the ownership of its texts. For more sessions, and for the settings, of which there are always at least 5, they describe the root and say that the first and the last node are live. In words, map-entries covers the rest."
+    },
+    {
+      "subject": "ownership of the texts of a session in the map",
+      "reason": "The conditions say that each text of the session at the root is live. They do not say that a text outside its session is a block of its own from operator new, although assigning or destroying the text needs that."
+    },
+    {
+      "subject": "the other handlers of the server",
+      "reason": "This contract covers the constructor, the destructor and handle_datagram, the three functions of StudioUdpServer whose compiled code changed with this commit. smoke-udp-server covers the six others. What the server holds between datagrams also depends on these six, and this contract does not check them. No formal condition says anything about every session in the std::map either, only about the one at its root."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "handle_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing, and on dump to write the reply. In the analysed build this is the stand-in library, whose object layout the conditions use. Strings that its parser returns contain no zero byte. A proof does not use that, because the library of the deployed server does not have this limit. Only a confirmation has to respect it, because it runs in the analysed build. A description of the library that several contracts share can replace the conditions on its trees."
+    },
+    {
+      "subject": "requests for memory in handle_datagram",
+      "reason": "No condition says whether they succeed, so a result about handle_datagram covers both outcomes. The destructor of the server needs no memory."
+    },
+    {
+      "subject": "the system clock behind now_epoch_ms",
+      "reason": "The host's operator can set the clock, and it can go backwards. Two identical requests can see different times. Whatever the server derives from the time is only as right as that clock."
+    },
+    {
+      "subject": "receiving datagrams (recvfrom in gameserver/src/udp_server.cpp)",
+      "reason": "The bytes come from anyone who can reach the UDP port, so every byte and every length up to 65535 is possible. Identical calls return different data. No assumption limits what arrives."
+    },
+    {
+      "subject": "memory limits of the deployed server",
+      "reason": "The deployment files set no memory limit for the game server. If an operator adds one, the assumption that every request for memory succeeds has to be checked again."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [
+        "sessions-decoded-text",
+        "settings-decoded-text"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

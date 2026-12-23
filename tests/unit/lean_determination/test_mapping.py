@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.claims import Alert, Claim
+from appsec_review.lean.determination.claims import Alert, Claim, PropertyHint
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.proposition import FrozenProposition, Property, check_proposition
@@ -83,11 +83,15 @@ EXACT = "count.toNat * each.toNat"
     ("CWE-190", f"result.toNat = {EXACT} ∨ result.toNat ≤ {EXACT}", False),
     ("CWE-190", f"(count.toNat < 9 → result.toNat = 0) ∧ result.toNat = {EXACT}", True),
     ("CWE-190", "result.toNat ≥ count.toNat - each.toNat", False),
+    ("CWE-190", "result.toNat = total(i, 4, count.toNat * i if i < each.toNat)", True),
+    ("CWE-190", "result.toNat = total(i, 4, count.toNat * i if i < result.toNat)", False),
+    ("CWE-190", "result.toNat ≥ total(i, 4, count.toNat - i)", False),
     ("CWE-191", "result.toNat ≤ count.toNat - each.toNat", True),
     ("CWE-191", "result.toNat ≥ count.toNat - each.toNat", False),
     ("CWE-197", f"result.toNat ≥ {EXACT}", False),
 ], ids=["equal", "at-least", "turned", "conditional", "at-most", "constant", "error-code", "input-way-out",
-        "input-condition", "weaker-way-out", "one-exact-part", "negative", "underflow", "underflow-at-least",
+        "input-condition", "weaker-way-out", "one-exact-part", "negative", "sum", "sum-chosen-by-the-result", "negative-sum",
+        "underflow", "underflow-at-least",
         "truncation-at-least"])
 def test_wraparound_needs_a_property_that_a_wrapped_value_breaks(rule: str, text: str, honest: bool) -> None:
     """A wrapped product is smaller than the exact one, so "at most the exact product" would hide it."""
@@ -96,6 +100,24 @@ def test_wraparound_needs_a_property_that_a_wrapped_value_breaks(rule: str, text
         assert isinstance(result, FrozenProposition), result.explanation
     else:
         refused(result, R.PROPERTY_NOT_EXPRESSIBLE, "exact")
+
+
+@pytest.mark.parametrize(("sign", "honest"), [("=", True), ("≥", True), ("≤", False)], ids=["equal", "at-least", "at-most"])
+def test_wraparound_in_each_element_needs_the_exact_value_too(sign: str, honest: bool) -> None:
+    result = Scene.of(*NEEDS).freeze(about("CWE-190"), ensures(f"every(i, 4, u8(out + i) {sign} old(u8(p + i)) + 1)"))
+    if honest:
+        assert isinstance(result, FrozenProposition), result.explanation
+    else:
+        refused(result, R.PROPERTY_NOT_EXPRESSIBLE, "exact")
+
+
+@pytest.mark.parametrize(("text", "warned"), [
+    ("unchanged(out, 1)", False), ("result.toInt ≠ 0 → u8(out) > 0", True), ("result.toNat = old(u8(p))", False),
+], ids=["unchanged", "output-only", "input"])
+def test_property_that_names_no_input_is_accepted_and_pointed_out(text: str, warned: bool) -> None:
+    result = Scene.of(*NEEDS).freeze(about(None), ensures(text))
+    assert isinstance(result, FrozenProposition), result.explanation
+    assert any("does not depend on any input" in line for line in result.reading) is warned
 
 
 def test_wraparound_is_not_answered_by_the_absence_of_undefined_behaviour() -> None:
@@ -164,3 +186,204 @@ def test_records_of_different_source_are_not_combined() -> None:
 
 def test_choice_that_cannot_be_recorded_is_undecided() -> None:
     refused(Scene.of(*NEEDS).freeze(about(), disputed_assumption_ids=("no-such",)), R.PROPERTY_NOT_EXPRESSIBLE)
+
+
+THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
+GRANTS = Property(T.GUARDED_EFFECT, effect="result.toInt = 0", guard="n.toNat ≥ 2", may_throw=True)
+
+
+def test_accepting_an_exception_is_part_of_the_frozen_statement() -> None:
+    scene, row = Scene.of(*NEEDS), about()
+    plain, chosen = scene.frozen(row), closed(scene.frozen(row, THROWS))
+    assert not plain.property.may_throw and chosen.property.may_throw
+    assert plain.ref != chosen.ref and plain.statement.source != chosen.statement.source
+    assert check_proposition(chosen, row, scene.contract, scene.manifest) == ()
+    with pytest.raises(ValueError, match="not what its property"):
+        scene.reading(row, replace(chosen, property=NO_UB))
+
+
+@pytest.mark.parametrize(("rule", "changes", "why"), [
+    ("CWE-248", {}, "CWE-248"),
+    ("CWE-617", {}, "CWE-617"),
+    ("CWE-703", {}, "CWE-703"),
+    ("CWE-755", {}, "CWE-755"),
+    ("CWE-400", {"alert": Alert("CodeQL", "2", None, (), None, "cpp/data-decompression-bomb", None, "warning", (),
+                                None, False, ())}, "CWE-400"),
+    ("CWE-125", {"statement": "A short packet makes parse throw std::out_of_range."}, "throw"),
+    ("CWE-125", {"statement": "Nothing catches the length_error for a long packet."}, "length_error"),
+    ("CWE-125", {"title": "Reachable assertion in parse"}, "assert"),
+    ("CWE-125", {"statement": "parse should never throw."}, "throw"),
+    (None, {"statement": "A short packet crashes the server."}, "crash"),
+    (None, {"statement": "A short packet is a denial of service."}, "denial of service"),
+    (None, {"property_class": "availability"}, "availability"),
+    (None, {"statement": None}, "names no failure"),
+    ("CWE-20", {"statement": None}, "names no failure"),
+    ("CWE-20", {"statement": "A bad length terminates the process."}, "terminates"),
+], ids=lambda value: value if isinstance(value, str) and value.startswith("CWE") else "")
+def test_exception_is_not_accepted_when_it_could_be_the_failure(rule: str | None, changes: dict, why: str) -> None:
+    row = about(rule, **changes)
+    row = replace(row, hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
+    derived = {"derived_failure": "parse accepts a short packet"} if row.statement is None else {}
+    refused(Scene.of(*NEEDS).freeze(row, GRANTS, **derived), R.PROPERTY_NOT_EXPRESSIBLE, "may_throw", why)
+
+
+@pytest.mark.parametrize(("rule", "asked", "statement"), [
+    ("CWE-125", THROWS, "A short packet makes parse read past the buffer, which can crash the server."),
+    ("CWE-125", THROWS, "parse reads past the buffer. It does not throw an exception for a short packet."),
+    ("CWE-20", replace(ensures("result.toInt = 0 → n.toNat ≥ 2"), may_throw=True),
+     "parse accepts a packet without a check of its length."),
+    (None, GRANTS, "parse accepts a short packet instead of throwing."),
+], ids=["crash-of-a-bad-read", "missing-throw", "missing-check", "no-rule"])
+def test_exception_is_accepted_when_the_claimed_failure_is_something_else(
+        rule: str | None, asked: Property, statement: str) -> None:
+    changes = {} if rule else {"claimed_error_kinds": ()}
+    result = Scene.of(*NEEDS).freeze(about(rule, statement=statement), asked, **changes)
+    assert isinstance(result, FrozenProposition), result.explanation
+    assert result.property.may_throw
+
+
+def test_crash_can_be_the_exception_when_the_claim_is_not_undefined_behaviour() -> None:
+    asked = Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_throw=True)
+    scene = Scene.of(*NEEDS)
+    assert isinstance(scene.freeze(about("CWE-789", statement="The size is not checked."), asked), FrozenProposition)
+    refused(scene.freeze(about("CWE-789", statement="A large size crashes the server."), asked),
+            R.PROPERTY_NOT_EXPRESSIBLE, "may_throw", "crash")
+
+
+STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
+STOPPING = Scene.of(*NEEDS, possible_errors=tuple(sorted(K))).ending("assert_failed")
+
+
+def test_accepting_a_stop_is_part_of_the_frozen_statement() -> None:
+    row = about()
+    plain, chosen = STOPPING.frozen(row), closed(STOPPING.frozen(row, STOPS))
+    assert not plain.property.may_abort and chosen.property.may_abort
+    assert plain.ref != chosen.ref and plain.statement.source != chosen.statement.source
+    assert any("THE PROGRAM MAY STOP" in line for line in chosen.reading)
+    assert check_proposition(chosen, row, STOPPING.contract, STOPPING.manifest) == ()
+
+
+BOMB = Alert("CodeQL", "2", None, (), None, "cpp/data-decompression-bomb", None, "warning", (), None, False, ())
+
+
+@pytest.mark.parametrize(("rule", "changes", "why"), [
+    ("CWE-248", {}, "CWE-248"),
+    ("CWE-617", {}, "CWE-617"),
+    ("CWE-755", {}, "CWE-755"),
+    ("CWE-789", {}, "CWE-789"),
+    ("CWE-409", {"alert": BOMB}, "CWE-409"),
+    (None, {"alert": BOMB}, "about exhaustion"),
+    ("CWE-125", {"statement": "A short packet makes parse read past the buffer, which can crash the server."}, "crash"),
+    ("CWE-125", {"statement": "A short packet takes the whole server down."}, "takes the whole server down"),
+    ("CWE-125", {"statement": "A short packet causes a segfault."}, "segfault"),
+    ("CWE-125", {"title": "Reachable dbg_assert in parse"}, "assert"),
+    ("CWE-125", {"statement": "Nothing catches the length_error for a long packet."}, "length_error"),
+    (None, {"property_class": "availability"}, "availability"),
+    (None, {"statement": None}, "names no failure"),
+    ("CWE-20", {"statement": None}, "names no failure"),
+], ids=lambda value: value if isinstance(value, str) and value.startswith("CWE") else "")
+def test_stop_is_not_accepted_when_it_could_be_the_failure(rule: str | None, changes: dict, why: str) -> None:
+    row = replace(about(rule, **changes), hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
+    derived = {"derived_failure": "parse accepts a short packet"} if row.statement is None else {}
+    result = STOPPING.freeze(row, replace(GRANTS, may_throw=False, may_abort=True), **derived)
+    refused(result, R.STOP_NOT_ACCEPTED, "may_abort", why)
+    assert result.undecided_subject == STOPPING.frozen(about()).function_id
+
+
+@pytest.mark.parametrize(("rule", "kind"), [
+    ("CWE-476", K.NULL_DEREFERENCE), ("CWE-369", K.DIVISION_BY_ZERO)], ids=["null", "zero"])
+def test_stop_is_no_answer_to_a_failure_that_only_stops_the_program(rule: str, kind: V.ModelErrorKind) -> None:
+    row = about(rule, statement="A short packet leads here with a bad value.")
+    assert isinstance(STOPPING.freeze(row), FrozenProposition)
+    refused(STOPPING.freeze(row, STOPS), R.STOP_NOT_ACCEPTED, "may_abort", kind.value)
+
+
+@pytest.mark.parametrize(("rule", "asked", "statement"), [
+    ("CWE-125", STOPS, "A short packet makes parse read past the buffer."),
+    ("CWE-787", STOPS, "A long packet makes parse write past the output, which can run code of the sender."),
+    ("CWE-20", replace(ensures("result.toInt = 0 → n.toNat ≥ 2"), may_abort=True),
+     "parse accepts a packet without a check of its length."),
+], ids=["read", "write", "missing-check"])
+def test_stop_is_accepted_when_the_claimed_failure_is_something_else(
+        rule: str, asked: Property, statement: str) -> None:
+    result = STOPPING.freeze(about(rule, statement=statement), asked)
+    assert isinstance(result, FrozenProposition), result.explanation
+    assert result.property.may_abort
+
+
+STARTING = Scene.of(*NEEDS, possible_errors=tuple(sorted(K)), outside={
+    "execv": ("i32 (ptr, ptr)", "returns or ends; ensures result.toInt = -1")})
+
+
+@pytest.mark.parametrize(("rule", "statement", "why"), [
+    ("CWE-20", "A packet makes parse start another program.", "'start'"),
+    ("CWE-20", "parse accepts a packet without a check, and its text ends up in a command.", "'command'"),
+    ("CWE-20", "The arguments of execv come from the packet.", "'execv'"),
+    ("CWE-20", "parse accepts a packet without a check of its length.", None),
+    ("CWE-347", "parse accepts a packet without a check of its signature.", None),
+])
+def test_starting_another_program_is_not_a_proper_end_when_it_could_be_the_failure(
+        rule: str, statement: str, why: str | None) -> None:
+    asked = replace(GRANTS, may_throw=False, may_abort=True)
+    row = replace(about(rule, statement=statement), hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
+    if why is None:
+        assert isinstance(STARTING.freeze(row, asked), FrozenProposition)
+    else:
+        refused(STARTING.freeze(row, asked), R.STOP_NOT_ACCEPTED, "may_abort: ", why, "execv ends this program")
+    assert isinstance(STARTING.freeze(row, replace(asked, may_abort=False)), FrozenProposition)
+    assert isinstance(STOPPING.freeze(row, asked), FrozenProposition)
+
+
+def test_starting_another_program_is_not_a_proper_end_for_a_rule_about_it() -> None:
+    row = replace(about("CWE-426", statement="A packet is used without a check."),
+                  hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
+    asked = replace(GRANTS, may_throw=False, may_abort=True)
+    refused(STARTING.freeze(row, asked), R.STOP_NOT_ACCEPTED, "may_abort: CWE-426 is about what a program starts")
+
+
+def releasing(needs: str = "") -> Scene:
+    return Scene.of(*NEEDS, possible_errors=tuple(sorted(K)), outside={
+        "fclose": ("i32 (ptr)", f"returns{needs}; releases arg1"), "clock": ("i64 ()", "returns")})
+
+
+@pytest.mark.parametrize("needs", ["", "; requires from_heap(arg1)", "; requires from_malloc(arg1)"],
+                         ids=["open", "heap", "malloc"])
+@pytest.mark.parametrize(("rule", "statement", "why"), [
+    ("CWE-762", "A packet leads to undefined behaviour.", "CWE-762"),
+    ("CWE-763", "A packet leads to undefined behaviour.", "CWE-763"),
+    ("CWE-590", "A packet leads to undefined behaviour.", "CWE-590"),
+    (None, "parse closes with fclose a file that popen opened, which is a mismatched release.", "mismatch"),
+    (None, "parse uses the wrong function to release the handle.", "wrong function to release"),
+    (None, "parse frees a pointer to the stack.", "frees a pointer to the stack"),
+    (None, "parse passes a pointer that was not allocated on the heap to fclose.", "not allocated on the heap"),
+    (None, "The handle was opened with popen.", "opened with"),
+    (None, "parse calls fclose instead of pclose.", "instead of"),
+    ("CWE-415", "The pointer may be into the middle of the buffer when it is freed.", "middle"),
+    (None, "A packet makes parse pass a pointer that it must not pass to fclose.", "does not say that it is a second one"),
+])
+def test_wrong_way_to_release_is_not_judged_by_a_clause_that_does_not_check_it(
+        rule: str | None, statement: str, why: str, needs: str) -> None:
+    row = replace(about(rule, statement=statement), hint=PropertyHint((T.NO_UNDEFINED_BEHAVIOR,), (K.INVALID_FREE,), "chosen"))
+    result = releasing(needs).freeze(row)
+    refused(result, R.DISPUTED_ASSUMPTION, why, "fclose is outside the model")
+    assert result.undecided_subject == "external:fclose"
+    assert isinstance(Scene.of(*NEEDS, possible_errors=tuple(sorted(K))).freeze(row), FrozenProposition)
+
+
+@pytest.mark.parametrize(("rule", "statement"), [
+    ("CWE-415", "A packet makes parse release the same pointer on two paths."),
+    (None, "A packet makes parse free the pointer twice."),
+    ("CWE-416", "A packet makes parse use the buffer after fclose released it."),
+    ("CWE-125", "A short packet makes parse read past the buffer."),
+])
+def test_other_failures_can_be_judged_although_something_is_released(rule: str | None, statement: str) -> None:
+    row = about(rule, statement=statement)
+    if rule is None:
+        row = replace(row, hint=PropertyHint((T.NO_UNDEFINED_BEHAVIOR,), (K.INVALID_FREE,), "chosen"))
+    result = releasing("; requires from_heap(arg1)").freeze(row)
+    assert isinstance(result, FrozenProposition), result.explanation
+
+
+@pytest.mark.parametrize("rule", ["CWE-590", "CWE-761", "CWE-762", "CWE-763"])
+def test_no_template_is_guessed_for_a_rule_about_the_wrong_way_to_release(rule: str) -> None:
+    refused(releasing().freeze(about(rule)), R.RULE_NOT_MAPPED, rule)

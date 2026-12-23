@@ -5,7 +5,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from ._fields import Document, Fields, unique_by
+from appsec_review.storage.atomic import canonical_json_sha256
+
+from ..contracts import ALLOWED_STANDARD_AXIOMS
+from ._fields import Document, Fields, optional_field, plain, unique_by
+from .component import BuildDifference
 from .identity import (
     Cost,
     Dependency,
@@ -20,6 +24,9 @@ from .identity import (
     read_tool,
 )
 from .vocabulary import (
+    SHOWN_BY_SOURCE,
+    AssumptionKind,
+    AssumptionSupport,
     CheckAnswer,
     CheckSubject,
     ClaimSourceKind,
@@ -27,7 +34,9 @@ from .vocabulary import (
     DecisionBasis,
     ModelErrorKind,
     Outcome,
+    RemainingEffect,
     ReproductionLevel,
+    StandingAssumption,
     UndecidedReason,
     VariantKind,
 )
@@ -36,12 +45,33 @@ DETERMINATION_RESULT_SCHEMA = "appsec-review/lean-determination-result/1"
 
 
 @dataclass(frozen=True, slots=True)
+class ProofPart:
+    """One module of a proof, by the digest of its text."""
+
+    module: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ProofPart:
+        read = Fields(raw, where)
+        result = cls(read.lean_name("module"), read.sha256("sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ProofEvidence:
-    """What the checker read from the compiled environment, never from the proof's source text."""
+    """What the checker read from the compiled environment, never from the proof's source text.
+
+    ``modules`` are all the modules the proof consists of, in the order they were compiled; the last one
+    has the theorem. ``library_sha256`` is the digest of the lemma library, or null when none of them
+    imports it.
+    """
 
     proposition_sha256: str
     theorem: str
-    proof_source_sha256: str
+    modules: tuple[ProofPart, ...]
+    library_sha256: str | None
     type_is_frozen_statement: bool
     kernel_replayed: bool
     axioms: tuple[str, ...]
@@ -52,28 +82,119 @@ class ProofEvidence:
     def from_mapping(cls, raw: object, where: str) -> ProofEvidence:
         read = Fields(raw, where)
         result = cls(read.sha256("proposition_sha256"), read.lean_name("theorem"),
-                     read.sha256("proof_source_sha256"), read.boolean("type_is_frozen_statement"),
+                     read.items("modules", ProofPart.from_mapping, minimum=1),
+                     read.optional("library_sha256", read.sha256), read.boolean("type_is_frozen_statement"),
                      read.boolean("kernel_replayed"),
                      read.scalars("axioms", "lean_name"), read_tool(read, "checker"), read.sha256("log_sha256"))
         read.done()
+        unique_by(result.modules, lambda row: row.module, f"{where}.modules")
         return result
+
+    @property
+    def source_sha256s(self) -> tuple[str, ...]:
+        """The texts that are needed to check the proof again."""
+        return tuple(row.sha256 for row in self.modules)
+
+    def problems(self, statement_sha256: str, checker: Tool, library_sha256: str | None = None) -> tuple[str, ...]:
+        """Why this is not a proof of that frozen statement by the current checker.
+
+        ``library_sha256`` is the current lemma library. Without it no proof that used the library counts.
+        """
+        extra = sorted(set(self.axioms) - ALLOWED_STANDARD_AXIOMS)
+        found = {
+            "the proof is not of the frozen statement":
+                self.proposition_sha256 != statement_sha256 or not self.type_is_frozen_statement,
+            "the proof was not replayed by the kernel": not self.kernel_replayed,
+            "the proof was checked by a different checker": self.checker != checker,
+            "the proof uses a lemma library that is not the current one":
+                self.library_sha256 not in (None, library_sha256),
+            f"the proof uses axioms that are not allowed: {extra}": bool(extra),
+        }
+        return tuple(text for text, wrong in found.items() if wrong)
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptedAnswer:
+    """One answer of a stand-in for a function outside the target, as the search chose it.
+
+    The contract's assumption about that function allows the answer. That does not show that the
+    real function ever gives it, so the independent check is asked. ``arguments``, ``result`` and
+    ``writes`` are the call in words, with the values of that run.
+    """
+
+    symbol: str
+    arguments: tuple[str, ...]
+    result: str
+    writes: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ScriptedAnswer:
+        read = Fields(raw, where)
+        result = cls(read.symbol("symbol"), read.scalars("arguments", "text", limit=64, unique=False),
+                     read.text("result"), read.scalars("writes", "text", limit=256, unique=False))
+        read.done()
+        return result
+
+    @property
+    def content_sha256(self) -> str:
+        return canonical_json_sha256({"outside_answer": plain(self)})
+
+    @property
+    def answer_id(self) -> str:
+        return f"{self.symbol}:{self.content_sha256[:16]}"
 
 
 @dataclass(frozen=True, slots=True)
 class NativeReproduction:
+    """One run of the compiled code.
+
+    ``started_at`` is the contract function that was called, or for ``program`` the outside
+    interface the input came through. ``setup`` names the contract assumptions about state and
+    configuration that the run put in place itself. Which calls come first is a question of the input
+    limits. ``reproduced`` also means that the inputs met the preconditions of the function the run
+    started at. ``scripted`` lists what stand-ins for outside functions answered in this run. A run of
+    the whole program has none.
+    """
+
     level: ReproductionLevel
+    started_at: str
+    setup: tuple[str, ...]
     reproduced: bool
     observation: str
     binary_sha256: str
     log_sha256: str
+    scripted: tuple[ScriptedAnswer, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> NativeReproduction:
         read = Fields(raw, where)
-        result = cls(read.enum("level", ReproductionLevel), read.boolean("reproduced"), read.text("observation"),
-                     read.sha256("binary_sha256"), read.sha256("log_sha256"))
+        result = cls(read.enum("level", ReproductionLevel), read.identifier("started_at"),
+                     read.scalars("setup", "identifier"), read.boolean("reproduced"), read.text("observation"),
+                     read.sha256("binary_sha256"), read.sha256("log_sha256"),
+                     read.items("scripted", ScriptedAnswer.from_mapping))
         read.done()
+        unique_by(result.scripted, lambda row: row.content_sha256, f"{where}.scripted")
+        if result.scripted and result.level is ReproductionLevel.PROGRAM:
+            raise ValueError(f"{where} is a run of the whole program, so nothing in it can be a stand-in")
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class RunUse:
+    """What a decision owes to where its native run started, besides the statement itself."""
+
+    entry: str | None = None
+    setup: tuple[str, ...] = ()
+    program: bool = False
+    scripted: tuple[ScriptedAnswer, ...] = ()
+
+    @classmethod
+    def of(cls, native: NativeReproduction | None) -> RunUse:
+        if native is None or native.level is ReproductionLevel.FUNCTION_HARNESS:
+            return cls()
+        program = native.level is ReproductionLevel.PROGRAM
+        return cls(None if program else native.started_at, tuple(sorted(native.setup)), program,
+                   tuple(sorted(native.scripted, key=lambda row: row.answer_id)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +203,11 @@ class Counterexample:
 
     ``site`` is the innermost place in target code. A fault inside a system header is recorded at
     the target line that called into it, because that is the line a finding can name.
+
+    ``satisfies_limits`` says whether the native run started with inputs that also keep to the
+    ``confirms_only`` preconditions of the function it started in. It is null when there are none
+    to keep to. ``version`` names the other compiled version that failed,
+    and is null for the statement's own function.
     """
 
     proposition_sha256: str
@@ -91,6 +217,8 @@ class Counterexample:
     site: SourceLocation | None
     log_sha256: str
     native: NativeReproduction | None
+    satisfies_limits: bool | None = None
+    version: str | None = None
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> Counterexample:
@@ -103,6 +231,7 @@ class Counterexample:
             read.sha256("log_sha256"),
             read.optional("native", lambda name: NativeReproduction.from_mapping(
                 read.take(name), f"{where}.{name}")),
+            read.optional("satisfies_limits", read.boolean), read.optional("version", read.identifier),
         )
         read.done()
         return result
@@ -110,25 +239,38 @@ class Counterexample:
 
 @dataclass(frozen=True, slots=True)
 class SatisfiabilityCheck:
-    """An input that meets every precondition and hypothesis, so the statement is not vacuous."""
+    """Inputs that show the statement is not vacuous.
+
+    ``satisfiable`` says that one meets every precondition and hypothesis. ``exercised`` says that
+    such an input also reaches the situation the statement is about, for example the guarded effect.
+    """
 
     proposition_sha256: str
     satisfiable: bool
+    exercised: bool
     inputs: tuple[NamedValue, ...]
     log_sha256: str
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> SatisfiabilityCheck:
         read = Fields(raw, where)
-        result = cls(read.sha256("proposition_sha256"), read.boolean("satisfiable"),
+        result = cls(read.sha256("proposition_sha256"), read.boolean("satisfiable"), read.boolean("exercised"),
                      read.items("inputs", NamedValue.from_mapping, limit=256), read.sha256("log_sha256"))
         read.done()
+        if result.exercised and not result.satisfiable:
+            raise ValueError(f"{where} cannot reach the situation without an input that is allowed")
         return result
 
 
 @dataclass(frozen=True, slots=True)
 class SensitivityCheck:
-    """The same statement failing on code where the claimed issue is real."""
+    """The same statement failing on code where the claimed issue is real.
+
+    ``still_running`` is the evidence for a claim about a call that never ends: the original code ended
+    within the step limit, and the variant did not, neither in the model nor in the native run within
+    its time limit. That does not prove that the variant never ends, only that the search could tell
+    the two apart.
+    """
 
     statement_sha256: str
     variant: VariantKind
@@ -139,6 +281,7 @@ class SensitivityCheck:
     model_error: ModelErrorKind | None
     native: NativeReproduction
     log_sha256: str
+    still_running: bool = optional_field(False)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> SensitivityCheck:
@@ -150,31 +293,115 @@ class SensitivityCheck:
             read.text("description"), read.sha256("variant_model_sha256"), read.boolean("statement_fails"),
             read.optional("model_error", lambda name: read.enum(name, ModelErrorKind)),
             NativeReproduction.from_mapping(read.take("native"), f"{where}.native"), read.sha256("log_sha256"),
+            bool(read.optional("still_running", read.boolean)),
         )
+        read.done()
+        if result.still_running and (result.model_error is not None or not result.statement_fails):
+            raise ValueError(f"{where} was still running, so the statement has to fail without a model_error")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class VersionEvidence:
+    """Satisfiability and sensitivity for another compiled version that the statement also covers."""
+
+    function_id: str
+    satisfiability: SatisfiabilityCheck | None
+    sensitivity: SensitivityCheck | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> VersionEvidence:
+        read = Fields(raw, where)
+        result = cls(read.identifier("function_id"),
+                     read.optional("satisfiability", lambda name: SatisfiabilityCheck.from_mapping(
+                         read.take(name), f"{where}.{name}")),
+                     read.optional("sensitivity", lambda name: SensitivityCheck.from_mapping(
+                         read.take(name), f"{where}.{name}")))
         read.done()
         return result
 
 
 @dataclass(frozen=True, slots=True)
 class AssumptionUse:
-    """An assumption by ID and content. ``checks`` says whether the source supports it."""
+    """An assumption by ID and content, and what stands behind it besides its text.
+
+    ``callers`` are the functions of the target that call what the assumption is about. Any of them
+    could break a ``judged`` one, and only the independent check in ``checks`` read them.
+    """
 
     assumption_id: str
     content_sha256: str
+    support: AssumptionSupport
+    callers: tuple[str, ...]
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
         read = Fields(raw, where)
-        result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"))
+        result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
+                     read.enum("support", AssumptionSupport), read.keys("callers"))
         read.done()
+        if result.callers and result.support is not AssumptionSupport.JUDGED:
+            raise ValueError(f"{where} names callers, so it is judged")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class FactUse:
+    """One thing that has to be proved for a fact about an object, and what is missing.
+
+    ``function_id`` is null when the problem is about the fact as a whole. ``problem`` is null exactly
+    when ``proof`` proves it.
+    """
+
+    fact: str
+    function_id: str | None
+    proof: DocumentRef | None
+    problem: str | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> FactUse:
+        read = Fields(raw, where)
+        result = cls(read.identifier("fact"), read.optional("function_id", read.identifier),
+                     read.optional("proof", lambda name: read_ref(read, name)),
+                     read.optional("problem", lambda name: read.text(name, 20_000)))
+        read.done()
+        if result.problem is None and None in (result.proof, result.function_id):
+            raise ValueError(f"{where} requires a proof about a function, or the reason why there is none")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class BuildUse:
+    """The build a decision is about, and how the deployed program differs from it.
+
+    ``rests_on`` names the differences that touch code or assumptions this decision uses. A
+    refutation that has any does not carry over to the deployed program. ``programs`` names the
+    listed programs of the target that contain the claimed code.
+    """
+
+    build_profile: str
+    differences: tuple[BuildDifference, ...]
+    rests_on: tuple[str, ...]
+    programs: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BuildUse:
+        read = Fields(raw, where)
+        result = cls(read.identifier("build_profile"),
+                     read.items("differences", BuildDifference.from_mapping, limit=64),
+                     read.scalars("rests_on", "identifier"), read.scalars("programs", "identifier"))
+        read.done()
+        if not set(result.rests_on) <= {row.difference_id for row in result.differences}:
+            raise ValueError(f"{where} rests on a difference it does not list")
         return result
 
 
 @dataclass(frozen=True, slots=True)
 class CheckUse:
-    """The independent answer about the statement or one assumption, or none when it was not asked.
+    """The independent answer about one subject, or none when it was not asked.
 
-    It is the judgement of the model named in ``record``, never a person's approval.
+    It is the judgement of the model named in ``record``, never a person's approval. Input limits
+    have the answer ``cannot_tell`` without a record when nothing is known to call the function.
     """
 
     subject: CheckSubject
@@ -189,9 +416,42 @@ class CheckUse:
                      read.optional("answer", lambda name: read.enum(name, CheckAnswer)),
                      read.optional("record", lambda name: read_ref(read, name)))
         read.done()
-        if (result.answer is None) != (result.record is None):
+        by_rule = result.subject is CheckSubject.INPUT_LIMITS and result.answer is CheckAnswer.CANNOT_TELL
+        if (result.answer is None) != (result.record is None) and not by_rule:
             raise ValueError(f"{where} requires answer and record together")
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class RuledOutInput:
+    """A condition of the contract that leaves out the reported input, and the two answers that allowed it.
+
+    ``assumption_check`` says that the condition is true. ``input_check`` says that the source shows
+    the reported input never arrives. The code may well fail on that input: the finding is not real
+    only because no caller passes it.
+    """
+
+    assumption_id: str
+    kind: AssumptionKind
+    assumption_check: DocumentRef
+    input_check: DocumentRef
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RuledOutInput:
+        read = Fields(raw, where)
+        result = cls(read.identifier("assumption_id"), read.enum("kind", AssumptionKind),
+                     read_ref(read, "assumption_check"), read_ref(read, "input_check"))
+        read.done()
+        if result.kind not in SHOWN_BY_SOURCE:
+            raise ValueError(f"{where} rests on a {result.kind.value}, which source cannot show")
+        return result
+
+    @property
+    def answers(self) -> tuple[CheckUse, CheckUse]:
+        """How ``checks`` lists the two answers."""
+        yes = CheckAnswer.YES
+        return (CheckUse(CheckSubject.ASSUMPTION, self.assumption_id, yes, self.assumption_check),
+                CheckUse(CheckSubject.REPORTED_INPUT, self.assumption_id, yes, self.input_check))
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +523,54 @@ class EarlierDecision:
         return cls(result.ref, result.outcome, result.snapshot, round_id)
 
 
+@dataclass(frozen=True, slots=True)
+class SharedPart:
+    """What a decision rests on in another contract, because functions there keep the same facts.
+
+    ``facts`` is what had to be proved for those functions, and the rest is what the proofs rely on.
+    ``rests_on`` names the differences to the deployed program that touch any of it.
+    """
+
+    contract: DocumentRef
+    model: DocumentRef
+    facts: tuple[FactUse, ...]
+    assumptions: tuple[AssumptionUse, ...]
+    correspondence: tuple[CorrespondenceUse, ...]
+    checks: tuple[CheckUse, ...]
+    rests_on: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> SharedPart:
+        read = Fields(raw, where)
+        result = cls(
+            read_ref(read, "contract"), read_ref(read, "model"),
+            read.items("facts", FactUse.from_mapping, limit=10_000),
+            read.items("assumptions", AssumptionUse.from_mapping),
+            read.items("correspondence", CorrespondenceUse.from_mapping, limit=100_000),
+            read.items("checks", CheckUse.from_mapping), read.scalars("rests_on", "identifier"))
+        read.done()
+        _check_uses(result, where)
+        return result
+
+
+def _check_uses(row: SharedPart | DeterminationResult, where: str) -> None:
+    unique_by(row.facts, lambda item: f"{item.fact}:{item.function_id}:{item.problem}", f"{where}.facts")
+    unique_by(row.assumptions, lambda item: item.assumption_id, f"{where}.assumptions")
+    unique_by(row.correspondence, lambda item: item.function_id, f"{where}.correspondence")
+    unique_by(row.checks, lambda item: f"{item.subject.value}:{item.subject_id}", f"{where}.checks")
+
+
+def _check_ruled_out(row: DeterminationResult, inputs: tuple[RuledOutInput, ...]) -> None:
+    unique_by(inputs, lambda item: item.assumption_id, "result.ruled_out_inputs")
+    allowed = {answer for item in inputs for answer in item.answers}
+    asked = {check for check in row.checks if check.subject is CheckSubject.REPORTED_INPUT}
+    if not allowed <= set(row.checks) or row.outcome is Outcome.REFUTED and not asked <= allowed:
+        raise ValueError("a refutation names every condition that leaves out the reported input, with the yes to that "
+                         "condition and the yes that the input never arrives")
+    if unknown := {item.assumption_id for item in inputs} - {item.assumption_id for item in row.assumptions}:
+        raise ValueError(f"result.ruled_out_inputs names {min(unknown)}, which is not among its assumptions")
+
+
 def decision_basis(outcome: Outcome, previous: EarlierDecision | None, *, reused: bool,
                    ran_again: bool) -> DecisionBasis:
     """The only basis a decision may report, given the previous one and what was done this time."""
@@ -284,6 +592,16 @@ class DeterminationResult(Document):
 
     Every outcome is a machine decision. ``checks`` lists what the independent check said, also when
     the claim stays undecided.
+
+    ``facts`` lists what had to be proved about the component's own objects. ``remaining_effects``
+    are what a refutation still allows to happen in place of the claimed failure. With
+    ``may_abort`` the program may stop, a possible denial of service: that is never shown as safe.
+    ``other_versions`` has the evidence for further compiled versions of the function. ``shared`` has
+    one entry for each other contract whose functions keep a fact that this decision relies on.
+    ``ruled_out_inputs`` has every condition a refutation needs because it leaves out the reported
+    input. Every refutation says so, and none needed is an empty list. Other outcomes have ``None``.
+    ``standing_assumptions`` is what a refutation takes for granted because it relies on ``facts`` or
+    on those under ``shared``. Nobody checks it. A confirmed result relies on no fact.
     """
 
     SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
@@ -313,6 +631,13 @@ class DeterminationResult(Document):
     previous: EarlierDecision | None
     evidence_from: EarlierDecision | None
     cost: Cost
+    facts: tuple[FactUse, ...] = ()
+    build: BuildUse | None = None
+    remaining_effects: tuple[RemainingEffect, ...] = ()
+    other_versions: tuple[VersionEvidence, ...] = ()
+    shared: tuple[SharedPart, ...] = ()
+    ruled_out_inputs: tuple[RuledOutInput, ...] | None = optional_field(None)
+    standing_assumptions: tuple[StandingAssumption, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationResult:
@@ -337,12 +662,21 @@ class DeterminationResult(Document):
             part("removal", RemovalEvidence),
             read_dependencies(read, "depends_on", 1), read.enum("basis", DecisionBasis),
             read.text("basis_reason"), part("previous", EarlierDecision), part("evidence_from", EarlierDecision),
-            read_cost(read),
+            read_cost(read), read.items("facts", FactUse.from_mapping, limit=10_000), part("build", BuildUse),
+            read.enums("remaining_effects", RemainingEffect),
+            read.items("other_versions", VersionEvidence.from_mapping, limit=64),
+            read.optional("shared", lambda name: read.items(name, SharedPart.from_mapping, limit=64)) or (),
+            read.optional("ruled_out_inputs", lambda name: read.items(
+                name, RuledOutInput.from_mapping, limit=64)),
+            read.optional("standing_assumptions", lambda name: read.enums(name, StandingAssumption)) or (),
         )
         read.done()
-        unique_by(result.assumptions, lambda row: row.assumption_id, "result.assumptions")
-        unique_by(result.correspondence, lambda row: row.function_id, "result.correspondence")
-        unique_by(result.checks, lambda row: f"{row.subject.value}:{row.subject_id}", "result.checks")
+        _check_uses(result, "result")
+        unique_by(result.other_versions, lambda row: row.function_id, "result.other_versions")
+        unique_by(result.shared, lambda row: row.contract.id, "result.shared")
+        if result.shared and (result.contract is None or result.contract.id in {
+                row.contract.id for row in result.shared}):
+            raise ValueError("result.shared lists other contracts than the one the decision is about")
         result._check_basis()
         if (result.outcome is Outcome.UNDECIDED) != (result.undecided_reason is not None):
             raise ValueError("result requires undecided_reason exactly when it is undecided")
@@ -362,6 +696,17 @@ class DeterminationResult(Document):
                 or result.counterexample is not None):
             raise ValueError("a refuted result requires proof, satisfiability and sensitivity evidence, "
                              "and no counterexample")
+        if result.remaining_effects and result.outcome is not Outcome.REFUTED:
+            raise ValueError("only a refutation leaves remaining effects")
+        if (result.ruled_out_inputs is None) == (result.outcome is Outcome.REFUTED):
+            raise ValueError("a refutation, and nothing else, says which conditions leave out the reported input")
+        _check_ruled_out(result, result.ruled_out_inputs or ())
+        relies = result.outcome is Outcome.REFUTED and bool(result.facts or result.shared)
+        if bool(result.standing_assumptions) != relies:
+            raise ValueError("a refutation that relies on a fact about an object, and nothing else, says what that "
+                             "takes for granted")
+        if (result.build is None) != (result.proposition is None):
+            raise ValueError("result requires the analysed build exactly when it has a proposition")
         if result.outcome is Outcome.CONFIRMED and (result.counterexample is None or result.proof is not None):
             raise ValueError("a confirmed result requires a counterexample and no proof")
         return result
@@ -388,10 +733,29 @@ class DeterminationResult(Document):
             raise ValueError("an undecided result has no evidence to recheck")
 
     @property
+    def run_use(self) -> RunUse:
+        """Empty unless the decision rests on a native run, so a refutation never depends on input limits."""
+        used = RunUse.of(self.counterexample.native if self.counterexample else None)
+        if used == RunUse() and self.undecided_reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
+            return RunUse(entry=self.undecided_subject)
+        return used
+
+    @property
+    def judged(self) -> tuple[AssumptionUse, ...]:
+        """What this decision believes about code in the target without a proof, in any contract."""
+        return tuple(row for part in (self, *self.shared) for row in part.assumptions
+                     if row.support is AssumptionSupport.JUDGED)
+
+    @property
+    def carries_over(self) -> bool:
+        """Whether no stated difference between the builds touches what this decision rests on."""
+        return self.build is not None and not self.build.rests_on and not any(row.rests_on for row in self.shared)
+
+    @property
     def level(self) -> CorrespondenceLevel:
         """The weakest correspondence among the functions the decision covers."""
-        return min((row.level for row in self.correspondence), key=lambda level: level.rank,
-                   default=CorrespondenceLevel.NONE)
+        return min((row.level for part in (self, *self.shared) for row in part.correspondence),
+                   key=lambda level: level.rank, default=CorrespondenceLevel.NONE)
 
     @property
     def ref(self) -> DocumentRef:

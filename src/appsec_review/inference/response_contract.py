@@ -1078,6 +1078,126 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # 13. Independent check of one Lean statement, harness or assumption
+    if schema == "appsec-review/statement-check-answer/1":
+        enums = _load_schema_enums("lean/statement-check-answer.schema.json")
+        expected_format = {
+            "required": ["schema", "reason", "answer"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "reason": "<what was compared and what was found, with path:line references>",
+                "answer": "yes | no | cannot_tell",
+            },
+        }
+        invariants = (
+            "Exact closed top-level keys `{schema, reason, answer}`, with `reason` a non-empty string of at most 20000 characters.",
+            "`answer` is about `check.question` only. When it is `\"cannot_tell\"`, `reason` names the missing material.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
+    # 14. The statement that answers one finding; application code renders the Lean text
+    if schema == "appsec-review/lean-statement-choice/1":
+        enums = _load_schema_enums("lean/lean-statement-choice.schema.json")
+        expected_format = {
+            "additionalProperties": False,
+            "variants": {
+                "property": {
+                    "skeleton": {
+                        "schema": schema,
+                        "answer": "property",
+                        "function_id": "<one of functions[].function_id>",
+                        "property": {
+                            "template": "postcondition",
+                            "ensures": "<expression, or null when the template does not use it>",
+                            "effect": None,
+                            "guard": None,
+                            "measure": None,
+                            "bound": None,
+                            "may_throw": False,
+                            "may_abort": False,
+                        },
+                        "claimed_failure": None,
+                        "error_kinds": [],
+                        "assumptions": [{
+                            "assumption_id": "<each ID in answer_for of the chosen function>",
+                            "excludes_finding": False,
+                        }],
+                        "rationale": "<why the claimed failure would make this statement false>",
+                    },
+                },
+                "no_property": {
+                    "skeleton": {
+                        "schema": schema,
+                        "answer": "no_property",
+                        "rationale": "<why no supplied template can answer the finding>",
+                    },
+                },
+            },
+        }
+        invariants = (
+            "Return exactly one of the two variants with exactly its keys, and never add Lean source.",
+            "`property` carries all eight keys. `no_undefined_behavior` uses no expression, `postcondition` uses `ensures`, `guarded_effect` uses `effect` and `guard`, and `bounded_output` uses `measure` and `bound`. Every other expression MUST be `null`.",
+            "`template` MUST be one of the supplied `templates` and `function_id` one of the supplied `functions`.",
+            "`claimed_failure` MUST be text when `claimed_failure_needed` is true and `fixed` does not already give it, and `null` when `claimed_failure_needed` is false.",
+            "`error_kinds` MUST be empty when the supplied `error_kinds` are `fixed_by_the_rule`, and for every template except `no_undefined_behavior`.",
+            "`assumptions` MUST answer every ID in `answer_for` of the chosen function exactly once. Beyond those it only names supplied assumptions whose `excludes_finding` is true.",
+            "Values listed in `fixed` MUST NOT change.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
+    # 15. Part of a proof of one fixed Lean statement; the proof checkers decide whether the whole holds
+    if schema == "appsec-review/lean-proof-answer/2":
+        enums = _load_schema_enums("lean/lean-proof-answer.schema.json")
+        blank = {"schema": schema, "definitions": None, "lemmas": [], "more": False, "needs": [], "missing": None}
+        expected_format = {
+            "required": ["schema", "answer", "definitions", "lemmas", "more", "needs", "missing", "rationale"],
+            "additionalProperties": False,
+            "variants": {
+                "lemmas": {
+                    "skeleton": {
+                        **blank,
+                        "answer": "lemmas",
+                        "definitions": "<Lean commands that come before the lemmas, or null>",
+                        "lemmas": [{
+                            "name": "<a new name>",
+                            "statement": "<binders, colon and type, or null for the supplied theorem>",
+                            "proof": "<the proof, usually starting with by>",
+                            "offered": True,
+                        }],
+                        "rationale": "<how the proof works>",
+                    },
+                },
+                "needs": {
+                    "skeleton": {
+                        **blank,
+                        "answer": "needs",
+                        "needs": [{"function": "<a module listed in called>",
+                                   "lemma": "<what has to hold for every call, in Lean or in words>"}],
+                        "rationale": "<what these lemmas are needed for>",
+                    },
+                },
+                "gave_up": {
+                    "skeleton": {
+                        **blank,
+                        "answer": "gave_up",
+                        "missing": "<the input that breaks the statement, or the fact that is not stated>",
+                        "rationale": "<why no proof can work without it>",
+                    },
+                },
+            },
+        }
+        invariants = (
+            "Return exactly one of the three variants with all eight keys.",
+            "`lemmas` have different names. A proof may only use lemmas that stand before it.",
+            "The lemma with the supplied `theorem` as its name MUST have a null `statement` and be the last one. Every other `statement` MUST be text. Without a supplied `theorem`, no lemma has that name.",
+            "No text contains `import`, `sorry`, `axiom`, `native_decide` or `bv_decide`.",
+            "`more` is only true when the wanted lemmas are not yet proved by this answer, and never together with the supplied `theorem`.",
+            "`needs` only names modules listed in `called`.",
+            "`missing` MUST name a concrete input or fact when `answer` is `\"gave_up\"`.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
     # Fallback generic structured JSON contract for synthetic test schemas
     return ResponseContract(
         schema=schema or "json-object",

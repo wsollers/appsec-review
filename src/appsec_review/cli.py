@@ -23,6 +23,7 @@ from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.runner import JobRunner
 from appsec_review.runtime import GraphRunner, active_job_ids, job_is_enabled
 from appsec_review.jobs.cataloging import source_fingerprint
+from appsec_review.lean.statement_check_cli import add_parser as add_lean_parser, run as run_lean
 from appsec_review.signing.cli import (
     add_parser as add_signing_parser, load_signing_config, run as run_signing,
 )
@@ -359,30 +360,22 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--iteration-request",
                      help="immutable run-owned request reference JSON for job_build_iteration only")
     run.add_argument("--upstream-from-run", action="store_true",
-                     help="bind the run's accepted handoffs of the upstream jobs wave1_review would pass")
+                     help="refuse to start unless every enabled job whose artifacts this job reads has completed "
+                          "in the run")
     run.add_argument("--admit-manual-poc", action="store_true",
                      help="explicitly bind a manually run, disabled PoC job when rerunning the final gate")
     run.add_argument("--no-build", action="store_true",
                      help="run a source-only review without executing target builds (sets build_capture.mode=disabled)")
 
-    def add_cbmc_choice(command: argparse.ArgumentParser) -> None:
-        cbmc_group = command.add_mutually_exclusive_group()
-        cbmc_group.add_argument(
-            "--cbmc",
-            dest="cbmc",
-            action="store_true",
-            default=None,
-            help="enable job_cbmc_analysis bounded model checking for this run",
-        )
-        cbmc_group.add_argument(
-            "--no-cbmc",
-            dest="cbmc",
-            action="store_false",
-            default=None,
-            help="disable job_cbmc_analysis bounded model checking for this run",
-        )
+    def add_checker_choices(command: argparse.ArgumentParser) -> None:
+        for name in ("cbmc", "esbmc"):
+            group = command.add_mutually_exclusive_group()
+            group.add_argument(f"--{name}", dest=name, action="store_true", default=None,
+                               help=f"enable job_{name}_analysis bounded model checking for this run")
+            group.add_argument(f"--no-{name}", dest=name, action="store_false", default=None,
+                               help=f"disable job_{name}_analysis bounded model checking for this run")
 
-    add_cbmc_choice(run)
+    add_checker_choices(run)
 
     def target_choice(command: argparse.ArgumentParser) -> None:
         choice = command.add_mutually_exclusive_group(required=True)
@@ -400,7 +393,7 @@ def parser() -> argparse.ArgumentParser:
                        help="native debug-symbol compiler family for this run (default: clang)")
     start.add_argument("--no-build", action="store_true",
                        help="run a source-only review without executing target builds (sets build_capture.mode=disabled)")
-    add_cbmc_choice(start)
+    add_checker_choices(start)
 
     quick = commands.add_parser(
         "quick-review",
@@ -461,7 +454,7 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="run a source-only review without executing target builds (sets build_capture.mode=disabled)",
     )
-    add_cbmc_choice(quick)
+    add_checker_choices(quick)
 
     export_gh = commands.add_parser(
         "export-github",
@@ -589,6 +582,7 @@ def parser() -> argparse.ArgumentParser:
                       help="also inspect enabled manual catalog images not referenced by configuration")
 
     add_signing_parser(commands)
+    add_lean_parser(commands)
 
     commands.add_parser("schedules", help="print configured schedules")
     return root
@@ -607,6 +601,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_signing(args, lambda: (
             load_config(args.config, profile=args.profile)
             if getattr(args, "all_pinned", False) else load_signing_config(args.config)))
+    if args.command == "lean":
+        return run_lean(args, lambda: load_config(args.config, profile=args.profile))
     if args.command == "update-image-pins":
         from appsec_review.config.loader import _config_source
         from appsec_review.container_runtime.build_executor import _run
@@ -659,7 +655,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     compiler = getattr(args, "compiler_target", None)
     collection_only = getattr(args, "collection_only", False)
     no_build = bool(getattr(args, "no_build", False))
-    cbmc = getattr(args, "cbmc", None)
+    choices = {name: getattr(args, name, None) for name in ("cbmc", "esbmc")}
     use_cbmc_env = True
     if collection_only and args.system is not None:
         parser().error("--collection-only requires an existing --target checkout")
@@ -678,19 +674,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             if no_build and not recorded_no_build:
                 raise ValueError("cannot enable --no-build when resuming a build-enabled run; start a fresh run")
             no_build = recorded_no_build
-            recorded_cbmc = recorded.get("cbmc")
-            if type(recorded_cbmc) is bool:
-                if cbmc is not None and cbmc != recorded_cbmc:
-                    raise ValueError("cannot change --cbmc/--no-cbmc selection when resuming an existing run; start a fresh run")
-                cbmc = recorded_cbmc
-            else:
-                if cbmc is not None:
-                    raise ValueError("cannot change --cbmc/--no-cbmc selection when resuming an existing run; start a fresh run")
-                cbmc = None
+            for name, choice in choices.items():
+                recorded_choice = recorded.get(name) if type(recorded.get(name)) is bool else None
+                if choice is not None and choice != recorded_choice:
+                    raise ValueError(f"cannot change --{name}/--no-{name} selection when resuming an existing run; "
+                                     "start a fresh run")
+                choices[name] = recorded_choice
             use_cbmc_env = False
     config = load_config(args.config, profile=args.profile, compiler_target=compiler,
                          collection_only=collection_only, no_build=no_build,
-                         cbmc=cbmc, _use_cbmc_env=use_cbmc_env)
+                         **choices, _use_cbmc_env=use_cbmc_env)
     if args.command == "export-github":
         if not args.run_id or args.run_id in {".", ".."} or "/" in args.run_id or "\\" in args.run_id:
             parser().error(f"invalid --run-id: {args.run_id!r}")
@@ -1012,7 +1005,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if not job_is_enabled(config, args.job_id) and args.job_id not in MANUAL_JOB_IDS:
         raise ValueError(f"job is disabled by configuration: {args.job_id}")
-    from appsec_review.orchestration.topology import describe_wave1, verify_completed_upstreams
+    from appsec_review.orchestration.topology import describe_wave1, required_upstreams, verify_completed_upstreams
     from appsec_review.runtime.launch import configured_target, launch, launch_inputs
     from appsec_review.storage import RunStore
 
@@ -1025,12 +1018,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         included = MANUAL_JOB_IDS & {args.job_id}
         if args.admit_manual_poc:
             included = included | {"job_poc_generation"}
-        entry = next((item for item in describe_wave1(config, registry, include=included)["jobs"]
-                      if item["job_id"] == args.job_id), None)
-        if entry is None:
-            raise ValueError(f"job is not in wave1_review: {args.job_id}")
-        verify_completed_upstreams(RunStore(config.runtime.runs_dir).resolve(args.run_id),
-                                   entry["upstream_jobs"])
+        required = required_upstreams(describe_wave1(config, registry, include=included), args.job_id)
+        verify_completed_upstreams(RunStore(config.runtime.runs_dir).resolve(args.run_id), required)
     if args.job_id == "job_build_iteration":
         if not args.run_id or not args.iteration_request:
             parser().error("job_build_iteration requires --run-id and --iteration-request")

@@ -60,6 +60,7 @@ SAST_PRODUCER_JOBS: frozenset[str] = frozenset({
     "job_codeql_analysis",
     "job_clang_static_analysis",
     "job_cbmc_analysis",
+    "job_esbmc_analysis",
     "job_artifact_security_analysis",
 })
 
@@ -184,6 +185,7 @@ _SAST_PRODUCER_NAMES = frozenset({
     "clang-tidy",
     "codeql",
     "cppcheck",
+    "esbmc",
     "flawfinder",
     "gitleaks",
     "grype",

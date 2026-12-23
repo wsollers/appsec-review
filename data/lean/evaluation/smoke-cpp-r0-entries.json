@@ -1,0 +1,4142 @@
+{
+ "schema": "appsec-review/formalization-entry-functions/1",
+ "list_id": "smoke-cpp-r0",
+ "snapshot_id": "smoke-cpp-r0",
+ "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+ "contracts_at": "850e5fd7f993fb6de4a53661dc35a4f8bd16f9cb",
+ "contracts": [
+  "smoke-app",
+  "smoke-app-games",
+  "smoke-app-media",
+  "smoke-app-saves",
+  "smoke-app-server",
+  "smoke-core",
+  "smoke-edge-archive",
+  "smoke-edge-auth",
+  "smoke-edge-codec",
+  "smoke-edge-main",
+  "smoke-edge-request",
+  "smoke-edge-session",
+  "smoke-edge-store",
+  "smoke-edge-synthetic",
+  "smoke-udp",
+  "smoke-udp-fields",
+  "smoke-udp-net",
+  "smoke-udp-program",
+  "smoke-udp-server"
+ ],
+ "programs": [
+  {
+   "program_id": "camera-api",
+   "main_path": "app/src/api.cpp"
+  },
+  {
+   "program_id": "smoke_server",
+   "main_path": "src/main.cpp"
+  },
+  {
+   "program_id": "smoke_synthetic",
+   "main_path": "src/synthetic.cpp"
+  },
+  {
+   "program_id": "studio-udp-server",
+   "main_path": "gameserver/src/udp_server.cpp"
+  }
+ ],
+ "entries": [
+  {
+   "function_id": "anonymous-namespace-.subject:503a62ebda",
+   "name": "(anonymous namespace)::subject",
+   "linkage_name": "_ZN12_GLOBAL__N_17subjectB5cxx11ERKN7httplib7RequestE",
+   "source_path": "app/src/api.cpp",
+   "start_line": 25,
+   "end_line": 42,
+   "contract_id": "smoke-app-server",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.handle:a1af60aa82",
+   "name": "(anonymous namespace)::handle",
+   "linkage_name": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE",
+   "source_path": "app/src/api.cpp",
+   "start_line": 44,
+   "end_line": 71,
+   "contract_id": "smoke-app-server",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "main:864f1181cd",
+   "name": "main",
+   "linkage_name": "main",
+   "source_path": "app/src/api.cpp",
+   "start_line": 74,
+   "end_line": 109,
+   "contract_id": "smoke-app-server",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "main.-unnamed-.operator:3eb3e1665b",
+   "name": "main::(unnamed)::operator()",
+   "linkage_name": "_ZZ4mainENK3$_0clEv",
+   "source_path": "app/src/api.cpp",
+   "start_line": 84,
+   "end_line": 84,
+   "contract_id": "smoke-app-server",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "main.-unnamed-.operator:2b2bdfa329",
+   "name": "main::(unnamed)::operator()",
+   "linkage_name": "_ZZ4mainENK3$_1clERKN7httplib7RequestERNS0_8ResponseENSt15__exception_ptr13exception_ptrE",
+   "source_path": "app/src/api.cpp",
+   "start_line": 88,
+   "end_line": 99,
+   "contract_id": "smoke-app-server",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.collection:c218f2d078",
+   "name": "camera::collection",
+   "linkage_name": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+   "source_path": "app/src/collection.cpp",
+   "start_line": 11,
+   "end_line": 62,
+   "contract_id": "smoke-app-media",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.compute_checkout_order:5115175972",
+   "name": "camera::compute_checkout_order",
+   "linkage_name": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 199,
+   "end_line": 214,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.compute_hmac_sha256_hex:139d36dbbb",
+   "name": "camera::compute_hmac_sha256_hex",
+   "linkage_name": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 216,
+   "end_line": 219,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.verify_store_receipt:379918faac",
+   "name": "camera::verify_store_receipt",
+   "linkage_name": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 221,
+   "end_line": 267,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes:6249a963d1",
+   "name": "camera::register_economy_routes",
+   "linkage_name": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 269,
+   "end_line": 387,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.operator:c4f3e4323d",
+   "name": "camera::register_economy_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 270,
+   "end_line": 276,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.operator:fbc9c74903",
+   "name": "camera::register_economy_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 278,
+   "end_line": 284,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.operator:ea5b656989",
+   "name": "camera::register_economy_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 286,
+   "end_line": 321,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.operator:40d126c9e1",
+   "name": "camera::register_economy_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 323,
+   "end_line": 355,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.operator:db1fedc7f6",
+   "name": "camera::register_economy_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 357,
+   "end_line": 386,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes:cffa2e6efd",
+   "name": "camera::register_game_routes",
+   "linkage_name": "_ZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 118,
+   "end_line": 254,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:cab07ef9b2",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 119,
+   "end_line": 122,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:39e365b6ee",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 124,
+   "end_line": 127,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:1dac148f42",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 129,
+   "end_line": 132,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:0edb09207e",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 134,
+   "end_line": 137,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:09ab0483c2",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 139,
+   "end_line": 142,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:94a2b378b5",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 144,
+   "end_line": 147,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:6ee67a92f0",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 150,
+   "end_line": 154,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:f65358a467",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_7clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 157,
+   "end_line": 161,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:67d9f9ef7d",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_8clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 164,
+   "end_line": 168,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:6ac314ed38",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_9clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 171,
+   "end_line": 175,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:bca885f61a",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_10clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 178,
+   "end_line": 182,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:17cefc63a6",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_11clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 185,
+   "end_line": 236,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:b13783fcab",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_12clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 238,
+   "end_line": 241,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:267f4231e1",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_13clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 243,
+   "end_line": 246,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.operator:173b8f3479",
+   "name": "camera::register_game_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_14clESC_RNS0_8ResponseE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 249,
+   "end_line": 253,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.mint_session_ticket:1bfe2301f1",
+   "name": "camera::mint_session_ticket",
+   "linkage_name": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 225,
+   "end_line": 257,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.verify_partner_webhook:c386ed6bc5",
+   "name": "camera::verify_partner_webhook",
+   "linkage_name": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 259,
+   "end_line": 295,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes:3903d5f813",
+   "name": "camera::register_matchmaking_routes",
+   "linkage_name": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 297,
+   "end_line": 402,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:76566674c1",
+   "name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 298,
+   "end_line": 326,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:5cd0948da3",
+   "name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 329,
+   "end_line": 333,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:f3f67ab5b8",
+   "name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 336,
+   "end_line": 340,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:80cd7ff9b7",
+   "name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 343,
+   "end_line": 367,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.operator:b11f72d9e6",
+   "name": "camera::register_matchmaking_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 369,
+   "end_line": 401,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.coordinates:f25bd70173",
+   "name": "camera::coordinates",
+   "linkage_name": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+   "source_path": "app/src/media.cpp",
+   "start_line": 27,
+   "end_line": 30,
+   "contract_id": "smoke-app-media",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.photo:ff1076a5d4",
+   "name": "camera::photo",
+   "linkage_name": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+   "source_path": "app/src/media.cpp",
+   "start_line": 32,
+   "end_line": 56,
+   "contract_id": "smoke-app-media",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.Problem.Problem:05e79ee4d1",
+   "name": "camera::Problem::Problem",
+   "linkage_name": "_ZN6camera7ProblemC2EiPKc",
+   "source_path": "app/src/media.hpp",
+   "start_line": 16,
+   "end_line": 16,
+   "contract_id": "smoke-app-media",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.parse_save_container:e454b0248d",
+   "name": "camera::parse_save_container",
+   "linkage_name": "_ZN6camera20parse_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 204,
+   "end_line": 275,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.inspect_minidump_header:c594c5963b",
+   "name": "camera::inspect_minidump_header",
+   "linkage_name": "_ZN6camera23inspect_minidump_headerERKSt6vectorIhSaIhEE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 277,
+   "end_line": 313,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.scrub_crash_environment:f273ab740c",
+   "name": "camera::scrub_crash_environment",
+   "linkage_name": "_ZN6camera23scrub_crash_environmentERKN8nlohmann4jsonE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 315,
+   "end_line": 331,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes:6dc6342467",
+   "name": "camera::register_save_crash_routes",
+   "linkage_name": "_ZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 333,
+   "end_line": 451,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.operator:8996440cdc",
+   "name": "camera::register_save_crash_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 334,
+   "end_line": 340,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.operator:81eb084d77",
+   "name": "camera::register_save_crash_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 343,
+   "end_line": 351,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.operator:a9750c20c8",
+   "name": "camera::register_save_crash_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 354,
+   "end_line": 376,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.operator:d8973f1b11",
+   "name": "camera::register_save_crash_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 378,
+   "end_line": 421,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.operator:8827b51664",
+   "name": "camera::register_save_crash_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 423,
+   "end_line": 430,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.operator:c79f2a7e8e",
+   "name": "camera::register_save_crash_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 433,
+   "end_line": 440,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.operator:1933975802",
+   "name": "camera::register_save_crash_routes::(unnamed)::operator()",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 443,
+   "end_line": 450,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "studio_udp.read_be32:92815106da",
+   "name": "studio_udp::read_be32",
+   "linkage_name": "_ZN10studio_udp9read_be32EPKh",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 47,
+   "end_line": 51,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.pack_datagram:45c26e4090",
+   "name": "studio_udp::pack_datagram",
+   "linkage_name": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 61,
+   "end_line": 73,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.pack_datagram:5afaea1abf",
+   "name": "studio_udp::pack_datagram",
+   "linkage_name": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 61,
+   "end_line": 73,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.unpack_datagram:4627f7e9eb",
+   "name": "studio_udp::unpack_datagram",
+   "linkage_name": "_ZN10studio_udp15unpack_datagramEPKhmRNS_13DatagramFrameE",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 75,
+   "end_line": 92,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.hex_encode:7ca256a2d2",
+   "name": "studio_udp::hex_encode",
+   "linkage_name": "_ZN10studio_udp10hex_encodeB5cxx11EPKhm",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 157,
+   "end_line": 166,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.base64url_encode:954bf7ccbc",
+   "name": "studio_udp::base64url_encode",
+   "linkage_name": "_ZN10studio_udp16base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 168,
+   "end_line": 201,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.sha256:a89845ccaf",
+   "name": "studio_udp::sha256",
+   "linkage_name": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 355,
+   "end_line": 356,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.hmac_sha256:4129f5a617",
+   "name": "studio_udp::hmac_sha256",
+   "linkage_name": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 359,
+   "end_line": 383,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.verify_session_ticket:2764a474e9",
+   "name": "studio_udp::verify_session_ticket",
+   "linkage_name": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 385,
+   "end_line": 452,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.verify_session_ticket:d0d01b099c",
+   "name": "studio_udp::verify_session_ticket",
+   "linkage_name": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 385,
+   "end_line": 452,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.handle_signal:a35d77d4df",
+   "name": "(anonymous namespace)::handle_signal",
+   "linkage_name": "_ZN12_GLOBAL__N_113handle_signalEi",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 94,
+   "end_line": 96,
+   "contract_id": "smoke-udp-program",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.now_epoch_ms:353ee735b9",
+   "name": "(anonymous namespace)::now_epoch_ms",
+   "linkage_name": "_ZN12_GLOBAL__N_112now_epoch_msEv",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 98,
+   "end_line": 103,
+   "contract_id": "smoke-udp-program",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.json_string:ffcb2416bc",
+   "name": "(anonymous namespace)::json_string",
+   "linkage_name": "_ZN12_GLOBAL__N_111json_stringERKN8nlohmann4jsonEPKcRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 105,
+   "end_line": 123,
+   "contract_id": "smoke-udp-fields",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.json_double:49a015fcca",
+   "name": "(anonymous namespace)::json_double",
+   "linkage_name": "_ZN12_GLOBAL__N_111json_doubleERKN8nlohmann4jsonEPKcd",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 125,
+   "end_line": 131,
+   "contract_id": "smoke-udp-fields",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.json_int64:8a8fc6708d",
+   "name": "(anonymous namespace)::json_int64",
+   "linkage_name": "_ZN12_GLOBAL__N_110json_int64ERKN8nlohmann4jsonEPKcl",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 133,
+   "end_line": 142,
+   "contract_id": "smoke-udp-fields",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.json_vec3:24cb3f1cb1",
+   "name": "(anonymous namespace)::json_vec3",
+   "linkage_name": "_ZN12_GLOBAL__N_19json_vec3ERKN8nlohmann4jsonEPKcRKSt5arrayIdLm3EE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 144,
+   "end_line": 163,
+   "contract_id": "smoke-udp-fields",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.format_endpoint:ace8a6c608",
+   "name": "(anonymous namespace)::format_endpoint",
+   "linkage_name": "_ZN12_GLOBAL__N_115format_endpointB5cxx11ERK16sockaddr_storage",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 165,
+   "end_line": 181,
+   "contract_id": "smoke-udp-net",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.sanitize_http_segment:ed4f97f2de",
+   "name": "(anonymous namespace)::sanitize_http_segment",
+   "linkage_name": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 183,
+   "end_line": 192,
+   "contract_id": "smoke-udp-net",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.post_camera_rig:31db1d3584",
+   "name": "(anonymous namespace)::post_camera_rig",
+   "linkage_name": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 194,
+   "end_line": 299,
+   "contract_id": "smoke-udp-net",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.ticket_hmac_key:83dd3b5e95",
+   "name": "(anonymous namespace)::ticket_hmac_key",
+   "linkage_name": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 326,
+   "end_line": 329,
+   "contract_id": "smoke-udp-program",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0",
+   "name": "(anonymous namespace)::StudioUdpServer::StudioUdpServer",
+   "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 333,
+   "end_line": 652,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+   "name": "(anonymous namespace)::StudioUdpServer::handle_datagram",
+   "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 344,
+   "end_line": 393,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+   "name": "(anonymous namespace)::StudioUdpServer::ensure_session",
+   "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 396,
+   "end_line": 425,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+   "name": "(anonymous namespace)::StudioUdpServer::on_ticket_join",
+   "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServer14on_ticket_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 427,
+   "end_line": 470,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+   "name": "(anonymous namespace)::StudioUdpServer::on_client_join",
+   "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServer14on_client_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 472,
+   "end_line": 488,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+   "name": "(anonymous namespace)::StudioUdpServer::on_state_tick",
+   "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServer13on_state_tickERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 490,
+   "end_line": 521,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+   "name": "(anonymous namespace)::StudioUdpServer::on_camera_sync",
+   "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServer14on_camera_syncERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 523,
+   "end_line": 568,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3",
+   "name": "(anonymous namespace)::StudioUdpServer::on_diag_console",
+   "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServer15on_diag_consoleERKN8nlohmann4jsonE",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 570,
+   "end_line": 648,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.run_ping:8ade05bbb8",
+   "name": "(anonymous namespace)::run_ping",
+   "linkage_name": "_ZN12_GLOBAL__N_18run_pingEPKcS1_",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 659,
+   "end_line": 737,
+   "contract_id": "smoke-udp-program",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "main:97b5139e1b",
+   "name": "main",
+   "linkage_name": "main",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 741,
+   "end_line": 825,
+   "contract_id": "smoke-udp-program",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "open_bundle_entry:2168776ac1",
+   "name": "open_bundle_entry",
+   "linkage_name": "_Z17open_bundle_entryPKcPcm",
+   "source_path": "src/archive.cpp",
+   "start_line": 85,
+   "end_line": 103,
+   "contract_id": "smoke-edge-archive",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "load_bundle_index:afd76a500d",
+   "name": "load_bundle_index",
+   "linkage_name": "_Z17load_bundle_indexPKcPcm",
+   "source_path": "src/archive.cpp",
+   "start_line": 105,
+   "end_line": 131,
+   "contract_id": "smoke-edge-archive",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "verify_bundle_signature:ed8725ff28",
+   "name": "verify_bundle_signature",
+   "linkage_name": "_Z23verify_bundle_signaturePKc",
+   "source_path": "src/archive.cpp",
+   "start_line": 133,
+   "end_line": 160,
+   "contract_id": "smoke-edge-archive",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "write_stage_snapshot:9063b0546c",
+   "name": "write_stage_snapshot",
+   "linkage_name": "_Z20write_stage_snapshotPKcS0_m",
+   "source_path": "src/archive.cpp",
+   "start_line": 162,
+   "end_line": 181,
+   "contract_id": "smoke-edge-archive",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "verify_admin_digest:b538a07c5b",
+   "name": "verify_admin_digest",
+   "linkage_name": "_Z19verify_admin_digestPKcS0_",
+   "source_path": "src/auth.cpp",
+   "start_line": 67,
+   "end_line": 83,
+   "contract_id": "smoke-edge-auth",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "mint_session_ticket:d8b854e38d",
+   "name": "mint_session_ticket",
+   "linkage_name": "_Z19mint_session_ticketPcm",
+   "source_path": "src/auth.cpp",
+   "start_line": 85,
+   "end_line": 101,
+   "contract_id": "smoke-edge-auth",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "check_session_ticket:98288d8ade",
+   "name": "check_session_ticket",
+   "linkage_name": "_Z20check_session_ticketPKc",
+   "source_path": "src/auth.cpp",
+   "start_line": 103,
+   "end_line": 113,
+   "contract_id": "smoke-edge-auth",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "verify_channel_mac:cf71802f9e",
+   "name": "verify_channel_mac",
+   "linkage_name": "_Z18verify_channel_macPKcS0_",
+   "source_path": "src/auth.cpp",
+   "start_line": 115,
+   "end_line": 142,
+   "contract_id": "smoke-edge-auth",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "parse_route_envelope:6a7dd50498",
+   "name": "parse_route_envelope",
+   "linkage_name": "_Z20parse_route_envelopePKcm",
+   "source_path": "src/codec.cpp",
+   "start_line": 41,
+   "end_line": 62,
+   "contract_id": "smoke-edge-codec",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "read_correlation_id:ca55a52b81",
+   "name": "read_correlation_id",
+   "linkage_name": "_Z19read_correlation_idPKcPcm",
+   "source_path": "src/codec.cpp",
+   "start_line": 64,
+   "end_line": 84,
+   "contract_id": "smoke-edge-codec",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "unpack_frame_meta:2e86cba1f9",
+   "name": "unpack_frame_meta",
+   "linkage_name": "_Z17unpack_frame_metaPKhmPc",
+   "source_path": "src/codec.cpp",
+   "start_line": 86,
+   "end_line": 96,
+   "contract_id": "smoke-edge-codec",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "inflate_frame_block:534e9c1793",
+   "name": "inflate_frame_block",
+   "linkage_name": "_Z19inflate_frame_blockPKhmPm",
+   "source_path": "src/codec.cpp",
+   "start_line": 98,
+   "end_line": 116,
+   "contract_id": "smoke-edge-codec",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "evaluate_json_filter:6f6ec0841d",
+   "name": "evaluate_json_filter",
+   "linkage_name": "_Z20evaluate_json_filterPKcS0_",
+   "source_path": "src/codec.cpp",
+   "start_line": 118,
+   "end_line": 145,
+   "contract_id": "smoke-edge-codec",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "decode_tile_block:a808868881",
+   "name": "decode_tile_block",
+   "linkage_name": "_Z17decode_tile_blockPKhm",
+   "source_path": "src/codec.cpp",
+   "start_line": 147,
+   "end_line": 164,
+   "contract_id": "smoke-edge-codec",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "decode_percent_escapes:962f2dd655",
+   "name": "decode_percent_escapes",
+   "linkage_name": "_Z22decode_percent_escapesPKcPcm",
+   "source_path": "src/codec.cpp",
+   "start_line": 166,
+   "end_line": 185,
+   "contract_id": "smoke-edge-codec",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "main:0aa323dff7",
+   "name": "main",
+   "linkage_name": "main",
+   "source_path": "src/main.cpp",
+   "start_line": 8,
+   "end_line": 18,
+   "contract_id": "smoke-edge-main",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "StreamAssembler.StreamAssembler:8c9246583f",
+   "name": "StreamAssembler::StreamAssembler",
+   "linkage_name": "_ZN15StreamAssemblerC2Ev",
+   "source_path": "src/protocol.cpp",
+   "start_line": 9,
+   "end_line": 10,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "StreamAssembler.-StreamAssembler:5350dfaae9",
+   "name": "StreamAssembler::~StreamAssembler",
+   "linkage_name": "_ZN15StreamAssemblerD2Ev",
+   "source_path": "src/protocol.cpp",
+   "start_line": 12,
+   "end_line": 14,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "StreamAssembler.begin_frame:26c1b04f4c",
+   "name": "StreamAssembler::begin_frame",
+   "linkage_name": "_ZN15StreamAssembler11begin_frameEj",
+   "source_path": "src/protocol.cpp",
+   "start_line": 16,
+   "end_line": 34,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "StreamAssembler.append_segment:55aeb3fb24",
+   "name": "StreamAssembler::append_segment",
+   "linkage_name": "_ZN15StreamAssembler14append_segmentEPKhm",
+   "source_path": "src/protocol.cpp",
+   "start_line": 36,
+   "end_line": 52,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "StreamAssembler.finalize_frame:dc96b7cf7c",
+   "name": "StreamAssembler::finalize_frame",
+   "linkage_name": "_ZN15StreamAssembler14finalize_frameEv",
+   "source_path": "src/protocol.cpp",
+   "start_line": 54,
+   "end_line": 68,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "strip_frame_padding:cbf2069148",
+   "name": "strip_frame_padding",
+   "linkage_name": "_Z19strip_frame_paddingPKhmPhm",
+   "source_path": "src/protocol.cpp",
+   "start_line": 70,
+   "end_line": 79,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "format_wire_headers:f6dfd2d517",
+   "name": "format_wire_headers",
+   "linkage_name": "_Z19format_wire_headersPKcPcm",
+   "source_path": "src/protocol.cpp",
+   "start_line": 81,
+   "end_line": 105,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "serve_once:7dd2ca1db6",
+   "name": "serve_once",
+   "linkage_name": "_Z10serve_oncei",
+   "source_path": "src/request.cpp",
+   "start_line": 291,
+   "end_line": 302,
+   "contract_id": "smoke-edge-request",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "session_open:46cf0a4467",
+   "name": "session_open",
+   "linkage_name": "_Z12session_openPKc",
+   "source_path": "src/session.cpp",
+   "start_line": 7,
+   "end_line": 25,
+   "contract_id": "smoke-edge-session",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "session_touch:0895ee94b6",
+   "name": "session_touch",
+   "linkage_name": "_Z13session_touchP7SessionPKc",
+   "source_path": "src/session.cpp",
+   "start_line": 28,
+   "end_line": 48,
+   "contract_id": "smoke-edge-session",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "session_set_tag:9deb212e9c",
+   "name": "session_set_tag",
+   "linkage_name": "_Z15session_set_tagP7SessionPKc",
+   "source_path": "src/session.cpp",
+   "start_line": 50,
+   "end_line": 65,
+   "contract_id": "smoke-edge-session",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "session_rekey:2447be895f",
+   "name": "session_rekey",
+   "linkage_name": "_Z13session_rekeyP7SessionPKcm",
+   "source_path": "src/session.cpp",
+   "start_line": 67,
+   "end_line": 80,
+   "contract_id": "smoke-edge-session",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "session_close:c5cb861e42",
+   "name": "session_close",
+   "linkage_name": "_Z13session_closeP7Session",
+   "source_path": "src/session.cpp",
+   "start_line": 82,
+   "end_line": 88,
+   "contract_id": "smoke-edge-session",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "BlobCache.BlobCache:112cb97de1",
+   "name": "BlobCache::BlobCache",
+   "linkage_name": "_ZN9BlobCacheC2Ev",
+   "source_path": "src/store.cpp",
+   "start_line": 29,
+   "end_line": 36,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "BlobCache.put:0e44e81692",
+   "name": "BlobCache::put",
+   "linkage_name": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+   "source_path": "src/store.cpp",
+   "start_line": 38,
+   "end_line": 41,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "lookup_with_background_trim:f54eb6c281",
+   "name": "lookup_with_background_trim",
+   "linkage_name": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
+   "source_path": "src/store.cpp",
+   "start_line": 66,
+   "end_line": 81,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+   "name": "lookup_with_background_trim::(unnamed)::operator()",
+   "linkage_name": "_ZZ27lookup_with_background_trimP9BlobCachePKcPcmENK3$_0clEv",
+   "source_path": "src/store.cpp",
+   "start_line": 72,
+   "end_line": 72,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "BlobCache.update_policy:764f236702",
+   "name": "BlobCache::update_policy",
+   "linkage_name": "_ZN9BlobCache13update_policyEPKcj",
+   "source_path": "src/store.cpp",
+   "start_line": 83,
+   "end_line": 98,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "BlobCache.copy_policy_prefix:12d697a8be",
+   "name": "BlobCache::copy_policy_prefix",
+   "linkage_name": "_ZNK9BlobCache18copy_policy_prefixEPcm",
+   "source_path": "src/store.cpp",
+   "start_line": 100,
+   "end_line": 111,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "init_endpoint_record:8b18eb0e0a",
+   "name": "init_endpoint_record",
+   "linkage_name": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+   "source_path": "src/store.cpp",
+   "start_line": 113,
+   "end_line": 127,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "free_endpoint_record:bcc60be550",
+   "name": "free_endpoint_record",
+   "linkage_name": "_Z20free_endpoint_recordP14EndpointRecord",
+   "source_path": "src/store.cpp",
+   "start_line": 129,
+   "end_line": 134,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "update_endpoint_uri:a04e11b479",
+   "name": "update_endpoint_uri",
+   "linkage_name": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+   "source_path": "src/store.cpp",
+   "start_line": 136,
+   "end_line": 145,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "serialize_metrics_batch:478cd6958d",
+   "name": "serialize_metrics_batch",
+   "linkage_name": "_Z23serialize_metrics_batchPKcPm",
+   "source_path": "src/store.cpp",
+   "start_line": 147,
+   "end_line": 169,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "record_ring_sample:2f18e3397b",
+   "name": "record_ring_sample",
+   "linkage_name": "_Z18record_ring_samplePKcm",
+   "source_path": "src/store.cpp",
+   "start_line": 171,
+   "end_line": 179,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "BlobCache.-BlobCache:9f4e70a406",
+   "name": "BlobCache::~BlobCache",
+   "linkage_name": "_ZN9BlobCacheD2Ev",
+   "source_path": "src/store.h",
+   "start_line": 31,
+   "end_line": 31,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "Handler.-Handler:5e0522dfb6",
+   "name": "Handler::~Handler",
+   "linkage_name": "_ZN7HandlerD0Ev",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 10,
+   "end_line": 10,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "Handler.-Handler:b92a44bfcf",
+   "name": "Handler::~Handler",
+   "linkage_name": "_ZN7HandlerD2Ev",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 10,
+   "end_line": 10,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "CopyHandler.-CopyHandler:98c44cab52",
+   "name": "CopyHandler::~CopyHandler",
+   "linkage_name": "_ZN11CopyHandlerD0Ev",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 14,
+   "end_line": 14,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "CopyHandler.-CopyHandler:e49a52cb09",
+   "name": "CopyHandler::~CopyHandler",
+   "linkage_name": "_ZN11CopyHandlerD2Ev",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 14,
+   "end_line": 14,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "CopyHandler.handle:1e5696ef4f",
+   "name": "CopyHandler::handle",
+   "linkage_name": "_ZN11CopyHandler6handleEPcPKc",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 15,
+   "end_line": 15,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "main:274a3bfb1c",
+   "name": "main",
+   "linkage_name": "main",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 52,
+   "end_line": 64,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "frame_reset:f50279acb1",
+   "name": "frame_reset",
+   "linkage_name": "frame_reset",
+   "source_path": "src/util.c",
+   "start_line": 8,
+   "end_line": 12,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "frame_fill:572c1e1bba",
+   "name": "frame_fill",
+   "linkage_name": "frame_fill",
+   "source_path": "src/util.c",
+   "start_line": 14,
+   "end_line": 21,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "frame_tag:fede7737a5",
+   "name": "frame_tag",
+   "linkage_name": "frame_tag",
+   "source_path": "src/util.c",
+   "start_line": 23,
+   "end_line": 25,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "legacy_copy:d7428743b0",
+   "name": "legacy_copy",
+   "linkage_name": "legacy_copy",
+   "source_path": "src/util.c",
+   "start_line": 27,
+   "end_line": 29,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "maintenance_sync:3a7a36839e",
+   "name": "maintenance_sync",
+   "linkage_name": "maintenance_sync",
+   "source_path": "src/util.c",
+   "start_line": 31,
+   "end_line": 33,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "checked_tile_bytes:4198842c1a",
+   "name": "checked_tile_bytes",
+   "linkage_name": "checked_tile_bytes",
+   "source_path": "src/util.c",
+   "start_line": 35,
+   "end_line": 49,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "valid_flat_name:6d2b95e50d",
+   "name": "valid_flat_name",
+   "linkage_name": "valid_flat_name",
+   "source_path": "src/util.c",
+   "start_line": 51,
+   "end_line": 70,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "format_kv_header:2029d2e8a4",
+   "name": "format_kv_header",
+   "linkage_name": "format_kv_header",
+   "source_path": "src/util.c",
+   "start_line": 72,
+   "end_line": 89,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "emit_session_audit:c4e3acdb5e",
+   "name": "emit_session_audit",
+   "linkage_name": "_Z18emit_session_auditPK7SessioniPcm",
+   "source_path": "src/worker.cpp",
+   "start_line": 11,
+   "end_line": 19,
+   "contract_id": "smoke-edge-session",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "sample_pid_rss:396a360577",
+   "name": "sample_pid_rss",
+   "linkage_name": "_Z14sample_pid_rssPKcPcm",
+   "source_path": "src/worker.cpp",
+   "start_line": 21,
+   "end_line": 41,
+   "contract_id": "smoke-edge-session",
+   "programs": [
+    "smoke_server"
+   ]
+  }
+ ],
+ "internal": [
+  {
+   "function_id": "anonymous-namespace-.timeout:ed625fbcb1",
+   "name": "(anonymous namespace)::timeout",
+   "linkage_name": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE",
+   "source_path": "app/src/api.cpp",
+   "start_line": 19,
+   "end_line": 23,
+   "contract_id": "smoke-app-server",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.handle.-unnamed-.operator:b58334c0c6",
+   "name": "(anonymous namespace)::handle::(unnamed)::operator()",
+   "linkage_name": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv",
+   "source_path": "app/src/api.cpp",
+   "start_line": 50,
+   "end_line": 64,
+   "contract_id": "smoke-app-server",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.apply_timeouts:193ab07174",
+   "name": "(anonymous namespace)::apply_timeouts",
+   "linkage_name": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 22,
+   "end_line": 26,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.storage_host:56c010c5a8",
+   "name": "(anonymous namespace)::storage_host",
+   "linkage_name": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 28,
+   "end_line": 31,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.storage_port:691eaa57bf",
+   "name": "(anonymous namespace)::storage_port",
+   "linkage_name": "_ZN12_GLOBAL__N_112storage_portEv",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 33,
+   "end_line": 36,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.store_hmac_key:be73ff42b9",
+   "name": "(anonymous namespace)::store_hmac_key",
+   "linkage_name": "_ZN12_GLOBAL__N_114store_hmac_keyB5cxx11Ev",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 38,
+   "end_line": 41,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.hex_encode:6e995d383c",
+   "name": "(anonymous namespace)::hex_encode",
+   "linkage_name": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 43,
+   "end_line": 52,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.hex_nibble:2d740e63cf",
+   "name": "(anonymous namespace)::hex_nibble",
+   "linkage_name": "_ZN12_GLOBAL__N_110hex_nibbleEh",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 54,
+   "end_line": 59,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.hex_decode:c8b67a299a",
+   "name": "(anonymous namespace)::hex_decode",
+   "linkage_name": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 61,
+   "end_line": 72,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.b64_value:2314353001",
+   "name": "(anonymous namespace)::b64_value",
+   "linkage_name": "_ZN12_GLOBAL__N_19b64_valueEh",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 74,
+   "end_line": 81,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.base64_decode_str:9be0bfbffb",
+   "name": "(anonymous namespace)::base64_decode_str",
+   "linkage_name": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 83,
+   "end_line": 115,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.hmac_sha256_raw:f171aad134",
+   "name": "(anonymous namespace)::hmac_sha256_raw",
+   "linkage_name": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 117,
+   "end_line": 132,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.read_int64:921b017bcb",
+   "name": "(anonymous namespace)::read_int64",
+   "linkage_name": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 134,
+   "end_line": 143,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.parse_json_object:6117e507aa",
+   "name": "(anonymous namespace)::parse_json_object",
+   "linkage_name": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 145,
+   "end_line": 159,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.extract_backend_error:e965d79a60",
+   "name": "(anonymous namespace)::extract_backend_error",
+   "linkage_name": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 161,
+   "end_line": 169,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.relay_economy_reply:bf27aca7b7",
+   "name": "(anonymous namespace)::relay_economy_reply",
+   "linkage_name": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 171,
+   "end_line": 193,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:7024c25dcd",
+   "name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 270,
+   "end_line": 270,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:71eb643d08",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 270,
+   "end_line": 270,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:aeece25f04",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 270,
+   "end_line": 270,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:1cba0a1da4",
+   "name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 278,
+   "end_line": 278,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:c8219b76ca",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 278,
+   "end_line": 278,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:f4a4611721",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 278,
+   "end_line": 278,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:5731265bbf",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 286,
+   "end_line": 286,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:7fc7040f92",
+   "name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 286,
+   "end_line": 286,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:ac3dca1c43",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 286,
+   "end_line": 286,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:4cfa78ad92",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 323,
+   "end_line": 323,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:88937a2838",
+   "name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 323,
+   "end_line": 323,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:b3891a8b2a",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 323,
+   "end_line": 323,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:4304c2879c",
+   "name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 357,
+   "end_line": 357,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:92e47c751b",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 357,
+   "end_line": 357,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_economy_routes.-unnamed-.-lambda:9e32991fbf",
+   "name": "camera::register_economy_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_",
+   "source_path": "app/src/economy.cpp",
+   "start_line": 357,
+   "end_line": 357,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.apply_timeouts:a0d1193968",
+   "name": "(anonymous namespace)::apply_timeouts",
+   "linkage_name": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 16,
+   "end_line": 20,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.storage_host:5dc3579463",
+   "name": "(anonymous namespace)::storage_host",
+   "linkage_name": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 22,
+   "end_line": 25,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.storage_port:530b1cc5bb",
+   "name": "(anonymous namespace)::storage_port",
+   "linkage_name": "_ZN12_GLOBAL__N_112storage_portEv",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 27,
+   "end_line": 30,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.optional_subject:c4fccebde2",
+   "name": "(anonymous namespace)::optional_subject",
+   "linkage_name": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 32,
+   "end_line": 35,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.url_encode:dc45ee0832",
+   "name": "(anonymous namespace)::url_encode",
+   "linkage_name": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 37,
+   "end_line": 48,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.with_query:8dea0b1dd7",
+   "name": "(anonymous namespace)::with_query",
+   "linkage_name": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 50,
+   "end_line": 60,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.parse_json_body:66a73f6ba3",
+   "name": "(anonymous namespace)::parse_json_body",
+   "linkage_name": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 62,
+   "end_line": 73,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.relay_reply:eb8e935913",
+   "name": "(anonymous namespace)::relay_reply",
+   "linkage_name": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 75,
+   "end_line": 94,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.forward_get:04552478d7",
+   "name": "(anonymous namespace)::forward_get",
+   "linkage_name": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 96,
+   "end_line": 102,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.forward_json_post:9cbf1dcf3e",
+   "name": "(anonymous namespace)::forward_json_post",
+   "linkage_name": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 104,
+   "end_line": 112,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:65d8c45a12",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 119,
+   "end_line": 119,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:a92fcd92ac",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 119,
+   "end_line": 119,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:d14a314e32",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 119,
+   "end_line": 119,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:1702e5aee5",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 124,
+   "end_line": 124,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:3d420c5a00",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 124,
+   "end_line": 124,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:aa3d883fb2",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 124,
+   "end_line": 124,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:4a7cf99dbb",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 129,
+   "end_line": 129,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:e1584c7e68",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 129,
+   "end_line": 129,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:e653d96540",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 129,
+   "end_line": 129,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:2234b0a0ec",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 134,
+   "end_line": 134,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:aab5ab6c35",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 134,
+   "end_line": 134,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:b53436c033",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 134,
+   "end_line": 134,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:a68490d801",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 139,
+   "end_line": 139,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:b6292c58b0",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 139,
+   "end_line": 139,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:f8ffb49cc6",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 139,
+   "end_line": 139,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:48273075fb",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 144,
+   "end_line": 144,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:66631db338",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 144,
+   "end_line": 144,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:c34353c228",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 144,
+   "end_line": 144,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:4c91104747",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 150,
+   "end_line": 150,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:c712f75a13",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 150,
+   "end_line": 150,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:c7719fcacc",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 150,
+   "end_line": 150,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:23dd9c4da9",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_7C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 157,
+   "end_line": 157,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:799994ecae",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_7D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 157,
+   "end_line": 157,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:d172831c21",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_7C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 157,
+   "end_line": 157,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:0c1d9af754",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_8C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 164,
+   "end_line": 164,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:928b47a518",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_8D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 164,
+   "end_line": 164,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:dcaa2aa36f",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_8C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 164,
+   "end_line": 164,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:1094e736d0",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_9D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 171,
+   "end_line": 171,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:2f1aad8d75",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_9C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 171,
+   "end_line": 171,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:f54a6a64f1",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_9C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 171,
+   "end_line": 171,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:943c9d4d9b",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_10C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 178,
+   "end_line": 178,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:b5fe6496ed",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_10C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 178,
+   "end_line": 178,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:dc9edfbbee",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_10D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 178,
+   "end_line": 178,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:06513afec5",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_11D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 185,
+   "end_line": 185,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:4c6a0f1baf",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_11C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 185,
+   "end_line": 185,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:731ef493fe",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_11C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 185,
+   "end_line": 185,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:08cc5878df",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_12C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 238,
+   "end_line": 238,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:b764bc835e",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_12D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 238,
+   "end_line": 238,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:c239023c0a",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_12C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 238,
+   "end_line": 238,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:5eea534365",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_13D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 243,
+   "end_line": 243,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:cc3977eedc",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_13C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 243,
+   "end_line": 243,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:ce189f072a",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_13C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 243,
+   "end_line": 243,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:02ca601c05",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_14C2EOSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 249,
+   "end_line": 249,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:0666f00203",
+   "name": "camera::register_game_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_14C2ERKSF_",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 249,
+   "end_line": 249,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_game_routes.-unnamed-.-lambda:7bd501f284",
+   "name": "camera::register_game_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_14D2Ev",
+   "source_path": "app/src/game_services.cpp",
+   "start_line": 249,
+   "end_line": 249,
+   "contract_id": "smoke-app-games",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.apply_timeouts:5efcdd4fb5",
+   "name": "(anonymous namespace)::apply_timeouts",
+   "linkage_name": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 24,
+   "end_line": 28,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.storage_host:aca6b68722",
+   "name": "(anonymous namespace)::storage_host",
+   "linkage_name": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 30,
+   "end_line": 33,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.storage_port:253027b392",
+   "name": "(anonymous namespace)::storage_port",
+   "linkage_name": "_ZN12_GLOBAL__N_112storage_portEv",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 35,
+   "end_line": 38,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.ticket_hmac_key:2c67cedcf2",
+   "name": "(anonymous namespace)::ticket_hmac_key",
+   "linkage_name": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 40,
+   "end_line": 43,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.webhook_secret:090611b386",
+   "name": "(anonymous namespace)::webhook_secret",
+   "linkage_name": "_ZN12_GLOBAL__N_114webhook_secretB5cxx11Ev",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 45,
+   "end_line": 49,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.optional_subject:30a7969734",
+   "name": "(anonymous namespace)::optional_subject",
+   "linkage_name": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 51,
+   "end_line": 54,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.url_encode:10cb0024a0",
+   "name": "(anonymous namespace)::url_encode",
+   "linkage_name": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 56,
+   "end_line": 67,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.with_query:fb3e57ac36",
+   "name": "(anonymous namespace)::with_query",
+   "linkage_name": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 69,
+   "end_line": 79,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.parse_json_body:1685c237a5",
+   "name": "(anonymous namespace)::parse_json_body",
+   "linkage_name": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 81,
+   "end_line": 92,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.relay_reply:289e814241",
+   "name": "(anonymous namespace)::relay_reply",
+   "linkage_name": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 94,
+   "end_line": 113,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.forward_get:fad89c82b9",
+   "name": "(anonymous namespace)::forward_get",
+   "linkage_name": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 115,
+   "end_line": 121,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.base64url_encode:3086dfc1ed",
+   "name": "(anonymous namespace)::base64url_encode",
+   "linkage_name": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 123,
+   "end_line": 156,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.hex_encode:fce4b7e308",
+   "name": "(anonymous namespace)::hex_encode",
+   "linkage_name": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 158,
+   "end_line": 167,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.hex_nibble:5c466e326d",
+   "name": "(anonymous namespace)::hex_nibble",
+   "linkage_name": "_ZN12_GLOBAL__N_110hex_nibbleEcRh",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 169,
+   "end_line": 183,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.hex_decode:996c515340",
+   "name": "(anonymous namespace)::hex_decode",
+   "linkage_name": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 185,
+   "end_line": 200,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.parse_strict_epoch:2f021586ae",
+   "name": "(anonymous namespace)::parse_strict_epoch",
+   "linkage_name": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 202,
+   "end_line": 215,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.is_supported_partner:9b43c490cc",
+   "name": "(anonymous namespace)::is_supported_partner",
+   "linkage_name": "_ZN12_GLOBAL__N_120is_supported_partnerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 217,
+   "end_line": 218,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:2617c734b5",
+   "name": "camera::register_matchmaking_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 298,
+   "end_line": 298,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:771ec04ccd",
+   "name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 298,
+   "end_line": 298,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:d5506aafeb",
+   "name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 298,
+   "end_line": 298,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:008965e6f9",
+   "name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 329,
+   "end_line": 329,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:e0ddc084c5",
+   "name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 329,
+   "end_line": 329,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:fa7d40c79d",
+   "name": "camera::register_matchmaking_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 329,
+   "end_line": 329,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:419abc47db",
+   "name": "camera::register_matchmaking_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 336,
+   "end_line": 336,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:75aa40374d",
+   "name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 336,
+   "end_line": 336,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:fa41bdc70e",
+   "name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 336,
+   "end_line": 336,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:1e51e97129",
+   "name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 343,
+   "end_line": 343,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:7b55060c3d",
+   "name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 343,
+   "end_line": 343,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:a2a822eb9d",
+   "name": "camera::register_matchmaking_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev",
+   "source_path": "app/src/matchmaking.cpp",
+   "start_line": 343,
+   "end_line": 343,
+   "contract_id": "smoke-app",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.-anonymous-namespace-.coordinate:58c5bd62b9",
+   "name": "camera::(anonymous namespace)::coordinate",
+   "linkage_name": "_ZN6camera12_GLOBAL__N_110coordinateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEd",
+   "source_path": "app/src/media.cpp",
+   "start_line": 11,
+   "end_line": 17,
+   "contract_id": "smoke-app-media",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.-anonymous-namespace-.base64:eaee23801f",
+   "name": "camera::(anonymous namespace)::base64",
+   "linkage_name": "_ZN6camera12_GLOBAL__N_16base64B5cxx11EPKhm",
+   "source_path": "app/src/media.cpp",
+   "start_line": 19,
+   "end_line": 24,
+   "contract_id": "smoke-app-media",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.apply_timeouts:900ce8d9bd",
+   "name": "(anonymous namespace)::apply_timeouts",
+   "linkage_name": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 19,
+   "end_line": 23,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.storage_host:a3c029e73e",
+   "name": "(anonymous namespace)::storage_host",
+   "linkage_name": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 25,
+   "end_line": 28,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.storage_port:c31ced2ad6",
+   "name": "(anonymous namespace)::storage_port",
+   "linkage_name": "_ZN12_GLOBAL__N_112storage_portEv",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 30,
+   "end_line": 33,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.optional_subject:6b22039da1",
+   "name": "(anonymous namespace)::optional_subject",
+   "linkage_name": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 35,
+   "end_line": 38,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.url_encode:306eaafbf9",
+   "name": "(anonymous namespace)::url_encode",
+   "linkage_name": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 40,
+   "end_line": 51,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.with_query:e72f13c939",
+   "name": "(anonymous namespace)::with_query",
+   "linkage_name": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 53,
+   "end_line": 63,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.hex_encode:5afb682972",
+   "name": "(anonymous namespace)::hex_encode",
+   "linkage_name": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 65,
+   "end_line": 74,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.sha256_hex:a7fc7ea4c7",
+   "name": "(anonymous namespace)::sha256_hex",
+   "linkage_name": "_ZN12_GLOBAL__N_110sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 76,
+   "end_line": 84,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.base64_encode:86660427e9",
+   "name": "(anonymous namespace)::base64_encode",
+   "linkage_name": "_ZN12_GLOBAL__N_113base64_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 86,
+   "end_line": 95,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.b64_value:1fd2cc41fb",
+   "name": "(anonymous namespace)::b64_value",
+   "linkage_name": "_ZN12_GLOBAL__N_19b64_valueEh",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 97,
+   "end_line": 104,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.base64_decode_bytes:01a0489f93",
+   "name": "(anonymous namespace)::base64_decode_bytes",
+   "linkage_name": "_ZN12_GLOBAL__N_119base64_decode_bytesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 106,
+   "end_line": 138,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.read_be32:0be9e38b0c",
+   "name": "(anonymous namespace)::read_be32",
+   "linkage_name": "_ZN12_GLOBAL__N_19read_be32ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 140,
+   "end_line": 144,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.read_le32:f34d9e46c4",
+   "name": "(anonymous namespace)::read_le32",
+   "linkage_name": "_ZN12_GLOBAL__N_19read_le32ERKSt6vectorIhSaIhEEm",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 147,
+   "end_line": 151,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.parse_json_object:12596d16e8",
+   "name": "(anonymous namespace)::parse_json_object",
+   "linkage_name": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 154,
+   "end_line": 168,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.extract_backend_error:f36ab88aa1",
+   "name": "(anonymous namespace)::extract_backend_error",
+   "linkage_name": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 170,
+   "end_line": 178,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.relay_reply:c2eea34cc2",
+   "name": "(anonymous namespace)::relay_reply",
+   "linkage_name": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 180,
+   "end_line": 198,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:6c37da6b29",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 334,
+   "end_line": 334,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:762543353c",
+   "name": "camera::register_save_crash_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 334,
+   "end_line": 334,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:8272f56b29",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 334,
+   "end_line": 334,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:8732c333a5",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 343,
+   "end_line": 343,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:ae3c82e387",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 343,
+   "end_line": 343,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:bb0a0320db",
+   "name": "camera::register_save_crash_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 343,
+   "end_line": 343,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:0a783a894f",
+   "name": "camera::register_save_crash_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 354,
+   "end_line": 354,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:5e9531e4df",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 354,
+   "end_line": 354,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:b99f6d2a47",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 354,
+   "end_line": 354,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:5e30640701",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 378,
+   "end_line": 378,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:8ae6b04668",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 378,
+   "end_line": 378,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:f3c031b24e",
+   "name": "camera::register_save_crash_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 378,
+   "end_line": 378,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:856d85feda",
+   "name": "camera::register_save_crash_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 423,
+   "end_line": 423,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:92a48dfd36",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 423,
+   "end_line": 423,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:f3eebdbf41",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 423,
+   "end_line": 423,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:3e9dd4c313",
+   "name": "camera::register_save_crash_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 433,
+   "end_line": 433,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:a92df48a7e",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 433,
+   "end_line": 433,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:e732f83175",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2EOSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 433,
+   "end_line": 433,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:4f8e0004cc",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2EOSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 443,
+   "end_line": 443,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:92b1fdf7c6",
+   "name": "camera::register_save_crash_routes::(unnamed)::(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 443,
+   "end_line": 443,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "camera.register_save_crash_routes.-unnamed-.-lambda:a0016b2620",
+   "name": "camera::register_save_crash_routes::(unnamed)::~(lambda)",
+   "linkage_name": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev",
+   "source_path": "app/src/save_crash.cpp",
+   "start_line": 443,
+   "end_line": 443,
+   "contract_id": "smoke-app-saves",
+   "programs": [
+    "camera-api"
+   ]
+  },
+  {
+   "function_id": "studio_udp.write_be32:218c161b24",
+   "name": "studio_udp::write_be32",
+   "linkage_name": "_ZN10studio_udp10write_be32EPhj",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 54,
+   "end_line": 59,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.detail.rotr32:60d7b9a81e",
+   "name": "studio_udp::detail::rotr32",
+   "linkage_name": "_ZN10studio_udp6detail6rotr32Ejj",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 96,
+   "end_line": 97,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.detail.hex_nibble:fc0ce14e1e",
+   "name": "studio_udp::detail::hex_nibble",
+   "linkage_name": "_ZN10studio_udp6detail10hex_nibbleEcRh",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 100,
+   "end_line": 114,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.detail.hex_decode_32:6150294118",
+   "name": "studio_udp::detail::hex_decode_32",
+   "linkage_name": "_ZN10studio_udp6detail13hex_decode_32ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt5arrayIhLm32EE",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 116,
+   "end_line": 129,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.detail.b64u_value:a3d5c75240",
+   "name": "studio_udp::detail::b64u_value",
+   "linkage_name": "_ZN10studio_udp6detail10b64u_valueEh",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 131,
+   "end_line": 138,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.detail.parse_positive_int64:92657a2cce",
+   "name": "studio_udp::detail::parse_positive_int64",
+   "linkage_name": "_ZN10studio_udp6detail20parse_positive_int64ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 140,
+   "end_line": 153,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.base64url_decode:b39ba9f2fb",
+   "name": "studio_udp::base64url_decode",
+   "linkage_name": "_ZN10studio_udp16base64url_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERS5_",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 203,
+   "end_line": 254,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "studio_udp.sha256:75267a87cc",
+   "name": "studio_udp::sha256",
+   "linkage_name": "_ZN10studio_udp6sha256EPKhm",
+   "source_path": "gameserver/src/udp_protocol.hpp",
+   "start_line": 256,
+   "end_line": 353,
+   "contract_id": "smoke-udp",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.close_net_sock:650bdb75dc",
+   "name": "(anonymous namespace)::close_net_sock",
+   "linkage_name": "_ZN12_GLOBAL__N_114close_net_sockEi",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 73,
+   "end_line": 73,
+   "contract_id": "smoke-udp-net",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.poll_net:3c44126213",
+   "name": "(anonymous namespace)::poll_net",
+   "linkage_name": "_ZN12_GLOBAL__N_18poll_netEP6pollfdmi",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 74,
+   "end_line": 75,
+   "contract_id": "smoke-udp-net",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.set_nonblocking_sock:cbb31419d5",
+   "name": "(anonymous namespace)::set_nonblocking_sock",
+   "linkage_name": "_ZN12_GLOBAL__N_120set_nonblocking_sockEi",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 77,
+   "end_line": 82,
+   "contract_id": "smoke-udp-net",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.connect_in_progress:8617099216",
+   "name": "(anonymous namespace)::connect_in_progress",
+   "linkage_name": "_ZN12_GLOBAL__N_119connect_in_progressEv",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 83,
+   "end_line": 84,
+   "contract_id": "smoke-udp-net",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.send_interrupted:8d39e73d4d",
+   "name": "(anonymous namespace)::send_interrupted",
+   "linkage_name": "_ZN12_GLOBAL__N_116send_interruptedEv",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 86,
+   "end_line": 87,
+   "contract_id": "smoke-udp-net",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.ensure_winsock_ready:44411f6b84",
+   "name": "(anonymous namespace)::ensure_winsock_ready",
+   "linkage_name": "_ZN12_GLOBAL__N_120ensure_winsock_readyEv",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 89,
+   "end_line": 89,
+   "contract_id": "smoke-udp-net",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.CameraRig.-CameraRig:45da195339",
+   "name": "(anonymous namespace)::CameraRig::~CameraRig",
+   "linkage_name": "_ZN12_GLOBAL__N_19CameraRigD2Ev",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 301,
+   "end_line": 301,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.CameraRig.CameraRig:795576929a",
+   "name": "(anonymous namespace)::CameraRig::CameraRig",
+   "linkage_name": "_ZN12_GLOBAL__N_19CameraRigC2Ev",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 301,
+   "end_line": 305,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.SessionState.-SessionState:b1d0688a28",
+   "name": "(anonymous namespace)::SessionState::~SessionState",
+   "linkage_name": "_ZN12_GLOBAL__N_112SessionStateD2Ev",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 308,
+   "end_line": 308,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.SessionState.SessionState:8067618d39",
+   "name": "(anonymous namespace)::SessionState::SessionState",
+   "linkage_name": "_ZN12_GLOBAL__N_112SessionStateC2Ev",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 308,
+   "end_line": 322,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26",
+   "name": "(anonymous namespace)::StudioUdpServer::~StudioUdpServer",
+   "linkage_name": "_ZN12_GLOBAL__N_115StudioUdpServerD2Ev",
+   "source_path": "gameserver/src/udp_server.cpp",
+   "start_line": 331,
+   "end_line": 331,
+   "contract_id": "smoke-udp-server",
+   "programs": [
+    "studio-udp-server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.collapse_lexical_dots:d78c35c83c",
+   "name": "(anonymous namespace)::collapse_lexical_dots",
+   "linkage_name": "_ZN12_GLOBAL__N_121collapse_lexical_dotsEPKcPcm",
+   "source_path": "src/archive.cpp",
+   "start_line": 21,
+   "end_line": 59,
+   "contract_id": "smoke-edge-archive",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.allowed_key_token:a07a515f70",
+   "name": "(anonymous namespace)::allowed_key_token",
+   "linkage_name": "_ZN12_GLOBAL__N_117allowed_key_tokenEPKc",
+   "source_path": "src/archive.cpp",
+   "start_line": 61,
+   "end_line": 70,
+   "contract_id": "smoke-edge-archive",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.simple_snap_token:61339acf3f",
+   "name": "(anonymous namespace)::simple_snap_token",
+   "linkage_name": "_ZN12_GLOBAL__N_117simple_snap_tokenEPKc",
+   "source_path": "src/archive.cpp",
+   "start_line": 72,
+   "end_line": 81,
+   "contract_id": "smoke-edge-archive",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.read_key_material:ec7c58d407",
+   "name": "(anonymous namespace)::read_key_material",
+   "linkage_name": "_ZN12_GLOBAL__N_117read_key_materialEPKcPhPm",
+   "source_path": "src/auth.cpp",
+   "start_line": 20,
+   "end_line": 32,
+   "contract_id": "smoke-edge-auth",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.compute_keyed_hex:39c92f1480",
+   "name": "(anonymous namespace)::compute_keyed_hex",
+   "linkage_name": "_ZN12_GLOBAL__N_117compute_keyed_hexEPKhmPKcPc",
+   "source_path": "src/auth.cpp",
+   "start_line": 34,
+   "end_line": 45,
+   "contract_id": "smoke-edge-auth",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.decode_hex_32:57a7ed4313",
+   "name": "(anonymous namespace)::decode_hex_32",
+   "linkage_name": "_ZN12_GLOBAL__N_113decode_hex_32EPKcPh",
+   "source_path": "src/auth.cpp",
+   "start_line": 47,
+   "end_line": 63,
+   "contract_id": "smoke-edge-auth",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.JsonDocGuard.-JsonDocGuard:e6538c48a5",
+   "name": "(anonymous namespace)::JsonDocGuard::~JsonDocGuard",
+   "linkage_name": "_ZN12_GLOBAL__N_112JsonDocGuardD2Ev",
+   "source_path": "src/codec.cpp",
+   "start_line": 17,
+   "end_line": 21,
+   "contract_id": "smoke-edge-codec",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.hex_nibble:6f9baa9d0f",
+   "name": "(anonymous namespace)::hex_nibble",
+   "linkage_name": "_ZN12_GLOBAL__N_110hex_nibbleEc",
+   "source_path": "src/codec.cpp",
+   "start_line": 32,
+   "end_line": 37,
+   "contract_id": "smoke-edge-codec",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "StreamAssembler::data",
+   "name": "StreamAssembler::data",
+   "linkage_name": "_ZNK15StreamAssembler4dataEv",
+   "source_path": "src/protocol.h",
+   "start_line": 18,
+   "end_line": 18,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "StreamAssembler::size",
+   "name": "StreamAssembler::size",
+   "linkage_name": "_ZNK15StreamAssembler4sizeEv",
+   "source_path": "src/protocol.h",
+   "start_line": 19,
+   "end_line": 19,
+   "contract_id": "smoke-core",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.global_cache:a0b7d091f5",
+   "name": "(anonymous namespace)::global_cache",
+   "linkage_name": "_ZN12_GLOBAL__N_112global_cacheEv",
+   "source_path": "src/request.cpp",
+   "start_line": 31,
+   "end_line": 34,
+   "contract_id": "smoke-edge-request",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "log_message:510bfb303d",
+   "name": "log_message",
+   "linkage_name": "_Z11log_messagePKc",
+   "source_path": "src/request.cpp",
+   "start_line": 39,
+   "end_line": 42,
+   "contract_id": "smoke-edge-request",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "serve_file:666265b77b",
+   "name": "serve_file",
+   "linkage_name": "_Z10serve_filePKcPcm",
+   "source_path": "src/request.cpp",
+   "start_line": 45,
+   "end_line": 55,
+   "contract_id": "smoke-edge-request",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "read_asset:bbe516ad51",
+   "name": "read_asset",
+   "linkage_name": "_Z10read_assetPKcPcm",
+   "source_path": "src/request.cpp",
+   "start_line": 59,
+   "end_line": 76,
+   "contract_id": "smoke-edge-request",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "decode_image:0d8244c0ef",
+   "name": "decode_image",
+   "linkage_name": "_Z12decode_imagePKhm",
+   "source_path": "src/request.cpp",
+   "start_line": 79,
+   "end_line": 93,
+   "contract_id": "smoke-edge-request",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "run_tool:a776618260",
+   "name": "run_tool",
+   "linkage_name": "_Z8run_toolPKc",
+   "source_path": "src/request.cpp",
+   "start_line": 96,
+   "end_line": 104,
+   "contract_id": "smoke-edge-request",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "handle_request:8e5b4ac280",
+   "name": "handle_request",
+   "linkage_name": "_Z14handle_requestPcmiP7Session",
+   "source_path": "src/request.cpp",
+   "start_line": 107,
+   "end_line": 288,
+   "contract_id": "smoke-edge-request",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "anonymous-namespace-.write_ring_entry:ea094fd738",
+   "name": "(anonymous namespace)::write_ring_entry",
+   "linkage_name": "_ZN12_GLOBAL__N_116write_ring_entryEPNS_8RingSlotEPKcmj",
+   "source_path": "src/store.cpp",
+   "start_line": 21,
+   "end_line": 25,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "BlobCache.find_slice:b72041e6a5",
+   "name": "BlobCache::find_slice",
+   "linkage_name": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "src/store.cpp",
+   "start_line": 43,
+   "end_line": 50,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "BlobCache.evict_prefix:5e835b022f",
+   "name": "BlobCache::evict_prefix",
+   "linkage_name": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+   "source_path": "src/store.cpp",
+   "start_line": 52,
+   "end_line": 64,
+   "contract_id": "smoke-edge-store",
+   "programs": [
+    "smoke_server"
+   ]
+  },
+  {
+   "function_id": "Handler.Handler:16905f09c3",
+   "name": "Handler::Handler",
+   "linkage_name": "_ZN7HandlerC2Ev",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 9,
+   "end_line": 9,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "CopyHandler.CopyHandler:3aef780822",
+   "name": "CopyHandler::CopyHandler",
+   "linkage_name": "_ZN11CopyHandlerC2Ev",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 14,
+   "end_line": 14,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "LogHandler::handle",
+   "name": "LogHandler::handle",
+   "linkage_name": "_ZN10LogHandler6handleEPcPKc",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 19,
+   "end_line": 19,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "dispatch:ef75be5bce",
+   "name": "dispatch",
+   "linkage_name": "_Z8dispatchP7HandlerPcPKc",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 24,
+   "end_line": 26,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "run_callback:c597aeee4f",
+   "name": "run_callback",
+   "linkage_name": "_Z12run_callbackPFvPKcES0_",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 28,
+   "end_line": 30,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "copy_checked:dfa1f93ea9",
+   "name": "copy_checked",
+   "linkage_name": "_Z12copy_checkedPcPKci",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 32,
+   "end_line": 39,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "copy_unchecked:6b2e20bb17",
+   "name": "copy_unchecked",
+   "linkage_name": "_Z14copy_uncheckedPcPKci",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 41,
+   "end_line": 46,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  },
+  {
+   "function_id": "forward:70143198e8",
+   "name": "forward",
+   "linkage_name": "_Z7forwardiPKc",
+   "source_path": "src/synthetic.cpp",
+   "start_line": 48,
+   "end_line": 50,
+   "contract_id": "smoke-edge-synthetic",
+   "programs": [
+    "smoke_synthetic"
+   ]
+  }
+ ]
+}

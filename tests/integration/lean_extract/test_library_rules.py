@@ -1,0 +1,201 @@
+"""What the library rules report, in the Lean container.
+
+A rule must report every undefined operation that the standard allows for a call, also behind the point
+where the installed library stops. And it must leave open what the standard leaves open.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.extract.library import LeanBuild
+from appsec_review.lean.runner import LeanContainerRunner
+
+ROOT = Path(__file__).resolve().parents[3]
+
+SETUP = """
+import CxxModel
+import CxxModel.Harness
+open CxxModel Libc StdString
+
+def at' : Site := ⟨"test", 0⟩
+def text (l : List Nat) : List Byte := l.map fun b => .val (BitVec.ofNat 8 b)
+def bad : List Byte := [.undef]
+def P (i : Nat) (o : Int := 0) : Ptr := .loc (.dyn i) o
+def mem (bs : List (List Byte)) (kind : Kind := .malloc) : Mem :=
+  { dyn := (bs.map fun b => { kind, data := b.toArray : Block }).toArray }
+
+/-- How a call ends. -/
+def ends (r : Outcome α) : String :=
+  match r with
+  | .ok .. => "ok"
+  | .threw p m => Harness.exnType m p
+  | .ub k _ => toString (repr k)
+  | .aborted .. => "aborted"
+  | .stuck .. => "stuck"
+  | .outOfFuel => "fuel"
+def answer (r : Outcome α) : Option α := match r with | .ok a _ => some a | _ => none
+def says (what : String) (r : Outcome α) : Bool := (ends r).endsWith what
+
+/-- A string object in block 0 with the bytes `l` as its text, next to the blocks `more`. -/
+def withString (l : List Byte) (more : List (List Byte)) (size : Nat := l.length) : Mem :=
+  let m := mem (List.replicate 32 .undef :: more)
+  let init : M Unit := do
+    storePtr (P 0) (P 0 16) 8 at'
+    storeInt 8 (P 0 8) (BitVec.ofNat 64 size) 8 at'
+    writeBytes (P 0 16) 1 (l ++ text [0]) at'
+  match init m with | .ok _ m' => m' | _ => m
+"""
+
+#: Each case has its bad byte after the point where the installed library can stop.
+STRICT = {
+    "memcmp reads on after a difference": 'says "uninitRead" (memcmp (P 0) (P 1) 2 none none at\' '
+    "(mem [text [1] ++ bad, text [2, 0]]))",
+    "memcmp needs both blocks whole": 'says "oobRead" (memcmp (P 0) (P 1) 3 none none at\' '
+    "(mem [text [1, 1, 1], text [2, 0]]))",
+    "bcmp reads on after a difference": 'says "uninitRead" (bcmp (P 0) (P 1) 2 none none at\' '
+    "(mem [text [1, 0], text [2] ++ bad]))",
+    "memcmp stays inside a member": 'says "subobjectOob" (memcmp (P 0) (P 1) 2 (some 1) none at\' '
+    "(mem [text [1, 0], text [2, 0]]))",
+    "strcmp needs both terminators": 'says "oobRead" (strcmp (P 0) (P 1) none none at\' '
+    "(mem [text [65, 66], text [67, 0]]))",
+    "strlen stays inside a member": 'says "subobjectOob" (strlen (P 0) (some 2) at\' (mem [text [65, 66, 67, 0]]))',
+    "strchr needs the terminator": 'says "oobRead" (strchr (P 0) 65 none at\' (mem [text [65, 66]]))',
+    "crc32 stays inside a member": 'says "subobjectOob" (Zlib.crc32 0 (P 0) 2 (some 1) at\' (mem [text [1, 2]]))',
+    "%s does not print null": 'says "libPrecondition" (snprintf (P 0) 8 [.str .null none] none at\' (mem [text [1, 2]]))',
+    "%.3s does not print null": 'says "libPrecondition" (snprintf (P 0) 8 [.strPrec 3 .null none] none at\' '
+    "(mem [text [1, 2]]))",
+    "a message is copied to its end": 'says "oobRead" (throwMsg (α := Unit) "std::length_error" (P 0) none at\' '
+    "(mem [text [65]]))",
+    "compare reads on after a difference": 'says "uninitRead" (compareStr (P 0) (P 0) at\' '
+    "(withString (text [65] ++ bad) []))",
+    "find reads on after a match": 'says "uninitRead" (findChar (P 0) 65 0 at\' (withString (text [65] ++ bad) []))',
+    "find reads on after a text match": 'says "uninitRead" (findCstr (P 0) (P 1) 0 none at\' '
+    "(withString (text [65] ++ bad) [text [65, 0]]))",
+    "rfind reads on after a match": 'says "uninitRead" (rfindCstr (P 0) (P 1) 9 none at\' '
+    "(withString (bad ++ text [65]) [text [65, 0]]))",
+    "compare reads its text before the position": 'says "oobRead" (comparePartCstr (P 0) 9 1 (P 1) none at\' '
+    "(withString (text [65]) [text [65]])) || "
+    'says "libPrecondition" (comparePartCstr (P 0) 9 1 (P 1) none at\' (withString (text [65]) [text [65]]))',
+    "insert needs its text at a bad position": 'says "libPrecondition" (insertN (P 0) 9 (P 1) 3 none at\' '
+    "(withString (text [65]) [text [1, 2]]))",
+    "append needs its text at a bad length": 'says "libPrecondition" (appendN (P 0) (P 1) (BitVec.allOnes 64) none at\' '
+    "(withString (text [65]) [text [1, 2]]))",
+    "a string from null": 'says "libPrecondition" (ctorCstr (P 0) .null none at\' (withString [] []))',
+    "a string from null with a length": 'says "libPrecondition" (ctorCstrN (P 0) .null 3 none at\' (withString [] []))',
+    "text inside the object has at most 15 characters": 'says "libPrecondition" (dtor (P 0) at\' '
+    "(withString (text [65]) [] 16))",
+}
+#: Without the checks that no sanitizer has, the rules do what the installed library does.
+RELAXED = {
+    "a string from null": 'says "std::logic_error" (ctorCstr (P 0) .null none at\' '
+    "{ withString [] [] with strict := false })",
+    "insert at a bad position": 'says "std::out_of_range" (insertN (P 0) 9 (P 1) 3 none at\' '
+    "{ withString (text [65]) [text [1, 2]] with strict := false })",
+}
+#: What the standard leaves open has more than one answer.
+OPEN = """
+def differ : Mem := mem [text [1], text [2]]
+#guard answer (memcmp (P 0) (P 1) 1 none none at' differ) == some (-1)
+#guard answer (memcmp (P 0) (P 1) 1 none none at' { differ with pick := fun _ => 6 }) == some (-7)
+#guard answer (memcmp (P 1) (P 0) 1 none none at' { differ with pick := fun _ => 6 }) == some 7
+#guard answer (bcmp (P 0) (P 1) 1 none none at' { differ with pick := fun _ => 255 }) == some 256
+#guard answer (isdigit 48 at' { differ with pick := fun _ => 2047 }) == some 2048
+
+/-- "A smaller block gives -1" is what the C library does today and cannot be proven. -/
+theorem not_minus_one : ¬ ∀ m : Mem, m.dyn = differ.dyn → m.strict = true →
+    answer (memcmp (P 0) (P 1) 1 none none at' m) = some (-1) := by
+  intro h
+  exact absurd (h { differ with pick := fun _ => 6 } rfl rfl) (by decide)
+
+/-- The sign can. -/
+theorem negative (m : Mem) : ∃ r m', signed .lt m = .ok r m' ∧ r.slt 0#32 = true := by
+  obtain ⟨r, m', run, h, _⟩ := signed_apply .lt m
+  exact ⟨r, m', run, h rfl⟩
+
+-- Storage that was freed can come back at the same address, and equal constants may be one object.
+def freed : Mem := { mem [text [1], text [2]] with dyn := #[{ kind := .malloc, live := false, data := #[] }, { kind := .malloc, data := #[] }] }
+#guard answer (ptrEq (P 0) (P 1) at' freed) == some false
+#guard answer (ptrEq (P 0) (P 1) at' { freed with pick := fun _ => 1 }) == some true
+#guard answer (ptrEq (P 0) (P 1) at' { mem [text [1], text [1]] .const with pick := fun _ => 1 }) == some true
+-- The end of one block can be the start of another. Two live blocks, even empty ones, start apart.
+#guard answer (ptrEq (P 0 1) (P 1) at' { differ with pick := fun _ => 1 }) == some true
+#guard answer (ptrEq (P 0) (P 1) at' { differ with pick := fun _ => 1 }) == some false
+#guard answer (ptrEq (P 0) (P 1) at' { mem [[], []] with pick := fun _ => 1 }) == some false
+
+-- An error in what stands for an outside function is reported at the call.
+def refuses : Ext := fun _ _ => M.ub .libPrecondition default
+#guard match refuses.unit "f" [] at' {} with | .ub .libPrecondition s => s == at' | _ => false
+#guard match Ext.none.unit "f" [] at' {} with | .stuck _ s => s == at' | _ => false
+
+-- A structure in two registers. A part of another type is no answer.
+def finds (v : Val) : Ext := fun _ _ => pure v
+def found (v : Val) : Option (Ptr × BitVec 8) :=
+  match (finds v).pair Val.ptr? (Val.int? 8) "f" [] at' {} with
+  | .ok r _ => some r
+  | _ => none
+#guard found (.pair (.ptr (P 0 3)) (.int 8 7)) == some (P 0 3, 7)
+#guard found (.pair (.ptr (P 0 3)) (.int 32 7)) == none
+#guard found (.pair (.int 8 7) (.ptr (P 0 3))) == none
+#guard found (.ptr (P 0 3)) == none
+#guard ((.fp 64 .nan : Val).fp? 64).isSome && ((.fp 64 .nan : Val).fp? 32).isNone && ((.int 64 0 : Val).fp? 64).isNone
+
+-- `struct { bool ok; int n; }` in a register: bytes 1 to 3 belong to no member.
+def answerAt (p : Ptr) : M (Held 8) := loadHeld 8 [(0, 1), (4, 4)] p 4 at'
+def relayed (from' : List Byte) (k : M α) : Outcome α :=
+  (do let h ← answerAt (P 0); storeHeld 8 (P 1) h 4 at'; k) (mem [from', List.replicate 8 (.val 0)])
+def whole : List Byte := text [1, 9, 9, 9, 5, 0, 0, 0]
+def noNumber : List Byte := text [1, 9, 9, 9, 5] ++ List.replicate 3 .undef
+-- Members keep their values. Unused bytes lose theirs, even in storage that was cleared before.
+#guard answer (relayed whole (loadInt 4 (P 1 4) 4 at')) == some 5#32
+#guard answer (relayed whole (loadInt 1 (P 1) 1 at')) == some 1#8
+#guard says "uninitRead" (relayed whole (loadInt 1 (P 1 1) 1 at'))
+-- A member without a value is no error in the register, only where it is used.
+#guard ends (relayed noNumber (pure ())) == "ok"
+#guard answer (relayed noNumber (loadInt 1 (P 1) 1 at')) == some 1#8
+#guard says "uninitRead" (relayed noNumber (loadInt 4 (P 1 4) 4 at'))
+def held (bs : List Byte) : Option (Held 8) := answer (answerAt (P 0) (mem [bs]))
+#guard (held whole).map (·.isSet 4 4) == some true && (held whole).map (·.int 4 4) == some (some 5#32)
+#guard (held noNumber).map (·.isSet 4 4) == some false && (held noNumber).map (·.int 4 4) == some none
+#guard (held whole).map (·.isSet 0 2) == some false && (held whole).map (·.isSet 4 5) == some false
+#guard (held whole).map (·.isSet 4 0) == some false
+-- The structure itself must still be readable and aligned.
+#guard says "oobRead" (answerAt (P 0 4) (mem [whole]))
+#guard says "misaligned" (answerAt (P 0 2) (mem [whole ++ whole]))
+
+-- Bit counts and absolute values have one input without a result.
+#guard answer (ctlzC 1#32 at' {}) == some 31#32 && answer (ctlzC (BitVec.allOnes 64) at' {}) == some 0#64
+#guard answer (cttzC 8#16 at' {}) == some 3#16 && answer (cttzC (BitVec.intMin 64) at' {}) == some 63#64
+#guard answer (absC (-5#8) at' {}) == some 5#8 && answer (absC 127#8 at' {}) == some 127#8
+#guard says "libPrecondition" (ctlzC 0#32 at' {}) && says "libPrecondition" (cttzC 0#64 at' {})
+#guard says "signedOverflow" (absC (BitVec.intMin 32) at' {})
+
+-- An outside function cannot change a structure that it gets by value, and its copy ends with the call.
+def fills : Ext := fun _ args => match args with
+  | [.ptr p] => do storeInt 4 p 7#32 4 at'; pure (.ptr p)
+  | _ => pure .unit
+def handed (k : Ptr → M α) : Outcome α :=
+  (do let c ← copyParam (P 0) 4 4 at'; let r ← fills.ptr "f" [.ptr c] at'; lifetimeEnd c at'; k r) (mem [text [1, 0, 0, 0]])
+#guard answer (handed fun _ => loadInt 4 (P 0) 4 at') == some 1#32
+#guard says "useAfterScope" (handed fun r => loadInt 4 r 4 at')
+"""
+
+
+@pytest.mark.time_budget(900, reason="compiles the Lean support library")
+def test_rules_report_every_check_and_leave_the_rest_open(tmp_path: Path) -> None:
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("docker is not on this machine")
+    if not subprocess.run([docker, "image", "ls", "-q", LEAN_IMAGE_TAG_DEFAULT], capture_output=True, check=False).stdout:
+        pytest.skip(f"the image {LEAN_IMAGE_TAG_DEFAULT} is not on this machine")
+    if not (ROOT / "deploy/dagster/host-pins.toml").is_file():
+        pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
+    checks = [f"-- {name}\n#guard {test}\n" for table in (STRICT, RELAXED) for name, test in table.items()]
+    build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
+    build.add({"Rules": SETUP + "".join(checks) + OPEN})
+    assert build.compile(["Rules"]) == {}

@@ -1,0 +1,233 @@
+"""The accesses past a part of an object that the model does not report are listed."""
+
+from __future__ import annotations
+
+from functools import cache
+from math import inf
+from pathlib import Path
+
+import pytest
+
+from appsec_review.lean.extract.library import Library
+from appsec_review.lean.extract.limits import OUTSIDE, UNKNOWN, Limits, Place, Reach, whole
+from appsec_review.lean.extract.translate import Project, Translated
+
+from .programs import project
+
+FOLDER = Path(__file__).resolve().parents[3] / "tests/fixtures/lean_extract/limits"
+SOURCE = (FOLDER / "limits.cpp").read_text("utf-8").splitlines()
+UNIT = "limits.cpp"
+
+
+@cache
+def compiled() -> tuple[Limits, dict[str, str]]:
+    """The analysis of the compiled fixture, and the linker name of each function in it."""
+    p = Project()
+    p.add_unit(UNIT, (FOLDER / "limits.ll").read_text("utf-8"))
+    m = p.units[UNIT].module
+    names = {}
+    for symbol in m.defines:
+        fn = m.function(symbol)
+        assert fn is not None and fn.dbg is not None
+        info = m.di(fn.dbg)
+        assert info is not None
+        names[info["name"]] = symbol
+    return Limits(Library(p)), names
+
+
+def places(name: str) -> list[Place]:
+    limits, names = compiled()
+    assert isinstance(limits.library.project.translate(UNIT, names[name]), Translated)
+    return limits.places((UNIT, names[name]))
+
+
+def line(ref: int | None) -> int:
+    assert ref is not None
+    found = compiled()[0].library.project.units[UNIT].module.location(ref)
+    assert found is not None
+    return found[1]
+
+
+def functions(prefix: str) -> list[str]:
+    return [text.split("(")[0].split()[-1] for text in SOURCE if text.startswith(f"void {prefix}")]
+
+
+def body(name: str) -> range:
+    start = next(n for n, text in enumerate(SOURCE, 1) if text.startswith(f"void {name}("))
+    if SOURCE[start - 1].endswith("}"):
+        return range(start, start + 1)
+    return range(start, SOURCE.index("}", start) + 2)
+
+
+MARKED = [n for n, text in enumerate(SOURCE, 1) if text.endswith("// unchecked")]
+
+
+@pytest.mark.parametrize("name", functions("wrong_"))
+def test_an_access_past_a_part_is_listed(name: str) -> None:
+    own, found = body(name), places(name)
+    assert found
+    assert {line(p.dbg) for p in found} <= set(MARKED)
+    assert [n for n in MARKED if n in own] == sorted({line(p.dbg) for p in found if not p.called_from})
+    for p in found:
+        assert all(line(call) in own for call in p.called_from)
+
+
+@pytest.mark.parametrize("name", functions("right_"))
+def test_nothing_is_listed_where_the_model_checks_every_access(name: str) -> None:
+    assert places(name) == []
+
+
+@pytest.mark.parametrize("name", functions("fine_"))
+def test_a_length_is_not_followed_into_a_called_function(name: str) -> None:
+    # Listing too much only leaves a finding undecided. This records where that happens.
+    assert [p.access for p in places(name)] == ["library_call"]
+
+
+def test_the_list_names_the_access_and_the_call_that_leads_there() -> None:
+    (found,) = places("wrong_parameter")
+    assert (SOURCE[line(found.dbg) - 1].strip(), found.access) == ("memset(p, 0, n); // unchecked", "library_call")
+    assert [line(call) for call in found.called_from] == list(body("wrong_parameter"))
+    assert [p.access for p in places("wrong_outside_result")] == ["outside_call", "write"]
+
+
+DECLARED = """
+%struct.Packet = type { [8 x i8], [8 x i8] }
+@packets = external global [0 x %struct.Packet], align 1
+define dso_local void @first(i64 noundef %n) {
+  %data = getelementptr inbounds [0 x %struct.Packet], ptr @packets, i64 0, i64 0, i32 0
+  call void @clear(ptr noundef %data, i64 noundef %n)
+  ret void
+}
+define dso_local void @clear(ptr noundef %p, i64 noundef %n) {
+  call void @llvm.memset.p0.i64(ptr align 1 %p, i8 0, i64 %n, i1 false)
+  ret void
+}
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+"""
+DEFINED = """
+%struct.Packet = type { [8 x i8], [8 x i8] }
+@packets = dso_local global [2 x %struct.Packet] zeroinitializer, align 16
+"""
+
+
+def test_an_array_declared_without_a_length_may_be_longer_than_its_first_part() -> None:
+    limits = Limits(Library(project(DECLARED, DEFINED)))
+    assert [(p.function[1], p.access) for p in limits.places(("0.cpp", "first"))] == [("clear", "library_call")]
+
+
+FROZEN = """
+define dso_local ptr @frozen(ptr noundef %p) {
+  %r = freeze ptr %p
+  ret ptr %r
+}
+"""
+
+
+def test_an_instruction_the_analysis_does_not_know_counts_as_an_access_of_any_length() -> None:
+    limits = Limits(Library(project(FROZEN)))
+    steps = limits.body(("0.cpp", "frozen"))
+    assert [(s.op, s.src, s.size, s.dst) for s in steps] == [
+        ("touch", (UNKNOWN,), inf, None),
+        ("put", (UNKNOWN,), 0, None),
+        ("give", (UNKNOWN,), 0, "r"),
+        ("join", ("r",), 0, "ret "),
+    ]
+
+
+ATOMIC = """
+%struct.Counters = type {{ [4 x i32], [4 x i32] }}
+define dso_local void @f(double %x) {{
+  %c = alloca %struct.Counters, align 4
+  fence seq_cst
+  %small = fcmp olt double %x, 1.0
+  %s = getelementptr inbounds %struct.Counters, ptr %c, i64 0, i32 0, i64 3
+  %p = getelementptr inbounds i8, ptr %s, i64 {offset}
+  {access}
+  ret void
+}}
+"""
+
+
+@pytest.mark.parametrize("access", ["atomicrmw add ptr %p, i32 1 seq_cst, align 4", "cmpxchg ptr %p, i32 1, i32 2 seq_cst seq_cst, align 4"])
+@pytest.mark.parametrize(("offset", "listed"), [(0, []), (4, ["write"])], ids=["inside", "next-member"])
+def test_an_atomic_update_is_an_access_of_its_own_size(access: str, offset: int, listed: list[str]) -> None:
+    limits = Limits(Library(project(ATOMIC.format(access=f"%old = {access}", offset=offset))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
+def test_a_part_only_shortens_what_lies_outside_it() -> None:
+    assert whole(16).part(8) == Reach(inf, 8, 0, 16)
+    assert whole(8).part(8) == whole(8)
+    assert whole(16).part(8).moved(4, 4) == Reach(inf, 4, 4, 12)
+    assert OUTSIDE.part(8).moved(2, 5).covers(3) and not OUTSIDE.part(8).moved(2, 5).covers(4)
+    assert not UNKNOWN.covers(1) and UNKNOWN.covers(0)
+
+
+HANDLER = """
+define dso_local void @fill(ptr noundef %p) {
+  store i8 0, ptr %p, align 1
+  ret void
+}
+define internal void @pick(ptr noundef %out) {
+  store ptr @fill, ptr %out, align 8
+  ret void
+}
+define dso_local void @run(ptr noundef %p) {
+  %f = alloca ptr, align 8
+  call void @pick(ptr noundef %f)
+  %h = load ptr, ptr %f, align 8
+  call void %h(ptr noundef %p)
+  ret void
+}
+"""
+
+
+def test_a_function_behind_a_pointer_may_get_a_part_of_any_length() -> None:
+    limits = Limits(Library(project(HANDLER)))
+    assert limits.places(("0.cpp", "fill")) == []
+    outside, found = limits.places(("0.cpp", "run"))
+    assert outside.access == "outside_call"
+    (call,) = [s for s in limits.body(("0.cpp", "run")) if s.op == "through"]
+    assert (found.function, found.access) == (("0.cpp", "fill"), "write") and found.called_from == (call.dbg,)
+
+
+AS_A_NUMBER = """
+%struct.Pair = type {{ i32, i32 }}
+define internal {ty} @less(i64 %c.coerce) {{
+  %p = inttoptr i64 %c.coerce to ptr
+  %v = load {ty}, ptr %p, align 4
+  ret {ty} %v
+}}
+define dso_local {ty} @f(ptr noundef %x) {{
+  %first = getelementptr inbounds %struct.Pair, ptr %x, i32 0, i32 0
+  %i = ptrtoint ptr %first to i64
+  %r = call {ty} @less(i64 %i)
+  ret {ty} %r
+}}
+"""
+
+
+@pytest.mark.parametrize(("ty", "listed"), [("i32", []), ("i64", ["read"])], ids=["the-member", "past-the-member"])
+def test_a_pointer_that_is_passed_as_a_number_keeps_its_part(ty: str, listed: list[str]) -> None:
+    limits = Limits(Library(project(AS_A_NUMBER.format(ty=ty))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
+SENT = """
+%struct.Address = type {{ i32, i32 }}
+%struct.Peer = type {{ %struct.Address, i64 }}
+define dso_local void @f(ptr noundef %x) {{
+  %a = getelementptr inbounds %struct.Peer, ptr %x, i32 0, i32 0
+  call void @send(ptr noundef {how} %a)
+  ret void
+}}
+declare void @send(ptr noundef {how})
+"""
+
+
+@pytest.mark.parametrize(
+    ("how", "listed"), [("byval(%struct.Address) align 8", []), ("", ["outside_call"])], ids=["a-copy", "the-part"]
+)
+def test_an_outside_function_that_gets_a_copy_cannot_leave_the_part(how: str, listed: list[str]) -> None:
+    limits = Limits(Library(project(SENT.format(how=how))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed

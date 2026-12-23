@@ -1,0 +1,520 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-snapshot",
+  "title": "Smoke C++ game server: packing position samples into a frame",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.put_varint:19dc6a2367",
+      "role": "internal",
+      "qualified_name": "studio_udp::put_varint",
+      "linkage_name": "_ZN10studio_udp10put_varintERNS_13SnapshotFrameEm",
+      "source_path": "gameserver/src/snapshot_codec.hpp",
+      "start_line": 25,
+      "end_line": 31,
+      "preconditions": [
+        {
+          "precondition_id": "frame",
+          "statement": "frame is a live, aligned SnapshotFrame of 176 bytes.",
+          "lean_expr": "writable(frame, 176) ∧ aligned(frame, 8)",
+          "assumption_ids": [
+            "frame-storage"
+          ]
+        },
+        {
+          "precondition_id": "written",
+          "statement": "The bytes that used counts have been written.",
+          "lean_expr": "plain(frame + 8, u64(frame))",
+          "assumption_ids": [
+            "frame-written"
+          ]
+        },
+        {
+          "precondition_id": "value",
+          "statement": "value is the client's time or the zigzag form of a difference of two samples.",
+          "lean_expr": "value.toNat < 0x8000000000000000 ∧ (u64(frame) = 2 ∨ value.toNat < 0x200000000)",
+          "assumption_ids": [
+            "varint-value"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.snapshot_hex:0298495dcc",
+      "role": "internal",
+      "qualified_name": "studio_udp::snapshot_hex",
+      "linkage_name": "_ZN10studio_udp12snapshot_hexB5cxx11ERKNS_13SnapshotFrameE",
+      "source_path": "gameserver/src/snapshot_codec.hpp",
+      "start_line": 56,
+      "end_line": 65,
+      "preconditions": [
+        {
+          "precondition_id": "frame",
+          "statement": "frame is a live, aligned SnapshotFrame of 176 bytes.",
+          "lean_expr": "writable(frame, 176) ∧ aligned(frame, 8)",
+          "assumption_ids": [
+            "frame-storage"
+          ]
+        },
+        {
+          "precondition_id": "written",
+          "statement": "The bytes that used counts have been written.",
+          "lean_expr": "plain(frame + 8, u64(frame))",
+          "assumption_ids": [
+            "frame-written"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 32 bytes for the returned text.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "hex-result"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The result and the frame do not overlap.",
+          "lean_expr": "separate(agg_result, 32, frame, 176)",
+          "assumption_ids": [
+            "hex-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "hex-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SnapshotFrame.SnapshotFrame:4257f3a037",
+      "role": "internal",
+      "qualified_name": "studio_udp::SnapshotFrame::SnapshotFrame",
+      "linkage_name": "_ZN10studio_udp13SnapshotFrameC2Ev",
+      "source_path": "gameserver/src/snapshot_codec.hpp",
+      "start_line": 15,
+      "end_line": 18,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is live, aligned storage for a SnapshotFrame of 176 bytes.",
+          "lean_expr": "writable(this_, 176) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "frame-place"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.encode_snapshot:8aee208f16",
+      "role": "entry",
+      "qualified_name": "studio_udp::encode_snapshot",
+      "linkage_name": "_ZN10studio_udp15encode_snapshotElRKSt6vectorIiSaIiEERNS_13SnapshotFrameE",
+      "source_path": "gameserver/src/snapshot_codec.hpp",
+      "start_line": 37,
+      "end_line": 54,
+      "preconditions": [
+        {
+          "precondition_id": "frame",
+          "statement": "frame is a live, aligned SnapshotFrame of 176 bytes.",
+          "lean_expr": "writable(frame, 176) ∧ aligned(frame, 8)",
+          "assumption_ids": [
+            "frame-storage"
+          ]
+        },
+        {
+          "precondition_id": "written",
+          "statement": "The bytes that used counts have been written.",
+          "lean_expr": "plain(frame + 8, u64(frame))",
+          "assumption_ids": [
+            "frame-written"
+          ]
+        },
+        {
+          "precondition_id": "samples",
+          "statement": "samples is a live std::vector of at most 33 numbers.",
+          "lean_expr": "readable(samples, 24) ∧ aligned(samples, 8) ∧ initialized(samples, 24) ∧ (ptr(samples) = null ∧ ptr(samples + 8) = null ∧ ptr(samples + 16) = null ∨ 0 ≤ distance(ptr(samples), ptr(samples + 8)) ∧ 0 ≤ distance(ptr(samples + 8), ptr(samples + 16)) ∧ aligned(ptr(samples), 4) ∧ aligned(ptr(samples + 8), 4) ∧ plain(ptr(samples), distance(ptr(samples), ptr(samples + 8)))) ∧ (ptr(samples) = null ∨ distance(ptr(samples), ptr(samples + 8)) ≤ 132)",
+          "assumption_ids": [
+            "samples-list"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The frame, the list and its storage do not overlap.",
+          "lean_expr": "separate(frame, 176, samples, 24) ∧ (ptr(samples) = null ∨ separate(frame, 176, ptr(samples), distance(ptr(samples), ptr(samples + 8))))",
+          "assumption_ids": [
+            "samples-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.zigzag:1b8750588d",
+      "role": "internal",
+      "qualified_name": "studio_udp::zigzag",
+      "linkage_name": "_ZN10studio_udp6zigzagEl",
+      "source_path": "gameserver/src/snapshot_codec.hpp",
+      "start_line": 33,
+      "end_line": 34,
+      "preconditions": [
+        {
+          "precondition_id": "step",
+          "statement": "value is the difference of two signed 32-bit numbers.",
+          "lean_expr": "-4294967295 ≤ value.toInt ∧ value.toInt ≤ 4294967295",
+          "assumption_ids": [
+            "sample-step"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.put_byte:cc1919082d",
+      "role": "internal",
+      "qualified_name": "studio_udp::put_byte",
+      "linkage_name": "_ZN10studio_udp8put_byteERNS_13SnapshotFrameEh",
+      "source_path": "gameserver/src/snapshot_codec.hpp",
+      "start_line": 21,
+      "end_line": 23,
+      "preconditions": [
+        {
+          "precondition_id": "frame",
+          "statement": "frame is a live, aligned SnapshotFrame of 176 bytes.",
+          "lean_expr": "writable(frame, 176) ∧ aligned(frame, 8)",
+          "assumption_ids": [
+            "frame-storage"
+          ]
+        },
+        {
+          "precondition_id": "written",
+          "statement": "The bytes that used counts have been written.",
+          "lean_expr": "plain(frame + 8, u64(frame))",
+          "assumption_ids": [
+            "frame-written"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port. main passes it to handle_datagram, which decodes its JSON text, and SessionTools::handle passes values from it on. Any host that can reach the port chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "frame-place",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for one SnapshotFrame, 176 bytes in the analysed build. The only SnapshotFrame is a local variable of on_snapshot.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_snapshot",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 176) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_snapshot"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13SnapshotFrameC2Ev",
+          "sha256": "dfb6be2019bbf35223ac7111b76fd61a44172b7999ae5b49ba082bef8e2302e3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frame-storage",
+      "kind": "caller_obligation",
+      "statement": "frame is a live, aligned SnapshotFrame of 176 bytes. It is a local variable of on_snapshot, and encode_snapshot and snapshot_hex receive a reference to it. encode_snapshot passes the same reference to put_varint and put_byte.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_snapshot, encode_snapshot and put_varint",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(frame, 176) ∧ aligned(frame, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_snapshot",
+        "gameserver/src/snapshot_codec.hpp: encode_snapshot, put_varint"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10put_varintERNS_13SnapshotFrameEm",
+          "sha256": "9f9de829116b886b6a6b1c8aa76833c7e366bd556e2daa6c92f6a61e8b2d70c7"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12snapshot_hexB5cxx11ERKNS_13SnapshotFrameE",
+          "sha256": "0634ddb614ad7ad9d0aa7afff3f32d945c145e08dee8a94035ba6d678a8cdacb"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15encode_snapshotElRKSt6vectorIiSaIiEERNS_13SnapshotFrameE",
+          "sha256": "d6b8bfcdfb4a76196f043ef9c3f50887ee59285c5c20c1cb43723992596bedb9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8put_byteERNS_13SnapshotFrameEh",
+          "sha256": "7bd91b8868bce2fffaac7f71ed4f00efba4334b28074fdd651773a8ca389f0a9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frame-written",
+      "kind": "data_invariant",
+      "statement": "Between calls, used has a value, and that many bytes from the start of the array bytes have been written. used is at offset 0 and bytes at offset 8 in the analysed build. A new frame has used 0, encode_snapshot sets it to 0 again, and put_byte writes one byte and adds 1.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SnapshotFrame: its initial values, encode_snapshot and put_byte",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(frame + 8, u64(frame))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/snapshot_codec.hpp: struct SnapshotFrame, put_byte, encode_snapshot"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10put_varintERNS_13SnapshotFrameEm",
+          "sha256": "3aaab21e85a37762c18aa6a9d1361240b9a1ba8a93a8ca117cdc2ea18bada303"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12snapshot_hexB5cxx11ERKNS_13SnapshotFrameE",
+          "sha256": "14d85eb6ee8c8769e7648262d41c4774019c71e356aff408840c0606d25209f2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp13SnapshotFrameC2Ev",
+          "sha256": "c58167d189e73da8dccb8fd6610580276d6bf8b131ae12c215a2d0a382957617"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15encode_snapshotElRKSt6vectorIiSaIiEERNS_13SnapshotFrameE",
+          "sha256": "d0aaa9776785c544029481de6e31d1493974c6de714e3fdd856c0a4218f739e0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8put_byteERNS_13SnapshotFrameEh",
+          "sha256": "f37943f112a5ac46ecaf536de6f759ca5ca57bf19c60aa276def126294ad4302"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SnapshotFrame"
+        ],
+        "established_by": [
+          "studio_udp.SnapshotFrame.SnapshotFrame:4257f3a037"
+        ],
+        "kept_by": [
+          "studio_udp.put_byte:cc1919082d",
+          "studio_udp.put_varint:19dc6a2367",
+          "studio_udp.encode_snapshot:8aee208f16",
+          "studio_udp.snapshot_hex:0298495dcc"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "studio_udp.SnapshotFrame.SnapshotFrame:4257f3a037",
+            "lean_expr": "plain(this_ + 8, u64(this_))"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "varint-value",
+      "kind": "caller_obligation",
+      "statement": "value is less than 2^63, and less than 2^33 unless the frame holds exactly its first two bytes. encode_snapshot passes the client's time first, which is not negative there. After that it passes zigzag of the difference of two signed 32-bit numbers.",
+      "guarantor": "caller",
+      "guarantor_detail": "encode_snapshot",
+      "formal_role": "hypothesis",
+      "lean_expr": "value.toNat < 0x8000000000000000 ∧ (u64(frame) = 2 ∨ value.toNat < 0x200000000)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/snapshot_codec.hpp: encode_snapshot, zigzag"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10put_varintERNS_13SnapshotFrameEm",
+          "sha256": "9f9de829116b886b6a6b1c8aa76833c7e366bd556e2daa6c92f6a61e8b2d70c7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sample-step",
+      "kind": "caller_obligation",
+      "statement": "value is the difference of two signed 32-bit numbers, so it is from -4294967295 to 4294967295.",
+      "guarantor": "caller",
+      "guarantor_detail": "encode_snapshot",
+      "formal_role": "hypothesis",
+      "lean_expr": "-4294967295 ≤ value.toInt ∧ value.toInt ≤ 4294967295",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/snapshot_codec.hpp: encode_snapshot"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6zigzagEl",
+          "sha256": "3b5a7f4f23c888e9a0db9e4dac66d0f51c69d0c13b4ae6d945c0fb7de0bd7e6f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "samples-list",
+      "kind": "caller_obligation",
+      "statement": "samples is a live std::vector of at most 33 numbers of 4 bytes. on_snapshot builds it as a local variable from the request and adds an entry only while it has at most 32. An empty list has no storage. The client chooses the numbers.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_snapshot and the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(samples, 24) ∧ aligned(samples, 8) ∧ initialized(samples, 24) ∧ (ptr(samples) = null ∧ ptr(samples + 8) = null ∧ ptr(samples + 16) = null ∨ 0 ≤ distance(ptr(samples), ptr(samples + 8)) ∧ 0 ≤ distance(ptr(samples + 8), ptr(samples + 16)) ∧ aligned(ptr(samples), 4) ∧ aligned(ptr(samples + 8), 4) ∧ plain(ptr(samples), distance(ptr(samples), ptr(samples + 8)))) ∧ (ptr(samples) = null ∨ distance(ptr(samples), ptr(samples + 8)) ≤ 132)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_snapshot",
+        "libstdc++ of GCC 13, bits/stl_vector.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15encode_snapshotElRKSt6vectorIiSaIiEERNS_13SnapshotFrameE",
+          "sha256": "d6b8bfcdfb4a76196f043ef9c3f50887ee59285c5c20c1cb43723992596bedb9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "samples-apart",
+      "kind": "caller_obligation",
+      "statement": "The frame, the list of samples and its storage do not overlap. The first two are different local variables of on_snapshot, and the storage comes from the C++ library's allocator.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_snapshot and the C++ library's allocator",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(frame, 176, samples, 24) ∧ (ptr(samples) = null ∨ separate(frame, 176, ptr(samples), distance(ptr(samples), ptr(samples + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_snapshot"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15encode_snapshotElRKSt6vectorIiSaIiEERNS_13SnapshotFrameE",
+          "sha256": "d6b8bfcdfb4a76196f043ef9c3f50887ee59285c5c20c1cb43723992596bedb9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "hex-result",
+      "kind": "caller_obligation",
+      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/snapshot_codec.hpp: snapshot_hex",
+        "gameserver/src/session_tools.hpp: SessionTools::on_snapshot"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12snapshot_hexB5cxx11ERKNS_13SnapshotFrameE",
+          "sha256": "0634ddb614ad7ad9d0aa7afff3f32d945c145e08dee8a94035ba6d678a8cdacb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "hex-apart",
+      "kind": "caller_obligation",
+      "statement": "The result and the frame do not overlap. The frame is a local variable of on_snapshot, and the result has storage of its own.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler and SessionTools::on_snapshot",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 32, frame, 176)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_snapshot"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12snapshot_hexB5cxx11ERKNS_13SnapshotFrameE",
+          "sha256": "0634ddb614ad7ad9d0aa7afff3f32d945c145e08dee8a94035ba6d678a8cdacb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "hex-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function builds one text of two characters for each byte of the frame. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/snapshot_codec.hpp: snapshot_hex",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12snapshot_hexB5cxx11ERKNS_13SnapshotFrameE",
+          "sha256": "14d85eb6ee8c8769e7648262d41c4774019c71e356aff408840c0606d25209f2"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

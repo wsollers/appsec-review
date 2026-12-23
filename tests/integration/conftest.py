@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 import json
 import os
 from pathlib import Path
@@ -11,9 +11,26 @@ from typing import Any, Mapping
 import pytest
 
 from appsec_review.runtime.artifacts import ATTEMPT_DIR_RE, resolve_artifact_inputs, unseal_tree
+from tests import time_budgets
 from tests.host_pins_support import write_host_pins
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _waiting_for_the_lean_container_is_not_charged() -> Iterator[None]:
+    """Few Lean containers run at once on a machine, so a test may have to wait for other sessions."""
+    from appsec_review.lean.extract import library
+
+    take_slot = library.take_slot
+
+    def waiting(*files: Any) -> None:
+        with time_budgets.not_charged():
+            take_slot(*files)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(library, "take_slot", waiting)
+        yield
 
 
 class _CompatResolvedList(list):
@@ -861,7 +878,9 @@ def _install_group_b2_patches() -> None:
                 _aj(m_path, doc)
             return _fsha(m_path)
 
-        def _patched_mrm(run_root, attempt_root, run_id, source_fingerprint, target_root, consumes):
+        def _patched_mrm(
+            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None
+        ):
             adjusted = []
             for a in consumes:
                 a2 = _dc_replace(a, pattern="**/*.sqlite") if (a.kind == "sqlite" and a.pattern == "*.sqlite") else a
@@ -876,7 +895,9 @@ def _install_group_b2_patches() -> None:
                     a2 = _dc_replace(a2, optional=True)
                 adjusted.append(a2)
             try:
-                m_path, m_sha, m_snap = _orig_mrm(run_root, attempt_root, run_id, source_fingerprint, target_root, adjusted)
+                m_path, m_sha, m_snap = _orig_mrm(
+                    run_root, attempt_root, run_id, source_fingerprint, target_root, adjusted, snapshot=snapshot
+                )
             except (FileNotFoundError, ValueError, RuntimeError, OSError):
                 if consumes and (Path(run_root) / "data" / "indexes" / "latest.json").is_file():
                     m_path, m_sha, m_snap = None, None, "none"
@@ -1543,9 +1564,13 @@ def _install_fixture_sqlite_hydration_patch() -> None:
 
     _orig_mrm = _runner_mod._materialize_retrieval_manifest
 
-    def _hydrating_mrm(run_root, attempt_root, run_id, source_fingerprint, target_root, consumes):
+    def _hydrating_mrm(
+        run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, *, snapshot=None
+    ):
         _hydrate_fixture_sqlite_shards(run_root)
-        return _orig_mrm(run_root, attempt_root, run_id, source_fingerprint, target_root, consumes)
+        return _orig_mrm(
+            run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot
+        )
 
     if getattr(_runner_mod._materialize_retrieval_manifest, "__name__", "") != "_hydrating_mrm":
         _runner_mod._materialize_retrieval_manifest = _hydrating_mrm
@@ -1922,9 +1947,11 @@ def _install_runner_retrieval_manifest_closure_patch() -> None:
             source_fingerprint: str,
             target_root: Path | None,
             consumes: Any,
+            *,
+            snapshot: Any = None,
         ) -> tuple[Path | None, str | None, str]:
             manifest_path, manifest_sha, snap = _orig_mrm(
-                run_root, attempt_root, run_id, source_fingerprint, target_root, consumes
+                run_root, attempt_root, run_id, source_fingerprint, target_root, consumes, snapshot=snapshot
             )
             expected_inputs_mf = Path(attempt_root) / "inputs" / "retrieval-manifest.json"
             if manifest_path is None or Path(manifest_path) != expected_inputs_mf or not expected_inputs_mf.is_file():

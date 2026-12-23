@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import re
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import Document, Fields, unique_by
+from ._fields import Document, Fields, optional_field, unique_by
 from .component import ComponentContract, ExternalAssumption
 from .identity import (
     Cost,
@@ -24,17 +25,25 @@ from .identity import (
     read_tool,
     symbol_key,
 )
+from .outside import ends_program
 from .vocabulary import (
+    BoundarySource,
     CorrespondenceLevel,
     FunctionModelStatus,
+    LimitAccess,
     ModelErrorKind,
     ModelGeneration,
+    ModelLimitKind,
     NotModeledReason,
     RepresentationKind,
+    ReturnKind,
+    UncaughtKind,
 )
 
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
 FUNCTION_CORRESPONDENCE_SCHEMA = "appsec-review/lean-function-correspondence/1"
+DESCRIPTION_TESTS_SCHEMA = "appsec-review/lean-description-tests/1"
+_HELD_RE = re.compile(r"Held [0-9]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,12 +108,131 @@ class ModelParameter:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelVariable:
+    """Storage that exists for the whole run and that a model uses without knowing what it holds.
+
+    ``name`` is the model's own name for it. ``constant`` storage is never written, but another file
+    says what is in it.
+    """
+
+    name: str
+    qualified_name: str
+    source_type: str
+    size: int
+    constant: bool
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ModelVariable:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 5000), read.text("qualified_name", 5000), read.text("source_type", 5000),
+                     read.integer("size", 1), read.boolean("constant"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class CallPlace:
+    """Where a call is written. Both are null when the build has no line for it."""
+
+    source_path: str | None
+    line: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CallPlace:
+        read = Fields(raw, where)
+        result = cls(read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)))
+        if (result.source_path is None) != (result.line is None):
+            raise read.fail("source_path", "and line are given together")
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class UncheckedLimit:
+    """A place that may use memory behind the member or element a pointer was made for.
+
+    The model reports an error there only when the access leaves the whole object, so one that ends in
+    the next member counts as fine. ``called_from`` is null when the function itself does it.
+    Otherwise it is the call in the function that leads to the place.
+    """
+
+    source_path: str | None
+    line: int | None
+    column: int | None
+    access: LimitAccess
+    called_from: CallPlace | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> UncheckedLimit:
+        read = Fields(raw, where)
+        result = cls(read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)),
+                     read.optional("column", lambda name: read.integer(name, 1)), read.enum("access", LimitAccess),
+                     read.optional("called_from", lambda name: CallPlace.from_mapping(read.take(name), f"{where}.{name}")))
+        if (result.source_path is None) != (result.line is None):
+            raise read.fail("source_path", "and line are given together")
+        if result.line is None and result.column is not None:
+            raise read.fail("column", "requires a line")
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterMember:
+    """A member that can be read on its own, at a byte ``offset`` in its register.
+
+    ``variant`` marks a part of a union. Such a part need not have a value, because another one may be in use.
+    """
+
+    name: str
+    source_type: str
+    offset: int
+    size: int
+    variant: bool
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RegisterMember:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 1000), read.text("source_type", 5000), read.integer("offset", 0),
+                     read.integer("size", 1), read.boolean("variant"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterLayout:
+    """The members of a structure that a parameter of the Lean type ``Held size`` receives in a register.
+
+    ``parameter`` is null for the result. Bytes that no member uses have no value.
+    """
+
+    parameter: str | None
+    size: int
+    members: tuple[RegisterMember, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RegisterLayout:
+        read = Fields(raw, where)
+        result = cls(read.optional("parameter", read.identifier), read.integer("size", 1),
+                     read.items("members", RegisterMember.from_mapping, minimum=1))
+        read.done()
+        if any(member.offset + member.size > result.size for member in result.members):
+            raise read.fail("members", "must lie inside the register")
+        if len(set(result.members)) != len(result.members):
+            raise read.fail("members", "must not contain duplicates")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelFunction:
     """One compiled function and either its Lean definition or the reason there is none.
 
     ``model_sha256`` covers the generated text of the function, everything it calls and the
     support library, so equal digests mean the same executable semantics. The place fields mean what
-    they do in ``FunctionFingerprint``.
+    they do in ``FunctionFingerprint``. ``variables`` includes those of everything it calls.
+
+    ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
+    was found, and null when nobody looked. ``registers`` has one entry for each parameter or result of
+    the Lean type ``Held n``.
     """
 
     function_id: str
@@ -121,12 +249,15 @@ class ModelFunction:
     model_sha256: str | None
     parameters: tuple[ModelParameter, ...]
     result_type: str | None
+    variables: tuple[ModelVariable, ...]
     callees: tuple[str, ...]
     assumption_ids: tuple[str, ...]
     possible_errors: tuple[ModelErrorKind, ...]
     not_modeled_reason: NotModeledReason | None
     not_modeled_detail: str | None
     depends_on: tuple[Dependency, ...]
+    unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
+    registers: tuple[RegisterLayout, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -137,12 +268,25 @@ class ModelFunction:
             read.enum("status", FunctionModelStatus),
             read.optional("model_symbol", read.lean_name), read.optional("model_sha256", read.sha256),
             read.items("parameters", ModelParameter.from_mapping, limit=256),
-            read.optional("result_type", read.text), read.scalars("callees", "identifier"),
+            read.optional("result_type", read.text), read.items("variables", ModelVariable.from_mapping),
+            read.scalars("callees", "identifier"),
             read.scalars("assumption_ids", "identifier"), read.enums("possible_errors", ModelErrorKind),
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
+            read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
+            read.optional("registers", lambda name: read.items(name, RegisterLayout.from_mapping, minimum=1)) or (),
         )
         read.done()
+        types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
+        expected = [(name, kind) for name, kind in types.items() if kind is not None and _HELD_RE.fullmatch(kind)]
+        if sorted(expected, key=str) != sorted(((row.parameter, f"Held {row.size}") for row in result.registers), key=str):
+            raise read.fail("registers", "must describe each parameter and result of type Held once, and nothing else")
+        unique_by(result.variables, lambda row: row.name, f"{where}.variables")
+        if result.unchecked_limits is not None:
+            if not result.modeled:
+                raise read.fail("unchecked_limits", "requires a model")
+            if len(set(result.unchecked_limits)) != len(result.unchecked_limits):
+                raise read.fail("unchecked_limits", "must not contain duplicates")
         model = (result.model_symbol, result.model_sha256, result.result_type)
         reason = (result.not_modeled_reason, result.not_modeled_detail)
         if result.modeled and (None in model or any(item is not None for item in reason)):
@@ -165,8 +309,272 @@ class ModelFunction:
 
 
 @dataclass(frozen=True, slots=True)
+class CompiledBody:
+    """One compiled version of a function: its key in the inventory, and the file it was written in.
+
+    ``outside`` is null when the file is part of the target, whoever wrote it. ``source_path`` is
+    null only when the compiler made the function up and names no file.
+    """
+
+    key: str
+    source_path: str | None
+    outside: OutsideSource | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CompiledBody:
+        read = Fields(raw, where)
+        result = cls(*_place(read, where))
+        read.done()
+        return result
+
+
+def _place(read: Fields, where: str) -> tuple[str, str | None, OutsideSource | None]:
+    key, path = read.text("key", 5000), read.optional("source_path", read.path)
+    outside = read.optional("outside", lambda name: OutsideSource.from_mapping(read.take(name), f"{where}.{name}"))
+    if path is None and outside is not None:
+        raise read.fail("source_path", "is required with outside")
+    return key, path, outside
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnReason:
+    """One way through compiled code that is not known to end the program."""
+
+    kind: ReturnKind
+    detail: str
+    source_path: str | None
+    line: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ReturnReason:
+        read = Fields(raw, where)
+        result = cls(read.enum("kind", ReturnKind), read.text("detail", 2000),
+                     read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)))
+        read.done()
+        return result
+
+    @property
+    def can_return(self) -> bool:
+        return self.kind in (ReturnKind.RETURNS, ReturnKind.RUNS_OFF_END)
+
+
+@dataclass(frozen=True, slots=True)
+class ExceptionExit:
+    """A call through which an exception could leave a function."""
+
+    callee: str
+    source_path: str | None
+    line: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ExceptionExit:
+        read = Fields(raw, where)
+        result = cls(read.text("callee", 2000), read.optional("source_path", read.path),
+                     read.optional("line", lambda name: read.integer(name, 1)))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryBody(CompiledBody):
+    """A compiled version that an assumption replaces, and what its code shows about leaving it.
+
+    ``never_returns`` is true only if every way through the code ends the program. Otherwise
+    ``reasons`` has each way that is not known to. ``exceptions`` are the calls through which an
+    exception could leave. That there are none does not prove that it cannot throw.
+    """
+
+    never_returns: bool
+    reasons: tuple[ReturnReason, ...]
+    exceptions: tuple[ExceptionExit, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BoundaryBody:
+        read = Fields(raw, where)
+        result = cls(*_place(read, where), read.boolean("never_returns"),
+                     read.items("reasons", ReturnReason.from_mapping, limit=10_000),
+                     read.items("exceptions", ExceptionExit.from_mapping, limit=10_000))
+        if result.never_returns == bool(result.reasons):
+            raise read.fail("reasons", "has to say why the function may return, and only then")
+        read.done()
+        return result
+
+    @property
+    def can_return(self) -> bool:
+        return any(row.can_return for row in self.reasons)
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryFunction:
+    """A function the build compiles and the models leave to an assumption.
+
+    ``assumption_ids`` are all assumptions about what it does, in the contract or generated. There are
+    none only when the setting names a function that no model calls. ``bodies`` shows whose code they
+    replace. ``said_to_end`` are those of the assumptions that include that it never returns, because
+    the code declares it so or the models stop at its calls. ``contradicted`` says that a compiled
+    version can return all the same, so nothing may rest on them. ``unit`` is set only for a
+    function that is not exported: only code of that unit can call it, and nothing can take its place when
+    the native code is linked.
+    """
+
+    symbol: str
+    unit: str | None
+    source: BoundarySource
+    assumption_ids: tuple[str, ...]
+    bodies: tuple[BoundaryBody, ...]
+    never_returns: bool
+    said_to_end: tuple[str, ...]
+    contradicted: bool
+
+    @classmethod
+    def of(cls, symbol: str, source: BoundarySource, assumption_ids: tuple[str, ...],
+           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = (),
+           unit: str | None = None) -> BoundaryFunction:
+        """With the answers that follow from the compiled versions."""
+        return cls(symbol, unit, source, assumption_ids, bodies, bool(bodies) and all(row.never_returns for row in bodies),
+                   said_to_end, bool(said_to_end) and any(row.can_return for row in bodies))
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BoundaryFunction:
+        read = Fields(raw, where)
+        result = cls(read.symbol("symbol"), read.optional("unit", read.path), read.enum("source", BoundarySource),
+                     read.scalars("assumption_ids", "identifier"),
+                     read.items("bodies", BoundaryBody.from_mapping, minimum=1), read.boolean("never_returns"),
+                     read.scalars("said_to_end", "identifier"), read.boolean("contradicted"))
+        read.done()
+        unique_by(result.bodies, lambda row: row.key, f"{where}.bodies")
+        if not set(result.said_to_end) <= set(result.assumption_ids):
+            raise read.fail("said_to_end", "names an assumption that is not one of assumption_ids")
+        if result != cls.of(result.symbol, result.source, result.assumption_ids, result.bodies, result.said_to_end,
+                            result.unit):
+            raise read.fail("never_returns", "or contradicted does not follow from the bodies")
+        return result
+
+    @property
+    def key(self) -> str:
+        """The name that the models and the assumptions use."""
+        return symbol_key(self.symbol, self.unit)
+
+    @property
+    def in_target(self) -> bool:
+        """Whether the assumption replaces code of the target itself."""
+        return any(body.outside is None for body in self.bodies)
+
+
+@dataclass(frozen=True, slots=True)
+class Package:
+    name: str
+    version: str
+    purl: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Package:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 200), read.text("version", 200), read.text("purl", 1000))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class LinkedLibrary:
+    """The library file in the build image that has these outside functions.
+
+    The code is compiled but not linked, so this is what a build in that image would link. The libraries that the
+    compiler links into every program come first. A function that none of them exports is in the one other file
+    that has it, or in no row if there are several. ``package`` owns the file, or is null when none is found.
+    """
+
+    file: str
+    sha256: str
+    package: Package | None
+    symbols: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LinkedLibrary:
+        read = Fields(raw, where)
+        result = cls(
+            read.text("file", 512), read.sha256("sha256"),
+            read.optional("package", lambda name: Package.from_mapping(read.take(name), f"{where}.{name}")),
+            read.scalars("symbols", "symbol", limit=65536, minimum=1))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class UncaughtReason:
+    """One thing above a function that could keep an exception from ending the program at once."""
+
+    kind: UncaughtKind
+    detail: str
+    source_path: str | None
+    line: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> UncaughtReason:
+        read = Fields(raw, where)
+        result = cls(read.enum("kind", UncaughtKind), read.text("detail", 2000),
+                     read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class UncaughtException:
+    """Whether an exception that leaves one function ends a program before any other code runs.
+
+    The function is one of the manifest, or one that ``assumption_ids`` describe instead of a model. For
+    the latter only the calls in functions of the manifest count. ``reasons`` has the nearest things that
+    speak against it, and is not always complete. Whether the function throws at all is not said here.
+    """
+
+    function_id: str | None
+    assumption_ids: tuple[str, ...]
+    ends_at_once: bool
+    reasons: tuple[UncaughtReason, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> UncaughtException:
+        read = Fields(raw, where)
+        result = cls(read.optional("function_id", read.identifier), read.scalars("assumption_ids", "identifier"),
+                     read.boolean("ends_at_once"), read.items("reasons", UncaughtReason.from_mapping))
+        read.done()
+        if (result.function_id is None) != bool(result.assumption_ids):
+            raise read.fail("function_id", "or assumption_ids has to name the function, and not both")
+        if result.ends_at_once == bool(result.reasons):
+            raise read.fail("reasons", "has to say why the program may go on, and only then")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramExceptions:
+    """What happens in one program of the contract to exceptions that nothing in the component handles."""
+
+    program_id: str
+    main_path: str
+    functions: tuple[UncaughtException, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ProgramExceptions:
+        read = Fields(raw, where)
+        result = cls(read.identifier("program_id"), read.path("main_path"),
+                     read.items("functions", UncaughtException.from_mapping, limit=100_000))
+        read.done()
+        unique_by(tuple(item for row in result.functions for item in (row.function_id, *row.assumption_ids) if item),
+                  str, f"{where}.functions")
+        return result
+
+    def of(self, name: str) -> UncaughtException | None:
+        """The answer for a function of the manifest or for an assumption, by its ID."""
+        return next((row for row in self.functions if name == row.function_id or name in row.assumption_ids), None)
+
+
+@dataclass(frozen=True, slots=True)
 class ModelManifest(Document):
-    """What one translator run produced for one contract, snapshot and build."""
+    """What one translator run produced for one contract, snapshot and build.
+
+    ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
+    ``uncaught_exceptions`` has a row for each program of the contract.
+    """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
 
@@ -184,6 +592,9 @@ class ModelManifest(Document):
     functions: tuple[ModelFunction, ...]
     generated_assumptions: tuple[ExternalAssumption, ...]
     cost: Cost
+    boundary_functions: tuple[BoundaryFunction, ...] = optional_field(())
+    linked_libraries: tuple[LinkedLibrary, ...] = optional_field(())
+    uncaught_exceptions: tuple[ProgramExceptions, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -198,12 +609,23 @@ class ModelManifest(Document):
             read.items("modules", LeanModule.from_mapping),
             read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
             read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
+            read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
+            read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
+            read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
+        unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
+        unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
+        unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
+        linked: set[str] = set()
+        for library in result.linked_libraries:
+            if twice := sorted(linked.intersection(library.symbols)):
+                raise ValueError(f"manifest.linked_libraries has {twice[:5]} in more than one file")
+            linked.update(library.symbols)
         for row in result.functions:
             for callee in row.callees:
                 if callee not in functions:
@@ -252,9 +674,42 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
                     for row in contract.functions if row.function_id not in listed)
     problems.extend(f"contract function {row.function_id} is not target code" for row in manifest.functions
                     if not row.in_target and contract.function(row.function_id) is not None)
+    for scoped in contract.functions:
+        found = manifest.function(scoped.function_id)
+        if found is None or scoped.linkage_name is None:
+            continue
+        versions = sum(row.in_target and row.linkage_name == scoped.linkage_name for row in manifest.functions)
+        if scoped.unit is not None and scoped.unit != found.unit:
+            problems.append(f"contract function {scoped.function_id} names the version compiled in {scoped.unit}, "
+                            f"and the model is of {found.unit or 'the only one'}")
+        elif scoped.unit is None and versions > 1:
+            problems.append(f"contract function {scoped.function_id} has {versions} compiled versions, "
+                            "so its unit has to be named")
+    boundary = {row.key for row in manifest.boundary_functions}
+    problems.extend(f"contract function {row.function_id} is left to an assumption instead of a model"
+                    for row in contract.functions if row.linkage_name in boundary
+                    or (found := manifest.function(row.function_id)) is not None and found.key in boundary)
+    unused = {row.assumption_id for row in manifest.generated_assumptions} - {
+        item for row in manifest.functions for item in row.assumption_ids}
+    problems.extend(f"no function names the generated assumption {item}" for item in sorted(unused))
     known = assumption_index(contract, manifest)
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
+    ending = {row.assumption_id for row in manifest.generated_assumptions if ends_program(row.statement)}
+    problems.extend(f"boundary function {row.key} does not list that {item} says it ends the program"
+                    for row in manifest.boundary_functions
+                    for item in row.assumption_ids if item in ending.difference(row.said_to_end))
+    problems.extend(f"boundary function {row.key} names unknown assumption {item}"
+                    for row in manifest.boundary_functions for item in row.assumption_ids if item not in known)
+    programs = {row.program_id: row.main_path for row in contract.programs}
+    for program in manifest.uncaught_exceptions:
+        if programs.get(program.program_id) != program.main_path:
+            problems.append(f"uncaught exceptions are listed for {program.program_id}, which is not a program of the contract")
+        problems.extend(f"uncaught exceptions in {program.program_id} name unknown {item}"
+                        for row in program.functions for item in (row.function_id, *row.assumption_ids)
+                        if item is not None and item not in listed and item not in known)
+    problems.extend(f"the contract names library {row.library_id} without its terms, so its descriptions are missing"
+                    for row in contract.libraries if row.terms is None)
     return tuple(problems)
 
 
@@ -278,17 +733,66 @@ class Coverage:
 
 @dataclass(frozen=True, slots=True)
 class InconclusiveCases:
-    """Inputs where the model reports a fault that the native build has no way to show."""
+    """Inputs without a verdict: the model reports a fault that the native build cannot show, stops at a
+    limit, or gives nothing that could be compared. ``error_kind`` is null in the last case."""
 
-    error_kind: ModelErrorKind
+    error_kind: ModelErrorKind | ModelLimitKind | None
     cases: int
     reason: str
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> InconclusiveCases:
         read = Fields(raw, where)
-        result = cls(read.enum("error_kind", ModelErrorKind), read.integer("cases", 1), read.text("reason"))
+
+        def kind(name: str) -> ModelErrorKind | ModelLimitKind:
+            known = {row.value: row for row in (*ModelErrorKind, *ModelLimitKind)}
+            value = read.text(name)
+            if value not in known:
+                raise read.fail(name, f"must be one of {list(known)}")
+            return known[value]
+
+        result = cls(read.optional("error_kind", kind), read.integer("cases", 1), read.text("reason"))
         read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class AgreedErrors:
+    """Inputs on which the native sanitizer and the model both report undefined behaviour of this kind."""
+
+    error_kind: ModelErrorKind
+    cases: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> AgreedErrors:
+        read = Fields(raw, where)
+        result = cls(read.enum("error_kind", ModelErrorKind), read.integer("cases", 1))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ReplacedCalls:
+    """Calls that a stand-in answered while a function was compared, so the called function did not run.
+
+    ``symbol`` is the name that the models use, with the file when the function is not exported.
+    ``recorded`` counts answers that the real function had given to the same call. ``chosen`` counts
+    answers that were picked because they satisfy the description.
+    """
+
+    symbol: str
+    assumption_id: str | None
+    recorded: int
+    chosen: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ReplacedCalls:
+        read = Fields(raw, where)
+        result = cls(read.text("symbol", 5000), read.optional("assumption_id", read.identifier),
+                     read.integer("recorded"), read.integer("chosen"))
+        read.done()
+        if result.chosen and result.assumption_id is None:
+            raise ValueError(f"{where} has chosen answers for {result.symbol}, which no assumption describes")
         return result
 
 
@@ -296,14 +800,17 @@ class InconclusiveCases:
 class TestedEvidence:
     """Native code and executable model run on the same generated inputs.
 
-    ``compared`` counts the inputs with a verdict: agreed or disagreed. ``failed`` and
-    ``inconclusive`` are counted apart from it, and ``coverage`` must be measured on agreed inputs
-    only. ``error_agreements`` counts agreed inputs where the native sanitizer and the model both
-    report undefined behaviour. Negative controls are deliberately wrong models the comparison
-    must catch.
+    ``compared`` counts the inputs with a verdict: agreed or disagreed. ``failed`` counts inputs
+    whose comparison broke. Any of those stops a function from being ``tested``.
 
-    Inconclusive inputs do not stop a function from being ``tested``. A refutation is unaffected by
-    them, because its proof must show that the model reports no fault at all.
+    ``inconclusive`` inputs were run and not judged. They are never agreement, and ``coverage`` is
+    measured on agreed inputs only. They do not stop a function from being ``tested`` as long as more
+    inputs were judged than not, because a refutation still has to prove that the model never reports
+    a fault or stops at a limit.
+
+    Negative controls are deliberately wrong models that behaved differently on some input. The
+    comparison must catch every one. ``unexercised_controls`` behaved the same on every input, so
+    they say nothing about the comparison and are not counted.
     """
 
     generator: str
@@ -312,34 +819,124 @@ class TestedEvidence:
     agreed: int
     disagreed: int
     failed: int
-    error_agreements: int
+    agreed_errors: tuple[AgreedErrors, ...]
     inconclusive: tuple[InconclusiveCases, ...]
     coverage: Coverage
     negative_controls: int
     negative_controls_detected: int
+    undetected_controls: tuple[str, ...]
+    unexercised_controls: tuple[str, ...]
     transcript_sha256: str
+    replaced: tuple[ReplacedCalls, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> TestedEvidence:
         read = Fields(raw, where)
         result = cls(
             read.identifier("generator"), *(read.integer(name) for name in (
-                "seed", "compared", "agreed", "disagreed", "failed", "error_agreements")),
-            read.items("inconclusive", InconclusiveCases.from_mapping), Coverage.from_mapping(read.take("coverage"), f"{where}.coverage"),
+                "seed", "compared", "agreed", "disagreed", "failed")),
+            read.items("agreed_errors", AgreedErrors.from_mapping),
+            read.items("inconclusive", InconclusiveCases.from_mapping),
+            Coverage.from_mapping(read.take("coverage"), f"{where}.coverage"),
             read.integer("negative_controls"), read.integer("negative_controls_detected"),
+            read.scalars("undetected_controls", "text"), read.scalars("unexercised_controls", "text"),
             read.sha256("transcript_sha256"),
+            read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping)) or (),
         )
         read.done()
-        unique_by(result.inconclusive, lambda row: f"{row.error_kind.value}: {row.reason}", f"{where}.inconclusive")
+        unique_by(result.replaced, lambda row: row.symbol, f"{where}.replaced")
+        unique_by(result.agreed_errors, lambda row: row.error_kind.value, f"{where}.agreed_errors")
+        unique_by(result.inconclusive, lambda row: f"{row.error_kind or 'none'}: {row.reason}",
+                  f"{where}.inconclusive")
         if (result.agreed + result.disagreed != result.compared or result.error_agreements > result.agreed
-                or result.negative_controls_detected > result.negative_controls):
+                or result.negative_controls_detected + len(result.undetected_controls) != result.negative_controls):
             raise ValueError(f"{where} has counts that do not add up")
         return result
 
     @property
+    def error_agreements(self) -> int:
+        return sum(row.cases for row in self.agreed_errors)
+
+    @property
     def passed(self) -> bool:
-        return (self.compared > 0 and self.disagreed == 0 and self.failed == 0 and self.coverage.covered > 0
+        return (self.compared > sum(row.cases for row in self.inconclusive) and self.disagreed == 0
+                and self.failed == 0 and self.coverage.covered > 0
                 and 0 < self.negative_controls == self.negative_controls_detected)
+
+
+@dataclass(frozen=True, slots=True)
+class Contradiction:
+    """A call of the real function that its description allows, with an answer that it rules out."""
+
+    function_id: str
+    case: str
+    call: int
+    clause: str
+    seen: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Contradiction:
+        read = Fields(raw, where)
+        result = cls(read.identifier("function_id"), read.text("case", 10_000), read.integer("call"),
+                     read.text("clause"), read.text("seen"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class DescriptionTests(Document):
+    """How the description of a function outside the model held up when the real function was called.
+
+    ``assumption`` is the assumption's ID and ``content_sha256``, so tests of an installed copy say
+    nothing about another copy. ``checked`` counts the calls that the description covers. They are
+    evidence from tests, never a proof. ``not_covered`` counts calls that it says nothing about.
+    ``case`` of a contradiction is its input, or where the transcript has it. ``not_run`` says why the
+    real function could not be called, and that never counts as passed.
+    """
+
+    SCHEMA: ClassVar[str] = DESCRIPTION_TESTS_SCHEMA
+
+    tests_id: str
+    snapshot: SnapshotRef
+    assumption: DocumentRef
+    native_build: NativeBuild | None
+    generator: str | None
+    seed: int | None
+    checked: int
+    not_covered: int
+    contradictions: tuple[Contradiction, ...]
+    not_run: str | None
+    transcript_sha256: str | None
+    cost: Cost
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> DescriptionTests:
+        read = Fields(raw, "tests")
+        read.schema(cls.SCHEMA)
+        result = cls(
+            read.identifier("tests_id"), read_snapshot(read), read_ref(read, "assumption"),
+            read.optional("native_build", lambda name: NativeBuild.from_mapping(read.take(name), f"tests.{name}")),
+            read.optional("generator", read.identifier), read.optional("seed", read.integer), read.integer("checked"),
+            read.integer("not_covered"), read.items("contradictions", Contradiction.from_mapping),
+            read.optional("not_run", read.text), read.optional("transcript_sha256", read.sha256), read_cost(read))
+        read.done()
+        run = (result.native_build, result.generator, result.seed, result.transcript_sha256)
+        if any((item is None) != (result.not_run is not None) for item in run):
+            raise ValueError("tests require native_build, generator, seed and transcript_sha256 exactly when "
+                             "not_run is null")
+        if result.not_run is not None and (result.checked or result.not_covered):
+            raise ValueError("tests that did not run have no calls")
+        if len(result.contradictions) > result.checked:
+            raise ValueError("tests have more contradictions than checked calls")
+        return result
+
+    @property
+    def passed(self) -> bool:
+        return self.checked > 0 and not self.contradictions
+
+    @property
+    def ref(self) -> DocumentRef:
+        return DocumentRef.of(self.tests_id, self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,7 +1001,11 @@ class NativeBuild:
 
 @dataclass(frozen=True, slots=True)
 class FunctionCorrespondence(Document):
-    """The strongest passing evidence that one model function behaves like the native function."""
+    """The strongest passing evidence that one model function behaves like the native function.
+
+    ``unfinished`` means the comparison did not run to its end, for example because time ran out.
+    Such a record is never kept for a later round, although nothing it depends on has changed.
+    """
 
     SCHEMA: ClassVar[str] = FUNCTION_CORRESPONDENCE_SCHEMA
 
@@ -415,6 +1016,7 @@ class FunctionCorrespondence(Document):
     model_sha256: str | None
     level: CorrespondenceLevel
     reason: str | None
+    unfinished: bool
     native_build: NativeBuild | None
     tested: TestedEvidence | None
     bounded: BoundedEvidence | None
@@ -433,13 +1035,16 @@ class FunctionCorrespondence(Document):
         result = cls(
             read.identifier("correspondence_id"), read_snapshot(read), read_ref(read, "model"),
             read.identifier("function_id"), read.optional("model_sha256", read.sha256),
-            read.enum("level", CorrespondenceLevel), read.optional("reason", read.text),
+            read.enum("level", CorrespondenceLevel), read.optional("reason", read.text), read.boolean("unfinished"),
             part("native_build", NativeBuild), part("tested", TestedEvidence), part("bounded", BoundedEvidence),
             part("proven", ProvenEvidence), read_dependencies(read, "depends_on", 1), read_cost(read),
         )
         read.done()
         if (result.level is CorrespondenceLevel.NONE) != (result.reason is not None):
             raise ValueError("correspondence requires a reason exactly when its level is none")
+        if result.unfinished and (result.level is not CorrespondenceLevel.NONE
+                                  or any((result.tested, result.bounded, result.proven))):
+            raise ValueError("an unfinished correspondence has level none and no evidence")
         if result.level is not CorrespondenceLevel.NONE and result.model_sha256 is None:
             raise ValueError("correspondence above none requires model_sha256")
         if result.level is not result.supported_level:

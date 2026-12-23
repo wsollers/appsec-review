@@ -1,0 +1,513 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-interest",
+  "title": "Smoke C++ game server: who is near on the map grid",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.grid_column:f481ad20ad",
+      "role": "internal",
+      "qualified_name": "studio_udp::grid_column",
+      "linkage_name": "_ZN10studio_udp11grid_columnERKNS_8GridPlanEi",
+      "source_path": "gameserver/src/interest_grid.hpp",
+      "start_line": 29,
+      "end_line": 32,
+      "preconditions": [
+        {
+          "precondition_id": "plan",
+          "statement": "plan is a live, aligned GridPlan of 12 bytes.",
+          "lean_expr": "writable(plan, 12) ∧ aligned(plan, 4)",
+          "assumption_ids": [
+            "plan-storage"
+          ]
+        },
+        {
+          "precondition_id": "plan-limits",
+          "statement": "Origin, columns and cell width are within the limits that plan_grid gives them.",
+          "lean_expr": "0 ≤ i32(plan) ∧ i32(plan) ≤ 4096 ∧ 1 ≤ i32(plan + 4) ∧ i32(plan + 4) ≤ 64 ∧ 0 ≤ i32(plan + 8) ∧ 2 * i32(plan + 8) * i32(plan + 4) ≤ 8192 - 4 * i32(plan) + i32(plan + 4)",
+          "assumption_ids": [
+            "plan-limits"
+          ]
+        },
+        {
+          "precondition_id": "place",
+          "statement": "x is from 0 to 4096.",
+          "lean_expr": "0 ≤ x.toInt ∧ x.toInt ≤ 4096",
+          "assumption_ids": [
+            "grid-place"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.grid_neighbours:599b2ec9b0",
+      "role": "entry",
+      "qualified_name": "studio_udp::grid_neighbours",
+      "linkage_name": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+      "source_path": "gameserver/src/interest_grid.hpp",
+      "start_line": 34,
+      "end_line": 44,
+      "preconditions": [
+        {
+          "precondition_id": "plan",
+          "statement": "plan is a live, aligned GridPlan of 12 bytes.",
+          "lean_expr": "writable(plan, 12) ∧ aligned(plan, 4)",
+          "assumption_ids": [
+            "plan-storage"
+          ]
+        },
+        {
+          "precondition_id": "plan-limits",
+          "statement": "Origin, columns and cell width are within the limits that plan_grid gives them.",
+          "lean_expr": "0 ≤ i32(plan) ∧ i32(plan) ≤ 4096 ∧ 1 ≤ i32(plan + 4) ∧ i32(plan + 4) ≤ 64 ∧ 0 ≤ i32(plan + 8) ∧ 2 * i32(plan + 8) * i32(plan + 4) ≤ 8192 - 4 * i32(plan) + i32(plan + 4)",
+          "assumption_ids": [
+            "plan-limits"
+          ]
+        },
+        {
+          "precondition_id": "viewer",
+          "statement": "viewer is from 0 to 4096.",
+          "lean_expr": "0 ≤ viewer.toInt ∧ viewer.toInt ≤ 4096",
+          "assumption_ids": [
+            "viewer-place"
+          ]
+        },
+        {
+          "precondition_id": "positions",
+          "statement": "positions is a live std::vector of at most 128 numbers.",
+          "lean_expr": "readable(positions, 24) ∧ aligned(positions, 8) ∧ initialized(positions, 24) ∧ (ptr(positions) = null ∧ ptr(positions + 8) = null ∧ ptr(positions + 16) = null ∨ 0 ≤ distance(ptr(positions), ptr(positions + 8)) ∧ 0 ≤ distance(ptr(positions + 8), ptr(positions + 16)) ∧ aligned(ptr(positions), 4) ∧ aligned(ptr(positions + 8), 4) ∧ plain(ptr(positions), distance(ptr(positions), ptr(positions + 8)))) ∧ (ptr(positions) = null ∨ distance(ptr(positions), ptr(positions + 8)) ≤ 512)",
+          "assumption_ids": [
+            "positions-list"
+          ]
+        },
+        {
+          "precondition_id": "places",
+          "statement": "Every position is from 0 to 4096.",
+          "lean_expr": "ptr(positions) = null ∨ every(i, 128, 4 * i < distance(ptr(positions), ptr(positions + 8)) → 0 ≤ i32(ptr(positions) + 4 * i) ∧ i32(ptr(positions) + 4 * i) ≤ 4096)",
+          "assumption_ids": [
+            "position-places"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 24 bytes for the returned list.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "near-result"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The result, the plan, the list and its storage do not overlap.",
+          "lean_expr": "separate(agg_result, 24, plan, 12) ∧ separate(agg_result, 24, positions, 24) ∧ (ptr(positions) = null ∨ separate(agg_result, 24, ptr(positions), distance(ptr(positions), ptr(positions + 8)))) ∧ separate(plan, 12, positions, 24) ∧ (ptr(positions) = null ∨ separate(plan, 12, ptr(positions), distance(ptr(positions), ptr(positions + 8))))",
+          "assumption_ids": [
+            "near-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "near-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.GridPlan.GridPlan:cea1d833c6",
+      "role": "internal",
+      "qualified_name": "studio_udp::GridPlan::GridPlan",
+      "linkage_name": "_ZN10studio_udp8GridPlanC2Ev",
+      "source_path": "gameserver/src/interest_grid.hpp",
+      "start_line": 12,
+      "end_line": 15,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is live, aligned storage for a GridPlan of 12 bytes.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "plan-place"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.plan_grid:f7ca444c31",
+      "role": "entry",
+      "qualified_name": "studio_udp::plan_grid",
+      "linkage_name": "_ZN10studio_udp9plan_gridEiiiRNS_8GridPlanE",
+      "source_path": "gameserver/src/interest_grid.hpp",
+      "start_line": 18,
+      "end_line": 27,
+      "preconditions": [
+        {
+          "precondition_id": "plan",
+          "statement": "plan is a live, aligned GridPlan of 12 bytes.",
+          "lean_expr": "writable(plan, 12) ∧ aligned(plan, 4)",
+          "assumption_ids": [
+            "plan-storage"
+          ]
+        },
+        {
+          "precondition_id": "plan-limits",
+          "statement": "Origin, columns and cell width are within the limits that plan_grid gives them.",
+          "lean_expr": "0 ≤ i32(plan) ∧ i32(plan) ≤ 4096 ∧ 1 ≤ i32(plan + 4) ∧ i32(plan + 4) ≤ 64 ∧ 0 ≤ i32(plan + 8) ∧ 2 * i32(plan + 8) * i32(plan + 4) ≤ 8192 - 4 * i32(plan) + i32(plan + 4)",
+          "assumption_ids": [
+            "plan-limits"
+          ]
+        },
+        {
+          "precondition_id": "sizes",
+          "statement": "width is from 1 to 4096, margin from 0 to 4096 and columns from 1 to 64.",
+          "lean_expr": "1 ≤ width.toInt ∧ width.toInt ≤ 4096 ∧ 0 ≤ margin.toInt ∧ margin.toInt ≤ 4096 ∧ 1 ≤ columns.toInt ∧ columns.toInt ≤ 64",
+          "assumption_ids": [
+            "grid-sizes"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port. main passes it to handle_datagram, which decodes its JSON text, and SessionTools::handle passes values from it on. Any host that can reach the port chooses them.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings-table",
+      "description": "The table of settings that SessionTools::handle receives. The diagnostic console of the same port (on_diag_console, set_cvar) can write any name and any text into it.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "plan-storage",
+      "kind": "caller_obligation",
+      "statement": "plan is a live, aligned GridPlan of 12 bytes. It is a local variable of on_interest, and plan_grid and grid_neighbours receive a reference to it. grid_neighbours passes the same reference to grid_column.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_interest and grid_neighbours",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(plan, 12) ∧ aligned(plan, 4)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest",
+        "gameserver/src/interest_grid.hpp: grid_neighbours"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11grid_columnERKNS_8GridPlanEi",
+          "sha256": "238cf678ca5bb93325c1e0916e6b705def698dd25d3a63a8cca586503ba8321c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+          "sha256": "85d0831990903038dcf09c543b1cb1e4a261c19f0f92580467a89ee13cbb488b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9plan_gridEiiiRNS_8GridPlanE",
+          "sha256": "0caf38c0baf0edfc8cec1790c05775bef229c3629ca70ef149a8051f86eb68aa"
+        }
+      ]
+    },
+    {
+      "assumption_id": "plan-place",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for one GridPlan, 12 bytes in the analysed build. The only GridPlan is a local variable of on_interest.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_interest",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8GridPlanC2Ev",
+          "sha256": "31bbba8684a14c8d55d2b664b2c48aaf927d63791b671adeff84c401e59f08ff"
+        }
+      ]
+    },
+    {
+      "assumption_id": "plan-limits",
+      "kind": "data_invariant",
+      "statement": "Between calls, the origin of a GridPlan is from 0 to 4096 and its number of columns from 1 to 64. Its cell width is not negative, and the cell width times the columns is at most 4096 minus twice the origin plus half the columns. The three numbers are the whole GridPlan, at offsets 0, 4 and 8 in the analysed build. A new plan has origin 0, one column and cell width 1. plan_grid sets all three from a width, a margin and a number of columns, or leaves them unchanged.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "GridPlan: its initial values and plan_grid, which relies on on_interest",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ i32(plan) ∧ i32(plan) ≤ 4096 ∧ 1 ≤ i32(plan + 4) ∧ i32(plan + 4) ≤ 64 ∧ 0 ≤ i32(plan + 8) ∧ 2 * i32(plan + 8) * i32(plan + 4) ≤ 8192 - 4 * i32(plan) + i32(plan + 4)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/interest_grid.hpp: struct GridPlan, plan_grid",
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11grid_columnERKNS_8GridPlanEi",
+          "sha256": "e7e0213b7b0a798369abec3b86fe860eee77dd1e89dac2dbdb1f5fb92a47d9bb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+          "sha256": "2cf22389b42a5d8f5ac58e4789204ec96fee694673ef65229cf3e81d185322c1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8GridPlanC2Ev",
+          "sha256": "938c0f389eac34c6176c72854afc9aa754044efb9f82b4f0ac93f1a788193035"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9plan_gridEiiiRNS_8GridPlanE",
+          "sha256": "89f44d587a4916fd1b1f07e1c19296f28207844a2200b2eb251eba989b569de6"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::GridPlan"
+        ],
+        "established_by": [
+          "studio_udp.GridPlan.GridPlan:cea1d833c6"
+        ],
+        "kept_by": [
+          "studio_udp.plan_grid:f7ca444c31",
+          "studio_udp.grid_column:f481ad20ad",
+          "studio_udp.grid_neighbours:599b2ec9b0"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "studio_udp.GridPlan.GridPlan:cea1d833c6",
+            "lean_expr": "0 ≤ i32(this_) ∧ i32(this_) ≤ 4096 ∧ 1 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 64 ∧ 0 ≤ i32(this_ + 8) ∧ 2 * i32(this_ + 8) * i32(this_ + 4) ≤ 8192 - 4 * i32(this_) + i32(this_ + 4)"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "grid-sizes",
+      "kind": "caller_obligation",
+      "statement": "width is from 1 to 4096, margin from 0 to 4096 and columns from 1 to 64. The client chooses width and margin, and on_interest moves numbers outside the limits to the nearest one. columns comes from the setting net_grid_columns. cvar_int moves it into its limits in the same way and gives 16 when the setting is missing.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_interest, through field_clamped and cvar_int",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ width.toInt ∧ width.toInt ≤ 4096 ∧ 0 ≤ margin.toInt ∧ margin.toInt ≤ 4096 ∧ 1 ≤ columns.toInt ∧ columns.toInt ≤ 64",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest",
+        "gameserver/src/session_tools.hpp: field_clamped, cvar_int"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9plan_gridEiiiRNS_8GridPlanE",
+          "sha256": "0caf38c0baf0edfc8cec1790c05775bef229c3629ca70ef149a8051f86eb68aa"
+        }
+      ]
+    },
+    {
+      "assumption_id": "grid-place",
+      "kind": "caller_obligation",
+      "statement": "x is from 0 to 4096. grid_neighbours passes the viewer or one of the positions, and on_interest keeps both within these limits.",
+      "guarantor": "caller",
+      "guarantor_detail": "grid_neighbours and SessionTools::on_interest",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ x.toInt ∧ x.toInt ≤ 4096",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/interest_grid.hpp: grid_neighbours",
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11grid_columnERKNS_8GridPlanEi",
+          "sha256": "238cf678ca5bb93325c1e0916e6b705def698dd25d3a63a8cca586503ba8321c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+          "sha256": "85d0831990903038dcf09c543b1cb1e4a261c19f0f92580467a89ee13cbb488b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "viewer-place",
+      "kind": "caller_obligation",
+      "statement": "viewer is from 0 to 4096. The client chooses it, and on_interest moves a number outside the limits to the nearest one.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_interest, through field_clamped and cvar_int",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ viewer.toInt ∧ viewer.toInt ≤ 4096",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest",
+        "gameserver/src/session_tools.hpp: field_clamped"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+          "sha256": "85d0831990903038dcf09c543b1cb1e4a261c19f0f92580467a89ee13cbb488b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "positions-list",
+      "kind": "caller_obligation",
+      "statement": "positions is a live std::vector of at most 128 numbers of 4 bytes. on_interest builds it as a local variable from the request and stops after 128 entries. An empty list has no storage.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_interest and the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(positions, 24) ∧ aligned(positions, 8) ∧ initialized(positions, 24) ∧ (ptr(positions) = null ∧ ptr(positions + 8) = null ∧ ptr(positions + 16) = null ∨ 0 ≤ distance(ptr(positions), ptr(positions + 8)) ∧ 0 ≤ distance(ptr(positions + 8), ptr(positions + 16)) ∧ aligned(ptr(positions), 4) ∧ aligned(ptr(positions + 8), 4) ∧ plain(ptr(positions), distance(ptr(positions), ptr(positions + 8)))) ∧ (ptr(positions) = null ∨ distance(ptr(positions), ptr(positions + 8)) ≤ 512)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest",
+        "libstdc++ of GCC 13, bits/stl_vector.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+          "sha256": "85d0831990903038dcf09c543b1cb1e4a261c19f0f92580467a89ee13cbb488b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "position-places",
+      "kind": "caller_obligation",
+      "statement": "Every position is from 0 to 4096. The client chooses them, and on_interest moves a number outside the limits to the nearest one.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_interest",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(positions) = null ∨ every(i, 128, 4 * i < distance(ptr(positions), ptr(positions + 8)) → 0 ≤ i32(ptr(positions) + 4 * i) ∧ i32(ptr(positions) + 4 * i) ≤ 4096)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+          "sha256": "85d0831990903038dcf09c543b1cb1e4a261c19f0f92580467a89ee13cbb488b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "near-result",
+      "kind": "caller_obligation",
+      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/interest_grid.hpp: grid_neighbours",
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+          "sha256": "85d0831990903038dcf09c543b1cb1e4a261c19f0f92580467a89ee13cbb488b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "near-apart",
+      "kind": "caller_obligation",
+      "statement": "The result, the plan, the list of positions and its storage do not overlap. The first three are different objects in on_interest, and the storage comes from the C++ library's allocator.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_interest and the C++ library's allocator",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 24, plan, 12) ∧ separate(agg_result, 24, positions, 24) ∧ (ptr(positions) = null ∨ separate(agg_result, 24, ptr(positions), distance(ptr(positions), ptr(positions + 8)))) ∧ separate(plan, 12, positions, 24) ∧ (ptr(positions) = null ∨ separate(plan, 12, ptr(positions), distance(ptr(positions), ptr(positions + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_interest"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+          "sha256": "85d0831990903038dcf09c543b1cb1e4a261c19f0f92580467a89ee13cbb488b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "near-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function builds a list of at most 128 numbers of 8 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/interest_grid.hpp: grid_neighbours",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15grid_neighboursERKNS_8GridPlanEiRKSt6vectorIiSaIiEE",
+          "sha256": "2cf22389b42a5d8f5ac58e4789204ec96fee694673ef65229cf3e81d185322c1"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

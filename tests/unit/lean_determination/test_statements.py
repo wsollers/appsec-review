@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 import re
+from typing import Any
 
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.expressions import Scope, condition, situations, truth
+from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.render import NotRendered
 from tests.unit.lean_determination.examples import ROOT, Target, claim, lead
@@ -51,9 +54,41 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("n.toNat > cap.toNat ∧ n.toNat < cap.toNat → result.toNat = 1", ""),
     ("result.toNat < n.toNat < cap.toNat", "chained"),
     ("p < out ∧ result.toNat = 1", "pointers"),
+    ("distance(ptr(p), ptr(p) + 4) = 4", "fixed"),
+    ("distance(old(ptr(p)), out) = 0", "write old(distance(ptr(p), out))"),
+    ("lacks(out, 0)", "from 1 to 255"),
+    ("lacks(out, 256)", "from 1 to 255"),
+    ("lacks(out, result.toNat)", "from 1 to 255"),
+    ("every(i, 0, u8(out + i) = 0)", "at least 1"),
+    ("every(i, n.toNat, u8(out + i) = 0)", "written as a number"),
+    ("every(i, 65, every(j, 64, u8(out + 64 * i + j) = 0))", "4160 times"),
+    ("every(i, 4, result.toNat = 1)", "does not use i"),
+    ("every(n, 4, u8(out + n) = 0)", "n already has a meaning"),
+    ("every(i, 4, u8(out + i) = 0) ∧ i = 0", "i is not a parameter"),
+    ("every(i, 4, i < 4 ∨ u8(out + i) = 0)", "always true"),
+    ("every(i, 4, i < 3 ∧ u8(out + i) = 0)", "never true"),
+    ("¬every(i, 17, u8(out + i) = 0)", "17 ways"),
+    ("total(i, n.toNat, u8(out + i)) = 0", "total(i, 16, E if i < n.toNat)"),
+    ("every(i, 65, total(j, 64, u8(out + 64 * i + j)) = 0)", "4160 times"),
+    ("total(i, 4, result.toNat) = 1", "write 4 * result.toNat"),
+    ("total(i, 4, i) = result.toNat", "always 6"),
+    ("total(i, 4, u8(out + i) = 0) = 1", "a number is needed"),
+    ("total(i, 4, u8(out + i) if i < 4) = 1", "always true, so it is no condition"),
+    ("total(i, 4, u8(out + i) if i * i = 3) = 1", "never true, so it is no condition"),
+    ("total(i, 4, u8(out + i) if readable(out + i, 1)) = 1", "is about memory"),
+    ("total(i, 4, 1 if out + i = p) = 1", "is about memory"),
+    ("total(i, 4, u8(out + i)) ≤ 1020", "always true"),
+    ("total(i, 4, i32(out + 4 * i) if result.toNat > i) > 8589934588", "never true"),
+    ("total(i, 4, u8(out + i) if result.toNat > i) ≥ 0", "always true"),
 ], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
         "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
-        "input-only", "impossible-case", "chain", "pointer-order"])
+        "input-only", "impossible-case", "chain", "pointer-order", "distance-from-one-pointer",
+        "distance-fixed-before-the-call", "lacks-the-end", "lacks-no-byte", "lacks-an-unknown-byte",
+        "every-of-none", "every-of-an-unknown-number", "every-too-often", "every-without-its-index",
+        "every-named-like-a-parameter", "index-outside-its-every", "every-always-true", "every-false-for-one-index",
+        "too-many-ways", "sum-of-an-unknown-number", "sum-too-often", "sum-without-its-index", "sum-of-constants",
+        "sum-of-conditions", "sum-if-always", "sum-if-never", "sum-if-memory-is-there", "sum-if-pointers-are-equal",
+        "sum-below-its-maximum", "sum-over-its-maximum", "sum-of-nothing-is-zero"])
 def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(*NEEDS).statement(ensures(text))
@@ -66,21 +101,32 @@ def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str
     ("n.toNat < 0",),
     ("result.toNat = 1",),
     ("length = buffer.size",),
-], ids=["contradiction", "impossible", "about-the-result", "outside-the-language"])
+    ("every(i, 4, i < 3 ∧ u8(p + i) = 0)",),
+], ids=["contradiction", "impossible", "about-the-result", "outside-the-language", "impossible-for-one-index"])
 def test_preconditions_that_allow_nothing_or_mean_nothing_are_refused(needs: tuple[str, ...]) -> None:
     with pytest.raises(NotRendered, match="precondition"):
         Scene.of(*needs).statement(NO_UB)
 
 
-@pytest.mark.parametrize(("changes", "reason"), [
-    ({"parameters": (("ext", "", "Ext"), *COPY)}, V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE),
-    ({"result_type": "Option Nat"}, V.UndecidedReason.TOOL_FAILURE),
-    ({"model_symbol": "Model.other.run"}, V.UndecidedReason.TOOL_FAILURE),
-], ids=["open-library-behaviour", "unknown-type", "unknown-module"])
-def test_model_that_cannot_be_called_is_refused(changes: dict[str, object], reason: V.UndecidedReason) -> None:
+@pytest.mark.parametrize("changes", [{"result_type": "Option Nat"}, {"model_symbol": "Model.other.run"}],
+                         ids=["unknown-type", "unknown-module"])
+def test_model_that_cannot_be_called_is_refused(changes: dict[str, Any]) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(**changes).statement(NO_UB)
-    assert refused.value.reason is reason
+    assert refused.value.reason is V.UndecidedReason.TOOL_FAILURE
+
+
+def test_variables_are_there_with_unknown_contents() -> None:
+    """Without them the model would be stuck, so a false statement would say nothing about the code."""
+    rows = (ModelVariable("g_seq@a.cpp", "ns::g_seq", "unsigned int", 4, False),)
+    scene = Scene.of(*NEEDS, variables=rows)
+    source = scene.statement(NO_UB).source
+    assert "m.hasState Model." in definition(source, "variables'")
+    assert "variables' mem' = true" in definition(source, "Allowed")
+    row = claim(Target())
+    (line,) = [text for text in scene.reading(row, scene.frozen(row)).lines if "ns::g_seq (unsigned int)" in text]
+    assert "may hold anything" in line
+    assert "variables'" not in Scene.of(*NEEDS).statement(NO_UB).source
 
 
 @pytest.mark.parametrize("asked", [
@@ -117,6 +163,81 @@ def test_reading_memory_that_is_not_there_does_not_meet_a_claim() -> None:
     assert "isSome = true" in claimed
     allowed = definition(Scene.of("p = null ∨ u8(p) > 3").statement(NO_UB).source, "Allowed")
     assert "isSome = true" in allowed
+
+
+def test_each_condition_of_a_long_statement_has_its_own_definition() -> None:
+    needs = [" ∧ ".join(f"i32(p + {4 * number}) ≤ {start}" for number in range(start, start + 20)) for start in (0, 20)]
+    short, long = (Scene.of(*rows).statement(NO_UB).source for rows in (needs[:1], needs))
+    assert "Allowed0" not in short and "instDecidableAnd" not in short
+    both = "Allowed0 mem' p n out cap ∧\n  Allowed1 mem' p n out cap\n"
+    assert both in long.split("def Allowed (")[1].split("instance")[0]
+    condition = short.split("def Allowed (")[1].split("constants' mem' = true ∧\n  ")[1].split("\n\n")[0]
+    assert condition == long.split("def Allowed0 (")[1].split(" : Prop :=\n  ")[1].split("\n\n")[0]
+    assert "≤ (20 : Int)" in long.split("def Allowed1 (")[1].split("instance")[0]
+
+
+def test_a_string_that_does_not_end_neither_has_nor_lacks_a_byte() -> None:
+    allowed = definition(Scene.of("¬lacks(p, 0x25)").statement(NO_UB).source, "Allowed")
+    assert "¬(lacks' mem' p (37 : Int) = true)" in allowed and "((length' mem' p).isSome = true)" in allowed
+
+
+def test_reading_says_a_repeated_condition_in_words() -> None:
+    row, scene = claim(Target()), Scene.of("every(i, 16, i < n.toNat → readable(p + 24 * i, 24))")
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert ("for each of the 16 values of i from 0 to 15, [if [i is less than n (unsigned)] then "
+            "[(p + (24 × i) bytes) points to at least 24 bytes of live memory]]") in text
+
+
+def test_sum_is_exact_and_needs_only_the_numbers_that_count() -> None:
+    row = claim(Target())
+    scene = Scene.of("total(i, 3, u32(p + 8 * i + 4) if u32(p + 8 * i) ≥ n.toNat) ≤ 4294967296")
+    allowed = definition(scene.statement(NO_UB).source, "Allowed")
+    there, kept = ("((number' mem' (moved' p ((8 : Int) * (i'' : Int))) 4).isSome = true)",
+                   "((((number' mem' (moved' p ((8 : Int) * (i'' : Int))) 4).getD 0 : Nat) : Int) ≥ (BitVec.toNat n : Int))")
+    assert f"(∀ i'' : Nat, i'' < 3 → ({there} ∧ ({kept} → " in allowed
+    assert f"((total' 3 fun i'' => if {kept} then " in allowed and "else 0) ≤ (4294967296 : Int))" in allowed
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert ("(the sum of the unsigned 32-bit number stored at ((p + (8 × i) bytes) + 4 bytes) over all of the 3 values of i "
+            "from 0 to 2 for which [the unsigned 32-bit number stored at (p + (8 × i) bytes) is at least n (unsigned)]) is at most "
+            "4294967296") in text
+    assert "total(i, n, E if C): The sum of the number E" in text and "every(i, n, C):" not in text
+
+
+@pytest.mark.parametrize(("text", "cases", "warned"), [
+    ("every(i, 4, i < result.toInt → u8(out + i) = old(u8(p + i)))", 1,
+     "Nothing is claimed when this is false: i < result.toInt. Here i is any number from 0 to 3."),
+    ("every(i, 4, result.toInt < 0 ∨ u8(out + i) = old(u8(p + i)))", 2,
+     "There is more than one way to meet result.toInt < 0 ∨ every(i, 4, u8(out + i) = old(u8(p + i)))."),
+    ("¬every(i, 4, u8(out + i) = old(u8(p + i)))", 4,
+     "There is more than one way to meet ¬every(i, 4, u8(out + i) = old(u8(p + i)))."),
+], ids=["condition-inside", "way-out-for-all", "one-index-is-enough"])
+def test_every_way_past_a_repeated_condition_is_checked_and_named(text: str, cases: int, warned: str) -> None:
+    row, scene = claim(Target(), cwe="CWE-20", hint=None), Scene.of(*NEEDS)
+    assert f"def situations : Nat := {cases}\n" in scene.statement(ensures(text)).source
+    assert any(line.startswith(warned) for line in scene.reading(row, scene.frozen(row, ensures(text))).warnings)
+
+
+def test_part_about_only_the_outer_index_stays_with_its_index() -> None:
+    term = condition("every(i, 8, every(j, 8, i < j → ptr(p + 8 * i) = null ∨ ptr(p + 8 * i) ≠ ptr(p + 8 * j)))",
+                     Scope((("p", "Ptr"),)))
+    assert situations(term)
+    for case in situations(term):
+        assert truth(case)
+
+
+def test_reading_says_which_inputs_a_distance_leaves_out() -> None:
+    row, scene = claim(Target()), Scene.of("distance(ptr(p), ptr(p + 8)) ≥ 0")
+    line = next(text for text in scene.reading(row, scene.frozen(row)).lines if "distance(ptr(p), ptr(p + 8)) ≥ 0" in text)
+    assert "both in the same live object" in line
+    assert "not there are left out too" in line
+    assert "isSome = true" in definition(scene.statement(NO_UB).source, "Allowed")
+
+
+@pytest.mark.parametrize("text", ["same(out, p, 4)", "¬same(out, p, 4)"], ids=["equal", "different"])
+def test_bytes_whose_value_is_open_are_neither_equal_nor_different(text: str) -> None:
+    source = Scene.of(*NEEDS).statement(ensures(text)).source
+    assert "exact' after' out" in source and "exact' after' p" in source
+    assert "| .undef | .nan _ _ => false" in definition(source, "exact'")
 
 
 def test_every_condition_in_the_claim_has_to_occur() -> None:
@@ -208,3 +329,198 @@ def test_reading_is_refused_for_a_changed_statement() -> None:
     assert weaker != frozen.statement
     with pytest.raises(ValueError, match="not what"):
         scene.reading(row, replace(frozen, statement=weaker))
+
+
+THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
+GRANTED = Property(T.GUARDED_EFFECT, effect="result.toInt = 0 ∨ u8(out) = 1", guard="n.toNat ≥ 2", may_throw=True)
+LARGEST = Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_throw=True)
+
+
+def body(source: str, name: str) -> str:
+    return definition(source, name).split(":=\n", 1)[1].strip()
+
+
+@pytest.mark.parametrize(("asked", "after_a_throw"), [
+    (THROWS, "True"),
+    (replace(ensures(COPIED), may_throw=True), "True"),
+    (LARGEST, "≤ (100 : Int)"),
+    (GRANTED, "= (1 : Int)) → ((BitVec.toNat n : Int) ≥ (2 : Int))"),
+    (replace(GRANTED, effect="result.toInt = 0"), "True"),
+], ids=["no-undefined-behaviour", "postcondition", "bounded-output", "guarded-effect", "effect-in-the-result"])
+def test_exception_is_accepted_only_when_chosen(asked: Property, after_a_throw: str) -> None:
+    scene = Scene.of(*NEEDS)
+    chosen, plain = scene.statement(asked).source, scene.statement(replace(asked, may_throw=False)).source
+    assert "| .threw .. => isFalse" in plain and "Thrown" not in plain
+    assert after_a_throw in body(chosen, "Thrown") and "result'" not in body(chosen, "Thrown")
+    assert body(chosen, "Claimed") == body(plain, "Claimed")
+    for end in (".ub ..", ".aborted ..", ".stuck ..", ".outOfFuel"):
+        assert f"| {end} => isFalse" in chosen
+
+
+@pytest.mark.parametrize("asked", [
+    replace(GRANTED, effect="result.toNat = u8(out)"),
+    replace(GRANTED, effect="result.toInt = 0 ∧ u8(out) = 1"),
+    replace(LARGEST, measure="result.toNat + allocated()", bound="100"),
+], ids=["compared", "both", "sum"])
+def test_effect_that_needs_the_result_cannot_be_checked_after_an_exception(asked: Property) -> None:
+    scene = Scene.of(*NEEDS)
+    scene.statement(replace(asked, may_throw=False))
+    with pytest.raises(NotRendered, match="may_throw") as refused:
+        scene.statement(asked)
+    assert refused.value.reason is V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE
+
+
+@pytest.mark.parametrize("asked", [THROWS, GRANTED, LARGEST], ids=lambda row: row.template.value)
+def test_a_normal_return_has_to_occur_too(asked: Property) -> None:
+    scene = Scene.of(*NEEDS)
+    chosen, plain = (scene.statement(replace(asked, may_throw=on)).source for on in (True, False))
+    before, after = (int(definition(text, "situations").split(":=")[1]) for text in (plain, chosen))
+    assert after == before + 1
+    assert f"(which' = {before} ∧ True)" in body(chosen, "Situation")
+    assert f"which' = {before}" not in body(chosen, "ThrownSituation")
+
+
+def test_reading_says_that_an_exception_is_accepted_and_what_that_leaves_out() -> None:
+    scene, row = Scene.of(*NEEDS), claim(Target())
+
+    def reading(asked: Property) -> str:
+        if asked.template is not T.NO_UNDEFINED_BEHAVIOR:
+            row_of = replace(row, cwe=None, hint=None)
+            return "\n".join(scene.reading(row_of, scene.frozen(
+                row_of, asked, claimed_error_kinds=(V.ModelErrorKind.OUT_OF_BOUNDS_READ,))).lines)
+        return "\n".join(scene.reading(row, scene.frozen(row, asked)).lines)
+
+    off, on = reading(NO_UB), reading(THROWS)
+    assert "throwing an exception" not in off and "An exception, an abort" in off
+    for part in ("by returning normally or by throwing an exception", "whatever its type",
+                 "What callers do with an exception", "The function returns normally, without an exception.",
+                 "If the finding is about the exception itself"):
+        assert part in on and part not in off
+    after = reading(replace(ensures(COPIED), may_throw=True))
+    assert "If it throws, nothing is claimed about the result or about memory." in after
+    assert "What the call had already changed in memory is not checked when it throws." in after
+    granted = reading(GRANTED)
+    assert "In the exact notation: u8(out) = 1 → n.toNat ≥ 2" in granted
+    assert "Part of the effect is about the returned value and is not checked when it throws." in granted
+    assert "If it throws, this is true of the memory it leaves" in reading(LARGEST)
+
+
+STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
+REFUSES = Property(T.GUARDED_EFFECT, effect="result.toInt = 0", guard="n.toNat ≥ 2", may_abort=True)
+STOPPING = Scene.of(*NEEDS).ending("assert_failed", "_ZSt9terminatev", "abort")
+
+
+@pytest.mark.parametrize("asked", [
+    STOPS, REFUSES, replace(ensures("result.toNat ≤ cap.toNat"), may_abort=True),
+    Property(T.BOUNDED_OUTPUT, measure="result.toNat", bound="100", may_abort=True)],
+    ids=lambda row: row.template.value)
+def test_stop_is_accepted_only_when_chosen_and_only_in_functions_that_end_the_program(asked: Property) -> None:
+    plain = STOPPING.statement(replace(asked, may_abort=False)).source
+    assert plain == Scene.of(*NEEDS).statement(replace(asked, may_abort=False)).source
+    assert "| .aborted .. => isFalse" in plain and "Stopped" not in plain
+    chosen = STOPPING.statement(asked).source
+    assert body(chosen, "Place") == " ∨ ".join(
+        f'by\' = "{name}"' for name in ("abort", "assert_failed", "std::terminate"))
+    assert "(Stopped mem' p n out cap)" in body(chosen, "Holds")
+    assert body(chosen, "Stopped") == "Place by' ∧ True"
+    assert body(chosen, "Claimed") == body(plain, "Claimed")
+    for end in (".ub ..", ".threw ..", ".stuck ..", ".outOfFuel"):
+        assert f"| {end} => isFalse" in chosen
+
+
+def test_stop_and_exception_are_separate_choices() -> None:
+    both = STOPPING.statement(replace(THROWS, may_abort=True)).source
+    assert body(both, "Holds").endswith("(Thrown mem' p n out cap) (Stopped mem' p n out cap)")
+    assert "| .threw _ a => t a" in both and "| .aborted w a => s w a" in both
+    assert "| .aborted .. => isFalse" in STOPPING.statement(THROWS).source
+    assert "| .threw .. => isFalse" in STOPPING.statement(STOPS).source
+
+
+@pytest.mark.parametrize("scene", [
+    Scene.of(*NEEDS), Scene.of(*NEEDS).ending("longjmp", "pthread_exit", "my_longjmp"),
+    Scene.of(*NEEDS).ending("assert_failed", function_id="serve"),
+], ids=["compiled-out", "program-goes-on", "only-in-a-caller"])
+def test_stop_is_not_accepted_when_nothing_in_reach_ends_the_program(scene: Scene) -> None:
+    with pytest.raises(NotRendered, match="may_abort: nothing that .* can reach ends the program"):
+        scene.statement(STOPS)
+
+
+def test_stop_in_a_called_function_is_accepted_too() -> None:
+    assert '"assert_failed"' in Scene.of(*NEEDS).ending("assert_failed", function_id="read_u16").statement(STOPS).source
+
+
+@pytest.mark.parametrize("asked", [GRANTED, LARGEST, REFUSES, STOPS], ids=[
+    "part-of-the-effect", "allocated", "result-only", "no-ub"])
+def test_memory_is_checked_at_a_stop_as_it_is_after_an_exception(asked: Property) -> None:
+    source = STOPPING.statement(replace(asked, may_throw=True, may_abort=True)).source
+    assert body(source, "Stopped") == f"Place by' ∧ {body(source, 'Thrown')}"
+    assert (body(source, "Thrown") == "True") is (asked in (REFUSES, STOPS))
+    assert body(source, "Stopped") == body(
+        STOPPING.statement(replace(asked, may_throw=False, may_abort=True)).source, "Stopped")
+
+
+@pytest.mark.parametrize(("asked", "part", "reason"), [
+    (replace(REFUSES, effect="result.toNat = u8(out)"), "a stop returns no result", V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE),
+    (replace(ensures(COPIED), may_abort=True), "whether that has to be true already when the program stops",
+     V.UndecidedReason.STOP_NOT_ACCEPTED),
+    (replace(ensures("u8(out) = 1"), may_abort=True), "whether that has to be true already when the program stops",
+     V.UndecidedReason.STOP_NOT_ACCEPTED),
+], ids=["compared-with-memory", "copied", "written"])
+def test_stop_is_refused_where_part_of_the_property_would_go_unchecked(
+        asked: Property, part: str, reason: V.UndecidedReason) -> None:
+    STOPPING.statement(replace(asked, may_abort=False))
+    with pytest.raises(NotRendered, match=f"may_abort: .*{part}") as refused:
+        STOPPING.statement(asked)
+    assert refused.value.reason is reason
+
+
+def test_normal_return_has_to_occur_too_when_a_stop_is_accepted() -> None:
+    source = STOPPING.statement(STOPS).source
+    assert definition(source, "situations").endswith("1")
+    assert body(source, "Situation") == "(which' = 0 ∧ True)"
+    assert body(source, "StoppedSituation") == "Place by' ∧ (False)"
+    # A stop can show that a failing guard was noticed. The effect needs a return.
+    refusing = body(STOPPING.statement(REFUSES).source, "StoppedSituation")
+    assert "which' = 1" in refusing and "which' = 0" not in refusing and "which' = 2" not in refusing
+
+
+def test_reading_says_that_the_program_may_stop() -> None:
+    row = claim(Target())
+
+    def reading(asked: Property) -> str:
+        made = row if asked.template is T.NO_UNDEFINED_BEHAVIOR else replace(row, cwe=None, hint=None)
+        return "\n".join(STOPPING.reading(made, STOPPING.frozen(
+            made, asked, claimed_error_kinds=(V.ModelErrorKind.OUT_OF_BOUNDS_READ,))).lines)
+
+    off, on = reading(NO_UB), reading(STOPS)
+    for part in ("by returning normally or by stopping the program", "THE PROGRAM MAY STOP.",
+                 "assert_failed (called by parse) and std::terminate (called by parse)",
+                 "can be a denial of service", "It does not show that the code is safe.",
+                 "enters the statement as a place where the program may stop",
+                 "The function returns normally, without a stop of the program.",
+                 "An exception, a stop of the program anywhere else and anything",
+                 "Stopping the program counts as avoiding the failure."):
+        assert part in on and part not in off
+    after = reading(replace(ensures("result.toNat ≤ cap.toNat"), may_abort=True))
+    assert "If the program stops, nothing is claimed about the result or about memory." in after
+    granted = reading(replace(GRANTED, may_throw=False, may_abort=True))
+    assert "If the program stops, this is true of the memory it leaves" in granted
+    assert "Part of the effect is about the returned value and is not checked when the program stops." in granted
+    refusing = reading(REFUSES)
+    assert "If the program stops, nothing is returned, so the effect counts as not having happened." in refusing
+    assert "- The effect is about the returned value and is not checked when the program stops." in refusing
+    assert "On a normal return or a stop of the program: It is not true that" in refusing
+    both = reading(replace(THROWS, may_abort=True))
+    assert "by returning normally, by throwing an exception or by stopping the program" in both
+    assert "without an exception or a stop of the program" in both
+
+
+def test_model_may_have_its_definition_deeper_in_its_module() -> None:
+    """A closed version of a model has the usual parameters and a name of its own."""
+    usual, closed = (Scene.of(*NEEDS, **changes).statement(NO_UB).source for changes in (
+        {}, {"model_symbol": "Model.t.parse.Closed.run"}))
+    assert "Model.t.parse.run p n" in usual and "Closed" not in usual
+    assert closed.count("Model.t.parse.Closed.run p n") == usual.count("Model.t.parse.run p n")
+    assert "import Model.t.parse\n" in closed and "Model.t.parse.run" not in closed
+    with pytest.raises(NotRendered, match="names Model.t.parser.run, which is in none of its modules"):
+        Scene.of(*NEEDS, model_symbol="Model.t.parser.run").statement(NO_UB)

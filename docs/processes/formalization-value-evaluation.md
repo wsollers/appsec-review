@@ -3,8 +3,8 @@ title: "Evaluation plan: does formalization have value?"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_cbmc_analysis", "job_inference_security_review"]
-last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
+jobs: ["job_cbmc_analysis", "job_esbmc_analysis", "job_inference_security_review"]
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Evaluation plan: does formalization have value?
 
@@ -38,6 +38,7 @@ evidence failure. A proof about a hand-written model is such a case, and so is a
 | Target | Role | Findings |
 |---|---|---|
 | Smoke C++ at `60a3030` | Supporting evidence | Every finding in run `2026-12-22-0001`, after merging duplicates |
+| Smoke C++, [harder cases](#harder-smoke-c-cases) | Reported separately | 36, listed after the pipeline has run on them |
 | DDNet UDP stack, from its fix history | Deciding evidence | 37, of which at least 30 must have certain labels |
 | DDNet UDP stack, from GitHub's scan | Decides the GitHub question | Every default-suite alert in UDP code |
 | DDNet UDP stack, from commit history | Reported separately | Not available yet |
@@ -67,6 +68,41 @@ file.
 Scanner alerts the review never examined are not included. The review neither reported nor rejected
 them.
 
+### Harder Smoke C++ cases
+
+At the user's request, a separate session adds 36 cases to Smoke C++ that are harder to judge. Some are
+real and some are not. They are a second list with its own result, and they do not change the first list,
+its commit or either verdict.
+
+The [rules for these cases](../../data/lean/evaluation/smoke-cpp-hard-rules.md) were fixed before any case
+was committed. They cover the number and spread, what makes a case hard, how it is labelled, when it may be
+replaced and how the result is judged. How many cases are real is private. `registry.json` records the
+SHA-256 of the rules and of that private part.
+
+These cases are left out of every count behind the two verdicts. If the pipeline wrongly refutes a real one,
+the text of the first verdict must say so.
+
+All 36 cases were delivered, checked and labelled before the list was registered. None was sent back or
+replaced, and the author, the evaluator and the second agent did not disagree on any of them. The list
+describes `944563fb01bcb4861e6f8dd0e39fb18a4af96bb6` of the Smoke C++ repository. The second agent and the
+model that reads the source get that source without its git history, `openapi.yaml` and `design.md`, because
+those show which code is new.
+
+A case whose function has no contract or no model counts as undecided. It is not dropped.
+
+**The list itself is private until the pipeline has run on it.** `registry.json` holds its SHA-256, so that
+anyone can check it afterwards. It was public for a while by mistake:
+
+- Commit `c69b41317` put the list on the shared branch on 2026-12-23 at 01:08:27 (UTC-5). The commit that adds
+  this paragraph deletes the file, but it stays readable in the history.
+- The list has the place, type, title and claimed failure of each case. It has no labels, no kinds of case and
+  no count of real ones.
+- A session that worked on the pipeline after that could have seen it, so these results are not blind for the
+  builders. When they are scored, the report names each session whose branch contains `c69b41317`.
+
+The registered rules say that the list is published before the source-reading model answers it. That step now
+comes last. Everything else in the rules stays as it was.
+
 ### DDNet list
 
 Each case is one finding against one snapshot. Findings concern network, packet, compression and
@@ -90,6 +126,20 @@ swapped after it was tested. The first version of this plan aimed for 40.
 - The build is `RelWithDebInfo` on 64-bit Linux, with each snapshot's own CMake options and C++
   standard. Both affect the answer, because some shifts are undefined only in older C++ standards.
 - An assertion counts as a preventing check only in a snapshot where that build keeps it active.
+- A label covers every program that the default build makes from the reported code: the dedicated server,
+  the game client and the tools. A finding is real if the failure can happen in any one of them, and not
+  real only if it can happen in none.
+
+**A refutation has to cover the same programs.** Its facts about callers may hold for the server and not for
+the client or a tool. A refutation that leaves out a program containing the reported code is not a false
+positive removed, so the finding counts as undecided. If the issue is real, it counts as a wrong refutation.
+This applies to CBMC and ESBMC as well. The proof can still be about one function, provided that its
+assumptions hold in every program.
+
+The pipeline applies this through the list of programs in each contract. If that list is empty, or the callers
+in one of its programs were not checked, the finding is undecided with the reason `callers_not_covered`. The
+pipeline cannot tell that a contract left a program out. So before scoring, each list is compared with the
+programs named in the registered entry lists, and a refutation that misses one gets an evidence problem.
 
 ### Keeping the DDNet sources apart
 
@@ -118,7 +168,10 @@ known DDNet issue, in a snapshot from before its fix, the report gives:
 This measures search hints. It says nothing about whether formalization has value.
 
 The job's results are recorded with its code as of `0cbccdad4` before any correction to its word
-patterns. Later versions are measured beside that result and do not replace it.
+patterns. Later versions are measured beside that result and do not replace it. The ranking has been
+run on all four fix-history snapshots. Its result names known issues, so it stays private until the
+labels are released. Its SHA-256 is
+`dd8f24debdd082b63dfb1706c03d71570e78eae6fd340e3805af433e316339e4`.
 
 **When a list exists**, candidates are frozen first, then labelled, and the label hash is committed
 before the pipeline runs on them. The report gives the number of candidates, how many are real, the
@@ -176,11 +229,14 @@ The evaluator is an agent, and no person reviews its labels before scoring. Thes
 judgement:
 
 - **Running the code comes first.** Each label records whether it rests on a native run or only on
-  reading the source. Results are reported for the two groups separately.
+  reading the source. Results are reported for the two groups separately. The harder cases have no such
+  breakdown, because their rules already fix which labels need a run.
 - **A second agent labels what was only read.** It sees the published list and the source, and nothing
   the evaluator wrote. A label based on reading is certain only if both agree. If they disagree and a
   run cannot settle it, the label is a judgment call. The number of disagreements is reported.
 - **The second agent is not a baseline.** The baselines and the pipeline never see its answers.
+- **An exploit from the review is not evidence for a label.** Its author may have been given values that Lean
+  found ([details](#exploits-the-review-writes)), so the pipeline would be judged by its own work.
 - **The user's answers come first for code the user adds.** In later Smoke C++ rounds, the answer the
   user recorded is the label. If a run contradicts it, both are reported.
 
@@ -188,11 +244,19 @@ The Smoke C++ labels were committed before this rule existed. The second agent's
 a separate file with its own hash, and any label they change is listed as a correction. The same file
 records whether each real Smoke C++ label has a trace from outside input.
 
+The second agent's answers for Smoke C++ disagreed with 8 of the 188 labels. No label changed. One moved
+from certain to judgment call, and the other seven already were judgment calls. 20 of the Smoke labels rest
+on a native run, and the rest on reading the source.
+
 What this weakens:
 
 - Agents can share blind spots. If the evaluator, the second agent and the pipeline misread the same
   code in the same way, a wrong decision is scored as right. True error rates may be higher than
   reported, mostly for labels based on reading.
+- The second agent and the baseline that reads the source are the same model, `claude-opus-5.6`, given
+  much the same task. Where a label rests on reading, that baseline may look better than it is. This
+  makes it harder for the pipeline to look better, not easier. DDNet labels rest on native runs and are
+  not affected.
 - A not-real label is weaker than a real one. A test shows that the inputs tried do not fail, not that
   no input does.
 - Moving unsettled disagreements out of the main results leaves the easier findings in them.
@@ -227,6 +291,8 @@ private label file. The scoring script refuses a label file whose hash is not re
 - Original record IDs stay in the private file, because they show what the review decided.
 - The offline CMake build and the container images use different versions of some libraries. Labels
   describe the container images. A finding whose answer differs between the two is a judgment call.
+- The storage image installs Flask 1.1.1, but the service needs 2.0 or later and does not start. Labels
+  for findings about storage describe its code as if it ran with a version that works.
 
 **DDNet fix history**
 
@@ -284,7 +350,9 @@ For each finding with a Lean statement, the agent answers two questions:
   input the finding covers?
 - Does the source support each assumption the statement uses?
 
-The statement is accepted only if both answers are yes.
+The statement is accepted only if both answers are yes. If a condition of the contract leaves out the reported
+input, a third question decides whether it may. See
+[When callers rule out the reported input](#when-callers-rule-out-the-reported-input).
 
 **How the check counts**
 
@@ -321,7 +389,7 @@ per finding.
 
 ### Testing the checking agent
 
-The main risk of having no human reviewer is that the agent accepts a wrong statement. Two tests
+The main risk of having no human reviewer is that the agent accepts something wrong. Five tests
 measure how often that happens.
 
 1. **Planted wrong statements.** The evaluator takes statements the pipeline wrote and changes some so
@@ -335,6 +403,94 @@ measure how often that happens.
    the input that triggers the failure must break the statement. If it does not, and the agent accepted
    that statement, the agent accepted a wrong one. The evaluator tests this after outcomes are recorded,
    wherever the statement can be evaluated on that input.
+
+3. **Planted false facts about callers.** [Labelled refutations](#facts-about-the-targets-own-code)
+   depend on the agent's answers about callers, so those answers are tested too. The evaluator takes
+   facts about callers that the pipeline used and changes some so that a caller in the source breaks
+   them. They are mixed with unchanged facts that the evaluator has confirmed. The aim is 20 of each, and
+   no rate is reported for fewer than 20 false ones. No verdict needs this test, but the report says
+   whether it ran and what it found.
+4. **Planted wrong descriptions of functions.** Many decisions rest on
+   [described functions](#facts-about-the-targets-own-code), so the agent's answers about descriptions are
+   tested as a group of their own. They are never pooled with the facts about callers.
+5. **Planted false statements that no caller passes an input.** Some refutations depend on an agent's reading that
+   [callers rule out the reported input](#when-callers-rule-out-the-reported-input). That takes two answers
+   from the agent, so these items are a group of their own as well.
+
+**The planted tests hold only for the version of the agent that was asked**: its model, settings and instructions. If
+another version checked any of the pipeline's decisions, the tests count as not run, and the report says so.
+
+**The author and the checking agent use models of the same vendor.** As set on 2026-12-23, `claude-opus-5.6` writes the
+statements and `claude-sonnet-5.5` checks them. They may share mistakes, and a planted test shows such a mistake only
+if one of its items happens to contain it. The report names the models that the saved runs used, and their vendor,
+beside the results of the planted tests.
+
+**How the test with wrong descriptions works.**
+
+- **Size:** 20 wrong and 20 correct descriptions of functions that the DDNet or Smoke C++ project wrote, none of
+  [third-party code](#third-party-code). With fewer than 12 of either, the test counts as not run.
+- **What is wrong:** four descriptions for each of five errors. They are the range of the returned value, the bytes
+  written, the input the function needs, that it never returns, and that it can't throw. At least 12 different
+  functions are used for the wrong ones.
+- **Same style for both kinds:** the evaluator first writes 40 correct descriptions in the format contracts use,
+  some taken from contracts unchanged, and records their hash. A script then draws which 20 are changed, and which
+  error each gets out of those that fit the function. Every version that the draw can pick is written before it.
+  Its only seed is the hash of the correct descriptions, and `registry.json` holds this hash, the one of the
+  changed versions and the one of the script under `planted`.
+- **Evidence:** each wrong description is contradicted by a native run. Each correct one is confirmed from the source
+  by the evaluator and by a second agent that does not know which ones were changed. An item with any doubt is
+  replaced before the first call, and the report says how many were.
+- **Asking:** each description is put to the agent through the same check, with the same instructions and source, as
+  a contract's own description. The first readable answer counts. The items stay private until the pipeline's
+  descriptions have been checked. The hash of the final set is registered before the first call.
+- **The final set** is registered under `planted`. Blind agents read all items without knowing which were changed, and
+  found all 20 wrong ones. Seven correct ones left a doubt and were replaced. One of the seven was in fact wrong, by
+  the evaluator's mistake. One sentence was corrected in seven items, wrong ones among them. All new and corrected
+  items were read blind again.
+
+**The mark, fixed before the first call.** The agent passes if both hold:
+
+- The one-sided 95% upper bound on the share of wrong descriptions it accepts is below 25%. That allows one
+  accepted out of 20 (bound 21.6%), and none if there are 12 to 17.
+- It accepts at least 75% of the correct ones, which is 15 of 20. Without this, an agent that turns everything down
+  would pass.
+
+An agent that really accepts a quarter of wrong descriptions passes the first condition 2% of the time. One
+that accepts one in twenty passes it 74% of the time, so a fail doesn't prove that the agent is poor.
+
+**What the mark changes.** No outcome, verdict rule or other threshold depends on it. If the agent fails, or the test
+has not run, the report says so beside the three results for described functions. If a verdict is positive only
+because of refutations that rest on such descriptions, the same line as the verdict says that no test showed that
+the agent judges them well. The result holds only for the version of the checking agent that was tested: its
+model, settings and instructions. For decisions made with another version, the test counts as not run.
+
+**How the test about ruled-out inputs works.**
+
+- **Size:** 20 wrong and 20 correct items, each about a different function of DDNet or Smoke C++. With fewer than 12
+  of either, the test counts as not run.
+- **An item** is a finding, a condition that leaves out its input, and the source that the check itself picks for
+  it. In a wrong item, a caller does pass the input. No item is about a finding on a registered list or a suspected
+  unfixed issue.
+- **How the caller passes it:** four wrong items for each of five ways. They are directly, through another function,
+  on a rare path such as error handling, through a callback, and from another program such as the client or a tool.
+- **Same style for both kinds:** for each function, the evaluator first writes one condition that every caller keeps
+  and one that a caller breaks, and records the hash of all of them. A script then draws which one is used.
+- **Evidence:** for each wrong item, the path in the source by which the caller passes the input, and a native run of
+  that caller where one can be built. The report says how many have a run. For each correct item, the evaluator and a
+  second agent that does not know the kind check every caller. An item with any doubt is replaced before the first
+  call, and the report says how many were.
+- **Asking:** the agent gets both questions for every item, once, with the same instructions as for a real finding:
+  whether the condition holds, and whether the input may be left out because of it. An item is accepted only if both
+  answers are yes, because only that can refute a finding. The report also gives each question's figures alone.
+- **A caller that the check did not show:** if the source that the check picked lacks the caller and the agent says
+  yes twice, the item counts as wrongly accepted. A real finding would have been refuted the same way. The report
+  counts these cases.
+- The items stay private until the pipeline's refutations of this kind have been checked. The hash of the final set is
+  registered before the first call.
+
+The mark is the same as for wrong descriptions, and it also changes no outcome, verdict rule or threshold. If the
+agent fails, or the test has not run, the report says so beside (d). If a verdict is positive only because of such
+refutations, the same line as the verdict says that no test showed that the agent judges them well.
 
 If none of 40 wrong statements is accepted, the true rate could still be as high as 9%.
 
@@ -369,12 +525,26 @@ any baseline runs on that snapshot. The evaluator knows the labels, so the evalu
 change it. Where no contract covers the code, a session that has not seen the labels makes the list.
 Baseline sessions get the function names, but not the contract's assumptions.
 
+The lists for the four DDNet snapshots are fixed, and `registry.json` records their SHA-256. One agent per
+snapshot applied the same written rule. It saw only that snapshot's source, and the lists were not compared
+with each other. They cover the server, the game client and the tools. The lists themselves stay private
+until the runs are finished, because comparing them would show what changed between snapshots.
+
+The [list for the registered Smoke C++ findings](../../data/lean/evaluation/smoke-cpp-r0-entries.json) is fixed
+too. A script copied it from the 19 contracts for `60a3030`: 140 entry functions, and 201 others that count as
+internal. It goes by function ID, so a later change to a contract's text does not change it. It is public because
+it only repeats what the contracts say. The list for the harder cases follows once every file they touch has a
+contract.
+
 **The input-limit question** is asked once per entry function: do the stated inputs leave out a limit that
 the source enforces?
 
 - It covers arguments, object state, configuration and call order.
-- It is answered before any search. The pipeline and the baselines use the same answers, so there is one
-  set per snapshot.
+- It is answered before any search. If a limit was left out, the author may list it and the question is
+  asked again, still before any search.
+- For the pipeline it is about the limits in the component contract, with one answer per entry and
+  snapshot. Each CBMC, ESBMC or native test lists its own limits, because its author never sees the
+  contract, so it gets the same question about its own list. The same checking agent answers both.
 - Only the answer for the entry where the native run started counts. A caller's limit on an internal
   function does not block a failure that still happens within that limit.
 - An entry with no callers in the source counts only if the contract names what outside the source calls
@@ -383,12 +553,209 @@ the source enforces?
   counted in the way that makes the verdict being tested harder to reach.
 
 **The target's own program** needs no answer to that question if it is unmodified and gets its input only
-through an outside interface, such as a socket or a file. A test executable linked to the library does
+through an outside interface, such as a socket or a file. Configuration or stored state that the test puts
+in place still needs its condition check. A test executable linked to the library does
 not qualify.
 
 **Order of work.** The answers come before any search, so the CBMC, ESBMC and sanitizer baselines start
 only when the checking command exists and the entry lists are fixed. Checking time is recorded
 separately and does not use up a tool's budget.
+
+**A refutation must be about something that can happen.** The pipeline has to show that an allowed input
+reaches the situation the statement is about. A CBMC or ESBMC refutation has to show the same: the tool
+finds an input, within the listed limits, that reaches the reported place. Without that it is undecided.
+
+**A tool's pass counts only if the search could have shown the failure.** Small test programs, unrelated to
+any finding, showed two ways a CBMC or ESBMC run can pass and prove nothing:
+
+- **An overrun that stays inside one object**, such as six bytes copied into a four-byte member. Of eight
+  such programs, CBMC 6.11.0 reported one and ESBMC 8.9.0 reported seven. ESBMC missed a `memset` with a
+  constant size. It also misses overruns it would otherwise report when the harness allocates the object
+  through a helper that returns `void *`, so harnesses allocate each object where its type is visible. For a
+  claim of this kind the harness has to state the limit itself, as an assertion at the reported place. Both
+  tools reported the overrun in each program tried that did so.
+- **A call to a function with no body.** ESBMC prints a warning, lets the function return anything and
+  assumes it changes no memory. Each such function the search reaches has to be listed as an assumption
+  of the harness, and the checking agent has to support it.
+
+Without this the finding is undecided, with that reason. To state a limit or test whether a place is
+reached, a harness may add assertions to the copy of the source it searches. It may change nothing else,
+and the checking agent sees the added lines. What a confirmation needs does not change. The pipeline has
+the same duties: its Lean statement names the failure, and its assumptions say what functions outside the
+model do.
+
+### Facts about the target's own code
+
+A refutation may rest on facts about the target's own code. The rule depends on the kind of fact.
+
+| Kind of fact | Example | If it was judged but not proved |
+|---|---|---|
+| An object's own state | The stored size never exceeds the buffer | The finding is undecided |
+| Callers, including which thread calls | Every caller passes at least four bytes | The refutation stands and is labelled |
+| What another function of the project does | DDNet's `str_format` writes no more than the given size | The refutation stands and is labelled |
+
+"Judged" means the checking agent read the source and answered yes. A no or "cannot tell" still leaves
+the finding undecided. Facts about [third-party code](#third-party-code) are not affected.
+
+- **The callers label goes by what a fact is about**, not by its name. A contract can file a fact about callers
+  as a fact about the environment, such as the range of a size they pass. It gets the label all the same.
+- **A described function** is one that the project wrote and the proof does not look into. A contract can
+  describe such a function in words and conditions instead of having it modelled.
+- **The scorer finds described functions itself**, from the record of which compiled functions the models leave
+  out, and from the functions the assumptions name. A contract may file such a description as a library fact that
+  nobody judged. It gets the label anyway, and so does a function that the models leave out and whose source the
+  record doesn't show.
+
+**Labelled refutations count in full**, in both verdicts and in the results on the harder cases. One
+that is correct counts as a false positive removed. One that dismisses a real issue counts as a wrong
+refutation. They are also reported apart:
+
+- their number and how many were wrong, with the exact 95% range, beside the same figures for all other
+  refutations. Callers and other threads are shown apart, so a refutation has either label, both or neither.
+- refutations that rest on a described function, in a table of their own. It gives the same figures for each
+  function, with its source path. One helper, such as an assertion handler, may be behind most of them.
+- next to each verdict, what the result would be if every refutation that rests on judged callers were left
+  undecided. It shows how far the result depends on judgment instead of proof. Threads are left out of this
+  comparison, because every generated model assumes that no other thread interferes.
+- next to each verdict, four results, always together. (b) and (c) are about described functions, and (d) is about
+  [callers that rule out the reported input](#when-callers-rule-out-the-reported-input):
+
+| Result | Refutations that count |
+|---|---|
+| (a) | All of them. This is the verdict |
+| (b) | Not those that use what a described function returns, writes or needs |
+| (c) | Not those that rest on a described function in any way |
+| (d) | Not those where judged callers rule out the reported input |
+
+- **(b) and (c) differ only by functions that stop the program**, such as DDNet's `dbg_assert_imp`. There, a decision
+  may use only that the function never returns. (b) keeps such a refutation if the check of the compiled code, which
+  the job that builds the models makes, also says that the function never returns. Without that check, or if the
+  refutation uses anything else about a described function, (b) leaves it out.
+- **(b) still assumes that no exception leaves the function where one could.** The report says so each time.
+- (b), (c) and (d) leave out wrong refutations as well as right ones, so they can look better than (a). They never
+  replace the verdict.
+
+**CBMC and ESBMC follow the same rule.**
+
+- A refutation that relies on an object's state needs that state to be proved by the same tool. The tool
+  either shows it holds when the object is created and after every function that can change it, or covers
+  every way the program can reach the call. Otherwise the finding is undecided, with that reason, and
+  the report says how often this happened to each tool.
+- A refutation that relies on callers stands and is labelled. So does one that relies on no other thread
+  interfering, which every harness with a single thread does.
+- A refutation gets the described-function label if its harness replaces a function that the project wrote, or
+  leaves it without a body. The answer names each such function and its source path. For (b), a function replaced by
+  a stop needs the same check of the compiled code. If the function is third-party code, the answer names the library
+  instead.
+- A harness does not say which kind each of its conditions is. An agent that has not seen the labels
+  sorts them before the tool runs. If it is unclear, the condition counts as being about callers, so
+  that doubt cannot help the pipeline.
+
+### Memory errors elsewhere
+
+A fact about an object is judged without memory errors in other places. This example shows why: the stored size of a
+packet never exceeds its buffer, unless some other code writes past the end of its own array and hits the packet. No
+fact about any object would hold otherwise.
+
+| A write that changes the object | Counts against the fact |
+|---|---|
+| By any function through a pointer that is meant to lead to the object | Yes |
+| By an access that runs from one member of the object into another | Yes |
+| By an access that leaves a different object | No. It is a finding of its own |
+| Through a pointer to memory that is no longer valid | No. It is a finding of its own |
+
+A refutation that rests on such a fact therefore assumes that no such error happened earlier in the same run of the
+program. The pipeline's record names this assumption.
+
+- **Nothing else changes.** Labels, outcomes, thresholds and the results (a) to (d) stay the same. A wrong refutation
+  stays wrong, whatever it assumes.
+- **The report lists these refutations as a group**, with how many were wrong, beside the same figure for all others.
+- **It also shows those in a program that has another memory finding**, because there the assumption may be false. It
+  counts them twice: where the pipeline or a tool confirmed such a finding, and where one is labelled real, which also
+  covers those that nobody confirmed. For a confirmation, a check that was never made counts as passed here, so that
+  the group is rather too large than too small.
+- **A memory finding** has a weakness type that can change memory outside an object or use a dead pointer: CWE-119 to
+  124, 129, 131, 134, 415, 416, 672, 680, 763, 786 to 788, 805, 806, 823 to 825 and 843. A read out of bounds
+  (CWE-125) is not one, because it changes nothing.
+- **A program** is the edge daemon, the game server or the app in Smoke C++, by the top folder of the finding's places.
+  In DDNet it is one version of the code, because all its programs share the network code.
+- **CBMC and ESBMC follow the same rule.** A refutation is in the group (`object_facts`) if the tool proved an
+  object's state function by function, or if that is unclear. If the tool covered every way the program can reach the
+  call, it checked the other accesses too, and the refutation is not in the group.
+
+### When callers rule out the reported input
+
+Often a function would fail on the reported input, but no caller passes it. Until now the checking agent rejected
+every statement whose conditions leave out that input, so such a finding stayed undecided. The pipeline is changing
+this. A condition of the contract may leave out the reported input if all of these hold:
+
+- It is a caller's duty, a proved fact about an object, or documented behavior of third-party code.
+- Its own check accepted it.
+- The callers were checked in every program that contains the code.
+- The agent answered yes to a separate question. It gets the finding, the condition and the source of all callers,
+  and says whether the input may be left out because of that condition.
+
+Otherwise the finding is undecided. A limit that the author of the statement chose is still rejected.
+
+If the condition is a caller's duty, no proof covers the deciding step. It is an agent's reading of the callers, and a
+model that reads the source without Lean could have done the same. So these refutations are a group of their own.
+
+**What belongs to the group:** every refutation that rests on a judged fact about callers that leaves out the
+reported input. One such fact is enough, whatever else the refutation uses. If the pipeline's record does not settle
+it, the refutation belongs to the group. It does not belong if the input is left out only by:
+
+- a proved fact about an object
+- documented behavior of third-party code, which is listed by library
+- a limit that was proved. That is so if the pipeline proved the same finding through a caller that gets the input
+  from outside.
+
+**How the group counts:**
+
+- **In full**, in (a) and so in every verdict. One that dismisses a real issue is a wrong refutation.
+- **Listed apart:** the report gives their number, how many were wrong with the exact 95% range, and how many the
+  model that only reads the source also got right.
+- **As a result of its own, (d)**, which leaves them undecided. It is not part of (b) or (c). Those ask whether a
+  proof relies on what a described function does. (d) asks whether the deciding step was a proof at all. One figure
+  for both would hide which of the two carries the result.
+- **Beside the comparison for judged callers.** That one also leaves out refutations whose facts about callers do not
+  touch the reported input. So (d) leaves out some of those refutations and never others.
+- **In the line of the verdict:** if a verdict is positive in (a) and not in (d), that line says that it depends on a
+  reading of callers and not on proofs alone.
+
+**CBMC and ESBMC follow the same rule.** If a condition of a harness is about callers and leaves out the reported
+input, it needs a yes to the same separate question. Without it, the finding is undecided. The refutation gets the
+same label. The agent that sorts a harness's conditions marks these before the tool runs. If that agent can't tell,
+the question is asked, and the refutation stays out of the group, so that doubt cannot help the pipeline in (d).
+
+### Third-party code
+
+The user decided this on 2026-12-23, before any pipeline or tool result: "you can axiom 3rd party software. we may
+need to model it later for reachabilkity etc. But if there was an issue in 3rd party code we'd upgrade or
+workaround".
+
+- **What it is:** the C and C++ standard libraries, the operating system, linked libraries, and bundled copies of
+  libraries. A function that the project changed in a bundled copy is the project's own. So is a stand-in that the
+  project wrote for a library, such as Smoke C++'s `third_party/studio_compat`.
+- **How it counts:** a description of a third-party function does not make a refutation one that rests on a
+  described function. The refutation counts in all four results.
+- **How it is shown:** the report has a table with the number of refutations that rest on such descriptions, by
+  library, and how many of them were wrong.
+- **A wrong refutation stays wrong**, even if a wrong description of a library caused it.
+- **CBMC and ESBMC follow the same rule** for functions that a harness replaces or leaves without a body.
+
+`registry.json` lists the bundled copies under `third_party`, with what each was compared with and the functions the
+project changed:
+
+| Target | Copy | Compared with the original |
+|---|---|---|
+| Smoke C++ | zlib, bzip2, lz4, cJSON | Identical |
+| DDNet | zlib | Identical |
+| DDNet | json-parser | DDNet added a conversion to `int`, and changed a cast in `new_value` |
+| DDNet | md5 | DDNet renamed `md5_finish` |
+
+A bundled copy that is not listed counts as the project's own code, so doubt cannot help the pipeline. The name of a
+linked library comes from the contract. A reader can therefore see if a function of the project was filed under a
+library. No finding on any registered list is located in third-party code.
 
 ## Baselines
 
@@ -413,13 +780,64 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
 - **ESBMC**: it accepts modern C++, so it is likely to be the stronger bounded checker on this code. A
   refutation needs either a successful result with unwinding assertions enabled or a completed
   k-induction proof, with inputs limited only by listed assumptions. Code it cannot compile is
-  undecided, with that reason. Copies are treated as for CBMC. A parallel job for it is being built; its
-  version is recorded here before the baseline runs. The two tools may share a harness.
+  undecided, with that reason. Copies are treated as for CBMC. The two tools may share a harness.
+  The version is ESBMC 8.9.0, with the header the parallel job adds for standard library parts that ESBMC
+  lacks. This baseline uses both unchanged:
+  - image `sha256:1a271c287379e94443679011dd3df15476bc39ec424361c44b2b91830b653c47`
+  - header `sha256:9eb069c6c7b2de316c68c9af758538de0a8c358c2d7ec980ec79c9756f937ede`, from commit `09e32352e`
+- **What the two tools can read.** Before any search, a check that only parsed files was run on Smoke
+  C++, the four DDNet snapshots and DDNet 20.2.1. It tested no property and looked at no finding.
+
+  | Code | ESBMC | CBMC |
+  |---|---|---|
+  | Smoke C++ `src/` | 10 of 11 files, all but `store.cpp` | 1 of 11, the C file |
+  | Smoke C++ `gameserver/src/` | 0 of 2 | 0 of 2 |
+  | Smoke C++ `app/src/` | 0 of 11 | 0 of 11 |
+  | DDNet UDP code, each of the five versions | all 13 to 15 files | none |
+
+  In ESBMC, every game server and app file fails on the JSON or HTTP library it includes. The ESBMC session
+  does not plan to change this, so both folders are recorded as gaps, like `store.cpp`. CBMC reads almost
+  none of this code, so its own row says little about bounded checking in general. Read the combined row.
+
+  The same check on the code of the harder cases (`944563f`), without test programs. Here each game server
+  header was also tried by itself, because a harness can include one header without the rest:
+
+  | Code | ESBMC | CBMC |
+  |---|---|---|
+  | `src/` | 16 of 18 files, all but `store.cpp` and `script.cpp` | 1 of 18, the C file |
+  | `gameserver/src/` | 8 of 13 | 0 of 13 |
+  | `app/src/` | 0 of 12 | 0 of 12 |
+
+  `script.cpp` holds small parsing helpers that other files call. ESBMC treats them as functions without a
+  body, so the rule for those functions applies.
+- **When a tool cannot read the code**, a lead for the pipeline may only mean that the tool could not open
+  the file. The report gives the number of findings each method could read. Beside each result against
+  the best non-Lean check, it also gives the lead for only the findings that CBMC or ESBMC could read.
+  For the rest, the line that states the result also says how many there are, what the lead on them is, and
+  that it counts only against sanitizers. This does not change the result.
 - **Best non-Lean check**: CBMC, ESBMC and sanitizers combined. This is the baseline in the decision
   rule. It confirms a finding if any of the three meets the full confirmation standard.
   Otherwise it refutes the finding if CBMC or ESBMC has a valid refutation. Otherwise it is undecided.
 - **Native tests** used for sanitizers get the same check as a harness, and are recorded with their own
   engine name.
+- **KLEE** is not a baseline, because no job runs it yet. If a KLEE job exists before the pipeline first
+  runs on a list, it joins the combined check under the same rules as CBMC and ESBMC.
+
+#### Exploits the review writes
+
+The review has a job that writes exploits, `job_poc_generation`. When Lean has confirmed a finding, that job's
+prompt contains the values Lean found. A working exploit is then partly Lean's result, not a second opinion.
+
+- **For the best non-Lean check**, no exploit from the review counts, with or without such values. The check uses
+  only harnesses and native tests written for it, by sessions that see the published list and no result of the
+  review or the pipeline. The review's exploits follow neither those conditions nor the budget.
+- **For labels**, such an exploit neither sets a label nor corrects one. It can be a reason to look at a label
+  again. A correction then rests on the source and on a run made for that purpose without Lean's values. The record
+  says that the reason came from the review, and results are reported under both labels.
+- **For the "existing review" row**, the answer comes from `job_inference_security_review`, which reads no Lean
+  result. The review's later reports do read them, so they are never the source.
+
+No label and no recorded answer of the existing review rests on such an exploit.
 
 GitHub's scan is a separate baseline for DDNet, described [below](#githubs-code-scanning). It reports
 possible issues and does not judge a given finding, so it cannot fill a row in this table.
@@ -428,7 +846,7 @@ possible issues and does not judge a given finding, so it cannot fill a row in t
 
 | Baseline | Covers | Budget per finding |
 |---|---|---|
-| Existing AI review | Smoke C++ only; no review run exists for DDNet | None; uses recorded results |
+| Existing AI review | Smoke C++, and GitHub's alerts at DDNet 20.2.1 | None; uses recorded results |
 | Model reading the source, no tools run | Both targets | One pass |
 
 These run no native code, so they cannot confirm or refute anything. Their answers are recorded as
@@ -449,6 +867,9 @@ pipeline did no better than that baseline.
   examined and dropped, say not real. Claims with insufficient evidence are undecided. For a merged
   finding, any reported record makes it "says real".
 
+A first AI review of DDNet, run `2026-12-22-0003` on 20.2.1, was in progress when this was written.
+[How it is used](#the-existing-review-of-ddnet) was fixed before anyone on the evaluation saw its results.
+
 ### Who writes them
 
 The evaluator knows the labels, so the evaluator does not write baseline harnesses or judgments.
@@ -460,7 +881,9 @@ On Smoke C++, the model, CBMC, ESBMC and sanitizer baselines cover in-scope find
 
 DDNet runs GitHub CodeQL on every pull request with the default queries. DDNet's own alerts are not
 readable by us, so the scan is reproduced locally. This is not GitHub's hosted result: the CodeQL
-version, query version and build differences are recorded with the results.
+version, query version and build differences are recorded with the results. The scan uses image
+`audit-codeql:custom-2.27.0`, ID
+`sha256:67cf3e2775ed0327cdb96937ada36ac58a3db14bda9e242b5cf6d306f6d911f6`.
 
 | Suite | Role |
 |---|---|
@@ -492,6 +915,39 @@ because the pipeline judges findings and does not discover them.
 
 **Question D: what does each cost?** Build time, scan time, and pipeline time and model use per
 alert.
+
+### The existing review of DDNet
+
+Run `2026-12-22-0003` reviews DDNet 20.2.1, the commit GitHub's alerts come from. Its results are used
+for one thing: they are shown beside the verdict on GitHub's alerts, by the rules in
+[Judgments made by reading](#judgments-made-by-reading). They never enter that verdict or the best
+non-Lean check.
+
+- **Matching**: a review record matches an alert if it is about the same function and the same defect. An
+  agent that sees the alerts and the review's records, but no labels, does the matching. Its result is
+  hashed before it is compared with the labels.
+- **Alerts with no matching record** count as "not judged". They are left out of the comparison and
+  their number is reported. Counting them as undecided would flatter the pipeline.
+- **Which result counts**: the first one the run completes. A later rerun does not replace it. If the
+  run never completes, the comparison is reported as missing.
+- **What happened**: the run ended with success on 2026-12-23 at 11:24:54 UTC. Its first dispatch had failed
+  at 10:00:38 UTC, while the security review merged its claims. After a code fix (`78c39ae76`) it continued
+  from that step and kept the earlier ones. The security review ended at 10:33:03 UTC with gaps, and that
+  is the result that counts. The report says that this code was changed during the run. Nobody had labelled
+  an alert or opened a finding by then.
+- **Order**: nobody on the evaluation opens the review's findings until the hashes of the alert labels and
+  of the second agent's labels are committed.
+
+It is not used for:
+
+- **The fix-history list.** The review covers a different commit, in which those issues are already
+  fixed.
+- **New findings for the pipeline.** The review may report issues that are not fixed yet, and this
+  repository is public. Judging them would need a list that is not published, its own labels, and an
+  entry in the change log before the pipeline runs on it.
+
+The review runs CodeQL itself, so it may have seen the same alerts. It may also have read DDNet's commit
+history, which the pipeline does not get.
 
 ### Checking against a hosted scan
 
@@ -588,7 +1044,8 @@ not published in advance.
 2. Record the answer for every new finding, and any label that changed for an existing finding.
 3. For each earlier decision, record whether the change affects it. A decision is affected if the
    change touches a function its model covers, code it calls, its types or constants, its compile
-   options, or a condition its assumptions rely on.
+   options, or a condition its assumptions rely on. For a fact about callers, that includes any new or
+   changed caller.
 4. Commit the SHA-256 of that private round file and the updated published list.
 
 **What the pipeline reports**
@@ -632,13 +1089,137 @@ Results are reported for each round and across all rounds. A finding is counted 
 round results. Across rounds, safety counts add up and every other measure uses the latest decision
 for each finding.
 
+## Running the scorer
+
+### Which pipeline run counts
+
+- **The run that counts is named before it starts**, in the `runs` field of its list in `registry.json`, with its
+  `run_id` and `pipeline_commit`. There is one for each list, and for the DDNet list one for each version of the
+  code. The scorer refuses a run that is not named there.
+- **The commit is stated, not checked.** A run records what its sources were, but not as a commit.
+- **The commit must contain `e411602b97f819da5090dfd22afd826814b34ba0`.** Before that fix, a refutation could rest on
+  an exception ending the program although some caller might catch it. The evaluator checks this when naming the run.
+- **The run must have used the contracts meant for it.** The registry names the `target` and the `contracts_dir` that
+  must be in the run's settings for `job_lean_model_generation`. The scorer refuses a run with other settings, and a
+  run that found no usable contract for its target. Such a run would leave every finding undecided only because of how
+  it was started. It is no result: the registry records why in `no_result`, the report lists it, and a newly named run
+  takes its place. This depends only on settings and contracts, never on what a run decided. A run that found
+  contracts but got no model from them counts.
+- **Any other run is reported beside it**, marked as made after results were known. It never replaces it.
+- **Trial runs of the jobs don't use a registered list.** If one did, the report says so.
+
+A job is the smallest unit that can be repeated. If it stops halfway, it starts over as a whole and asks the model
+again, without seeing what the stopped attempt had decided.
+
+- **The first attempt of each job that ended counts**, also if it reported gaps. An attempt has not ended if it
+  failed, crashed or was killed.
+- **A job starts again only if its attempt did not end.** What an attempt decided, or has decided so far, is never a
+  reason to repeat or stop it. A gap that might close on a second try is no reason either.
+- **A repair that an unfinished job needs is allowed.** The run keeps its ID, and `repaired_commits` in the registry
+  names the new commit. If the repair makes a job run again that had ended, the later attempt counts, because the jobs
+  after it read that one. A note beside the verdict says so. Once there is a saved round, no repair changes it.
+- **A finding that a failed tool left undecided stays undecided**, with one exception:
+    - *When:* tool failures stopped at least 10% of the findings that a contract covers, counted over all runs on that
+      list. One example is a container that never started.
+    - *What:* the failed jobs and those after them run once more in the same run, and not a third time.
+    - *Which answer counts:* the second one for the findings the failure had stopped, and the first one for all others.
+    - *What is reported:* both attempts, their cost, and every finding they decided differently. A wrong refutation
+      that only the second attempt made on a finding decided before is named beside the verdict.
+- **A run finished if every job ended.** Findings that a tool stopped, contracts without a saved round and other gaps
+  are listed. They don't make a run unfinished, because the attempt counts as it is.
+- **If a run never finishes**, the decisions it did not reach count as undecided, and a note beside the verdict says so.
+- **The report lists every attempt of the Lean jobs**: how it ended, how long it took, its model calls and tokens, and
+  which findings it counts for. The calls of an attempt that did not end come from the run's event log. If that log has
+  none, the report says "none recorded". An attempt that counts for nothing is not part of the cost per decision.
+- **The same holds for CBMC, ESBMC and the sanitizers.** A search that used up its budget has ended.
+
+### The command
+
+`scripts/formalization-score.py` applies the rules in this plan:
+
+```bash
+python scripts/formalization-score.py <manifest.json> --output <folder>
+```
+
+The output shows which findings are real, so the script refuses a folder inside a source repository.
+It writes `score.md` for reading and `score.json` with every figure.
+
+The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths are relative to it.
+
+| Field | Content |
+|---|---|
+| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `runs`: the output folder of the attempt of `job_lean_round_record` as `path`, and the `sha256` of its run record. A run that had a second attempt is listed twice, the first attempt first. A run that saved no round is given by the output folder of `job_lean_claim_intake` as `claims` instead |
+| `planted` | Results of the tests of the checking agent, if they have run: the `checker` that was asked (`provider`, `model` and `prompt_sha256`), `statements`, `caller_facts` and `descriptions`, each item with its `kind` and `answer`, and a wrong description with its `error`. `ruled_out_inputs` has the answers `condition` and `left_out` instead of `answer`, and a wrong item also says how a caller passes the input (`passed_by`) and whether the check showed that caller (`caller_shown`) |
+| `causes` | The cause given to each wrong refutation |
+| `corrections` | Labels corrected after results existed. They produce a second result beside the original |
+
+- **Pipeline answers** come straight from the saved runs. A run has one bundle for each contract, and a list of the
+  claims that no contract covers. The scorer checks every hash and record again. It refuses a run that is not named
+  in `registry.json`, did not use its registered contracts, lacks a bundle, loses a claim or read a different version
+  of the published list. It also refuses a saved round if an earlier attempt at it had ended. The cost covers the whole
+  run. The output must still lie in its run folder. Otherwise the scorer cannot tell which attempts there were or which
+  contracts the run was told to use, and a note beside the verdict says so.
+- **A run without a saved round** leaves every claim it read undecided. It has none if no contract got a model or if
+  it never got that far. In the first case the job that saves rounds still ends, so the run counts as finished, and
+  the report gives the job's reasons. The scorer refuses to treat a run this way if it finds a saved round in the
+  run's folder.
+- **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
+  the outcome, the check answers, where the native failure started, and the cost.
+- **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
+  that verdict harder to reach.
+- **A price or time nobody measured** is shown as not measured, never as zero.
+- **The harder Smoke C++ cases** (`harder_cases` in `registry.json`) get two results of their own, one
+  against a model reading the source and one against the best non-Lean check. They are left out of the
+  safety counts behind the two verdicts. The report shows them by component and by kind as counts only.
+
+The bundles hold the answers about input limits and test setup described in
+[What a confirmation needs](#what-a-confirmation-needs), and the scorer reads them from there. A run that
+put nothing in place itself counts as having passed the setup check.
+
+The bundles say which assumptions were judged and not proved, what each is about, and which compiled functions
+the models leave out. The scorer takes the labels for callers, other threads, described functions and third-party
+code from there. Answers from CBMC and ESBMC state them as `judged_callers`, `judged_threads`, `described` and
+`third_party`, which names libraries. `stops_only` names the described functions of which only a checked "never
+returns" is used. `callers_rule_out_input` marks a refutation where judged callers rule out the reported input. For
+the pipeline, the scorer takes it from the result's `ruled_out_inputs`. A proved fact or a documented library
+behaviour in that list doesn't set it. A refutation without the list can't be read. The list has only conditions
+that the statement's author marked. If the author leaves one out and the statement check misses that too, the
+refutation is missing from this group. If two contracts refute the same finding, the refutation without such a
+condition is used. `object_facts` marks a refutation that rests on a fact about an object. For the pipeline, the
+scorer takes it from the result's `standing_assumptions`. A refutation that relies on such a fact and doesn't say so
+can't be read.
+
+A refutation can rest on a fact that functions of another contract keep as well. The labels, the checks and the
+share of the cost then cover what it uses in both contracts. If the other contract's records are not in the same
+run, or do not say what the refutation claims, it counts as undecided.
+
+The report also counts why findings were left undecided, for each method, and lists who had seen a finding list
+before the pipeline ran on it.
+
+A refutation that leaves out one of the DDNet programs is recorded as an evidence problem of that answer.
+The scorer then counts it as undecided, and as a wrong refutation if the issue is real.
+
 ## Limits
 
 - The sample can detect large differences only.
 - Findings with public fixes may be easier or harder to model than the ones a user would submit.
 - Smoke C++ labels rest partly on the evaluator's own reading of the source.
 - The checking agent can be wrong, and may be wrong in the same way as the agent that wrote the
-  statement. An acceptance that happens to match the label does not show that the check was done well.
+  statement, all the more because both use models of the same vendor. An acceptance that happens to match the label
+  does not show that the check was done well.
+- **The design session had read the registered Smoke C++ list**, with finding texts and places but no labels,
+  before it converted all contracts to the new format on 2026-12-22 and 2026-12-23. The contract authors have not
+  read the list and are checking the converted facts. The Smoke C++ result is therefore less blind than the
+  DDNet result.
+- **The models can miss a write that runs from one member of a structure into the next.** Such a finding can be
+  confirmed but not refuted, and gets an undecided reason of its own. That limits how many false positives the
+  pipeline can remove. It changes no rule.
+- **A refutation that rests on a fact about an object can be wrong because of a memory error elsewhere**, which the
+  fact leaves aside. See [Memory errors elsewhere](#memory-errors-elsewhere).
+- The tests with wrong descriptions and with ruled-out inputs are small, and the evaluator writes their items. A real
+  mistake in a contract may be harder to see than a planted one.
+- Nothing tests the descriptions of third-party code. The checking agent only says whether what it sees contradicts
+  them. A wrong one shows up only if it leads to a wrong refutation of a labelled issue.
 - Labels, statements and checks all come from agents. See
   [what that weakens](#no-human-checks-the-labels).
 - A refutation covers the reported failure under the stated assumptions. It does not show that the
@@ -649,6 +1230,9 @@ for each finding.
   outside input, but no whole-program run confirmed it.
 - The confirmation standard depends on the entry lists. An entry missing from a list leaves some real
   findings undecided, for the pipeline and the baselines alike.
+- Neither CBMC nor ESBMC can read the Smoke C++ app, which holds 12 of the 36 harder cases, or 5 of the 13 game
+  server files. There the best non-Lean check is sanitizers alone, and they cannot refute. A lead for the
+  pipeline on those cases does not show that Lean beats bounded checking.
 - GitHub's results are a local reproduction and may differ from what DDNet's developers see.
 - The CBMC and ESBMC results depend on the skill of the session writing their harnesses, as the pipeline does on
   its own authors. The budgets are not equal: the pipeline also had build time.
@@ -665,3 +1249,44 @@ for each finding.
 | 2026-12-22 | At the user's request, ESBMC joins the non-Lean baselines and the combined check the pipeline must beat. This makes "has value" harder to reach. Numeric thresholds are unchanged | No |
 | 2026-12-22 | Fixed what a confirmation needs, for the pipeline and every tool-run baseline: the native failure must start at an entry function or be a run of the target's own program, and each entry function gets one answer, before any search, to whether its stated inputs leave out a limit. Yes on assumptions is not needed to confirm. The existing review and the model reading the source run no code, so they no longer count as confirming or refuting. They are shown beside each verdict, which must say if the pipeline did no better. Numeric thresholds are unchanged | No |
 | 2026-12-22 | Published the DDNet fix-history list with 37 findings instead of the planned 40, and its label hash. Recorded how snapshots are delivered, that an agent sees only one snapshot per finding, and which build the labels describe. The minimum of 30 is unchanged | No |
+| 2026-12-22 | Fixed how the first AI review of DDNet is used while that run was still in progress: only beside the verdict on GitHub's alerts, never in a decision rule, and not as a source of findings. Recorded the CodeQL image. Rules and thresholds are unchanged | No |
+| 2026-12-22 | Added the scoring script and how to run it. It applies the rules above; rules and thresholds are unchanged | No |
+| 2026-12-22 | Added the second agent's Smoke C++ labels by hash, how often it disagreed, and the bias from using one model for both the second labels and the source-reading baseline. Fixed how storage findings are labelled, since that service does not start, and when KLEE would join the baselines. Rules and thresholds are unchanged | The source-reading baseline had answered both lists. Its answers are registered by hash and had not been compared with any label |
+| 2026-12-22 | Fixed how the score report reads: a baseline has no row for findings it was never asked about, and a missing comparison says that either side may have no answers. No number, rule or threshold changes | The source-reading baseline had been scored, in private. Nothing else |
+| 2026-12-22 | Recorded the as-is history ranking on the four fix-history snapshots by hash. It measures search hints and enters no verdict. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
+| 2026-12-22 | Recorded the ESBMC version, the header it needs, and which files CBMC and ESBMC can read. No search has run. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
+| 2026-12-22 | At the user's request, added a separate set of 36 harder Smoke C++ cases and registered its rules by hash before any case was committed. It has its own result. The first Smoke C++ list, the DDNet lists, both verdicts and every threshold are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Added the harder Smoke C++ cases to the scorer, following their registered rules, before any case was received. The scores of the first two lists did not change. Rules and thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Matched the rules to the published contracts. Each CBMC, ESBMC or native test gets the input-limit question about the limits it lists, not the contract's answer, because its author never sees the contract. The contracts now require a refutation to show that an allowed input reaches the situation in question, so CBMC and ESBMC refutations need the same. That makes a refutation harder for both sides. The scorer now reads the pipeline's answers about input limits and test setup. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Added a rule for facts about the target's own code that were judged but not proved. A refutation resting on an object's own state is undecided. One resting on callers stands, counts in full in every verdict, and is also reported apart, with the result each verdict would have without such refutations. CBMC and ESBMC follow the same rule. Added a test of the checking agent with false facts about callers. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Pinned the published ESBMC image and header and repeated the check of what each tool can read, now with the game server, the app and CBMC on DDNet. Small test programs showed that a CBMC or ESBMC pass can miss an overrun inside one object, or a change made by a function without a body, so such a pass now needs an explicit assertion or a listed assumption. The report also shows the pipeline's lead on only the code those tools could read. No search has run on a finding. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Recorded the Smoke C++ game server and app as gaps for ESBMC, because its header will not be extended to their JSON and HTTP libraries. Added the known ESBMC misses, and that harnesses allocate objects where the type is visible. Thresholds and the pinned versions are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | The line that states a result now also says how much of the code neither CBMC nor ESBMC could read, and that a lead there counts only against sanitizers. Before, only the notes and limits did. The results themselves are decided as before | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-23 | Stated which programs a DDNet label covers: the server, the game client and the tools. A refutation that leaves one out is undecided, and is a wrong refutation if the issue is real. No label had to change, because none was made for one program only. Recorded the entry lists of the four DDNet snapshots by hash. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-23 | Published the list of 36 harder Smoke C++ cases, with the SHA-256 of its labels and of the second agent's labels. No case was sent back or replaced, and there was no disagreement about a label. Said that a case without a contract or a model counts as undecided. Rules and thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-23 | **Deviation, harder cases.** The list had been pushed to the shared branch at 01:08:27. Deleted it there, kept its hash, and said who could have seen it. The cases stay the same | As above |
+| 2026-12-23 | **Deviation, registered Smoke C++ list.** The session that writes the recursion model searched `data/lean` for "674" at 01:04:58 and saw one line of the list: that it has an entry with CWE-674. By its own account it saw no function, place or description and did not open the file. Its recursion model had been committed at 00:37:43 (`07b5f44b4`). CWE-674 has no statement template, so such findings are undecided either way. The list stays as registered | As above |
+| 2026-12-23 | Labelled refutations that rest on judged callers apart from those that rest on no other thread interfering. Every generated model assumes the second, so one shared label would have marked every refutation. Outcomes and thresholds are unchanged | As above |
+| 2026-12-23 | Checked which files at `944563f` CBMC and ESBMC can read. ESBMC reads 8 of the 13 game server files by themselves, so corrected the limit that said it could read none of the game server. Rules and thresholds are unchanged | As above. The source-reading model was answering the harder cases |
+| 2026-12-23 | Registered the hash of the source-reading model's answers on the 36 harder cases, before comparing them with the labels. Two model sessions read 18 cases each, in list order, from source without history, `openapi.yaml` or `design.md`. Their tool calls were checked afterwards: each read only its own folder and ran no command | As above |
+| 2026-12-23 | The report no longer splits the harder cases by whether a label rests on a run. Their second-label file says how the second agent decided, and the scorer had shown that as what the label rests on. No verdict or count uses the split | The source-reading model's answers had been scored on all three lists, in private. Nothing else |
+| 2026-12-23 | Fixed how refutations count that rest on a function of the target which was described and not modelled, or, for CBMC and ESBMC, replaced or left without a body. They count in full, are listed by function, and each verdict also shows its result without them. Thresholds are unchanged | The source-reading model's answers had been scored on all three lists, in private. Nothing else |
+| 2026-12-23 | The callers label now goes by what a fact is about. Before, only facts filed as a caller's duty got it, and contracts also file facts about callers under the environment. Outcomes and thresholds are unchanged | As above |
+| 2026-12-23 | Named the undecided reason `callers_not_covered` and the comparison of each contract's programs with the entry lists. The rule itself is unchanged. The report now counts the reasons for undecided findings | As above |
+| 2026-12-23 | **Exposure, registered Smoke C++ list.** The design session had read the list, without labels, before it converted the contracts. This is now under Limits. The session that compares models with the native code opened no file in `data/lean/evaluation/`. It saw file names and line counts, and a script of the design session (2026-12-22, 21:12 UTC) with a line that opens the list. The output it saw held no list contents. `registry.json` now records who saw what, and the report prints it | As above |
+| 2026-12-23 | Each verdict now shows three results for described functions instead of two. The new one, (b), leaves out only refutations that use what such a function returns, writes or needs. (a) stays the verdict, and (c) is the comparison registered before. Made at the coordinator's request, after the rule in `3fad59058`. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Added a test with planted wrong descriptions of functions as a group of its own, with its size, how the items are made, the mark and what the mark changes. Made at the coordinator's request, after the rule in `3fad59058`, and before any item was written or asked. The limit that nothing measures this is replaced | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | **User decision, made before any pipeline or tool result:** "you can axiom 3rd party software. we may need to model it later for reachabilkity etc. But if there was an issue in 3rd party code we'd upgrade or workaround". Bundled libraries no longer count as part of the target. Descriptions of third-party code count in (a), (b) and (c) and are listed by library. This replaces the sentence that called bundled libraries such as zlib part of the target. None of the registered findings is located in third-party code, so no finding counts differently. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Fixed which run counts: one that is named before it starts. The scorer now reads whole saved runs instead of single bundles, so claims that no contract covers and work that belongs to no single claim are included. It also reads the check of the compiled code for functions that never return, so (b) can now differ from (c). Labels, checks and cost follow a fact into every contract that keeps it. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Made exact which attempt of a job counts, because the pipeline can only repeat whole jobs: the first one that ended. Findings that a tool failure left undecided stay undecided and no longer make a run unfinished. The one exception is a failure that stopped at least 10% of the covered findings. The report lists every attempt and its cost. Said that a run's commit is stated and not checked, and added overruns inside a structure to the limits. Outcomes and verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Added the rule for refutations where judged callers rule out the input that the finding describes, because the pipeline will allow those after a separate question. They count in full, are listed as a group with how often the source-reading model was right too, and each verdict gets a fourth result, (d), without them. CBMC and ESBMC follow the same rule. Added a planted test for them with 20 wrong and 20 correct items and the same mark as for wrong descriptions. Made at the coordinator's request, before any item was written or asked. Until now such findings were always undecided, so (a) can now decide more of them. Verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Fixed the entry functions for the registered Smoke C++ findings, taken from the contracts by a script. Said how a run without a saved round is scored: all its claims are undecided, as the rule for a run that never finishes already said. The scorer now takes from the pipeline's result which refutations rest on callers that rule out the reported input. Outcomes and verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Registered the hashes for the test with wrong descriptions: 40 correct descriptions of functions, every changed version that the draw can pick, and the script that draws. This was done before the draw. Native runs contradict every changed version, and no native run contradicts a correct one. The checking agent has seen none of them. Outcomes, thresholds and the mark are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Registered the final set for the test with wrong descriptions, after blind agents had read every item. Seven correct items were replaced and one sentence was corrected in seven items. The checking agent has seen none of them. Outcomes, thresholds and the mark are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Added the rule for facts about an object: a write that reaches it only through a memory error in another object or a dead pointer does not count against the fact. The report lists the refutations that rest on such facts, and those in a program with another memory finding. Fixed what counts as a memory finding and as a program. CBMC and ESBMC follow the same rule. Made at the coordinator's request. Outcomes, labels and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | A registered run must use a pipeline commit that contains `e411602b9`, which stops a refutation from relying on an exception that may be caught. Recorded that the session that builds global variables had, by its account, no contact with the evaluation folder. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Said that exploits from the review's own exploit job are no evidence for a label and never count in the best non-Lean check, because its author is given the values that Lean found. The existing review's answer comes from the job before any Lean result is read. Made at the coordinator's request. No label or recorded answer rested on such an exploit, so nothing changes in them. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | A run counts only if it used the contracts registered for it. The registry names the target and the contracts folder, and the scorer refuses a run with other settings or without a usable contract. The planted tests count as not run if another version of the checking agent checked any decision; until now the plan said this only for the test with wrong descriptions. The report names the models that wrote and checked the statements, and says that both come from one vendor. The scorer takes from the pipeline's result which refutations rely on a fact about an object. Outcomes and verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Recorded that the coordinating session learned how many findings on each registered list have neither a rule nor a weakness type that the pipeline maps, and that it then let the pipeline decide more kinds of findings. The registry has the details. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Recorded that the design session, which had read the Smoke C++ list without labels, wrote five weakness types that were added to the pipeline's mapping, and that the session working on the determination job saw four file names from the evaluation folder. Recorded how the review of DDNet ended, including the code fix made while it ran. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Recorded that three more sessions saw parts of the evaluation files: a diff of the registry, its name and line count, and a few lines of the scoring code and of this plan. None saw a finding or a label, by the coordinating session's account. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

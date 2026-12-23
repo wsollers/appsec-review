@@ -1,0 +1,2461 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-rail",
+  "title": "Smoke C++ game server: camera rails and their playback",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.RailPlayer.hold:0549518b9b",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::hold",
+      "linkage_name": "_ZN10studio_udp10RailPlayer4holdEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 92,
+      "end_line": 99,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.load:98617c36d4",
+      "role": "entry",
+      "qualified_name": "studio_udp::RailPlayer::load",
+      "linkage_name": "_ZN10studio_udp10RailPlayer4loadENS_9RailTrackE",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 77,
+      "end_line": 80,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        },
+        {
+          "precondition_id": "new-track",
+          "statement": "track is a live RailTrack with 1 to 64 keys.",
+          "lean_expr": "writable(track, 24) ∧ aligned(track, 8) ∧ initialized(track, 24) ∧ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8)))",
+          "assumption_ids": [
+            "track-to-load"
+          ]
+        },
+        {
+          "precondition_id": "new-track-keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "plain(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ every(i, 64, 32 * i < distance(ptr(track), ptr(track + 8)) → 0 ≤ i64(ptr(track) + 32 * i) ∧ i64(ptr(track) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(track) + 32 * i + 8 * j + 8) ∧ i64(ptr(track) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(track), ptr(track + 8)) → i64(ptr(track) + 32 * i) < i64(ptr(track) + 32 * i + 32))",
+          "assumption_ids": [
+            "track-to-load-keys"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The new track is apart from the player and from the track that it owns.",
+          "lean_expr": "separate(this_, 24, track, 24) ∧ separate(this_, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ (ptr(this_) = null ∨ separate(ptr(this_), 24, track, 24) ∧ separate(ptr(this_), 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ separate(track, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)), ptr(track), distance(ptr(track), ptr(track + 8))))",
+          "assumption_ids": [
+            "track-to-load-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "load-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.play:6a3efbe909",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::play",
+      "linkage_name": "_ZN10studio_udp10RailPlayer4playEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 82,
+      "end_line": 90,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.stop:bd01fa89c4",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::stop",
+      "linkage_name": "_ZN10studio_udp10RailPlayer4stopEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 110,
+      "end_line": 113,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.clear:148ba2aaf5",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::clear",
+      "linkage_name": "_ZN10studio_udp10RailPlayer5clearEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 115,
+      "end_line": 118,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.resume:1c2bface65",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::resume",
+      "linkage_name": "_ZN10studio_udp10RailPlayer6resumeEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 101,
+      "end_line": 108,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.advance:bcd42936df",
+      "role": "entry",
+      "qualified_name": "studio_udp::RailPlayer::advance",
+      "linkage_name": "_ZN10studio_udp10RailPlayer7advanceEl",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 120,
+      "end_line": 130,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        },
+        {
+          "precondition_id": "step",
+          "statement": "step_ms is from 0 to 60000.",
+          "lean_expr": "0 ≤ step_ms.toInt ∧ step_ms.toInt ≤ 60000",
+          "assumption_ids": [
+            "step-size"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.RailPlayer:c2bf3d391a",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::RailPlayer",
+      "linkage_name": "_ZN10studio_udp10RailPlayerC2Ev",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 75,
+      "end_line": 148,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.-RailPlayer:476c8dae81",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::~RailPlayer",
+      "linkage_name": "_ZN10studio_udp10RailPlayerD2Ev",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 75,
+      "end_line": 75,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.rail_blend:f418e028cf",
+      "role": "internal",
+      "qualified_name": "studio_udp::rail_blend",
+      "linkage_name": "_ZN10studio_udp10rail_blendEllll",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 55,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "neighbours",
+          "statement": "The arguments are values of two neighbouring keys of one track.",
+          "lean_expr": "-1000000 ≤ from_.toInt ∧ from_.toInt ≤ 1000000 ∧ -1000000 ≤ to.toInt ∧ to.toInt ≤ 1000000 ∧ 1 ≤ span_ms.toInt ∧ span_ms.toInt ≤ 600000 ∧ 0 ≤ into_ms.toInt ∧ into_ms.toInt ≤ span_ms.toInt",
+          "assumption_ids": [
+            "blend-neighbours"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.rail_position:b5c2bd89d9",
+      "role": "internal",
+      "qualified_name": "studio_udp::rail_position",
+      "linkage_name": "_ZN10studio_udp13rail_positionERKNS_9RailTrackEl",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 59,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "track",
+          "statement": "track is a live RailTrack with 1 to 64 keys.",
+          "lean_expr": "readable(track, 24) ∧ aligned(track, 8) ∧ initialized(track, 24) ∧ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8)",
+          "assumption_ids": [
+            "track-to-read"
+          ]
+        },
+        {
+          "precondition_id": "track-keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "plain(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ every(i, 64, 32 * i < distance(ptr(track), ptr(track + 8)) → 0 ≤ i64(ptr(track) + 32 * i) ∧ i64(ptr(track) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(track) + 32 * i + 8 * j + 8) ∧ i64(ptr(track) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(track), ptr(track + 8)) → i64(ptr(track) + 32 * i) < i64(ptr(track) + 32 * i + 32))",
+          "assumption_ids": [
+            "track-to-read-keys"
+          ]
+        },
+        {
+          "precondition_id": "time",
+          "statement": "at_ms is from 0 to 600000.",
+          "lean_expr": "0 ≤ at_ms.toInt ∧ at_ms.toInt ≤ 600000",
+          "assumption_ids": [
+            "time-to-show"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 32 bytes for the returned key.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, track, 24) ∧ separate(agg_result, 32, ptr(track), distance(ptr(track), ptr(track + 8)))",
+          "assumption_ids": [
+            "position-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.order_rail_keys:a2ee88b8a2",
+      "role": "internal",
+      "qualified_name": "studio_udp::order_rail_keys",
+      "linkage_name": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 29,
+      "end_line": 37,
+      "preconditions": [
+        {
+          "precondition_id": "list",
+          "statement": "keys is a live std::vector of 2 to 64 keys.",
+          "lean_expr": "writable(keys, 24) ∧ readable(keys, 24) ∧ aligned(keys, 8) ∧ initialized(keys, 24) ∧ distance(ptr(keys + 8), ptr(keys + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(keys), ptr(keys + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(keys), 8) ∧ 64 ≤ distance(ptr(keys), ptr(keys + 8)) ∧ from_new(ptr(keys)) ∧ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ ¬ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8)) + 1) ∧ separate(keys, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8)))",
+          "assumption_ids": [
+            "keys-to-order"
+          ]
+        },
+        {
+          "precondition_id": "values",
+          "statement": "Times and coordinates are within their limits.",
+          "lean_expr": "plain(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ every(i, 64, 32 * i < distance(ptr(keys), ptr(keys + 8)) → 0 ≤ i64(ptr(keys) + 32 * i) ∧ i64(ptr(keys) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(keys) + 32 * i + 8 * j + 8) ∧ i64(ptr(keys) + 32 * i + 8 * j + 8) ≤ 1000000))",
+          "assumption_ids": [
+            "key-values-to-order"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 24 bytes for the returned track.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 24, keys, 24) ∧ separate(agg_result, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8)))",
+          "assumption_ids": [
+            "ordered-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "order-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.rail_segment_at:29d08b050d",
+      "role": "internal",
+      "qualified_name": "studio_udp::rail_segment_at",
+      "linkage_name": "_ZN10studio_udp15rail_segment_atERKNS_9RailTrackEl",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 47,
+      "end_line": 53,
+      "preconditions": [
+        {
+          "precondition_id": "track",
+          "statement": "track is a live RailTrack with 1 to 64 keys.",
+          "lean_expr": "readable(track, 24) ∧ aligned(track, 8) ∧ initialized(track, 24) ∧ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8)",
+          "assumption_ids": [
+            "track-to-read"
+          ]
+        },
+        {
+          "precondition_id": "track-keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "plain(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ every(i, 64, 32 * i < distance(ptr(track), ptr(track + 8)) → 0 ≤ i64(ptr(track) + 32 * i) ∧ i64(ptr(track) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(track) + 32 * i + 8 * j + 8) ∧ i64(ptr(track) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(track), ptr(track + 8)) → i64(ptr(track) + 32 * i) < i64(ptr(track) + 32 * i + 32))",
+          "assumption_ids": [
+            "track-to-read-keys"
+          ]
+        },
+        {
+          "precondition_id": "time",
+          "statement": "at_ms is from the time of the first key to the time of the last key.",
+          "lean_expr": "i64(ptr(track)) ≤ at_ms.toInt ∧ every(i, 64, 32 * i + 32 = distance(ptr(track), ptr(track + 8)) → at_ms.toInt ≤ i64(ptr(track) + 32 * i))",
+          "assumption_ids": [
+            "time-within-track"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.build_rail_track:0541dbc2ad",
+      "role": "entry",
+      "qualified_name": "studio_udp::build_rail_track",
+      "linkage_name": "_ZN10studio_udp16build_rail_trackERKSt6vectorINS_7RailKeyESaIS1_EERNS_9RailTrackE",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 39,
+      "end_line": 45,
+      "preconditions": [
+        {
+          "precondition_id": "room",
+          "statement": "The track has no keys, or 1 to 64 keys in a block of its own.",
+          "lean_expr": "initialized(track, 24) ∧ (ptr(track) = null ∧ ptr(track + 8) = null ∧ ptr(track + 16) = null ∨ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8))))",
+          "assumption_ids": [
+            "track-room"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(track) = null ∨ plain(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ every(i, 64, 32 * i < distance(ptr(track), ptr(track + 8)) → 0 ≤ i64(ptr(track) + 32 * i) ∧ i64(ptr(track) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(track) + 32 * i + 8 * j + 8) ∧ i64(ptr(track) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(track), ptr(track + 8)) → i64(ptr(track) + 32 * i) < i64(ptr(track) + 32 * i + 32))",
+          "assumption_ids": [
+            "track-keys"
+          ]
+        },
+        {
+          "precondition_id": "list",
+          "statement": "keys is a live std::vector of at most 65 keys.",
+          "lean_expr": "readable(keys, 24) ∧ aligned(keys, 8) ∧ initialized(keys, 24) ∧ (ptr(keys) = null ∧ ptr(keys + 8) = null ∧ ptr(keys + 16) = null ∨ 0 ≤ distance(ptr(keys + 8), ptr(keys + 16)) ∧ ¬ every(n, 65, distance(ptr(keys), ptr(keys + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(keys), 8))",
+          "assumption_ids": [
+            "client-keys"
+          ]
+        },
+        {
+          "precondition_id": "values",
+          "statement": "Times and coordinates are within their limits.",
+          "lean_expr": "ptr(keys) = null ∨ plain(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ every(i, 65, 32 * i < distance(ptr(keys), ptr(keys + 8)) → 0 ≤ i64(ptr(keys) + 32 * i) ∧ i64(ptr(keys) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(keys) + 32 * i + 8 * j + 8) ∧ i64(ptr(keys) + 32 * i + 8 * j + 8) ≤ 1000000))",
+          "assumption_ids": [
+            "client-key-values"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track is a live, aligned RailTrack apart from keys and its storage.",
+          "lean_expr": "writable(track, 24) ∧ aligned(track, 8) ∧ separate(track, 24, keys, 24) ∧ (ptr(keys) = null ∨ separate(track, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8))))",
+          "assumption_ids": [
+            "track-to-build"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "build-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailKey.RailKey:bef2c79763",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailKey::RailKey",
+      "linkage_name": "_ZN10studio_udp7RailKeyC2Ev",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 15,
+      "end_line": 19,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 32 bytes.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "key-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailTrack.RailTrack:faca4e6cf5",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailTrack::RailTrack",
+      "linkage_name": "_ZN10studio_udp9RailTrackC2EOS0_",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 22,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "track-storage"
+          ]
+        },
+        {
+          "precondition_id": "source",
+          "statement": "x0 is a live RailTrack with 1 to 64 keys.",
+          "lean_expr": "writable(x0, 24) ∧ aligned(x0, 8) ∧ initialized(x0, 24) ∧ distance(ptr(x0 + 8), ptr(x0 + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(x0), ptr(x0 + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(x0), 8) ∧ from_new(ptr(x0)) ∧ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ ¬ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8)) + 1) ∧ separate(x0, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+          "assumption_ids": [
+            "track-to-move"
+          ]
+        },
+        {
+          "precondition_id": "source-keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "plain(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ every(i, 64, 32 * i < distance(ptr(x0), ptr(x0 + 8)) → 0 ≤ i64(ptr(x0) + 32 * i) ∧ i64(ptr(x0) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(x0) + 32 * i + 8 * j + 8) ∧ i64(ptr(x0) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(x0), ptr(x0 + 8)) → i64(ptr(x0) + 32 * i) < i64(ptr(x0) + 32 * i + 32))",
+          "assumption_ids": [
+            "track-to-move-keys"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The two tracks and the keys of the source do not overlap.",
+          "lean_expr": "separate(this_, 24, x0, 24) ∧ separate(this_, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+          "assumption_ids": [
+            "track-move-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailTrack.RailTrack:f431d5f081",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailTrack::RailTrack",
+      "linkage_name": "_ZN10studio_udp9RailTrackC2Ev",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 22,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "track-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailTrack.-RailTrack:826ab30d30",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailTrack::~RailTrack",
+      "linkage_name": "_ZN10studio_udp9RailTrackD2Ev",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 22,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "track-storage"
+          ]
+        },
+        {
+          "precondition_id": "room",
+          "statement": "The track has no keys, or 1 to 64 keys in a block of its own.",
+          "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+          "assumption_ids": [
+            "track-room"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailTrack.operator:fde8191232",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailTrack::operator=",
+      "linkage_name": "_ZN10studio_udp9RailTrackaSEOS0_",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 22,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "track-storage"
+          ]
+        },
+        {
+          "precondition_id": "room",
+          "statement": "The track has no keys, or 1 to 64 keys in a block of its own.",
+          "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+          "assumption_ids": [
+            "track-room"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ every(i, 64, 32 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(this_) + 32 * i) ∧ i64(ptr(this_) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(this_) + 32 * i + 8 * j + 8) ∧ i64(ptr(this_) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(this_), ptr(this_ + 8)) → i64(ptr(this_) + 32 * i) < i64(ptr(this_) + 32 * i + 32))",
+          "assumption_ids": [
+            "track-keys"
+          ]
+        },
+        {
+          "precondition_id": "source",
+          "statement": "x0 is a live RailTrack with 1 to 64 keys.",
+          "lean_expr": "writable(x0, 24) ∧ aligned(x0, 8) ∧ initialized(x0, 24) ∧ distance(ptr(x0 + 8), ptr(x0 + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(x0), ptr(x0 + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(x0), 8) ∧ from_new(ptr(x0)) ∧ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ ¬ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8)) + 1) ∧ separate(x0, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+          "assumption_ids": [
+            "track-to-move"
+          ]
+        },
+        {
+          "precondition_id": "source-keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "plain(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ every(i, 64, 32 * i < distance(ptr(x0), ptr(x0 + 8)) → 0 ≤ i64(ptr(x0) + 32 * i) ∧ i64(ptr(x0) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(x0) + 32 * i + 8 * j + 8) ∧ i64(ptr(x0) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(x0), ptr(x0 + 8)) → i64(ptr(x0) + 32 * i) < i64(ptr(x0) + 32 * i + 32))",
+          "assumption_ids": [
+            "track-to-move-keys"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The two tracks and the keys of the source do not overlap.",
+          "lean_expr": "separate(this_, 24, x0, 24) ∧ separate(this_, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+          "assumption_ids": [
+            "track-move-apart"
+          ]
+        },
+        {
+          "precondition_id": "target",
+          "statement": "The target has no keys yet.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null",
+          "assumption_ids": [
+            "track-to-fill"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.position_ms:086f8eaab6",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::position_ms",
+      "linkage_name": "_ZNK10studio_udp10RailPlayer11position_msEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 141,
+      "end_line": 141,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.sample:22655b36ca",
+      "role": "entry",
+      "qualified_name": "studio_udp::RailPlayer::sample",
+      "linkage_name": "_ZNK10studio_udp10RailPlayer6sampleElRNS_7RailKeyE",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 132,
+      "end_line": 138,
+      "preconditions": [
+        {
+          "precondition_id": "time",
+          "statement": "at_ms is from 0 to 600000.",
+          "lean_expr": "0 ≤ at_ms.toInt ∧ at_ms.toInt ≤ 600000",
+          "assumption_ids": [
+            "time-to-show"
+          ]
+        },
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        },
+        {
+          "precondition_id": "out",
+          "statement": "out is a live, aligned RailKey of 32 bytes apart from the player and its track.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ separate(out, 32, this_, 24) ∧ (ptr(this_) = null ∨ separate(out, 32, ptr(this_), 24) ∧ separate(out, 32, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "sample-out"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.playing:0b71ed1ada",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::playing",
+      "linkage_name": "_ZNK10studio_udp10RailPlayer7playingEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 140,
+      "end_line": 140,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailPlayer.key_count:aa55ea702b",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailPlayer::key_count",
+      "linkage_name": "_ZNK10studio_udp10RailPlayer9key_countEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 142,
+      "end_line": 142,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "player-storage"
+          ]
+        },
+        {
+          "precondition_id": "track",
+          "statement": "track_ is null or owns one track with 1 to 64 keys.",
+          "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+          "assumption_ids": [
+            "player-track"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+          "assumption_ids": [
+            "player-keys"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The position is from 0 to 600000, and playing_ and held_ are not both true.",
+          "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+          "assumption_ids": [
+            "player-state"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailTrack.end_ms:2644d24f2c",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailTrack::end_ms",
+      "linkage_name": "_ZNK10studio_udp9RailTrack6end_msEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 26,
+      "end_line": 26,
+      "preconditions": [
+        {
+          "precondition_id": "room",
+          "statement": "If this_ is not null, the track has no keys, or 1 to 64 keys in a block of its own.",
+          "lean_expr": "this_ = null ∨ initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+          "assumption_ids": [
+            "track-room"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "If this_ is not null, the times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "this_ = null ∨ ptr(this_) = null ∨ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ every(i, 64, 32 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(this_) + 32 * i) ∧ i64(ptr(this_) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(this_) + 32 * i + 8 * j + 8) ∧ i64(ptr(this_) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(this_), ptr(this_ + 8)) → i64(ptr(this_) + 32 * i) < i64(ptr(this_) + 32 * i + 32))",
+          "assumption_ids": [
+            "track-keys"
+          ]
+        },
+        {
+          "precondition_id": "object",
+          "statement": "If this_ is not null, it is a live, aligned RailTrack with at least one key.",
+          "lean_expr": "this_ = null ∨ writable(this_, 24) ∧ aligned(this_, 8) ∧ ptr(this_) ≠ null",
+          "assumption_ids": [
+            "track-of-player"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RailTrack.start_ms:3a153fd16a",
+      "role": "internal",
+      "qualified_name": "studio_udp::RailTrack::start_ms",
+      "linkage_name": "_ZNK10studio_udp9RailTrack8start_msEv",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 25,
+      "end_line": 25,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "track-storage"
+          ]
+        },
+        {
+          "precondition_id": "room",
+          "statement": "The track has no keys, or 1 to 64 keys in a block of its own.",
+          "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+          "assumption_ids": [
+            "track-room"
+          ]
+        },
+        {
+          "precondition_id": "keys",
+          "statement": "The times of the keys rise, and times and coordinates are within their limits.",
+          "lean_expr": "ptr(this_) = null ∨ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ every(i, 64, 32 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(this_) + 32 * i) ∧ i64(ptr(this_) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(this_) + 32 * i + 8 * j + 8) ∧ i64(ptr(this_) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(this_), ptr(this_ + 8)) → i64(ptr(this_) + 32 * i) < i64(ptr(this_) + 32 * i + 32))",
+          "assumption_ids": [
+            "track-keys"
+          ]
+        },
+        {
+          "precondition_id": "some",
+          "statement": "The track has at least one key.",
+          "lean_expr": "ptr(this_) ≠ null",
+          "assumption_ids": [
+            "track-not-empty"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.order_rail_keys.-unnamed-.operator:9aa02fdbfb",
+      "role": "internal",
+      "qualified_name": "studio_udp::order_rail_keys::(unnamed)::operator()",
+      "linkage_name": "_ZZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EEENKUlRKS1_S5_E0_clES5_S5_",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 33,
+      "end_line": 34,
+      "preconditions": [
+        {
+          "precondition_id": "keys",
+          "statement": "a and b are live RailKey objects.",
+          "lean_expr": "readable(a, 32) ∧ aligned(a, 8) ∧ plain(a, 32) ∧ 0 ≤ i64(a) ∧ i64(a) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(a + 8 * j + 8) ∧ i64(a + 8 * j + 8) ≤ 1000000) ∧ readable(b, 32) ∧ aligned(b, 8) ∧ plain(b, 32) ∧ 0 ≤ i64(b) ∧ i64(b) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(b + 8 * j + 8) ∧ i64(b + 8 * j + 8) ≤ 1000000)",
+          "assumption_ids": [
+            "keys-to-compare"
+          ]
+        },
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live object of 1 byte.",
+          "lean_expr": "readable(this_, 1)",
+          "assumption_ids": [
+            "comparison-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.order_rail_keys.-unnamed-.operator:c38e6a4cda",
+      "role": "internal",
+      "qualified_name": "studio_udp::order_rail_keys::(unnamed)::operator()",
+      "linkage_name": "_ZZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EEENKUlRKS1_S5_E_clES5_S5_",
+      "source_path": "gameserver/src/rail_track.hpp",
+      "start_line": 30,
+      "end_line": 31,
+      "preconditions": [
+        {
+          "precondition_id": "keys",
+          "statement": "a and b are live RailKey objects.",
+          "lean_expr": "readable(a, 32) ∧ aligned(a, 8) ∧ plain(a, 32) ∧ 0 ≤ i64(a) ∧ i64(a) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(a + 8 * j + 8) ∧ i64(a + 8 * j + 8) ≤ 1000000) ∧ readable(b, 32) ∧ aligned(b, 8) ∧ plain(b, 32) ∧ 0 ≤ i64(b) ∧ i64(b) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(b + 8 * j + 8) ∧ i64(b + 8 * j + 8) ≤ 1000000)",
+          "assumption_ids": [
+            "keys-to-compare"
+          ]
+        },
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live object of 1 byte.",
+          "lean_expr": "readable(this_, 1)",
+          "assumption_ids": [
+            "comparison-object"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port. main passes it to handle_datagram, which decodes its JSON text, and SessionTools::handle passes values from it on. Any host that can reach the port chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "key-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for one RailKey, 32 bytes in the analysed build. It is a local variable of on_camera_rail or read_rail_keys, or the result of rail_position.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail, read_rail_keys and rail_position",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys",
+        "gameserver/src/rail_track.hpp: rail_position"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp7RailKeyC2Ev",
+          "sha256": "6bb4529697dc9780db6109b145258d909a8198c861024a957a5078630d4bbfe3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is a live, aligned RailTrack, 24 bytes in the analysed build. It is a local variable of on_camera_rail or of a function in rail_track.hpp, or an object of its own that a RailPlayer owns.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail, build_rail_track and std::unique_ptr of the C++ library, RailPlayer, rail_position",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: struct RailTrack, build_rail_track, RailPlayer::load",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackC2EOS0_",
+          "sha256": "ca68ef1c9618aeb17e3487230f6c368efb155b7b867d9d3a7e3f814c2c2cf47f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackC2Ev",
+          "sha256": "5b14164ceffae3ee4842e70b996b8a2335394527a392b81f6935c7f7b2d7ae4a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackD2Ev",
+          "sha256": "bc981414cc70fddbf68148cd81bde3bd241a7fe6fb78a5a89994402ce7b4b9ad"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackaSEOS0_",
+          "sha256": "9c7a779271346538eee45a5c3296cf90998b24b8dcf54c8af89d7704d96f18b9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp9RailTrack8start_msEv",
+          "sha256": "838c6da26df14665a3d863c186cf39b348efbd70f9519518ebfc872b635e14d1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-room",
+      "kind": "data_invariant",
+      "statement": "Between calls, a RailTrack either has no keys and no storage, as when it is new or after its keys have moved to another track, or it has keys. A track with keys has 1 to 64 of them, 32 bytes each in the analysed build, in a block of its own from operator new without room for more.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "RailTrack, order_rail_keys and build_rail_track, which are the only functions that change its keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: struct RailTrack, order_rail_keys, build_rail_track",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys",
+        "libstdc++ of GCC 13, bits/stl_vector.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp16build_rail_trackERKSt6vectorINS_7RailKeyESaIS1_EERNS_9RailTrackE",
+          "sha256": "848313797da4e6fbeaa0814d70c8bcae89015d0aa9bb087fb1ac7c4178f39c09"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9RailTrackC2EOS0_",
+          "sha256": "ae0cab2f19800fb5e48ea0fe3ff8e8381444c41e894a1a04f50d2b4e5ed65e66"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9RailTrackC2Ev",
+          "sha256": "bd33a564d91facc8af729a02462c91ac5945b861cb255354dcab77d67b812999"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9RailTrackD2Ev",
+          "sha256": "d1ae59bf8ed747650b74777e23fd9f40b448d8044362cfe34cf4e493c5c27448"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::RailTrack"
+        ],
+        "established_by": [
+          "studio_udp.RailTrack.RailTrack:f431d5f081",
+          "studio_udp.RailTrack.RailTrack:faca4e6cf5",
+          "studio_udp.order_rail_keys:a2ee88b8a2"
+        ],
+        "kept_by": [
+          "studio_udp.RailTrack.start_ms:3a153fd16a",
+          "studio_udp.RailTrack.end_ms:2644d24f2c",
+          "studio_udp.RailTrack.operator:fde8191232",
+          "studio_udp.build_rail_track:0541dbc2ad"
+        ],
+        "ended_by": [
+          "studio_udp.RailTrack.-RailTrack:826ab30d30"
+        ],
+        "wordings": [
+          {
+            "function_id": "studio_udp.order_rail_keys:a2ee88b8a2",
+            "lean_expr": "initialized(agg_result, 24) ∧ (ptr(agg_result) = null ∧ ptr(agg_result + 8) = null ∧ ptr(agg_result + 16) = null ∨ distance(ptr(agg_result + 8), ptr(agg_result + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(agg_result), ptr(agg_result + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(agg_result), 8) ∧ from_new(ptr(agg_result)) ∧ writable(ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8))) ∧ ¬ writable(ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8)) + 1) ∧ separate(agg_result, 24, ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8))))"
+          },
+          {
+            "function_id": "studio_udp.build_rail_track:0541dbc2ad",
+            "lean_expr": "initialized(track, 24) ∧ (ptr(track) = null ∧ ptr(track + 8) = null ∧ ptr(track + 16) = null ∨ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8))))"
+          },
+          {
+            "function_id": "studio_udp.RailTrack.end_ms:2644d24f2c",
+            "lean_expr": "this_ = null ∨ initialized(this_, 24) ∧ (ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(this_), ptr(this_ + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(this_), 8) ∧ from_new(ptr(this_)) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ ¬ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + 1) ∧ separate(this_, 24, ptr(this_), distance(ptr(this_), ptr(this_ + 8))))"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "track-keys",
+      "kind": "data_invariant",
+      "statement": "Between calls, the keys of a RailTrack are in order. The times rise from key to key, because order_rail_keys sorts the keys and keeps one for each time. Times are from 0 to 600000 and coordinates from -1000000 to 1000000. The client chooses them, and read_rail_keys moves a number outside these limits to the nearest one.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "RailTrack, order_rail_keys and build_rail_track, which are the only functions that change its keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ every(i, 64, 32 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(this_) + 32 * i) ∧ i64(ptr(this_) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(this_) + 32 * i + 8 * j + 8) ∧ i64(ptr(this_) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(this_), ptr(this_ + 8)) → i64(ptr(this_) + 32 * i) < i64(ptr(this_) + 32 * i + 32))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: struct RailTrack, order_rail_keys, build_rail_track",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys",
+        "libstdc++ of GCC 13, bits/stl_vector.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp16build_rail_trackERKSt6vectorINS_7RailKeyESaIS1_EERNS_9RailTrackE",
+          "sha256": "848313797da4e6fbeaa0814d70c8bcae89015d0aa9bb087fb1ac7c4178f39c09"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9RailTrackC2EOS0_",
+          "sha256": "ae0cab2f19800fb5e48ea0fe3ff8e8381444c41e894a1a04f50d2b4e5ed65e66"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9RailTrackC2Ev",
+          "sha256": "bd33a564d91facc8af729a02462c91ac5945b861cb255354dcab77d67b812999"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9RailTrackD2Ev",
+          "sha256": "d1ae59bf8ed747650b74777e23fd9f40b448d8044362cfe34cf4e493c5c27448"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::RailTrack"
+        ],
+        "established_by": [
+          "studio_udp.RailTrack.RailTrack:f431d5f081",
+          "studio_udp.RailTrack.RailTrack:faca4e6cf5",
+          "studio_udp.order_rail_keys:a2ee88b8a2"
+        ],
+        "kept_by": [
+          "studio_udp.RailTrack.start_ms:3a153fd16a",
+          "studio_udp.RailTrack.end_ms:2644d24f2c",
+          "studio_udp.RailTrack.operator:fde8191232",
+          "studio_udp.build_rail_track:0541dbc2ad"
+        ],
+        "ended_by": [
+          "studio_udp.RailTrack.-RailTrack:826ab30d30"
+        ],
+        "wordings": [
+          {
+            "function_id": "studio_udp.order_rail_keys:a2ee88b8a2",
+            "lean_expr": "ptr(agg_result) = null ∨ plain(ptr(agg_result), distance(ptr(agg_result), ptr(agg_result + 8))) ∧ every(i, 64, 32 * i < distance(ptr(agg_result), ptr(agg_result + 8)) → 0 ≤ i64(ptr(agg_result) + 32 * i) ∧ i64(ptr(agg_result) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(agg_result) + 32 * i + 8 * j + 8) ∧ i64(ptr(agg_result) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(agg_result), ptr(agg_result + 8)) → i64(ptr(agg_result) + 32 * i) < i64(ptr(agg_result) + 32 * i + 32))"
+          },
+          {
+            "function_id": "studio_udp.build_rail_track:0541dbc2ad",
+            "lean_expr": "ptr(track) = null ∨ plain(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ every(i, 64, 32 * i < distance(ptr(track), ptr(track + 8)) → 0 ≤ i64(ptr(track) + 32 * i) ∧ i64(ptr(track) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(track) + 32 * i + 8 * j + 8) ∧ i64(ptr(track) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(track), ptr(track + 8)) → i64(ptr(track) + 32 * i) < i64(ptr(track) + 32 * i + 32))"
+          },
+          {
+            "function_id": "studio_udp.RailTrack.end_ms:2644d24f2c",
+            "lean_expr": "this_ = null ∨ ptr(this_) = null ∨ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ every(i, 64, 32 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(this_) + 32 * i) ∧ i64(ptr(this_) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(this_) + 32 * i + 8 * j + 8) ∧ i64(ptr(this_) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(this_), ptr(this_ + 8)) → i64(ptr(this_) + 32 * i) < i64(ptr(this_) + 32 * i + 32))"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "track-not-empty",
+      "kind": "caller_obligation",
+      "statement": "The track has at least one key. play and sample read the track that the player owns. load gave it that track, and on_camera_rail only loads a track that build_rail_track has filled.",
+      "guarantor": "caller",
+      "guarantor_detail": "RailPlayer::play, rail_position and SessionTools::on_camera_rail",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: RailPlayer, rail_position, build_rail_track",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp9RailTrack8start_msEv",
+          "sha256": "838c6da26df14665a3d863c186cf39b348efbd70f9519518ebfc872b635e14d1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-of-player",
+      "kind": "caller_obligation",
+      "statement": "If this_ is not null, it is a live, aligned RailTrack, 24 bytes in the analysed build, with at least one key. advance passes track_ of the player, and rail_position passes the track that sample reads. load gave the player that track, and on_camera_rail only loads a track that build_rail_track has filled.",
+      "guarantor": "caller",
+      "guarantor_detail": "RailPlayer::advance, rail_position and SessionTools::on_camera_rail",
+      "formal_role": "hypothesis",
+      "lean_expr": "this_ = null ∨ writable(this_, 24) ∧ aligned(this_, 8) ∧ ptr(this_) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: RailPlayer, rail_position, build_rail_track",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp9RailTrack6end_msEv",
+          "sha256": "c4eefd6a1d9f36c3fc63a3ea24f27bc1c6a1a1cab0ddf948ca5e28077263ac7e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-to-move",
+      "kind": "caller_obligation",
+      "statement": "x0 is a live RailTrack with keys. A track with keys has 1 to 64 of them, 32 bytes each in the analysed build, in a block of its own from operator new without room for more. The callers move a track that build_rail_track or order_rail_keys has just filled.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail, build_rail_track and std::unique_ptr of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(x0, 24) ∧ aligned(x0, 8) ∧ initialized(x0, 24) ∧ distance(ptr(x0 + 8), ptr(x0 + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(x0), ptr(x0 + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(x0), 8) ∧ from_new(ptr(x0)) ∧ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ ¬ writable(ptr(x0), distance(ptr(x0), ptr(x0 + 8)) + 1) ∧ separate(x0, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: build_rail_track, order_rail_keys, RailPlayer::load",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackC2EOS0_",
+          "sha256": "ca68ef1c9618aeb17e3487230f6c368efb155b7b867d9d3a7e3f814c2c2cf47f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackaSEOS0_",
+          "sha256": "9c7a779271346538eee45a5c3296cf90998b24b8dcf54c8af89d7704d96f18b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-to-move-keys",
+      "kind": "caller_obligation",
+      "statement": "The keys of x0 are in order. The times rise from key to key, because order_rail_keys sorts the keys and keeps one for each time. Times are from 0 to 600000 and coordinates from -1000000 to 1000000. The client chooses them, and read_rail_keys moves a number outside these limits to the nearest one. The callers move a track that build_rail_track or order_rail_keys has just filled.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail, build_rail_track and std::unique_ptr of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(ptr(x0), distance(ptr(x0), ptr(x0 + 8))) ∧ every(i, 64, 32 * i < distance(ptr(x0), ptr(x0 + 8)) → 0 ≤ i64(ptr(x0) + 32 * i) ∧ i64(ptr(x0) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(x0) + 32 * i + 8 * j + 8) ∧ i64(ptr(x0) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(x0), ptr(x0 + 8)) → i64(ptr(x0) + 32 * i) < i64(ptr(x0) + 32 * i + 32))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: build_rail_track, order_rail_keys, RailPlayer::load",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackC2EOS0_",
+          "sha256": "ca68ef1c9618aeb17e3487230f6c368efb155b7b867d9d3a7e3f814c2c2cf47f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackaSEOS0_",
+          "sha256": "9c7a779271346538eee45a5c3296cf90998b24b8dcf54c8af89d7704d96f18b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-move-apart",
+      "kind": "caller_obligation",
+      "statement": "The two tracks are different objects, and the keys of the source are no part of the target.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail, build_rail_track and std::unique_ptr of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 24, x0, 24) ∧ separate(this_, 24, ptr(x0), distance(ptr(x0), ptr(x0 + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: build_rail_track, RailPlayer::load",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackC2EOS0_",
+          "sha256": "ca68ef1c9618aeb17e3487230f6c368efb155b7b867d9d3a7e3f814c2c2cf47f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RailTrackaSEOS0_",
+          "sha256": "9c7a779271346538eee45a5c3296cf90998b24b8dcf54c8af89d7704d96f18b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-to-fill",
+      "kind": "caller_obligation",
+      "statement": "The target has no keys yet. build_rail_track assigns once to the track of on_camera_rail, which is new.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_rail_track and SessionTools::on_camera_rail",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: build_rail_track",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp9RailTrackaSEOS0_",
+          "sha256": "f9e81e5cc412c53f078bbfc459676a2017072107dc1726627d7ef1d818550f1e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "client-keys",
+      "kind": "caller_obligation",
+      "statement": "keys is a live std::vector of at most 65 keys of 32 bytes each. read_rail_keys fills it from the request. It stops after the 65th key, and a request without keys gives an empty list.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail and read_rail_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(keys, 24) ∧ aligned(keys, 8) ∧ initialized(keys, 24) ∧ (ptr(keys) = null ∧ ptr(keys + 8) = null ∧ ptr(keys + 16) = null ∨ 0 ≤ distance(ptr(keys + 8), ptr(keys + 16)) ∧ ¬ every(n, 65, distance(ptr(keys), ptr(keys + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(keys), 8))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys",
+        "libstdc++ of GCC 13, bits/stl_vector.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16build_rail_trackERKSt6vectorINS_7RailKeyESaIS1_EERNS_9RailTrackE",
+          "sha256": "fcb797e4257584fbb64a5994444ff17c422232e0bdadd6f28214859230236616"
+        }
+      ]
+    },
+    {
+      "assumption_id": "client-key-values",
+      "kind": "caller_obligation",
+      "statement": "Times are from 0 to 600000 and coordinates from -1000000 to 1000000. The client chooses them, and read_rail_keys moves a number outside these limits to the nearest one.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail and read_rail_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(keys) = null ∨ plain(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ every(i, 65, 32 * i < distance(ptr(keys), ptr(keys + 8)) → 0 ≤ i64(ptr(keys) + 32 * i) ∧ i64(ptr(keys) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(keys) + 32 * i + 8 * j + 8) ∧ i64(ptr(keys) + 32 * i + 8 * j + 8) ≤ 1000000))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys",
+        "gameserver/src/session_tools.hpp: field_clamped"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16build_rail_trackERKSt6vectorINS_7RailKeyESaIS1_EERNS_9RailTrackE",
+          "sha256": "fcb797e4257584fbb64a5994444ff17c422232e0bdadd6f28214859230236616"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-to-build",
+      "kind": "caller_obligation",
+      "statement": "track is a live, aligned RailTrack apart from keys and its storage. It is a local variable of on_camera_rail.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(track, 24) ∧ aligned(track, 8) ∧ separate(track, 24, keys, 24) ∧ (ptr(keys) = null ∨ separate(track, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16build_rail_trackERKSt6vectorINS_7RailKeyESaIS1_EERNS_9RailTrackE",
+          "sha256": "fcb797e4257584fbb64a5994444ff17c422232e0bdadd6f28214859230236616"
+        }
+      ]
+    },
+    {
+      "assumption_id": "keys-to-order",
+      "kind": "caller_obligation",
+      "statement": "keys is a live std::vector of 2 to 64 keys of 32 bytes each. build_rail_track checks the number before it passes a copy, which has no spare room.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_rail_track",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(keys, 24) ∧ readable(keys, 24) ∧ aligned(keys, 8) ∧ initialized(keys, 24) ∧ distance(ptr(keys + 8), ptr(keys + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(keys), ptr(keys + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(keys), 8) ∧ 64 ≤ distance(ptr(keys), ptr(keys + 8)) ∧ from_new(ptr(keys)) ∧ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ ¬ writable(ptr(keys), distance(ptr(keys), ptr(keys + 8)) + 1) ∧ separate(keys, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: build_rail_track",
+        "libstdc++ of GCC 13, bits/stl_vector.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "207ae57cdf3b4b1044398fe498fab89250051754739ea03d5b4be086df2d3c08"
+        }
+      ]
+    },
+    {
+      "assumption_id": "key-values-to-order",
+      "kind": "caller_obligation",
+      "statement": "Times are from 0 to 600000 and coordinates from -1000000 to 1000000. The client chooses them, and read_rail_keys moves a number outside these limits to the nearest one.",
+      "guarantor": "caller",
+      "guarantor_detail": "build_rail_track, SessionTools::on_camera_rail and read_rail_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(ptr(keys), distance(ptr(keys), ptr(keys + 8))) ∧ every(i, 64, 32 * i < distance(ptr(keys), ptr(keys + 8)) → 0 ≤ i64(ptr(keys) + 32 * i) ∧ i64(ptr(keys) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(keys) + 32 * i + 8 * j + 8) ∧ i64(ptr(keys) + 32 * i + 8 * j + 8) ≤ 1000000))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: build_rail_track",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "3cf5d8a00c0aa1c9435b7adb559b44aca698d79bc689a69c1690912be1fd9040"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ordered-result",
+      "kind": "caller_obligation",
+      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result. It is no part of keys.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 24, keys, 24) ∧ separate(agg_result, 24, ptr(keys), distance(ptr(keys), ptr(keys + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: order_rail_keys, build_rail_track"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "207ae57cdf3b4b1044398fe498fab89250051754739ea03d5b4be086df2d3c08"
+        }
+      ]
+    },
+    {
+      "assumption_id": "order-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function copies at most 64 keys of 32 bytes, and std::stable_sort asks for room for half of them. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: order_rail_keys, build_rail_track",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "build-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function copies at most 64 keys of 32 bytes, and std::stable_sort asks for room for half of them. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: order_rail_keys, build_rail_track",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp16build_rail_trackERKSt6vectorINS_7RailKeyESaIS1_EERNS_9RailTrackE",
+          "sha256": "848313797da4e6fbeaa0814d70c8bcae89015d0aa9bb087fb1ac7c4178f39c09"
+        }
+      ]
+    },
+    {
+      "assumption_id": "keys-to-compare",
+      "kind": "caller_obligation",
+      "statement": "a and b are live RailKey objects of 32 bytes. They are elements of the list or copies that std::stable_sort and std::unique make. Times are from 0 to 600000 and coordinates from -1000000 to 1000000. The client chooses them, and read_rail_keys moves a number outside these limits to the nearest one.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::stable_sort and std::unique of the C++ library, for order_rail_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(a, 32) ∧ aligned(a, 8) ∧ plain(a, 32) ∧ 0 ≤ i64(a) ∧ i64(a) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(a + 8 * j + 8) ∧ i64(a + 8 * j + 8) ≤ 1000000) ∧ readable(b, 32) ∧ aligned(b, 8) ∧ plain(b, 32) ∧ 0 ≤ i64(b) ∧ i64(b) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(b + 8 * j + 8) ∧ i64(b + 8 * j + 8) ≤ 1000000)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: order_rail_keys",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys",
+        "libstdc++ of GCC 13, bits/stl_algo.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EEENKUlRKS1_S5_E0_clES5_S5_",
+          "sha256": "f71899f24988b0e81c6aee767dc3d19b61440b5681cc2aebe3a4a2cc2192ecd1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EEENKUlRKS1_S5_E_clES5_S5_",
+          "sha256": "0bbde4de2eb31c2d52000c2061b7c48e609ff65366806533cb08b3c1084077cb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "comparison-object",
+      "kind": "caller_obligation",
+      "statement": "this_ is the live object of the comparison, 1 byte in the analysed build. It holds nothing.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::stable_sort and std::unique of the C++ library, for order_rail_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: order_rail_keys",
+        "libstdc++ of GCC 13, bits/predefined_ops.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EEENKUlRKS1_S5_E0_clES5_S5_",
+          "sha256": "f71899f24988b0e81c6aee767dc3d19b61440b5681cc2aebe3a4a2cc2192ecd1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EEENKUlRKS1_S5_E_clES5_S5_",
+          "sha256": "0bbde4de2eb31c2d52000c2061b7c48e609ff65366806533cb08b3c1084077cb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-to-read",
+      "kind": "caller_obligation",
+      "statement": "track is a live RailTrack with keys. A track with keys has 1 to 64 of them, 32 bytes each in the analysed build, in a block of its own from operator new without room for more. sample passes the track that the player owns.",
+      "guarantor": "caller",
+      "guarantor_detail": "RailPlayer::sample and rail_position",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(track, 24) ∧ aligned(track, 8) ∧ initialized(track, 24) ∧ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: RailPlayer::sample, rail_position, order_rail_keys",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13rail_positionERKNS_9RailTrackEl",
+          "sha256": "c014e38edeca2ae9df2ecec3e4350dad3dd5877f3cc367e60bcf421ef829d3c1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15rail_segment_atERKNS_9RailTrackEl",
+          "sha256": "494fee72b5c941011a474640b61e98f7b27127b81ed61fec226570a596c6a491"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-to-read-keys",
+      "kind": "caller_obligation",
+      "statement": "The keys of track are in order. The times rise from key to key, because order_rail_keys sorts the keys and keeps one for each time. Times are from 0 to 600000 and coordinates from -1000000 to 1000000. The client chooses them, and read_rail_keys moves a number outside these limits to the nearest one. sample passes the track that the player owns.",
+      "guarantor": "caller",
+      "guarantor_detail": "RailPlayer::sample and rail_position",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ every(i, 64, 32 * i < distance(ptr(track), ptr(track + 8)) → 0 ≤ i64(ptr(track) + 32 * i) ∧ i64(ptr(track) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(track) + 32 * i + 8 * j + 8) ∧ i64(ptr(track) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(track), ptr(track + 8)) → i64(ptr(track) + 32 * i) < i64(ptr(track) + 32 * i + 32))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: RailPlayer::sample, rail_position, order_rail_keys",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13rail_positionERKNS_9RailTrackEl",
+          "sha256": "c014e38edeca2ae9df2ecec3e4350dad3dd5877f3cc367e60bcf421ef829d3c1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15rail_segment_atERKNS_9RailTrackEl",
+          "sha256": "494fee72b5c941011a474640b61e98f7b27127b81ed61fec226570a596c6a491"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "time-to-show",
+      "kind": "caller_obligation",
+      "statement": "at_ms is from 0 to 600000. For the action sample, the client chooses it and on_camera_rail moves a number outside the limits to the nearest one. For the action step it is the position of the player, which stays within the same limits.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail and RailPlayer::sample",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ at_ms.toInt ∧ at_ms.toInt ≤ 600000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/rail_track.hpp: RailPlayer::sample, RailPlayer::position_ms"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp13rail_positionERKNS_9RailTrackEl",
+          "sha256": "48609a7db2fec667b4d947a9d98646b2d80a254fbdfb480ce3ab0fb2064cb2ef"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZNK10studio_udp10RailPlayer6sampleElRNS_7RailKeyE",
+          "sha256": "88a75b75765a635b758aba582a57bafeef7c3fb542b45901aefd19eaaa7f7926"
+        }
+      ]
+    },
+    {
+      "assumption_id": "time-within-track",
+      "kind": "caller_obligation",
+      "statement": "at_ms is from the time of the first key to the time of the last key. rail_position moves it between the two before the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "rail_position",
+      "formal_role": "hypothesis",
+      "lean_expr": "i64(ptr(track)) ≤ at_ms.toInt ∧ every(i, 64, 32 * i + 32 = distance(ptr(track), ptr(track + 8)) → at_ms.toInt ≤ i64(ptr(track) + 32 * i))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: rail_position"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15rail_segment_atERKNS_9RailTrackEl",
+          "sha256": "494fee72b5c941011a474640b61e98f7b27127b81ed61fec226570a596c6a491"
+        }
+      ]
+    },
+    {
+      "assumption_id": "position-result",
+      "kind": "caller_obligation",
+      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result. It is no part of the track.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, track, 24) ∧ separate(agg_result, 32, ptr(track), distance(ptr(track), ptr(track + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: rail_position, RailPlayer::sample"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13rail_positionERKNS_9RailTrackEl",
+          "sha256": "c014e38edeca2ae9df2ecec3e4350dad3dd5877f3cc367e60bcf421ef829d3c1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "blend-neighbours",
+      "kind": "caller_obligation",
+      "statement": "For two neighbouring keys of one track, the coordinates are from -1000000 to 1000000, the time between the keys is from 1 to 600000, and the part of it that has passed is from 0 to that time. rail_position passes these values.",
+      "guarantor": "caller",
+      "guarantor_detail": "rail_position, for a track from order_rail_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "-1000000 ≤ from_.toInt ∧ from_.toInt ≤ 1000000 ∧ -1000000 ≤ to.toInt ∧ to.toInt ≤ 1000000 ∧ 1 ≤ span_ms.toInt ∧ span_ms.toInt ≤ 600000 ∧ 0 ≤ into_ms.toInt ∧ into_ms.toInt ≤ span_ms.toInt",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: rail_position, order_rail_keys",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10rail_blendEllll",
+          "sha256": "e63a60e37556fe9197ec8f2572d3e20463b6a83893b0aa913417a9d610608e87"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "player-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is a live, aligned RailPlayer, 24 bytes in the analysed build. It is the value of one entry of the std::map rails_ in SessionTools.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail and std::map of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: class SessionTools, rails_, session_slot",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer4holdEv",
+          "sha256": "fad6b74e56a17ae3d3b06f5a77a8d3c0a713e56d1e9bf6c16580b08057057e32"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer4loadENS_9RailTrackE",
+          "sha256": "4e1833b02e0f58d2745737e3b7d5b0fad6b5ade6983d7691368dca8c2b69b5b8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer4playEv",
+          "sha256": "f3270c35da4de88e9ab8816035c3e31cf7f36d2393ba2c5bb2fc9dfe9c37580a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer4stopEv",
+          "sha256": "a5d9a44911a16bf53e9bc477422b4dd3a8aa416198115b0ae245e8aa93c08bfa"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer5clearEv",
+          "sha256": "843d32ba53a3053417ef54db7f0870f16adcbc775ce6f4649c9b0c6d7c706318"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer6resumeEv",
+          "sha256": "03cf7be6c48e72bb75d40afa61bb2ac4d3e45f505543d4996e7c60144c704a02"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer7advanceEl",
+          "sha256": "c97ad4a32022f03174312f060321aa422125ae83e6399dc37b69e2ae9c5e3c77"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayerC2Ev",
+          "sha256": "881b9488e8b671bab9d825d278eea5a775df7bf4efbd00d74ad1f5f8b4f5a72d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayerD2Ev",
+          "sha256": "d2f449c08d2617902e150e31796201863b35d723b87deb2d04fecfec81fbce88"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp10RailPlayer11position_msEv",
+          "sha256": "7859bc872a0af660b56860230f2c63ce8d325295f7731fe0a9712efb6ffed412"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp10RailPlayer6sampleElRNS_7RailKeyE",
+          "sha256": "9aeead7a84389113bace5227e21782535ad1dd31710b2e6ffaff12068d0afdd3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp10RailPlayer7playingEv",
+          "sha256": "440522c914bb5e4d124b7581fd2c4c8bb3edd90898278cb23d46f172a0b7bfe1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp10RailPlayer9key_countEv",
+          "sha256": "861b7cdf3a02f94f132884a1062530d13d36885f9b14ae983bbe91ea2e7242d0"
+        }
+      ]
+    },
+    {
+      "assumption_id": "player-track",
+      "kind": "data_invariant",
+      "statement": "Between calls, track_ is null, as in a new player and after clear, or it owns one RailTrack from operator new. That track has keys. A track with keys has 1 to 64 of them, 32 bytes each in the analysed build, in a block of its own from operator new without room for more. track_ is the first member of the player in the analysed build. load replaces the track, and clear releases it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "RailPlayer: load and clear are its only functions that change track_",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 8) ∧ (ptr(this_) = null ∨ from_new(ptr(this_)) ∧ writable(ptr(this_), 24) ∧ ¬ writable(ptr(this_), 25) ∧ aligned(ptr(this_), 8) ∧ initialized(ptr(this_), 24) ∧ separate(this_, 24, ptr(this_), 24) ∧ distance(ptr(ptr(this_) + 8), ptr(ptr(this_) + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(ptr(this_)), 8) ∧ from_new(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ ¬ writable(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) + 1) ∧ separate(ptr(this_), 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(this_, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: class RailPlayer, order_rail_keys",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "libstdc++ of GCC 13, bits/unique_ptr.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4holdEv",
+          "sha256": "8fede1975435e7020a7f13fcb470a1a435e24fe5aa8110f0b6bc6eef23b37027"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4loadENS_9RailTrackE",
+          "sha256": "01807f7d9755d0a87721f69354f9aabccfc45bdb50c1a3c53c96cb3874ba3740"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4playEv",
+          "sha256": "6a99e5e2e617fe5823e65e4a4d5968ada8fdb229f9f0184e3dcffada09659392"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4stopEv",
+          "sha256": "42e1ffbff685d61222369b67b462f1d50392ca4eeff291fa64f7c22bdd64c34d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer5clearEv",
+          "sha256": "a9c786184853c54cf294b62dd5f7f63eb10ff984eac09b71d2d602fe35808cb4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer6resumeEv",
+          "sha256": "cecb29caf841aac69826320dff9c3db7eeed149bf9802976cce121fd4d781a08"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer7advanceEl",
+          "sha256": "845ee87be47271878751302ea6fb7e235b73cc39d212c24229b390d133d7cb18"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayerC2Ev",
+          "sha256": "dd63a35c70535c7e972e61977fba31ddf23107ded3e26324189421fa07ca49dd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayerD2Ev",
+          "sha256": "f44dda06eae202788eea01e0ef7408955008dcb35a82b431d0ad9174f61f273e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer11position_msEv",
+          "sha256": "9bc89e4741d01514c6fcf08fe6ddadaf4ed27414aad5ab7727fc3357950284c5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer6sampleElRNS_7RailKeyE",
+          "sha256": "93926c5cc811ff634be81c516aeb451bce6e10e006ef0c4e213d8f9b461645c3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer7playingEv",
+          "sha256": "eef4a79e1c9b3b5c1b82f22ae103b49826d6ed651b69ac7a0176a6eae88aff4e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer9key_countEv",
+          "sha256": "7ee7df9152a8fa80f3f98578aa5e38d23654af0e5e6c242437e3b149a89efc90"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::RailPlayer"
+        ],
+        "established_by": [
+          "studio_udp.RailPlayer.RailPlayer:c2bf3d391a"
+        ],
+        "kept_by": [
+          "studio_udp.RailPlayer.load:98617c36d4",
+          "studio_udp.RailPlayer.play:6a3efbe909",
+          "studio_udp.RailPlayer.hold:0549518b9b",
+          "studio_udp.RailPlayer.resume:1c2bface65",
+          "studio_udp.RailPlayer.stop:bd01fa89c4",
+          "studio_udp.RailPlayer.clear:148ba2aaf5",
+          "studio_udp.RailPlayer.advance:bcd42936df",
+          "studio_udp.RailPlayer.sample:22655b36ca",
+          "studio_udp.RailPlayer.playing:0b71ed1ada",
+          "studio_udp.RailPlayer.position_ms:086f8eaab6",
+          "studio_udp.RailPlayer.key_count:aa55ea702b"
+        ],
+        "ended_by": [
+          "studio_udp.RailPlayer.-RailPlayer:476c8dae81"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "player-keys",
+      "kind": "data_invariant",
+      "statement": "Between calls, the keys of the track that a player owns are in order. The times rise from key to key, because order_rail_keys sorts the keys and keeps one for each time. Times are from 0 to 600000 and coordinates from -1000000 to 1000000. The client chooses them, and read_rail_keys moves a number outside these limits to the nearest one.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "RailPlayer: load and clear are its only functions that change track_",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ plain(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ every(i, 64, 32 * i < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → 0 ≤ i64(ptr(ptr(this_)) + 32 * i) ∧ i64(ptr(ptr(this_)) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ∧ i64(ptr(ptr(this_)) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)) → i64(ptr(ptr(this_)) + 32 * i) < i64(ptr(ptr(this_)) + 32 * i + 32))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: class RailPlayer, order_rail_keys",
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "libstdc++ of GCC 13, bits/unique_ptr.h",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4holdEv",
+          "sha256": "8fede1975435e7020a7f13fcb470a1a435e24fe5aa8110f0b6bc6eef23b37027"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4loadENS_9RailTrackE",
+          "sha256": "01807f7d9755d0a87721f69354f9aabccfc45bdb50c1a3c53c96cb3874ba3740"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4playEv",
+          "sha256": "6a99e5e2e617fe5823e65e4a4d5968ada8fdb229f9f0184e3dcffada09659392"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4stopEv",
+          "sha256": "42e1ffbff685d61222369b67b462f1d50392ca4eeff291fa64f7c22bdd64c34d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer5clearEv",
+          "sha256": "a9c786184853c54cf294b62dd5f7f63eb10ff984eac09b71d2d602fe35808cb4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer6resumeEv",
+          "sha256": "cecb29caf841aac69826320dff9c3db7eeed149bf9802976cce121fd4d781a08"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer7advanceEl",
+          "sha256": "845ee87be47271878751302ea6fb7e235b73cc39d212c24229b390d133d7cb18"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayerC2Ev",
+          "sha256": "dd63a35c70535c7e972e61977fba31ddf23107ded3e26324189421fa07ca49dd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayerD2Ev",
+          "sha256": "f44dda06eae202788eea01e0ef7408955008dcb35a82b431d0ad9174f61f273e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer11position_msEv",
+          "sha256": "9bc89e4741d01514c6fcf08fe6ddadaf4ed27414aad5ab7727fc3357950284c5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer6sampleElRNS_7RailKeyE",
+          "sha256": "93926c5cc811ff634be81c516aeb451bce6e10e006ef0c4e213d8f9b461645c3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer7playingEv",
+          "sha256": "eef4a79e1c9b3b5c1b82f22ae103b49826d6ed651b69ac7a0176a6eae88aff4e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer9key_countEv",
+          "sha256": "7ee7df9152a8fa80f3f98578aa5e38d23654af0e5e6c242437e3b149a89efc90"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::RailPlayer"
+        ],
+        "established_by": [
+          "studio_udp.RailPlayer.RailPlayer:c2bf3d391a"
+        ],
+        "kept_by": [
+          "studio_udp.RailPlayer.load:98617c36d4",
+          "studio_udp.RailPlayer.play:6a3efbe909",
+          "studio_udp.RailPlayer.hold:0549518b9b",
+          "studio_udp.RailPlayer.resume:1c2bface65",
+          "studio_udp.RailPlayer.stop:bd01fa89c4",
+          "studio_udp.RailPlayer.clear:148ba2aaf5",
+          "studio_udp.RailPlayer.advance:bcd42936df",
+          "studio_udp.RailPlayer.sample:22655b36ca",
+          "studio_udp.RailPlayer.playing:0b71ed1ada",
+          "studio_udp.RailPlayer.position_ms:086f8eaab6",
+          "studio_udp.RailPlayer.key_count:aa55ea702b"
+        ],
+        "ended_by": [
+          "studio_udp.RailPlayer.-RailPlayer:476c8dae81"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "player-state",
+      "kind": "data_invariant",
+      "statement": "Between calls, the position is from 0 to 600000, and playing_ and held_ are not both true. A new player has position 0 and both false. play sets the position to the time of the first key, advance never goes beyond the last key, and stop sets it to 0. play and resume set playing_ and clear held_, and hold does the opposite. The position, playing_ and held_ are at offsets 8, 16 and 17 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "RailPlayer: its functions are the only ones that change these members",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 8, 10) ∧ 0 ≤ i64(this_ + 8) ∧ i64(this_ + 8) ≤ 600000 ∧ u8(this_ + 16) ≤ 1 ∧ u8(this_ + 17) ≤ 1 ∧ u8(this_ + 16) + u8(this_ + 17) ≤ 1",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: class RailPlayer"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4holdEv",
+          "sha256": "8fede1975435e7020a7f13fcb470a1a435e24fe5aa8110f0b6bc6eef23b37027"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4loadENS_9RailTrackE",
+          "sha256": "01807f7d9755d0a87721f69354f9aabccfc45bdb50c1a3c53c96cb3874ba3740"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4playEv",
+          "sha256": "6a99e5e2e617fe5823e65e4a4d5968ada8fdb229f9f0184e3dcffada09659392"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4stopEv",
+          "sha256": "42e1ffbff685d61222369b67b462f1d50392ca4eeff291fa64f7c22bdd64c34d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer5clearEv",
+          "sha256": "a9c786184853c54cf294b62dd5f7f63eb10ff984eac09b71d2d602fe35808cb4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer6resumeEv",
+          "sha256": "cecb29caf841aac69826320dff9c3db7eeed149bf9802976cce121fd4d781a08"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer7advanceEl",
+          "sha256": "845ee87be47271878751302ea6fb7e235b73cc39d212c24229b390d133d7cb18"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayerC2Ev",
+          "sha256": "dd63a35c70535c7e972e61977fba31ddf23107ded3e26324189421fa07ca49dd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer11position_msEv",
+          "sha256": "9bc89e4741d01514c6fcf08fe6ddadaf4ed27414aad5ab7727fc3357950284c5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer6sampleElRNS_7RailKeyE",
+          "sha256": "93926c5cc811ff634be81c516aeb451bce6e10e006ef0c4e213d8f9b461645c3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer7playingEv",
+          "sha256": "eef4a79e1c9b3b5c1b82f22ae103b49826d6ed651b69ac7a0176a6eae88aff4e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp10RailPlayer9key_countEv",
+          "sha256": "7ee7df9152a8fa80f3f98578aa5e38d23654af0e5e6c242437e3b149a89efc90"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::RailPlayer"
+        ],
+        "established_by": [
+          "studio_udp.RailPlayer.RailPlayer:c2bf3d391a"
+        ],
+        "kept_by": [
+          "studio_udp.RailPlayer.load:98617c36d4",
+          "studio_udp.RailPlayer.play:6a3efbe909",
+          "studio_udp.RailPlayer.hold:0549518b9b",
+          "studio_udp.RailPlayer.resume:1c2bface65",
+          "studio_udp.RailPlayer.stop:bd01fa89c4",
+          "studio_udp.RailPlayer.clear:148ba2aaf5",
+          "studio_udp.RailPlayer.advance:bcd42936df",
+          "studio_udp.RailPlayer.sample:22655b36ca",
+          "studio_udp.RailPlayer.playing:0b71ed1ada",
+          "studio_udp.RailPlayer.position_ms:086f8eaab6",
+          "studio_udp.RailPlayer.key_count:aa55ea702b"
+        ],
+        "ended_by": [
+          "studio_udp.RailPlayer.-RailPlayer:476c8dae81"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "track-to-load",
+      "kind": "caller_obligation",
+      "statement": "track is a live RailTrack with keys. A track with keys has 1 to 64 of them, 32 bytes each in the analysed build, in a block of its own from operator new without room for more. on_camera_rail only loads a track that build_rail_track has filled.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(track, 24) ∧ aligned(track, 8) ∧ initialized(track, 24) ∧ distance(ptr(track + 8), ptr(track + 16)) = 0 ∧ ¬ every(n, 64, distance(ptr(track), ptr(track + 8)) ≠ 32 * n + 32) ∧ aligned(ptr(track), 8) ∧ from_new(ptr(track)) ∧ writable(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ ¬ writable(ptr(track), distance(ptr(track), ptr(track + 8)) + 1) ∧ separate(track, 24, ptr(track), distance(ptr(track), ptr(track + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/rail_track.hpp: build_rail_track, order_rail_keys",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer4loadENS_9RailTrackE",
+          "sha256": "4e1833b02e0f58d2745737e3b7d5b0fad6b5ade6983d7691368dca8c2b69b5b8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-to-load-keys",
+      "kind": "caller_obligation",
+      "statement": "The keys of track are in order. The times rise from key to key, because order_rail_keys sorts the keys and keeps one for each time. Times are from 0 to 600000 and coordinates from -1000000 to 1000000. The client chooses them, and read_rail_keys moves a number outside these limits to the nearest one. on_camera_rail only loads a track that build_rail_track has filled.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(ptr(track), distance(ptr(track), ptr(track + 8))) ∧ every(i, 64, 32 * i < distance(ptr(track), ptr(track + 8)) → 0 ≤ i64(ptr(track) + 32 * i) ∧ i64(ptr(track) + 32 * i) ≤ 600000 ∧ every(j, 3, -1000000 ≤ i64(ptr(track) + 32 * i + 8 * j + 8) ∧ i64(ptr(track) + 32 * i + 8 * j + 8) ≤ 1000000)) ∧ every(i, 63, 32 * i + 32 < distance(ptr(track), ptr(track + 8)) → i64(ptr(track) + 32 * i) < i64(ptr(track) + 32 * i + 32))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/rail_track.hpp: build_rail_track, order_rail_keys",
+        "gameserver/src/session_tools.hpp: SessionTools::read_rail_keys"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer4loadENS_9RailTrackE",
+          "sha256": "4e1833b02e0f58d2745737e3b7d5b0fad6b5ade6983d7691368dca8c2b69b5b8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15order_rail_keysESt6vectorINS_7RailKeyESaIS1_EE",
+          "sha256": "71ae760b0b70a7c0ef862a154b1cc85563483e2983eb557cb02f435eea4b3abd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-to-load-apart",
+      "kind": "caller_obligation",
+      "statement": "The new track and its keys are apart from the player and from the track that it owns. The new track is a temporary value of on_camera_rail with keys of its own.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail and the C++ library's allocator",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 24, track, 24) ∧ separate(this_, 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ (ptr(this_) = null ∨ separate(ptr(this_), 24, track, 24) ∧ separate(ptr(this_), 24, ptr(track), distance(ptr(track), ptr(track + 8))) ∧ separate(track, 24, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))) ∧ separate(ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8)), ptr(track), distance(ptr(track), ptr(track + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer4loadENS_9RailTrackE",
+          "sha256": "4e1833b02e0f58d2745737e3b7d5b0fad6b5ade6983d7691368dca8c2b69b5b8"
+        }
+      ]
+    },
+    {
+      "assumption_id": "load-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function asks for one block of 24 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/rail_track.hpp: RailPlayer::load",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10RailPlayer4loadENS_9RailTrackE",
+          "sha256": "01807f7d9755d0a87721f69354f9aabccfc45bdb50c1a3c53c96cb3874ba3740"
+        }
+      ]
+    },
+    {
+      "assumption_id": "step-size",
+      "kind": "caller_obligation",
+      "statement": "step_ms is from 0 to 60000. The client chooses it, and on_camera_rail moves a number outside the limits to the nearest one.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail, through field_clamped",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ step_ms.toInt ∧ step_ms.toInt ≤ 60000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail",
+        "gameserver/src/session_tools.hpp: field_clamped"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10RailPlayer7advanceEl",
+          "sha256": "c97ad4a32022f03174312f060321aa422125ae83e6399dc37b69e2ae9c5e3c77"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sample-out",
+      "kind": "caller_obligation",
+      "statement": "out is a live, aligned RailKey of 32 bytes apart from the player and its track. It is a local variable of on_camera_rail.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_camera_rail",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ separate(out, 32, this_, 24) ∧ (ptr(this_) = null ∨ separate(out, 32, ptr(this_), 24) ∧ separate(out, 32, ptr(ptr(this_)), distance(ptr(ptr(this_)), ptr(ptr(this_) + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp10RailPlayer6sampleElRNS_7RailKeyE",
+          "sha256": "9aeead7a84389113bace5227e21782535ad1dd31710b2e6ffaff12068d0afdd3"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

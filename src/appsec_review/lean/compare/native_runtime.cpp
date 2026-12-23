@@ -1,7 +1,9 @@
 // Runs generated cases against sanitizer-built target functions, one forked child per case.
 //
-// The generated file "shims.inc" supplies `lx_functions`. judge.py reads the result lines. Nothing here is
-// instrumented for coverage, so the guard table holds target code only.
+// The generated file "native_calls.cpp" supplies `lx_functions`, `lx_symbols` and `lx_variables`. judge.py
+// reads the result lines. Nothing here is instrumented for coverage, so the guard table holds target code
+// only. Nothing here uses a standard template either: the linker would take this file's copy of one the
+// target does not define.
 //
 // It is built twice. The address build finds bad accesses and reports the resulting memory. The
 // memory build only answers whether the function loads an indeterminate value, and where.
@@ -25,47 +27,146 @@
 #include <cstring>
 #include <cxxabi.h>
 #include <fcntl.h>
-#include <map>
-#include <vector>
 #include <new>
-#include <string>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <typeinfo>
 #include <unistd.h>
 
+#include "native_case.h"
+
 #define RAW __attribute__((no_sanitize("address", "undefined", "memory")))
 
-union LxValue {
-  uint64_t i;
-  void *p;
-};
+static void forbid(void *p, size_t n) {
+#if !LX_MEMORY
+  __asan_poison_memory_region(p, n);
+#endif
+}
 
-struct LxFunction {
-  const char *name;
-  void (*call)(const LxValue *, LxValue *);
-  const char *result;  // one letter per returned register: 'i' integer, 'p' pointer
-};
+// ---- allocation
 
-static void bad(const char *why);
-#include "shims.inc"
+#if !LX_MEMORY
+// ASan turns a request for no bytes into one for a readable byte. Take that byte back, and remember the
+// block so its size is reported as asked. The build passes --wrap for the two C functions.
+static const int MAX_EMPTY = 256;
+static void *g_empty[MAX_EMPTY];
+static int g_nempty;  // may exceed MAX_EMPTY, and the case then has no answer
+
+static void *asked(void *p, size_t n) {
+  if (p && !n) {
+    forbid(p, 1);
+    if (g_nempty++ < MAX_EMPTY) g_empty[g_nempty - 1] = p;
+  }
+  return p;
+}
+extern "C" void *__real_malloc(size_t);
+extern "C" void *__real_calloc(size_t, size_t);
+extern "C" void *__wrap_malloc(size_t n) { return asked(__real_malloc(n), n); }
+extern "C" void *__wrap_calloc(size_t n, size_t each) { return asked(__real_calloc(n, each), n && each); }
 
 // A failed request must throw as the standard says, rather than end the process as ASan does. The
-// nothrow form keeps the allocation tagged as `operator new` for mismatch checks. MemorySanitizer
-// does not allow the operators to be replaced, so there such a case ends without an answer.
-#if !LX_MEMORY
+// nothrow form keeps the allocation tagged as `operator new` for mismatch checks.
 void *operator new(size_t n) {
+  void *p = ::operator new(n, std::nothrow);
+  if (!p) throw std::bad_alloc();
+  return asked(p, n);
+}
+void *operator new[](size_t n) {
+  void *p = ::operator new[](n, std::nothrow);
+  if (!p) throw std::bad_alloc();
+  return asked(p, n);
+}
+#else
+// MemorySanitizer does not allow the operators to be replaced, so the build passes --wrap for them.
+extern "C" void *__wrap__Znwm(size_t n) {
   void *p = ::operator new(n, std::nothrow);
   if (!p) throw std::bad_alloc();
   return p;
 }
-void *operator new[](size_t n) {
+extern "C" void *__wrap__Znam(size_t n) {
   void *p = ::operator new[](n, std::nothrow);
   if (!p) throw std::bad_alloc();
   return p;
 }
 #endif
+
+// ---- very long ranges
+//
+// A sanitizer looks at every byte of a range before it reports one, which takes minutes for a wrong
+// length of many gigabytes. No block is near this long, so the start of the range has the same fault.
+// ASan refuses the longest ones at once, and says so.
+static size_t judged(size_t n) {
+  static const size_t LONGEST = size_t(1) << 26;
+  return n > LONGEST && (LX_MEMORY || n < size_t(1) << 47) ? LONGEST : n;
+}
+#define LX_RANGE(result, name, other, value)                              \
+  extern "C" result __real_##name(void *, other, size_t);                 \
+  extern "C" result __wrap_##name(void *to, other from, size_t n) {       \
+    result out = __real_##name(to, from, judged(n));                      \
+    if (judged(n) != n) lx_bad("a range of many gigabytes was readable"); \
+    return value;                                                         \
+  }
+#if LX_MEMORY
+LX_RANGE(void *, __msan_memcpy, const void *, out)
+LX_RANGE(void *, __msan_memmove, const void *, out)
+LX_RANGE(void *, __msan_memset, int, out)
+#else
+LX_RANGE(void *, __asan_memcpy, const void *, out)
+LX_RANGE(void *, __asan_memmove, const void *, out)
+LX_RANGE(void *, __asan_memset, int, out)
+#endif
+
+// ---- results that C++ leaves open
+//
+// Only the sign of these results is specified, or only whether they are zero. The model allows every
+// such value and runs with the smallest, so a comparison makes the native functions return it too. A
+// replay of a finding does not: the finding must not depend on a value that was put there.
+//
+// The memory build compiles the functions of std::string into the unit, where --wrap has no effect.
+// There a comparison of strings can still return the difference of their lengths.
+static int sign(int r) { return lx_signs ? (r > 0) - (r < 0) : r; }
+LX_RANGE(int, memcmp, const void *, sign(out))
+LX_RANGE(int, bcmp, const void *, lx_signs ? out != 0 : out)
+
+#define LX_SIGN(name, value, parameters, ...) \
+  extern "C" int __real_##name parameters;    \
+  extern "C" int __wrap_##name parameters {   \
+    int out = __real_##name(__VA_ARGS__);     \
+    return value;                             \
+  }
+LX_SIGN(strcmp, sign(out), (const char *a, const char *b), a, b)
+LX_SIGN(isdigit, lx_signs ? out != 0 : out, (int c), c)
+
+// std::string::compare(string), (const char *), (at, n, string) and (at, n, const char *)
+#define LX_COMPARE(tail, parameters, ...) \
+  LX_SIGN(_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compare##tail, sign(out), parameters, __VA_ARGS__)
+LX_COMPARE(ERKS4_, (const void *s, const void *t), s, t)
+LX_COMPARE(EPKc, (const void *s, const char *t), s, t)
+LX_COMPARE(EmmRKS4_, (const void *s, size_t at, size_t n, const void *t), s, at, n, t)
+LX_COMPARE(EmmPKc, (const void *s, size_t at, size_t n, const char *t), s, at, n, t)
+
+// ---- functions that nothing else provides
+//
+// run.OWN_CODE gives always-inline functions code of their own. These two members of std::string and
+// std::wstring are used by its inline functions, but its library does not export them. The local buffer
+// follows the pointer and the length.
+#define LX_LOCAL(c)                                                                                       \
+  extern "C" __attribute__((weak)) void                                                                   \
+      _ZNSt7__cxx1112basic_stringI##c##St11char_traitsI##c##ESaI##c##EE17_M_init_local_bufEv(void *) {}   \
+  extern "C" __attribute__((weak)) void *                                                                 \
+      _ZNSt7__cxx1112basic_stringI##c##St11char_traitsI##c##ESaI##c##EE17_M_use_local_dataEv(char *s) {   \
+    return s + sizeof(void *) + sizeof(size_t);                                                           \
+  }
+LX_LOCAL(c)
+LX_LOCAL(w)
+
+// The same holds for two members that std::allocator<char> has since C++20.
+extern "C" __attribute__((weak)) void *_ZNSaIcE8allocateEm(void *, size_t n) {
+  if (n > PTRDIFF_MAX) throw std::bad_alloc();
+  return ::operator new(n);
+}
+extern "C" __attribute__((weak)) void _ZNSaIcE10deallocateEPcm(void *, char *p, size_t) { ::operator delete(p); }
 
 // ---- heap layout
 //
@@ -74,17 +175,12 @@ void *operator new[](size_t n) {
 
 static bool g_spacing;
 
-static void forbid(void *p, size_t n) {
-#if !LX_MEMORY
-  __asan_poison_memory_region(p, n);
-#endif
-}
 static void space_after(size_t size) {
   if (LX_MEMORY) return;
   if (!g_spacing || size > (1 << 16)) return;
   g_spacing = false;
   for (int i = 0; i < 8; i++)
-    if (void *p = malloc(size)) forbid(p, size ? size : 1);
+    if (void *p = malloc(size ? size : 1)) forbid(p, size ? size : 1);
   g_spacing = true;
 }
 extern "C" void __sanitizer_malloc_hook(const volatile void *, size_t size) { space_after(size); }
@@ -113,20 +209,41 @@ extern "C" RAW void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
 // ---- indeterminate values
 
 #if LX_MEMORY
-// MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there.
-RAW static void loaded(const void *p, size_t n) {
-  if (!g_active || __msan_test_shadow(p, n) < 0) return;
+// MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there. The
+// load of a structure can include bytes that belong to no member. The driver lists the addresses that the
+// checks of such loads return to, each with a bit for every byte that the model checks. That is none if the
+// load only moves the structure into a register. MemorySanitizer keeps all other bytes marked, so their
+// first use is still reported.
+struct Copy {
+  uintptr_t back;
+  unsigned long needed;
+};
+static Copy *g_copies;
+static size_t g_ncopies;
+
+RAW static bool allowed(const void *p, size_t n, const void *from) {
+  for (size_t i = 0; i < g_ncopies; i++) {
+    if (g_copies[i].back != reinterpret_cast<uintptr_t>(from)) continue;
+    for (size_t at = 0; at < n; at++)
+      if (g_copies[i].needed >> at & 1 && __msan_test_shadow(static_cast<const char *>(p) + at, 1) >= 0) return false;
+    return true;
+  }
+  return false;
+}
+
+RAW static void loaded(const void *p, size_t n, const void *from) {
+  if (!g_active || __msan_test_shadow(p, n) < 0 || allowed(p, n, from)) return;
   g_active = false;
   static const char text[] = "==1==ERROR: MemorySanitizer: load of an indeterminate value\n";
   if (write(2, text, sizeof text - 1) < 0) _exit(76);
   __sanitizer_print_stack_trace();
   _exit(77);
 }
-extern "C" RAW void __sanitizer_cov_load1(uint8_t *p) { loaded(p, 1); }
-extern "C" RAW void __sanitizer_cov_load2(uint16_t *p) { loaded(p, 2); }
-extern "C" RAW void __sanitizer_cov_load4(uint32_t *p) { loaded(p, 4); }
-extern "C" RAW void __sanitizer_cov_load8(uint64_t *p) { loaded(p, 8); }
-extern "C" RAW void __sanitizer_cov_load16(__uint128_t *p) { loaded(p, 16); }
+extern "C" RAW void __sanitizer_cov_load1(uint8_t *p) { loaded(p, 1, __builtin_return_address(0)); }
+extern "C" RAW void __sanitizer_cov_load2(uint16_t *p) { loaded(p, 2, __builtin_return_address(0)); }
+extern "C" RAW void __sanitizer_cov_load4(uint32_t *p) { loaded(p, 4, __builtin_return_address(0)); }
+extern "C" RAW void __sanitizer_cov_load8(uint64_t *p) { loaded(p, 8, __builtin_return_address(0)); }
+extern "C" RAW void __sanitizer_cov_load16(__uint128_t *p) { loaded(p, 16, __builtin_return_address(0)); }
 #endif
 
 // ---- output
@@ -134,6 +251,8 @@ extern "C" RAW void __sanitizer_cov_load16(__uint128_t *p) { loaded(p, 16); }
 struct Shared {
   size_t used;
   bool overflow;
+  bool finished;  // the text is the answer, not what a target that ended the program left behind
+  bool stopped;   // the text is the memory of a target that ended the program
   char text[1 << 23];
 };
 static Shared *g_out;
@@ -162,6 +281,21 @@ RAW static void put_hex(const uint8_t *p, size_t n) {
   g_out->used += 2 * n;
 }
 
+/// A register that holds a structure. The memory build knows which of its bytes were never set.
+RAW static void put_held(const LxValue *r, size_t n) {
+  const uint8_t *p = reinterpret_cast<const uint8_t *>(r);
+  put(" h ");
+  for (size_t i = 0; i < n; i++) {
+#if LX_MEMORY
+    if (__msan_test_shadow(p + i, 1) >= 0) {
+      put("??");
+      continue;
+    }
+#endif
+    put_hex(p + i, 1);
+  }
+}
+
 // ---- cases
 
 struct Buffer {
@@ -177,7 +311,7 @@ static int g_nbuf;
 struct Region {
   uint8_t *base;
   size_t size;
-  char kind;  // 'b' input buffer, 'h' other heap block, 'g' global
+  char kind;  // 'b' input buffer, 'v' variable of the case, 'h' other heap block, 'g' other global
 };
 static Region g_region[MAX_REGIONS];
 static int g_nregion;
@@ -193,10 +327,16 @@ static char *word() {
 static uint64_t number(int base = 10) { return strtoull(word(), nullptr, base); }
 static int64_t integer() { return strtoll(word(), nullptr, 10); }
 
-static void bad(const char *why) {
-  put("harness %s", why);
-  _exit(3);
+[[noreturn]] static void finish(int code = 0) {
+  g_out->finished = true;
+  _exit(code);
 }
+
+[[noreturn]] void lx_bad(const char *why) {
+  put("harness %s", why);
+  finish(3);
+}
+static void bad(const char *why) { lx_bad(why); }
 
 static void *allocate(char kind, size_t align, size_t n) {
   space_after(n);
@@ -208,28 +348,51 @@ static void *allocate(char kind, size_t align, size_t n) {
 
 static int nibble(char c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
 
-static void *reference(uint64_t b, int64_t off) {
-  if (b >= uint64_t(g_nbuf)) bad("reference to a missing buffer");
-  return reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(g_buf[b].base) + off);
+/// `to` is the number of a buffer, or `@` and the name a model uses for a constant or function.
+static void *reference(const char *to, int64_t off) {
+  uintptr_t base = 0;
+  if (*to == '@') {
+    for (const LxSymbol *s = lx_symbols; s->name; s++)
+      if (!strcmp(s->name, to + 1)) base = reinterpret_cast<uintptr_t>(s->at);
+    if (!base) bad("reference to a symbol that the build lacks");
+  } else {
+    uint64_t b = strtoull(to, nullptr, 10);
+    if (b >= uint64_t(g_nbuf)) bad("reference to a missing buffer");
+    base = reinterpret_cast<uintptr_t>(g_buf[b].base);
+  }
+  return reinterpret_cast<void *>(base + off);
 }
 
 /// Index of the region that holds `v`, or -1 when it is not the address of an object.
 RAW static int region_of(uintptr_t v, int64_t *off) {
   if (v < 65536) return -1;
+  int found = -1;
   for (int i = 0; i < g_nbuf; i++) {
     uintptr_t b = reinterpret_cast<uintptr_t>(g_buf[i].base);
-    if (v >= b && v <= b + g_buf[i].size) {
-      *off = int64_t(v - b);
-      return i;
-    }
+    if (v < b || v > b + g_buf[i].size) continue;
+    *off = int64_t(v - b);
+    found = i;
+    // One variable can start where another ends.
+    if (v < b + g_buf[i].size) break;
   }
+  if (found >= 0) return found;
   char name[256] = "";
   void *base = nullptr;
   size_t size = 0;
 #if LX_MEMORY
   const char *what = nullptr;
 #else
-  const char *what = __asan_locate_address(reinterpret_cast<void *>(v), name, sizeof name, &base, &size);
+  // ASan also names a constant that starts up to 64 bytes after the address. Step back from such a
+  // one until the constant that holds `v` is named.
+  const char *what = nullptr;
+  uintptr_t ask = v;
+  for (int i = 0; i < 8; i++) {
+    base = nullptr;
+    what = __asan_locate_address(reinterpret_cast<void *>(ask), name, sizeof name, &base, &size);
+    if (!what || strcmp(what, "global") || reinterpret_cast<uintptr_t>(base) <= v) break;
+    ask = reinterpret_cast<uintptr_t>(base) - 64;
+  }
+  if (reinterpret_cast<uintptr_t>(base) > v) return -1;
 #endif
   if (!what || !base) return -1;
   char kind = !strcmp(what, "heap") ? 'h' : !strcmp(what, "global") ? 'g' : 0;
@@ -241,6 +404,11 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
     g_out->overflow = true;
     return -1;
   }
+#if !LX_MEMORY
+  if (g_nempty > MAX_EMPTY) g_out->overflow = true;
+  for (int i = 0; i < g_nempty && i < MAX_EMPTY; i++)
+    if (g_empty[i] == base) size = 0;
+#endif
   g_region[g_nregion] = {static_cast<uint8_t *>(base), size, kind};
   return g_nregion++;
 }
@@ -248,7 +416,7 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
 RAW static void dump_state() {
   for (int i = 0; i < g_nregion && !g_out->overflow; i++) {
     Region r = g_region[i];
-    bool live = r.kind == 'g' || __sanitizer_get_ownership(r.base);
+    bool live = r.kind == 'g' || r.kind == 'v' || __sanitizer_get_ownership(r.base);
     put(" R %d %c %zu %d ", i, r.kind, r.size, live ? 1 : 0);
     if (!live || r.size == 0) {
       put("- ]");
@@ -266,23 +434,50 @@ RAW static void dump_state() {
   }
 }
 
+/// Write down the memory of a target that ended the program itself, for example in a failed assertion.
+RAW static void stopped() {
+  if (!g_active) return;
+  g_active = g_spacing = false;
+  g_out->used = 0;
+  g_out->overflow = false;
+  dump_state();
+  g_out->stopped = !g_out->overflow;
+}
+
+/// A variable of the program, with indeterminate contents.
+static uint8_t *variable(const char *name, size_t size) {
+  for (const LxVariable *v = lx_variables; v->name; v++) {
+    void *at = strcmp(v->name, name) ? nullptr : v->at();
+    if (!at) continue;
+    memset(at, 190, size);  // What both allocators fill fresh memory with.
+#if LX_MEMORY
+    __msan_poison(at, size);
+#endif
+    return static_cast<uint8_t *>(at);
+  }
+  bad("a variable of the case has no address in the native build");
+  return nullptr;
+}
+
 static void run_case() {
   int fn = int(number());
-  if (fn < 0 || fn >= int(sizeof lx_functions / sizeof *lx_functions)) bad("unknown function");
+  if (fn < 0 || fn >= lx_function_count) bad("unknown function");
   g_nbuf = int(number());
   if (g_nbuf > MAX_BUFFERS) bad("too many buffers");
   struct Link {
     int buf;
     size_t at;
-    uint64_t to;
+    const char *to;
     int64_t off;
   };
   static Link links[4096];
-  static char *content[MAX_BUFFERS];
+  static char *content[MAX_BUFFERS], *name[MAX_BUFFERS];
   int nlinks = 0;
   for (int i = 0; i < g_nbuf; i++) {
     Buffer &b = g_buf[i];
-    b.kind = *word();
+    char *kind = word();
+    b.kind = *kind;
+    name[i] = kind[1] == ':' ? kind + 2 : nullptr;
     b.align = number();
     b.size = number();
     content[i] = word();
@@ -292,7 +487,7 @@ static void run_case() {
       Link &l = links[nlinks++];
       l.buf = i;
       l.at = number();
-      l.to = number();
+      l.to = word();
       l.off = integer();
     }
   }
@@ -305,7 +500,7 @@ static void run_case() {
   g_spacing = true;
   for (int i = 0; i < g_nbuf; i++) {
     Buffer &b = g_buf[i];
-    b.base = static_cast<uint8_t *>(allocate(b.kind, b.align, b.size));
+    b.base = name[i] ? variable(name[i], b.size) : static_cast<uint8_t *>(allocate(b.kind, b.align, b.size));
     if (!b.base) bad("allocation");
     if (content[i][0] != '-')
       for (size_t k = 0; k < b.size; k++)
@@ -313,7 +508,7 @@ static void run_case() {
           b.base[k] = uint8_t(nibble(content[i][2 * k]) << 4 | nibble(content[i][2 * k + 1]));
     // ASan rounds an empty block up to one readable byte.
     if (!b.size) forbid(b.base, 1);
-    g_region[i] = {b.base, b.size, 'b'};
+    g_region[i] = {b.base, b.size, name[i] ? 'v' : 'b'};
   }
   g_nregion = g_nbuf;
   for (int i = 0; i < nlinks; i++) {
@@ -323,66 +518,126 @@ static void run_case() {
   g_cur = arg_text;
   for (int i = 0; i < nargs; i++) {
     char kind = *word();
-    if (kind == 'i') args[i].i = number(16);
+    if (kind == 'f') number();
+    if (kind == 'i' || kind == 'f') args[i].i = number(16);
     else if (kind == 'p') {
-      uint64_t b = number();
-      args[i].p = reference(b, integer());
+      const char *to = word();
+      args[i].p = reference(to, integer());
+    } else if (kind == 'h') {
+      uint8_t *to = reinterpret_cast<uint8_t *>(&args[i]);
+      for (const char *t = word(); *t; t += 2, to++) {
+        *to = *t == '?' ? 0xbe : uint8_t(nibble(t[0]) << 4 | nibble(t[1]));
+#if LX_MEMORY
+        if (*t == '?') __msan_poison(to, 1);
+#endif
+      }
     }
   }
 
   const LxFunction &f = lx_functions[fn];
+#if !LX_MEMORY
+  // The sanitizer handles SIGABRT and SIGILL. Any other report already says what went wrong.
+  __sanitizer_set_death_callback([] {
+    if (!strcmp(__asan_get_report_description(), "signal")) stopped();
+  });
+#endif
+  atexit([] {
+    if (!LX_MEMORY) stopped();
+    _exit(79);
+  });
   g_active = true;
   try {
     f.call(args, result);
     g_active = false;
     put("ok");
-    if (LX_MEMORY) _exit(0);
+#if LX_MEMORY
+    // Enough to see whether this build ran the same code: storage and other values may differ here.
+    for (int k = 0; f.result[k]; k++) {
+      if (f.result[k] < 'a') {
+        put_held(&result[k], f.result[k] - '0');
+        continue;
+      }
+      __msan_unpoison(&result[k], sizeof result[k]);
+      if (f.result[k] == 'p') put(result[k].p ? " x" : " n");
+      else put(" i %d", result[k].i != 0);
+    }
+    finish();
+#endif
     if (!*f.result) put(" u");
     for (int k = 0; f.result[k]; k++) {
       int64_t off = 0;
       void *p = result[k].p;
-      if (f.result[k] == 'i') put(" i %llx", static_cast<unsigned long long>(result[k].i));
+      if (f.result[k] < 'a') put_held(&result[k], f.result[k] - '0');
+      else if (f.result[k] == 'i') put(" i %llx", static_cast<unsigned long long>(result[k].i));
+      else if (f.result[k] != 'p') put(" f %d %llx", f.result[k] == 'd' ? 64 : 32, static_cast<unsigned long long>(result[k].i));
       else if (!p) put(" n");
-      else if (int r = region_of(reinterpret_cast<uintptr_t>(p), &off); r < 0) put(" x");
-      else put(" p %d %lld", r, static_cast<long long>(off));
+      else {
+        int r = region_of(reinterpret_cast<uintptr_t>(p), &off);
+        if (r < 0) put(" x");
+        else put(" p %d %lld", r, static_cast<long long>(off));
+        put(" @%llx", static_cast<unsigned long long>(result[k].i));
+      }
     }
   } catch (...) {
     g_active = false;
     const std::type_info *t = abi::__cxa_current_exception_type();
     int status = 0;
     char *name = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &status) : nullptr;
+#if LX_MEMORY
+    // The library that wrote the name is not part of this build, so its stores were not seen.
+    if (name) __msan_unpoison_string(name);
+#endif
     for (char *c = name; c && *c; c++)
       if (*c == ' ') *c = '_';
     put("threw %s", name ? name : "unknown");
-    if (!LX_MEMORY) dump_state();
-    _exit(0);
+    if (LX_MEMORY) finish();
+    dump_state();
+    finish();
   }
   dump_state();
-  _exit(0);
+  finish();
 }
 
 int main(int argc, char **argv) {
-  if (argc != 5) return 2;
+  if (argc != 6) return 2;
   FILE *in = fopen(argv[1], "r");
   FILE *out = fopen(argv[2], "w");
   FILE *cov = fopen(argv[3], "w");
   int err = open(argv[4], O_RDWR | O_CREAT | O_TRUNC, 0600);
   if (!in || !out || !cov || err < 0) return 2;
+#if LX_MEMORY
+  FILE *copies = fopen(argv[5], "r");
+  if (!copies || fscanf(copies, "%zu", &g_ncopies) != 1) return 2;
+  g_copies = static_cast<Copy *>(calloc(g_ncopies + 1, sizeof *g_copies));
+  if (!g_copies) return 2;
+  for (size_t i = 0; i < g_ncopies; i++)
+    if (fscanf(copies, "%lx %lx", &g_copies[i].back, &g_copies[i].needed) != 2) return 2;
+  fclose(copies);
+#endif
   int prot = PROT_READ | PROT_WRITE, flags = MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE;
   g_out = static_cast<Shared *>(mmap(nullptr, sizeof(Shared), prot, flags, -1, 0));
   g_hits = static_cast<uint8_t *>(mmap(nullptr, MAX_GUARDS, prot, flags, -1, 0));
   if (g_out == MAP_FAILED || g_hits == MAP_FAILED) return 2;
 
+  // Every case runs in a fork of this process, so these addresses hold for all of them.
+  fprintf(out, "symbols addresses");
+  for (const LxSymbol *s = lx_symbols; s->name; s++)
+    fprintf(out, " %s=%llx", s->name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(s->at)));
+  for (const LxVariable *v = lx_variables; v->name; v++)
+    fprintf(out, " g:%s=%llx", v->name, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(v->at())));
+  fputc('\n', out);
+
   char *line = nullptr;
   size_t cap = 0;
   static char report[16384];
-  std::vector<std::vector<uint8_t>> paths;
+  static uint8_t *paths[1 << 17];
+  size_t npaths = 0;
   while (getline(&line, &cap, in) > 0) {
     memset(g_hits, 0, g_guards);
     g_cur = line;
     char *id = word();
     g_out->used = 0;
-    g_out->overflow = false;
+    g_out->overflow = g_out->finished = g_out->stopped = false;
     if (ftruncate(err, 0) || lseek(err, 0, SEEK_SET)) return 2;
     fflush(out);
     pid_t pid = fork();
@@ -392,15 +647,15 @@ int main(int argc, char **argv) {
       int null = open("/dev/null", O_RDWR);
       dup2(null, 0);
       dup2(null, 1);
-      rlimit cpu = {5, 5};
+      rlimit cpu = {5, 6};  // equal limits would end in SIGKILL
       setrlimit(RLIMIT_CPU, &cpu);
       alarm(10);
       run_case();
     }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (g_out->overflow) fprintf(out, "%s harness output limit\n", id);
-    else if (WIFEXITED(status) && (WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 3)) {
+    if (g_out->finished && g_out->overflow) fprintf(out, "%s harness output limit\n", id);
+    else if (g_out->finished) {
       fprintf(out, "%s ", id);
       fwrite(g_out->text, 1, g_out->used, out);
       fputc('\n', out);
@@ -409,14 +664,21 @@ int main(int argc, char **argv) {
       ssize_t n = pread(err, report, sizeof report, 0);
       fprintf(out, "%s died %d ", id, code);
       for (ssize_t i = 0; i < n; i++) fprintf(out, "%02x", uint8_t(report[i]));
+      if (n <= 0) fputc('-', out);
+      if (g_out->stopped) {
+        fputc(' ', out);
+        fwrite(g_out->text, 1, g_out->used, out);
+      }
       fputc('\n', out);
     }
     // Cases that took the same blocks share one path line.
-    std::vector<uint8_t> path(g_hits, g_hits + g_guards);
     size_t at = 0;
-    while (at < paths.size() && paths[at] != path) at++;
-    if (at == paths.size()) {
-      paths.push_back(path);
+    while (at < npaths && memcmp(paths[at], g_hits, g_guards)) at++;
+    if (at == npaths) {
+      if (npaths == sizeof paths / sizeof *paths) return 2;
+      uint8_t *path = paths[npaths++] = static_cast<uint8_t *>(malloc(g_guards + 1));
+      if (!path) return 2;
+      memcpy(path, g_hits, g_guards);
       fprintf(cov, "path");
       for (size_t i = 0; i < g_guards; i++)
         if (g_hits[i]) fprintf(cov, " %zu", i);

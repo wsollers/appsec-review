@@ -1,0 +1,1853 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-studio-routes",
+  "title": "Smoke C++ studio routes and the start of the camera server (app/src/studio_routes.cpp and main)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.reply_json:7a73961cef",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::reply_json",
+      "linkage_name": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 36,
+      "end_line": 39,
+      "preconditions": [
+        {
+          "precondition_id": "reply-response",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "reply-response"
+          ]
+        },
+        {
+          "precondition_id": "reply-body",
+          "statement": "body is a live JSON object apart from res.",
+          "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1 ∧ separate(res, 88, body, 136)",
+          "assumption_ids": [
+            "reply-body"
+          ]
+        },
+        {
+          "precondition_id": "new-response",
+          "statement": "res is as the HTTP server made it.",
+          "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "new-response"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.check_subject:8542a3cdf0",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::check_subject",
+      "linkage_name": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 16,
+      "end_line": 18,
+      "preconditions": [
+        {
+          "precondition_id": "checked-request",
+          "statement": "req is a live httplib::Request, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "checked-request"
+          ]
+        },
+        {
+          "precondition_id": "passed-resolver",
+          "statement": "require_subject is a live std::function.",
+          "lean_expr": "readable(require_subject, 32) ∧ aligned(require_subject, 8)",
+          "assumption_ids": [
+            "passed-resolver"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "require_subject is the calling handler's copy, which holds a function.",
+          "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.parse_json_object:89c3cd65de",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::parse_json_object",
+      "linkage_name": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 20,
+      "end_line": 34,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "json-request",
+          "statement": "req is a live httplib::Request with a body of at most 3 MiB, apart from the result.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000 ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000",
+          "assumption_ids": [
+            "json-request"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes:9abba54f09",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes",
+      "linkage_name": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 45,
+      "end_line": 70,
+      "preconditions": [
+        {
+          "precondition_id": "server-and-resolver",
+          "statement": "server is a live httplib::Server and require_subject holds a function.",
+          "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+          "assumption_ids": [
+            "route-registration"
+          ]
+        },
+        {
+          "precondition_id": "earlier-routes",
+          "statement": "server has at least four routes and at most 100.",
+          "lean_expr": "initialized(server + 40, 16) ∧ 384 ≤ distance(ptr(server + 40), ptr(server + 48)) ∧ distance(ptr(server + 40), ptr(server + 48)) ≤ 9600",
+          "assumption_ids": [
+            "earlier-routes"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:d981fbf13a",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 46,
+      "end_line": 46,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "this_ is storage for one handler object, apart from the handler at x0.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-handler",
+          "statement": "x0 is a live handler object.",
+          "lean_expr": "writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "source-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The handler at x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "source-resolver"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:c949f96b7b",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 46,
+      "end_line": 46,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "this_ is storage for one handler object, apart from the handler at x0.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-handler",
+          "statement": "x0 is a live handler object.",
+          "lean_expr": "readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "source-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The handler at x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "source-resolver"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:3cb7a0734e",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 46,
+      "end_line": 46,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ended-handler"
+          ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:00a5ca80cf",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 51,
+      "end_line": 51,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "this_ is storage for one handler object, apart from the handler at x0.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-handler",
+          "statement": "x0 is a live handler object.",
+          "lean_expr": "writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "source-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The handler at x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "source-resolver"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:7f3fba8645",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 51,
+      "end_line": 51,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "this_ is storage for one handler object, apart from the handler at x0.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-handler",
+          "statement": "x0 is a live handler object.",
+          "lean_expr": "readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "source-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The handler at x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "source-resolver"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:2ac4d13ce3",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 51,
+      "end_line": 51,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ended-handler"
+          ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:9b6dd447f0",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 56,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "this_ is storage for one handler object, apart from the handler at x0.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-handler",
+          "statement": "x0 is a live handler object.",
+          "lean_expr": "writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "source-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The handler at x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "source-resolver"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:a9adda6ae8",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 56,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "this_ is storage for one handler object, apart from the handler at x0.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-handler",
+          "statement": "x0 is a live handler object.",
+          "lean_expr": "readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "source-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The handler at x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "source-resolver"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:26221fa069",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 56,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ended-handler"
+          ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:ff9ad7cd32",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 62,
+      "end_line": 62,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "this_ is storage for one handler object, apart from the handler at x0.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-handler",
+          "statement": "x0 is a live handler object.",
+          "lean_expr": "writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "source-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The handler at x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "source-resolver"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:9fa6e524da",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 62,
+      "end_line": 62,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "this_ is storage for one handler object, apart from the handler at x0.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-handler",
+          "statement": "x0 is a live handler object.",
+          "lean_expr": "readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "source-handler"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The handler at x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "source-resolver"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.-lambda:9571611560",
+      "role": "internal",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 62,
+      "end_line": 62,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ended-handler"
+          ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.operator:e76f9fb001",
+      "role": "entry",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 46,
+      "end_line": 49,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "studio-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        },
+        {
+          "precondition_id": "new-response",
+          "statement": "res is as the HTTP server made it.",
+          "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "new-response"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.operator:c19147ccb9",
+      "role": "entry",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 51,
+      "end_line": 54,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "studio-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        },
+        {
+          "precondition_id": "new-response",
+          "statement": "res is as the HTTP server made it.",
+          "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "new-response"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.operator:5f50de7049",
+      "role": "entry",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 56,
+      "end_line": 59,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "studio-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        },
+        {
+          "precondition_id": "new-response",
+          "statement": "res is as the HTTP server made it.",
+          "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "new-response"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_studio_routes.-unnamed-.operator:243f82d8d4",
+      "role": "entry",
+      "qualified_name": "camera::register_studio_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE",
+      "unit": "app/src/studio_routes.cpp",
+      "source_path": "app/src/studio_routes.cpp",
+      "start_line": 62,
+      "end_line": 69,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "studio-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        },
+        {
+          "precondition_id": "new-response",
+          "statement": "res is as the HTTP server made it.",
+          "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "new-response"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "main:864f1181cd",
+      "role": "entry",
+      "qualified_name": "main",
+      "linkage_name": "main",
+      "unit": "app/src/api.cpp",
+      "source_path": "app/src/api.cpp",
+      "start_line": 74,
+      "end_line": 110,
+      "preconditions": []
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "https-request",
+      "description": "One request to the server's HTTPS port 8443, which reaches the handlers that main registers. The client chooses its method, path, query, headers and body.",
+      "calls": []
+    },
+    {
+      "interface_id": "login-replies",
+      "description": "The answers of the login service. The function subject in api.cpp asks it about the access token of a request that has an Authorization header. Whoever runs that service, or can answer in its place, chooses the status and the bytes.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings",
+      "description": "The environment variables CAMERA_TLS_CERT and CAMERA_TLS_KEY, which name the server's certificate and key files. Whoever starts the server chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "json-result",
+      "kind": "caller_obligation",
+      "statement": "The returned JSON value of 136 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: the callers of parse_json_object"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
+          "sha256": "f80861662ea1e8e07adf2904e30749e90e0308b92ee93af93739c59a20df2a9b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "checked-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build. Its method, path and body are live strings. Each handler passes the request that the HTTP server gave it. The client chooses every header and every byte of the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The four route handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes, the check_subject calls",
+        "third_party/studio_compat/httplib.h: Request, Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
+          "sha256": "4001e7c9434fbc9a05ac3703eb79b050d559a9cf5dad288aedfe3ef6ab4f96b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "passed-resolver",
+      "kind": "caller_obligation",
+      "statement": "require_subject is a live std::function. Each handler passes its own copy of the resolver that main gave to register_studio_routes. That resolver is the function subject in api.cpp, which asks the login service and throws if it cannot confirm the token.",
+      "guarantor": "caller",
+      "guarantor_detail": "The four route handlers, with their copy of the resolver",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(require_subject, 32) ∧ aligned(require_subject, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes, the captures",
+        "app/src/api.cpp: main, subject"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
+          "sha256": "4001e7c9434fbc9a05ac3703eb79b050d559a9cf5dad288aedfe3ef6ab4f96b1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "5d5ffb99e61f11476e8a02ee6a734200a0e446e9b4bdfba128d603ff7b99b15a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "2c370d0c66cdf8bca44c77b0c348591fbba1b924bd2ecc0664b44ec974d043ea"
+        }
+      ]
+    },
+    {
+      "assumption_id": "json-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build. Its method, path and body are live strings. Each handler passes the request that the HTTP server gave it. The client chooses every header and every byte of the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say. It does not overlap the result. Three handlers call parse_json_object, those for camera paths, crash traces and telemetry.",
+      "guarantor": "caller",
+      "guarantor_detail": "The three handlers that read JSON",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000 ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes, the parse_json_object calls",
+        "third_party/studio_compat/httplib.h: Request, Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
+          "sha256": "f80861662ea1e8e07adf2904e30749e90e0308b92ee93af93739c59a20df2a9b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "reply-response",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. The HTTP server creates one for each request and passes it to the route handler, which passes it on unchanged. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The four route handlers, with the response that the HTTP server gave them",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res",
+        "app/src/studio_routes.cpp: register_studio_routes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
+          "sha256": "7167833e2c0970498e49dc0cdd01bf749e404d939877016cfc421751e743798c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "reply-body",
+      "kind": "caller_obligation",
+      "statement": "body is a live JSON object that does not overlap res. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. It is the temporary that preview_camera_path, build_crash_trace, digest_telemetry or index_save_container has just returned. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The four route handlers, each with a value that it has just been given",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1 ∧ separate(res, 88, body, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes, the reply_json calls",
+        "app/src/camera_path.cpp: preview_camera_path",
+        "app/src/crash_trace.cpp: build_crash_trace",
+        "app/src/telemetry_digest.cpp: digest_telemetry",
+        "app/src/save_index.cpp: index_save_container"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
+          "sha256": "7167833e2c0970498e49dc0cdd01bf749e404d939877016cfc421751e743798c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-response",
+      "kind": "caller_obligation",
+      "statement": "res is still as the HTTP server made it for this request. In the analysed build it then has the status 200, no headers and an empty body. The server makes one response for each request and calls the handler without changing it again. The handler passes its response on without having written to it.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for a response that nothing has written to yet",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res; Response",
+        "app/src/studio_routes.cpp: register_studio_routes, the reply_json calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
+          "sha256": "7167833e2c0970498e49dc0cdd01bf749e404d939877016cfc421751e743798c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-registration",
+      "kind": "caller_obligation",
+      "statement": "server is a live httplib::Server, 120 bytes in the analysed build, and require_subject is a std::function that holds a function and does not overlap the server. Only main calls register_studio_routes, once and before it calls listen. It passes its local server and the function subject.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function in api.cpp, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main",
+        "third_party/studio_compat/httplib.h: Server"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "5d5ffb99e61f11476e8a02ee6a734200a0e446e9b4bdfba128d603ff7b99b15a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "2c370d0c66cdf8bca44c77b0c348591fbba1b924bd2ecc0664b44ec974d043ea"
+        }
+      ]
+    },
+    {
+      "assumption_id": "earlier-routes",
+      "kind": "caller_obligation",
+      "statement": "server already has routes, 96 bytes each in the analysed build: at least the four photo routes and at most 100 in all. main registers the photo routes first and then calls each register function once, this one last. Today 36 routes come before those of this file.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function in api.cpp, which registers the photo routes first",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(server + 40, 16) ∧ 384 ≤ distance(ptr(server + 40), ptr(server + 48)) ∧ distance(ptr(server + 40), ptr(server + 48)) ≤ 9600",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main",
+        "third_party/studio_compat/httplib.h: Server::Route, Server::routes_"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "5d5ffb99e61f11476e8a02ee6a734200a0e446e9b4bdfba128d603ff7b99b15a"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "studio-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap res. Its method, path and body are live strings. The HTTP server calls these handlers from Server::handle_connection, once for each request whose method and path match, and builds req from what it received. Anyone who can reach port 8443 chooses every byte of the path, the query, the headers and the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say. None of these routes needs a login. A handler asks who sent the request only when it has an Authorization header.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/studio_routes.cpp: register_studio_routes, check_subject",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-response",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. The HTTP server creates it for this one request and sets only its status before the call. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, with its local variable res",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-object",
+      "kind": "caller_obligation",
+      "statement": "The handler object is live. It holds one std::function of 32 bytes. The server gets the handler when main registers the routes, calls it only through its own copy, and keeps that copy until the program ends.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server, which keeps the handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main",
+        "app/src/studio_routes.cpp: register_studio_routes",
+        "third_party/studio_compat/httplib.h: Server::Route"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "5d5ffb99e61f11476e8a02ee6a734200a0e446e9b4bdfba128d603ff7b99b15a"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-handler",
+      "kind": "caller_obligation",
+      "statement": "this_ is storage for one new handler object, 32 bytes, and does not overlap the handler at x0, from which the new one is made. register_studio_routes passes a temporary handler to the server for every route. std::function then calls the move constructor with memory it has just requested. It is also the only caller of the copy constructor.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::function, which keeps every handler in memory of its own",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ separate(this_, 32, x0, 32)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes",
+        "third_party/studio_compat/httplib.h: Server::Handler, Server::Get, Server::Post",
+        "C++17 [func.wrap.func.con]: the target is initialized with std::move(f)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "da67621a28520dda61d096427cf26980899f962eec94b6b95336fe3c79be4c23"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "7f3424f73777845cf38e7d6688fe1e0fe43e08d9b7fa9a4a034507f2867360e6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "74fd78d79f26242ca59785dd6a7b219e7f174c4b18832c9f0bcf4d18509b74ff"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "056c2acfe9d18fc1d218023b69602e0d7d14c27494b8d6dbdce5cbf2b4f7ceb4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "0136539aff888150e97cf08a9db465c231242bb2217f0c588d2ca0824cacd79e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4b01cf4bcb65a323da362cef300df8ad13c1ea8db43cb90c7254356716e3d489"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "3855e4d2688910a26ade3507816bcc030ddeb27d8fd1345854cf43dbefaa3155"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "3753cb967ddc6c6d0791eaabaa44dc095c57a78fe5bffe8cfc174b4432f23dc1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "4be3d87144fed84cf85dc7449873d036847eb5568e34428a61f8eb3d42388489"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "f17f241e8b38562f474c88d961919a533ec550cd08d49d942e78232d8c0a647d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "be18b1462a47a7a15ffbe4222a5cc8d60f2fcde8049c2dcad263a669696f59d8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "d22db8abc914de947f949e863f6ccd83a2f6d416191d0a097dfb8beb94cb2a59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "source-handler",
+      "kind": "caller_obligation",
+      "statement": "x0 is a live handler object of the same class, 32 bytes. For the move constructor it is the temporary that register_studio_routes made or the parameter into which it was moved, and it can be changed. For the copy constructor it is a handler that a std::function keeps.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::function, with a handler that register_studio_routes made",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes",
+        "third_party/studio_compat/httplib.h: Server::Handler, Server::Get, Server::Post"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "da67621a28520dda61d096427cf26980899f962eec94b6b95336fe3c79be4c23"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "7f3424f73777845cf38e7d6688fe1e0fe43e08d9b7fa9a4a034507f2867360e6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "74fd78d79f26242ca59785dd6a7b219e7f174c4b18832c9f0bcf4d18509b74ff"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "056c2acfe9d18fc1d218023b69602e0d7d14c27494b8d6dbdce5cbf2b4f7ceb4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "0136539aff888150e97cf08a9db465c231242bb2217f0c588d2ca0824cacd79e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4b01cf4bcb65a323da362cef300df8ad13c1ea8db43cb90c7254356716e3d489"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "3855e4d2688910a26ade3507816bcc030ddeb27d8fd1345854cf43dbefaa3155"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "3753cb967ddc6c6d0791eaabaa44dc095c57a78fe5bffe8cfc174b4432f23dc1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "4be3d87144fed84cf85dc7449873d036847eb5568e34428a61f8eb3d42388489"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "f17f241e8b38562f474c88d961919a533ec550cd08d49d942e78232d8c0a647d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "be18b1462a47a7a15ffbe4222a5cc8d60f2fcde8049c2dcad263a669696f59d8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "d22db8abc914de947f949e863f6ccd83a2f6d416191d0a097dfb8beb94cb2a59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "source-resolver",
+      "kind": "caller_obligation",
+      "statement": "The handler at x0 holds a function in its copy of require_subject. register_studio_routes makes each temporary from the resolver that main passes, which is the function subject, and a copy of a std::function that holds a function holds one too. Each handler is moved from at most once, and a handler that was moved from is only destroyed after that.",
+      "guarantor": "caller",
+      "guarantor_detail": "register_studio_routes and std::function, for the resolver that main passes",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes",
+        "app/src/api.cpp: main, subject",
+        "third_party/studio_compat/httplib.h: Server::Get, Server::Post"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "da67621a28520dda61d096427cf26980899f962eec94b6b95336fe3c79be4c23"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "7f3424f73777845cf38e7d6688fe1e0fe43e08d9b7fa9a4a034507f2867360e6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "74fd78d79f26242ca59785dd6a7b219e7f174c4b18832c9f0bcf4d18509b74ff"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "056c2acfe9d18fc1d218023b69602e0d7d14c27494b8d6dbdce5cbf2b4f7ceb4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "0136539aff888150e97cf08a9db465c231242bb2217f0c588d2ca0824cacd79e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4b01cf4bcb65a323da362cef300df8ad13c1ea8db43cb90c7254356716e3d489"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "3855e4d2688910a26ade3507816bcc030ddeb27d8fd1345854cf43dbefaa3155"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "3753cb967ddc6c6d0791eaabaa44dc095c57a78fe5bffe8cfc174b4432f23dc1"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ended-handler",
+      "kind": "caller_obligation",
+      "statement": "this_ is a live handler object of 32 bytes that nothing uses afterwards. register_studio_routes destroys its temporaries, and std::function the handlers it keeps.",
+      "guarantor": "caller",
+      "guarantor_detail": "register_studio_routes and std::function, each for handlers they made",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes",
+        "third_party/studio_compat/httplib.h: Server::Handler, Server::Get, Server::Post"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/studio_routes.cpp",
+          "sha256": "834a081ba401794fc67d90a6564d91218324ef710db5a76de6e30a0992ede688"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/studio_routes.cpp",
+          "sha256": "9b38011d538abf65e3f8a9d9781119c157d464858e8db931b62118f8be707a29"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4031efe23c7a9d6560efcbbc44f45823cfb3bedf127069ebb52a1b02c76d51c9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/studio_routes.cpp",
+          "sha256": "829a12ac3401576d2f3efced77bc061b0394f9d82a5e9864eee2736add6f9b7a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ended-handler-state",
+      "kind": "caller_obligation",
+      "statement": "The pointer in the handler that says whether it holds a function has a value. register_studio_routes and std::function only destroy handlers that a constructor made, and every constructor sets it. It is null after the handler was moved from.",
+      "guarantor": "caller",
+      "guarantor_detail": "register_studio_routes and std::function, each for handlers they made",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes",
+        "third_party/studio_compat/httplib.h: Server::Handler, Server::Get, Server::Post"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/studio_routes.cpp",
+          "sha256": "834a081ba401794fc67d90a6564d91218324ef710db5a76de6e30a0992ede688"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/studio_routes.cpp",
+          "sha256": "9b38011d538abf65e3f8a9d9781119c157d464858e8db931b62118f8be707a29"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4031efe23c7a9d6560efcbbc44f45823cfb3bedf127069ebb52a1b02c76d51c9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/studio_routes.cpp",
+          "sha256": "829a12ac3401576d2f3efced77bc061b0394f9d82a5e9864eee2736add6f9b7a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "4be3d87144fed84cf85dc7449873d036847eb5568e34428a61f8eb3d42388489"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "f17f241e8b38562f474c88d961919a533ec550cd08d49d942e78232d8c0a647d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "be18b1462a47a7a15ffbe4222a5cc8d60f2fcde8049c2dcad263a669696f59d8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "d22db8abc914de947f949e863f6ccd83a2f6d416191d0a097dfb8beb94cb2a59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-resolver",
+      "kind": "data_invariant",
+      "statement": "Every handler object that the server can call holds a function in its copy of require_subject. The server only calls handlers that std::function made with the move constructor or the copy constructor of the handler class, and both give the new handler the function of the one it is made from. The handlers are const lambdas without the word mutable, so a call cannot change the copy, and check_subject gets it as a const reference. No other code can reach it. Moving a handler empties the one it is made from, which is only destroyed after that. The destructor ends the handler.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The constructors of the handler classes; a handler cannot change its own copy",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "da67621a28520dda61d096427cf26980899f962eec94b6b95336fe3c79be4c23"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "7f3424f73777845cf38e7d6688fe1e0fe43e08d9b7fa9a4a034507f2867360e6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "74fd78d79f26242ca59785dd6a7b219e7f174c4b18832c9f0bcf4d18509b74ff"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "056c2acfe9d18fc1d218023b69602e0d7d14c27494b8d6dbdce5cbf2b4f7ceb4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "0136539aff888150e97cf08a9db465c231242bb2217f0c588d2ca0824cacd79e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4b01cf4bcb65a323da362cef300df8ad13c1ea8db43cb90c7254356716e3d489"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "3855e4d2688910a26ade3507816bcc030ddeb27d8fd1345854cf43dbefaa3155"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "3753cb967ddc6c6d0791eaabaa44dc095c57a78fe5bffe8cfc174b4432f23dc1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "4be3d87144fed84cf85dc7449873d036847eb5568e34428a61f8eb3d42388489"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "f17f241e8b38562f474c88d961919a533ec550cd08d49d942e78232d8c0a647d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "be18b1462a47a7a15ffbe4222a5cc8d60f2fcde8049c2dcad263a669696f59d8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
+          "sha256": "d22db8abc914de947f949e863f6ccd83a2f6d416191d0a097dfb8beb94cb2a59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
+          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "camera::register_studio_routes::(unnamed)"
+        ],
+        "established_by": [
+          "camera.register_studio_routes.-unnamed-.-lambda:d981fbf13a",
+          "camera.register_studio_routes.-unnamed-.-lambda:00a5ca80cf",
+          "camera.register_studio_routes.-unnamed-.-lambda:9b6dd447f0",
+          "camera.register_studio_routes.-unnamed-.-lambda:ff9ad7cd32",
+          "camera.register_studio_routes.-unnamed-.-lambda:c949f96b7b",
+          "camera.register_studio_routes.-unnamed-.-lambda:7f3fba8645",
+          "camera.register_studio_routes.-unnamed-.-lambda:a9adda6ae8",
+          "camera.register_studio_routes.-unnamed-.-lambda:9fa6e524da"
+        ],
+        "kept_by": [
+          "camera.register_studio_routes.-unnamed-.operator:e76f9fb001",
+          "camera.register_studio_routes.-unnamed-.operator:c19147ccb9",
+          "camera.register_studio_routes.-unnamed-.operator:5f50de7049",
+          "camera.register_studio_routes.-unnamed-.operator:243f82d8d4",
+          "anonymous-namespace-.check_subject:8542a3cdf0"
+        ],
+        "ended_by": [
+          "camera.register_studio_routes.-unnamed-.-lambda:3cb7a0734e",
+          "camera.register_studio_routes.-unnamed-.-lambda:2ac4d13ce3",
+          "camera.register_studio_routes.-unnamed-.-lambda:26221fa069",
+          "camera.register_studio_routes.-unnamed-.-lambda:9571611560"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.check_subject:8542a3cdf0",
+            "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [],
+        "starts_by": null
+      }
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the numbers of the JSON types, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "The HTTP server passes each request to one handler. Everything in it comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two requests can be handled at once. The functions here keep no data from one request to the next."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The constructors and destructors of the classes defined in this file are in scope. Those of the library's classes are not."
+    },
+    {
+      "subject": "TLS (CAMERA_TLS_CERT, CAMERA_TLS_KEY and the settings that main makes)",
+      "reason": "The replacement for OpenSSL only records the file names and the settings, and the server of the analysed build sends and receives plain text. The deployed server uses OpenSSL. No model covers the protocol, the certificate or the settings, so nothing here says that a connection is private or who is at its other end."
+    },
+    {
+      "subject": "the other functions of app/src/api.cpp and the routes of other files",
+      "reason": "main registers the photo routes itself and calls register_game_routes, register_economy_routes, register_save_crash_routes and register_matchmaking_routes. Those functions, their handlers, subject, handle and exchange have contracts of their own, which were written for an earlier commit. main is here because it now calls register_studio_routes too."
+    },
+    {
+      "subject": "the login service (subject in app/src/api.cpp, http://127.0.0.1:8091/internal/introspect)",
+      "reason": "check_subject asks it only when the request has an Authorization header, and only to refuse a token that it does not confirm. The answer can differ for identical requests and has no size limit. Nothing here says that the answer is right."
+    },
+    {
+      "subject": "what the handlers do with a request (preview_camera_path, build_crash_trace, digest_telemetry and index_save_container)",
+      "reason": "The handlers rely on these functions to reject bad input and to return a JSON object. They have contracts of their own, smoke-app-camera-path, smoke-app-crash-trace, smoke-app-telemetry-digest and smoke-app-save-index."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "parse_json_object relies on parse to throw parse_error for malformed text and on is_object to report the real type. reply_json relies on dump to return complete, correctly escaped text. Clients choose the text, including how deeply it is nested. Identical calls give identical results."
+    },
+    {
+      "subject": "memory while a request is handled",
+      "reason": "No assumption says that memory requests succeed in the handlers, check_subject, parse_json_object, reply_json or main. A JSON body of 3 MiB can grow to more than 400 MiB of values in the analysed build, and main runs for as long as the server does."
+    },
+    {
+      "subject": "the standard library (std::function and the patterns of the routes)",
+      "reason": "The routes rely on the HTTP server to match the whole path against their patterns before it calls a handler. Identical matches give identical results."
+    },
+    {
+      "subject": "the exception handler of the server (app/src/api.cpp)",
+      "reason": "The handlers, check_subject and parse_json_object throw camera::Problem on purpose for bad input. They rely on the server to catch it and on the handler that main registers to turn it into its status. A statement that they throw nothing is false by design."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
+      "assumptions": [
+        "checked-request",
+        "json-request",
+        "reply-response",
+        "reply-body",
+        "new-response",
+        "route-registration",
+        "earlier-routes",
+        "studio-request",
+        "handler-response"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    }
+  ]
+}

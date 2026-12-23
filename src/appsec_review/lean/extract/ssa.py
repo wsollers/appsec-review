@@ -16,9 +16,11 @@ from .llir import BasicBlock, Function, Instr, Type, Value
 class Refuse(Exception):
     """A construct this translator does not model."""
 
-    def __init__(self, construct: str, dbg: int | None = None, detail: str = "") -> None:
+    def __init__(
+        self, construct: str, dbg: int | None = None, detail: str = "", callee: tuple[str, str] | None = None
+    ) -> None:
         super().__init__(construct)
-        self.construct, self.dbg, self.detail = construct, dbg, detail
+        self.construct, self.dbg, self.detail, self.callee = construct, dbg, detail, callee
 
 
 @dataclass
@@ -112,7 +114,7 @@ def _graph(fn: Function) -> Graph:
     return Graph(order, {n: blocks[n] for n in order}, succ, pred, idom)
 
 
-SCALAR = {("int", n) for n in (1, 8, 16, 32, 64)} | {("ptr",)}
+SCALAR = {("int", n) for n in (1, 8, 16, 32, 64)} | {("ptr",), ("float", "float"), ("float", "double")}
 
 
 def callee_name(ins: Instr) -> str:

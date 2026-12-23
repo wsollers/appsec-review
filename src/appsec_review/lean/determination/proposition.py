@@ -7,12 +7,12 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, plain
+from ._fields import Document, Fields, optional_field, plain, read_lines
 from .claims import Claim
 from .component import ComponentContract
 from .identity import Agent, Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
 from .model import ModelManifest, assumption_index
-from .vocabulary import DependencyKind, FormalRole, ModelErrorKind, PropertyTemplate
+from .vocabulary import AssumptionKind, DependencyKind, FormalRole, ModelErrorKind, PropertyTemplate
 
 FROZEN_PROPOSITION_SCHEMA = "appsec-review/lean-frozen-proposition/1"
 
@@ -26,7 +26,15 @@ _EXPRESSIONS = {
 
 @dataclass(frozen=True, slots=True)
 class Property:
-    """A template and its Lean expressions. Expressions must be decidable so inputs can test them."""
+    """A template and its Lean expressions. Expressions must be decidable so inputs can test them.
+
+    ``may_throw`` accepts an exception that leaves the function as a second way to end properly, as
+    in code that rejects bad input by throwing. Without it an exception makes the statement false.
+
+    ``may_abort`` accepts that the whole program stops, as at a failed assertion that the analysed
+    build contains. A proof then says that the claimed failure cannot happen, but the program may
+    stop, which can itself be a denial of service. Without it a stop makes the statement false.
+    """
 
     template: PropertyTemplate
     ensures: str | None = None
@@ -34,12 +42,17 @@ class Property:
     guard: str | None = None
     measure: str | None = None
     bound: str | None = None
+    may_throw: bool = False
+    may_abort: bool = False
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> Property:
         read = Fields(raw, where)
         names = ("ensures", "effect", "guard", "measure", "bound")
-        result = cls(read.enum("template", PropertyTemplate), *(read.optional(name, read.text) for name in names))
+        result = cls(read.enum("template", PropertyTemplate),
+                     may_throw=read.optional("may_throw", read.boolean) or False,
+                     may_abort=read.optional("may_abort", read.boolean) or False,
+                     **{name: read.optional(name, read.text) for name in names})
         read.done()
         given = {name for name in names if getattr(result, name) is not None}
         if given != _EXPRESSIONS[result.template]:
@@ -49,20 +62,52 @@ class Property:
 
 
 @dataclass(frozen=True, slots=True)
+class StatementModule:
+    """A module that code printed for statements, such as the words for the objects of a library."""
+
+    name: str
+    source: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> StatementModule:
+        read = Fields(raw, where)
+        result = cls(read.lean_name("name"), read.text("source", 200_000))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class LeanStatement:
-    """The rendered ``def <constant> : Prop``. The theorem's type must be this constant."""
+    """The rendered ``def <constant> : Prop``. The theorem's type must be this constant.
+
+    ``modules`` are the ones it needs that belong neither to a model nor to the models' support library.
+    """
 
     module: str
     constant: str
     imports: tuple[str, ...]
     source: str
+    modules: tuple[StatementModule, ...] = optional_field(())
+
+    @property
+    def sources(self) -> dict[str, str]:
+        """The text of the statement and of its own modules, by module name."""
+        return {**{row.name: row.source for row in self.modules}, self.module: self.source}
+
+    def sha256_with(self, support_library_sha256: str) -> str:
+        """What a proof is recorded for when the statement is about no model. The digest covers the support library,
+        because the text says something else with another one, and there is no manifest that names it."""
+        return canonical_json_sha256({"statement": plain(self), "support_library_sha256": support_library_sha256})
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> LeanStatement:
         read = Fields(raw, where)
         result = cls(read.lean_name("module"), read.lean_name("constant"),
-                     read.scalars("imports", "lean_name", limit=64, minimum=1), read.text("source", 200_000))
+                     read.scalars("imports", "lean_name", limit=64, minimum=1), read.text("source", 200_000),
+                     read.optional("modules", lambda name: read.items(name, StatementModule.from_mapping, limit=64)) or ())
         read.done()
+        if len(result.sources) != len(result.modules) + 1:
+            raise ValueError(f"{where} has two modules of the same name")
         return result
 
 
@@ -93,8 +138,18 @@ class ClaimMapping:
 class FrozenProposition(Document):
     """``for every input the contract allows, the model returns normally and the property holds``.
 
+    A property with ``may_throw`` accepts an exception as well as a normal return, and one with
+    ``may_abort`` accepts that the program stops.
+
     Every template is false when the model reports undefined behaviour or stops at a limit, so an
     earlier fault can never make a later property hold vacuously.
+
+    ``reading`` is the statement in words, worked out by code from its parts. The checking agent is
+    shown exactly this text.
+
+    A function in a header is compiled once for each file that uses it. ``other_versions`` names the
+    compiled versions besides ``function_id`` that the statement also covers. It says the same of each
+    and is true only when it holds for all of them.
     """
 
     SCHEMA: ClassVar[str] = FROZEN_PROPOSITION_SCHEMA
@@ -112,8 +167,10 @@ class FrozenProposition(Document):
     assumption_ids: tuple[str, ...]
     disputed_assumption_ids: tuple[str, ...]
     statement: LeanStatement
+    reading: tuple[str, ...]
     mapping: ClaimMapping
     depends_on: tuple[Dependency, ...]
+    other_versions: tuple[str, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> FrozenProposition:
@@ -128,18 +185,24 @@ class FrozenProposition(Document):
             read.scalars("precondition_ids", "identifier"), read.scalars("assumption_ids", "identifier"),
             read.scalars("disputed_assumption_ids", "identifier"),
             LeanStatement.from_mapping(read.take("statement"), "proposition.statement"),
+            read_lines(read, "reading", 1),
             ClaimMapping.from_mapping(read.take("mapping"), "proposition.mapping"),
-            read_dependencies(read, "depends_on", 1),
+            read_dependencies(read, "depends_on", 1), read.scalars("other_versions", "identifier"),
         )
         read.done()
-        if result.function_id not in result.model_functions:
-            raise ValueError("proposition.model_functions must include its own function")
+        if result.function_id in result.other_versions or not set(result.stated_functions) <= set(result.model_functions):
+            raise ValueError("proposition.model_functions must include its own function, and each version of it once")
         if not set(result.disputed_assumption_ids) <= set(result.assumption_ids):
             raise ValueError("proposition disputes an assumption it does not use")
-        if [row.sha256 is None for row in result.depends_on
-                if row.kind is DependencyKind.FUNCTION_CLOSURE] != [False]:
-            raise ValueError("proposition.depends_on must record the code of its function once")
+        code = [row.sha256 for row in result.depends_on if row.kind is DependencyKind.FUNCTION_CLOSURE]
+        if None in code or len(code) != len(result.stated_functions):
+            raise ValueError("proposition.depends_on must record the code of each version of its function once")
         return result
+
+    @property
+    def stated_functions(self) -> tuple[str, ...]:
+        """Every compiled version of the function that the statement covers."""
+        return (self.function_id, *self.other_versions)
 
     @property
     def statement_sha256(self) -> str:
@@ -150,7 +213,7 @@ class FrozenProposition(Document):
     def mapping_sha256(self) -> str:
         """This question, for this claim, about this function."""
         return canonical_json_sha256({
-            "claim_sha256": self.claim.sha256, "function_id": self.function_id,
+            "claim_sha256": self.claim.sha256, "functions": list(self.stated_functions),
             "statement_sha256": self.statement_sha256, "derived_failure": self.mapping.derived_failure,
             "claimed_error_kinds": sorted(self.claimed_error_kinds),
             "disputed_assumption_ids": sorted(self.disputed_assumption_ids),
@@ -165,6 +228,7 @@ class FrozenProposition(Document):
         kinds = (DependencyKind.CONTRACT_FUNCTION, DependencyKind.FUNCTION_CLOSURE, DependencyKind.ASSUMPTION_TEXT)
         return canonical_json_sha256({
             "mapping_sha256": self.mapping_sha256,
+            "reading": list(self.reading),
             "code": [plain(row) for row in self.depends_on if row.kind in kinds],
         })
 
@@ -174,17 +238,22 @@ class FrozenProposition(Document):
         return DocumentRef.of(self.proposition_id, self)
 
 
-def used_assumptions(function_id: str, contract: ComponentContract, manifest: ModelManifest) -> tuple[str, ...]:
-    """Every assumption a statement about this function relies on.
+def used_assumptions(function_id: str, contract: ComponentContract, manifest: ModelManifest,
+                     other_versions: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Every assumption a statement about this function, and these versions of it, relies on.
 
-    That is what its preconditions name, what its modeled call tree relies on, and every ambient
-    assumption of the component, because ambient assumptions have no formal use to look for.
+    That is what the preconditions it may assume name, what the functions it can run name, and every
+    ambient assumption of the contract, because those have no formal use to look for. A generated
+    assumption counts only for the functions that name it. One about other threads already covers
+    everything its function calls, so those of the callees are left out.
     """
-    scoped = contract.function(function_id)
-    used = {item for row in (scoped.preconditions if scoped else ()) for item in row.assumption_ids}
-    used |= {item for row in manifest.closure(function_id) for item in row.assumption_ids}
-    used |= {key for key, row in assumption_index(contract, manifest).items()
-             if row.formal_role is FormalRole.AMBIENT}
+    used = {row.assumption_id for row in contract.assumptions if row.formal_role is FormalRole.AMBIENT}
+    threads = {row.assumption_id for row in manifest.generated_assumptions if row.kind is AssumptionKind.CONCURRENCY}
+    for stated in (function_id, *other_versions):
+        scoped = contract.function(stated)
+        used |= {item for row in (scoped.required if scoped else ()) for item in row.assumption_ids}
+        used |= {item for row in manifest.closure(stated) for item in row.assumption_ids
+                 if row.function_id == stated or item not in threads}
     return tuple(sorted(used))
 
 
@@ -209,16 +278,24 @@ def check_coverage(proposition: FrozenProposition, contract: ComponentContract,
                    manifest: ModelManifest) -> tuple[str, ...]:
     """Problems with what a proposition assumes and covers, whichever snapshot it was frozen in."""
     problems = []
-    scoped, modeled = contract.function(proposition.function_id), manifest.function(proposition.function_id)
-    if scoped is None or modeled is None or not modeled.modeled:
-        return (*problems, "proposition function is not in scope and modeled")
-    if set(proposition.precondition_ids) != {row.precondition_id for row in scoped.preconditions}:
-        problems.append("proposition must use exactly the contract's preconditions")
-    if any(row.lean_expr is None for row in scoped.preconditions):
-        problems.append("a precondition has no formal expression")
-    if set(proposition.model_functions) != {row.function_id for row in manifest.closure(modeled.function_id)}:
+    needs, called, places = set(), set(), set()
+    for stated in proposition.stated_functions:
+        scoped, modeled = contract.function(stated), manifest.function(stated)
+        if scoped is None or modeled is None or not modeled.modeled:
+            return (*problems, "proposition function is not in scope and modeled")
+        needs |= {row.precondition_id for row in scoped.required}
+        called |= {row.function_id for row in manifest.closure(stated)}
+        places.add((modeled.source_path, modeled.start_line, modeled.end_line))
+        if any(row.lean_expr is None for row in scoped.required):
+            problems.append("a precondition has no formal expression")
+    if len(places) != 1:
+        problems.append("proposition covers functions that are not versions of one source function")
+    if set(proposition.precondition_ids) != needs:
+        problems.append("proposition must use exactly the preconditions that the contract lets a proof assume")
+    if set(proposition.model_functions) != called:
         problems.append("proposition must list exactly the function's modeled call tree")
-    missing = set(used_assumptions(modeled.function_id, contract, manifest)) - set(proposition.assumption_ids)
+    missing = {*used_assumptions(proposition.function_id, contract, manifest, proposition.other_versions)} - {
+        *proposition.assumption_ids}
     problems.extend(f"proposition omits assumption {item}" for item in sorted(missing))
     known = assumption_index(contract, manifest)
     problems.extend(f"proposition names unknown assumption {item}"

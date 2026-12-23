@@ -1,0 +1,22 @@
+{
+  "sources": [
+    "src/synthetic.cpp"
+  ],
+  "parameters": {
+    "main": "argc:32 argv:Ptr",
+    "copy_checked": "dst:Ptr src:Ptr len:32",
+    "copy_unchecked": "dst:Ptr src:Ptr len:32",
+    "dispatch": "h:Ptr dst:Ptr src:Ptr",
+    "CopyHandler::handle": "this_:Ptr dst:Ptr src:Ptr",
+    "Handler::Handler": "this_:Ptr",
+    "CopyHandler::CopyHandler": "this_:Ptr",
+    "Handler.-Handler:5e0522dfb6": "this_:Ptr",
+    "CopyHandler.-CopyHandler:98c44cab52": "this_:Ptr",
+    "Handler.-Handler:b92a44bfcf": "this_:Ptr",
+    "CopyHandler.-CopyHandler:e49a52cb09": "this_:Ptr",
+    "forward": "sock:32 src:Ptr"
+  },
+  "outside": {
+    "send": "i64 (i32, ptr, i64, i32)"
+  }
+}

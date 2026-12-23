@@ -1,11 +1,12 @@
 """One test for each kind of change to the target, and what must happen to the earlier records.
 
 ``planned`` also saves the outcome of every plan as the next round, so the bundle's own rules check
-the decisions that the planner kept or withdrew.
+the decisions that the planner kept or withdrew. It also asks ``plan_correspondences`` for its part.
 """
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -13,19 +14,24 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.identity import OutsideSource, SourceLocation
+from appsec_review.lean.determination.component import ExternalAssumption, Program
+from appsec_review.lean.determination.identity import Dependency, OutsideSource, SourceLocation
 from appsec_review.lean.determination.inventory import FunctionFingerprint, IncompleteUnit
-from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
+from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision, ProofPart
+from appsec_review.lean.determination.reuse import check_basis
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
-from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_upkeep
+from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_correspondences, plan_upkeep
 from appsec_review.lean.determination.vocabulary import DependencyKind as K
 from appsec_review.lean.determination.vocabulary import ItemKind as I
 from tests.unit.lean_determination.examples import (
+    BUFFER,
     FUNCTIONS,
+    MAIN,
     PATH,
     Target,
     agent,
+    buffered,
     claim,
     closed,
     confirmed,
@@ -36,12 +42,14 @@ from tests.unit.lean_determination.examples import (
     refuted,
     removed,
     sha,
+    throwing,
     tool,
 )
 
 READ, PARSE, SERVE = FUNCTIONS
 PARSE_AGAIN = function("parse", 11, "parse again", ("read_u16",))
 SERVE_ALONE = function("serve", 11, "serve alone", ("read_u16",))
+ADD_AGAIN = replace(BUFFER[1], representation_sha256=sha("add again"))
 IMAGE = OutsideSource("build image", sha("image"))
 
 
@@ -55,7 +63,7 @@ def decided(target: Target, *rows: Claim, previous: RoundBundle | None = None, m
 
 
 def plan_for(previous: RoundBundle, target: Target) -> UpkeepPlan:
-    return plan_upkeep(previous, replace(target.state, correspondences={}))
+    return plan_upkeep(previous, replace(target.state, correspondences={}, facts={}))
 
 
 def saved(plan: UpkeepPlan, previous: RoundBundle, target: Target, *done: DeterminationResult) -> RoundBundle:
@@ -73,6 +81,10 @@ def saved(plan: UpkeepPlan, previous: RoundBundle, target: Target, *done: Determ
 def planned(previous: RoundBundle, target: Target) -> UpkeepPlan:
     plan = plan_for(previous, target)
     assert [row.followed.claim.claim_id for row in plan.claims] == [row.claim_id for row in previous.claims.claims]
+    items, kept = plan_correspondences((*previous.correspondences, *previous.kept_correspondences),
+                                       previous.inventory, replace(target.state, correspondences={}, facts={}))
+    assert items == tuple(item for item in plan.items if item.kind is I.CORRESPONDENCE)
+    assert tuple(kept[key] for key in sorted(kept)) == plan.correspondences
     saved(plan, previous, target)
     return plan
 
@@ -93,6 +105,31 @@ def test_nothing_used_changed_carries_everything_over_with_the_reason() -> None:
     assert row.result and row.result.basis is V.DecisionBasis.CARRIED_OVER
     assert "dependencies are unchanged" in row.decision.reason
     assert set(plan.correspondences) == set(first.correspondences) and plan.queue == ()
+
+
+def test_a_program_that_newly_contains_the_code_reopens_what_relies_on_callers() -> None:
+    one = Target()
+    reader = SourceLocation(PATH, 4, None, None, "read_u16", sha("line"))
+    first = decided(one, claim(one), claim(one, claim_id="reader", locations=(reader,)))
+    client = Program("client", PATH, False, None)
+    plan = planned(first, one.changed("two", programs=(*one.programs, client)))
+    assert [row.decision.action for row in plan.claims] == [A.RECHECK, A.KEEP]
+    assert [item.kind for item in plan.claims[0].decision.changes] == [K.CALLER_COVERAGE]
+
+
+@pytest.mark.parametrize("now, changes", [
+    ((("server", True), ("client", True)), []),
+    ((("server", True), ("client", False)), [K.UNCAUGHT_EXCEPTIONS]),
+    ((("server", True), ("client", None)), [K.UNCAUGHT_EXCEPTIONS]),
+], ids=["still-ends", "now-caught", "no-longer-known"])
+def test_a_handler_added_outside_the_contract_reopens_what_left_out_exceptions(now: Any, changes: list[K]) -> None:
+    one = Target(**throwing(("server", True), ("client", True)))
+    first = decided(one)
+    main = replace(MAIN, representation_sha256=sha("main with a handler"))
+    row = planned(first, one.changed("two", main, **throwing(*now))).claims[0]
+    kinds = [item.kind for item in row.decision.changes]
+    assert [kind for kind in kinds if kind is K.UNCAUGHT_EXCEPTIONS] == changes
+    assert row.outcome is V.Outcome.UNDECIDED or not changes
 
 
 @pytest.mark.parametrize("make", [refuted, confirmed], ids=["refuted", "confirmed"])
@@ -128,19 +165,22 @@ def test_caller_reopens_assumptions_about_calls_and_their_decisions(caller: Func
     assert [item.kind for item in assumption.changes] == [K.DIRECT_CALLERS]
     # The code itself did not change, so its models and their tests stay.
     assert {item.action for item in plan.items if item.kind is not I.ASSUMPTION} == {A.KEEP}
-    assert (row.decision.action, row.reopened) == (A.REDO, ("caller-length",))
-    assert (row.outcome, row.evidence, plan.queue) == (V.Outcome.UNDECIDED, None, (row,))
+    # The old proof is run again once the assumption is supported, with no new search.
+    assert (row.decision.action, row.reopened) == (A.RECHECK, ("caller-length",))
+    assert row.evidence == EarlierDecision.of(first.results[0], "round-one")
+    assert (row.outcome, plan.queue) == (V.Outcome.UNDECIDED, (row,))
 
 
-@pytest.mark.parametrize("describes, changed", [
-    (K.FUNCTION_CLOSURE, function("read_u16", 1, "read again")), (K.TRANSITIVE_CALLERS, SERVE_ALONE),
-    (K.PROGRAM, function("unrelated", 31, "unrelated"))], ids=["callee", "callers", "program"])
-def test_changed_described_code_ends_the_check(describes: K, changed: FunctionFingerprint) -> None:
+@pytest.mark.parametrize("describes, changed, action", [
+    (K.FUNCTION_CLOSURE, function("read_u16", 1, "read again"), A.REDO),
+    (K.TRANSITIVE_CALLERS, function("serve", 21, "serve alone", ("read_u16",)), A.RECHECK),
+    (K.PROGRAM, function("unrelated", 31, "unrelated"), A.RECHECK)], ids=["callee", "callers", "program"])
+def test_changed_described_code_ends_the_check(describes: K, changed: FunctionFingerprint, action: A) -> None:
     one = Target(describes=describes)
     plan = planned(decided(one), one.changed("two", changed))
     item = plan.item(I.ASSUMPTION, "caller-length")
     assert item and item.action is A.RECHECK and item.reason.startswith("its earlier check no longer applies")
-    assert plan.claims[0].reopened == ("caller-length",) and plan.claims[0].decision.action is A.REDO
+    assert (plan.claims[0].reopened, plan.claims[0].decision.action) == (("caller-length",), action)
 
 
 def test_assumption_that_names_no_code_is_never_kept() -> None:
@@ -280,14 +320,15 @@ def test_caller_that_now_comes_from_outside_the_target_reopens_assumptions_about
     plan = planned(decided(one), one.changed("two", replace(SERVE, outside=IMAGE)))
     item, row = plan.item(I.ASSUMPTION, "caller-length"), plan.claims[0]
     assert item and item.action is A.RECHECK
-    assert (row.decision.action, row.reopened, row.evidence) == (A.REDO, ("caller-length",), None)
+    assert (row.decision.action, row.reopened, row.outcome) == (
+        A.RECHECK, ("caller-length",), V.Outcome.UNDECIDED)
 
 
 def test_changed_contract_or_lost_proof_leaves_no_evidence_to_run_again() -> None:
     one = Target()
     first, state = decided(one), replace(one.changed("two").state, correspondences={})
     entry, *rest = state.contract.functions
-    needs = tuple(replace(item, lean_expr="length <= buffer.size") for item in entry.preconditions)
+    needs = tuple(replace(item, lean_expr="n.toNat ? 1") for item in entry.preconditions)
     contract = replace(state.contract, functions=(replace(entry, preconditions=needs), *rest))
     row = plan_upkeep(first, replace(
         state, contract=contract, manifest=replace(state.manifest, contract=contract.ref))).claims[0]
@@ -297,6 +338,105 @@ def test_changed_contract_or_lost_proof_leaves_no_evidence_to_run_again() -> Non
     row = plan_for(replace(first, sources={}), one.changed("two", checker=tool("checker", "2"))).claims[0]
     assert [item.kind for item in row.decision.changes] == [K.CHECKER]
     assert (row.decision.action, row.evidence) == (A.REDO, None)
+
+
+def test_a_proof_is_run_again_only_if_every_module_of_it_was_kept() -> None:
+    def two_modules(*made: Any) -> DeterminationResult:
+        done = refuted(*made)
+        assert done.proof is not None
+        return replace(done, proof=replace(done.proof, modules=(ProofPart("Proof.Help", sha("help")),
+                                                                *done.proof.modules)))
+
+    one = Target()
+    first, again = decided(one, make=two_modules), one.changed("two", checker=tool("checker", "2"))
+    for kept, action in (({sha("help"): b"help"}, A.RECHECK), ({}, A.REDO), ({sha("other"): b"other"}, A.REDO)):
+        row = plan_for(replace(first, sources={**first.sources, **kept}), again).claims[0]
+        assert (row.decision.action, row.evidence is not None) == (action, action is A.RECHECK)
+
+
+def test_a_decision_that_is_kept_keeps_the_same_proof_modules() -> None:
+    one = Target()
+    first = decided(one)
+    kept = plan_for(first, one.changed("two")).claims[0].result
+    assert kept is not None and kept.proof is not None
+    assert check_basis(kept, first.results[0], first.results[0]) == ()
+    for modules in ((ProofPart("Proof", sha("swapped")),), (ProofPart("Proof.Help", sha("help")), *kept.proof.modules)):
+        swapped = replace(kept, proof=replace(kept.proof, modules=modules))
+        assert "a different proof was used, so the decision was redone" in check_basis(
+            swapped, first.results[0], first.results[0])
+
+
+@pytest.mark.parametrize("library", [sha("newer lemmas"), None], ids=["newer", "not-given"])
+def test_a_proof_with_an_older_lemma_library_is_run_again(library: str | None) -> None:
+    one = Target(library=sha("lemmas"))
+    first = decided(one)
+    assert planned(first, one.changed("two")).claims[0].decision.action is A.KEEP
+    row = planned(first, one.changed("two", library=library)).claims[0]
+    assert (row.decision.action, row.outcome) == (A.RECHECK, V.Outcome.UNDECIDED) and row.evidence is not None
+    assert "lemma library that is not the current one" in row.decision.reason
+
+    about = buffered(library=sha("lemmas"))
+    earlier = decided(about)
+    assert set(fact_actions(planned(earlier, about.changed("two"))).values()) == {A.KEEP}
+    plan = planned(earlier, about.changed("two", library=library))
+    assert set(fact_actions(plan).values()) == {A.RECHECK} and plan.facts == ()
+
+
+def generated(text: str = "std::cout is not modeled.", digest: str = "library") -> ExternalAssumption:
+    return ExternalAssumption(
+        "library:cout", V.AssumptionKind.LIBRARY_BEHAVIOR, text, V.Guarantor.LIBRARY, "libstdc++",
+        V.FormalRole.AMBIENT, None, V.AuthorKind.DETERMINISTIC, (), (Dependency(K.LIBRARY, "cout", sha(digest)),))
+
+
+NEW_TRANSLATOR = {"translator": tool("translator", "2")}
+
+
+def test_an_edited_translator_with_the_same_output_keeps_every_decision() -> None:
+    one = Target(generated=(("read_u16", generated()),))
+    first = decided(one)
+    plan = planned(first, one.changed("two", **NEW_TRANSLATOR))
+    row = plan.claims[0]
+    assert (row.decision.action, row.outcome) == (A.KEEP, V.Outcome.REFUTED)
+    assert row.result and row.result.basis is V.DecisionBasis.CARRIED_OVER
+    assert actions(plan)[I.MODEL, "parse"] is not A.KEEP
+
+
+@pytest.mark.parametrize("settings", [
+    {"rewritten": ("read_u16",)},
+    {"not_modeled": frozenset({"read_u16", "parse"})},
+    {"generated": (("read_u16", generated("std::cout is modeled as doing nothing.")),)},
+    {"generated": (("read_u16", generated()), ("parse", replace(generated(), assumption_id="library:cerr")))},
+    {"generated": (("read_u16", generated(digest="newer library")),)},
+    {"support": tool("support", "2")},
+], ids=["model", "not-modeled", "assumption-text", "new-assumption", "library", "support-library"])
+def test_an_edited_translator_with_other_output_reopens_the_decision(settings: dict[str, Any]) -> None:
+    one = Target(generated=(("read_u16", generated()),))
+    first = decided(one)
+    row = planned(first, one.changed("two", **NEW_TRANSLATOR, **settings)).claims[0]
+    assert (row.decision.kept, row.outcome) == (False, V.Outcome.UNDECIDED)
+
+
+def test_another_compiled_version_at_the_claimed_place_reopens_the_decision() -> None:
+    one = Target()
+    first = decided(one)
+    second = function("parse_int", 11, "parse for int", qualified_name="parse")
+    row = planned(first, one.changed("two", second, **NEW_TRANSLATOR)).claims[0]
+    assert (row.decision.kept, row.outcome) == (False, V.Outcome.UNDECIDED)
+
+
+def test_a_comparison_that_did_not_finish_is_done_again_though_nothing_changed() -> None:
+    one = Target()
+    row, record = claim(one), one.state.correspondences["parse"]
+    stopped = replace(record, level=V.CorrespondenceLevel.NONE, reason="The time limit was reached.",
+                      unfinished=True, native_build=None, tested=None)
+    lasting = replace(stopped, reason="It calls code that only an assumption describes.", unfinished=False)
+    for kept, action in ((closed(stopped), A.REDO), (closed(lasting), A.KEEP)):
+        partial = replace(one, kept=(kept,))
+        first = finished(partial, (row,), (), (undecided(row, V.UndecidedReason.CORRESPONDENCE_MISSING, "None."),))
+        assert actions(plan_for(first, one.changed("two")))[I.CORRESPONDENCE, "parse"] is action
+    for wrong in (replace(record, unfinished=True), replace(stopped, tested=record.tested)):
+        with pytest.raises(ValueError):
+            closed(wrong)
 
 
 def test_code_moved_into_a_new_function_cannot_be_traced() -> None:
@@ -356,6 +496,13 @@ def test_inputs_that_do_not_belong_together_are_refused() -> None:
              "caller-length was not moved to the current code")):
         with pytest.raises(ValueError, match=message):
             plan_upkeep(first, state)
+    for state, message in ((two.state, "must not be supplied"),
+                           (replace(current, graph=one.graph), "different inventory")):
+        with pytest.raises(ValueError, match=message):
+            plan_correspondences(first.correspondences, first.inventory, state)
+    elsewhere = replace(first.inventory, snapshot=replace(first.inventory.snapshot, target="another-target"))
+    with pytest.raises(ValueError, match="different target"):
+        plan_correspondences(first.correspondences, elsewhere, current)
 
 
 def test_a_decision_is_not_kept_once_its_statement_is_refused_or_its_checker_replaced() -> None:
@@ -370,7 +517,7 @@ def test_a_decision_is_not_kept_once_its_statement_is_refused_or_its_checker_rep
     refused = replace(first, statement_checks=(*first.statement_checks, *no))
     for plan, changed in ((plan_upkeep(refused, state), ["statement"]),
                           (plan_upkeep(first, state, statement_checker=newer),
-                           ["assumption:caller-length", "statement"])):
+                           ["assumption:caller-length", "assumption_kind:caller-length", "statement"])):
         row = plan.claims[0]
         assert row.outcome is V.Outcome.UNDECIDED and plan.queue == (row,)
         assert sorted((item.kind, item.subject) for item in row.decision.changes) == [
@@ -388,3 +535,55 @@ def test_a_claim_waiting_to_be_checked_again_says_so_and_stays_in_the_queue() ->
     assert second.results[0].basis is V.DecisionBasis.WITHDRAWN
     row = planned(second, two.changed("three")).claims[0]
     assert (row.outcome, row.result) == (V.Outcome.UNDECIDED, None)
+
+
+def fact_actions(plan: UpkeepPlan) -> dict[str, A]:
+    return {row.subject.removeprefix("fact:buffer-count:"): row.action for row in plan.items if row.kind is I.FACT}
+
+
+def test_proofs_of_a_fact_stay_when_only_the_question_about_the_fact_has_to_be_asked_again() -> None:
+    """Any new code could write to the object, so that question covers the whole program."""
+    one = buffered()
+    first = decided(one)
+    plan = planned(first, one.changed("two", function("unrelated", 71, "unrelated")))
+    assert {(row.kind, row.subject) for row in plan.items if row.action is not A.KEEP} == {
+        (I.ASSUMPTION, "buffer-count")}
+    assert {row.ref for row in plan.facts} == {row.ref for row in first.fact_proofs}
+    row = plan.claims[0]
+    assert (row.decision.action, row.reopened) == (A.RECHECK, ("buffer-count",))
+    assert {item.subject for item in row.decision.changes} == {"buffer-count", "assumption:buffer-count"}
+
+
+def test_a_changed_function_that_keeps_a_fact_gets_its_old_proof_tried_again() -> None:
+    one = buffered()
+    plan = planned(decided(one), one.changed("two", ADD_AGAIN))
+    assert fact_actions(plan) == {"buffer_new": A.KEEP, "buffer_add": A.RECHECK, "parse": A.KEEP}
+    # The claimed code is unchanged, and the refutation still has to wait for the fact.
+    row = plan.claims[0]
+    assert row.statement and row.statement.kept
+    assert (row.outcome, row.decision.action) == (V.Outcome.UNDECIDED, A.RECHECK)
+
+
+def test_a_new_member_function_reopens_the_fact_and_its_refutations() -> None:
+    one = buffered()
+    first = decided(one)
+    plan = plan_for(first, one.changed("two", function("buffer_size", 71, "size", qualified_name="net::Buffer::size")))
+    assert plan.claims[0].outcome is V.Outcome.UNDECIDED
+
+
+def test_a_fact_the_contract_drops_is_removed() -> None:
+    one = buffered()
+    plan = plan_for(decided(one), replace(one, name="two", facts=(), on_entry=()))
+    assert set(fact_actions(plan).values()) == {A.REMOVED} and plan.facts == ()
+
+
+@pytest.mark.parametrize("change, action", [
+    ({}, A.KEEP), ({"unfinished": True}, A.REDO), ({"settings_sha256": sha("a longer search")}, A.REDO)],
+    ids=["same-search", "broke-off", "other-settings"])
+def test_a_failed_search_for_a_fact_is_repeated_only_for_a_reason(change: dict[str, Any], action: A) -> None:
+    one = buffered()
+    first = decided(one, make=confirmed)
+    failed = tuple(replace(row, proof=None, satisfiability=None, detail="No proof found.", **change)
+                   for row in first.fact_proofs)
+    plan = plan_for(replace(first, fact_proofs=failed), one)
+    assert set(fact_actions(plan).values()) == {action}

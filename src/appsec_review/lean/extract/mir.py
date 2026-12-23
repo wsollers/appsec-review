@@ -1,8 +1,10 @@
 """The small typed language between LLVM IR and the printers.
 
 Expressions are pure. Everything that can be undefined, touch memory or leave the model is a
-statement with a source site. Types are strings: ``i8``..``i64``, ``b`` (Bool), ``p`` (pointer),
-``u`` (unit), ``Z`` (mathematical integer), or a tuple of those for small returned aggregates.
+statement with a source site. Types are strings: ``i8``..``i64``, ``f32``, ``f64``, ``b`` (Bool),
+``p`` (pointer), ``u`` (unit), ``Z`` (mathematical integer), ``h1``..``h8`` (a structure in a register
+of that many bytes, see ``held``), or a tuple of those for small returned aggregates. A constant of
+type ``f32`` or ``f64`` holds its bit pattern.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ class E:
 
     @property
     def atom(self) -> bool:
-        return self.op in ("var", "const", "null") or (self.op == "glob" and not self.data[1])
+        return self.op in ("var", "const", "null", "code") or (self.op == "glob" and not self.data[1])
 
 
 def var(name: str, ty: Ty) -> E:
@@ -96,7 +98,7 @@ def mk(op: str, ty: Ty, *args: E, data: Any = None) -> E:
         return const(signed(a.data, width(a.ty)), "Z")
     if op == "ite" and a is not None and a.op == "const":
         return args[1] if a.data else args[2]
-    if op == "isnull" and a is not None and a.op in ("null", "glob"):
+    if op == "isnull" and a is not None and a.op in ("null", "glob", "code"):
         return const(int(a.op == "null"), "b")
     if op == "proj" and a is not None and a.op == "tuple":
         return a.args[data]
@@ -303,11 +305,16 @@ def _inline_lets(p: Program) -> bool:
 
 
 def _inline_joints(p: Program) -> bool:
+    """Put a block at its jumps. Blocks it dominates may use its parameters as well."""
     uses: dict[str, int] = {}
+    reads: dict[str, int] = {}
     for body in _bodies(p):
         for t in walk(body):
             if t.term[0] == "jump":
                 uses[t.term[1]] = uses.get(t.term[1], 0) + 1
+            for e in [a for s in t.stmts for a in s.args] + term_exprs(t):
+                for v in variables(e):
+                    reads[v.data] = reads.get(v.data, 0) + 1
     pick = None
     for label, j in p.joints.items():
         if j.loop:
@@ -315,6 +322,12 @@ def _inline_joints(p: Program) -> bool:
         nodes = list(walk(j.body))
         small = all(not n.stmts for n in nodes) and len(nodes) <= SMALL_JOINT
         small = small and all(n.term[0] not in ("tail", "invoke") for n in nodes[:1])
+        if uses.get(label, 0) > 1 and small:
+            inside: dict[str, int] = {}
+            for e in [e for n in nodes for e in term_exprs(n)]:
+                for v in variables(e):
+                    inside[v.data] = inside.get(v.data, 0) + 1
+            small = all(inside.get(name, 0) == reads.get(name, 0) for name, _ in j.params)
         if uses.get(label, 0) <= 1 or small:
             pick = j
             break
@@ -326,22 +339,23 @@ def _inline_joints(p: Program) -> bool:
         if t.term[1] != target.label:
             return None
         lets = []
-        env = {}
-        many: dict[str, int] = {}
-        for n in walk(target.body):
-            for e in [a for s in n.stmts for a in s.args] + term_exprs(n):
-                for v in variables(e):
-                    many[v.data] = many.get(v.data, 0) + 1
+        env: dict[str, E] = {}
+        once = uses[target.label] == 1
         for (name, ty), a in zip(target.params, t.term[2], strict=True):
-            if a.atom or many.get(name, 0) <= 1 or uses.get(target.label, 0) > 1:
+            if a.atom or reads.get(name, 0) <= 1 or not once:
                 env[name] = a
+                if once:
+                    everywhere[name] = a
             else:
                 lets.append(S("let", name, ty, (a,)))
         body = map_exprs(target.body, lambda e: rebuild(e, lambda v: env.get(v.data)))
         return T(lets + body.stmts, body.term)
 
+    everywhere: dict[str, E] = {}
     del p.joints[target.label]
     _map_program(p, lambda t: rewrite_leaves(t, expand))
+    if everywhere:
+        _map_program(p, lambda t: map_exprs(t, lambda e: rebuild(e, lambda v: everywhere.get(v.data))))
     return True
 
 

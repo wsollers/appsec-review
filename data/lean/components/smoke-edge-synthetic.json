@@ -1,0 +1,618 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-synthetic",
+  "title": "Smoke C++ program smoke_synthetic: copies, handlers and one send",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "CopyHandler.-CopyHandler:98c44cab52",
+      "role": "entry",
+      "qualified_name": "CopyHandler::~CopyHandler",
+      "linkage_name": "_ZN11CopyHandlerD0Ev",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 14,
+      "end_line": 14,
+      "preconditions": [
+        {
+          "precondition_id": "live-handler",
+          "statement": "The handler is a live and aligned object of 8 bytes from new.",
+          "lean_expr": "from_new(this_) ∧ writable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "live-handler"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CopyHandler.-CopyHandler:e49a52cb09",
+      "role": "entry",
+      "qualified_name": "CopyHandler::~CopyHandler",
+      "linkage_name": "_ZN11CopyHandlerD2Ev",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 14,
+      "end_line": 14,
+      "preconditions": [
+        {
+          "precondition_id": "live-handler",
+          "statement": "The handler is a live and aligned object of 8 bytes from new.",
+          "lean_expr": "from_new(this_) ∧ writable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "live-handler"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CopyHandler.CopyHandler:3aef780822",
+      "role": "internal",
+      "qualified_name": "CopyHandler::CopyHandler",
+      "linkage_name": "_ZN11CopyHandlerC2Ev",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 14,
+      "end_line": 14,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "The handler is a live and aligned object of 8 bytes from new.",
+          "lean_expr": "from_new(this_) ∧ writable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CopyHandler.handle:1e5696ef4f",
+      "role": "entry",
+      "qualified_name": "CopyHandler::handle",
+      "linkage_name": "_ZN11CopyHandler6handleEPcPKc",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 15,
+      "end_line": 15,
+      "preconditions": [
+        {
+          "precondition_id": "handled-text",
+          "statement": "src is a zero-terminated text of at most 131071 bytes, and dst has 64 writable bytes apart from it.",
+          "lean_expr": "terminated(src) ∧ strlen(src) ≤ 131071 ∧ writable(dst, 64) ∧ separate(dst, 64, src, strlen(src) + 1)",
+          "assumption_ids": [
+            "handled-text"
+          ]
+        },
+        {
+          "precondition_id": "live-handler",
+          "statement": "The handler is a live and aligned object of 8 bytes from new.",
+          "lean_expr": "from_new(this_) ∧ writable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "live-handler"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "Handler.-Handler:5e0522dfb6",
+      "role": "entry",
+      "qualified_name": "Handler::~Handler",
+      "linkage_name": "_ZN7HandlerD0Ev",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 10,
+      "end_line": 10,
+      "preconditions": [
+        {
+          "precondition_id": "live-handler",
+          "statement": "The handler is a live and aligned object of 8 bytes from new.",
+          "lean_expr": "from_new(this_) ∧ writable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "live-handler"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "Handler.-Handler:b92a44bfcf",
+      "role": "entry",
+      "qualified_name": "Handler::~Handler",
+      "linkage_name": "_ZN7HandlerD2Ev",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 10,
+      "end_line": 10,
+      "preconditions": [
+        {
+          "precondition_id": "live-handler",
+          "statement": "The handler is a live and aligned object of 8 bytes from new.",
+          "lean_expr": "from_new(this_) ∧ writable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "live-handler"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "Handler.Handler:16905f09c3",
+      "role": "internal",
+      "qualified_name": "Handler::Handler",
+      "linkage_name": "_ZN7HandlerC2Ev",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 9,
+      "end_line": 9,
+      "preconditions": [
+        {
+          "precondition_id": "new-handler",
+          "statement": "The handler is a live and aligned object of 8 bytes from new.",
+          "lean_expr": "from_new(this_) ∧ writable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "LogHandler::handle",
+      "role": "internal",
+      "qualified_name": "LogHandler::handle",
+      "linkage_name": "_ZN10LogHandler6handleEPcPKc",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 19,
+      "end_line": 19,
+      "preconditions": []
+    },
+    {
+      "function_id": "copy_checked:dfa1f93ea9",
+      "role": "internal",
+      "qualified_name": "copy_checked",
+      "linkage_name": "_Z12copy_checkedPcPKci",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 32,
+      "end_line": 39,
+      "preconditions": [
+        {
+          "precondition_id": "copied-text",
+          "statement": "src is a zero-terminated text of at most 131071 bytes, and dst has 64 writable bytes apart from it.",
+          "lean_expr": "terminated(src) ∧ strlen(src) ≤ 131071 ∧ writable(dst, 64) ∧ separate(dst, 64, src, strlen(src) + 1)",
+          "assumption_ids": [
+            "copied-text"
+          ]
+        },
+        {
+          "precondition_id": "checked-length",
+          "statement": "len has no more digits than src has characters, and it is 0 for an empty text.",
+          "lean_expr": "terminated(src) ∧ (strlen(src) = 0 → len.toInt = 0) ∧ (strlen(src) ≤ 1 → 0 ≤ len.toInt ∧ len.toInt ≤ 9) ∧ (strlen(src) ≤ 2 → -9 ≤ len.toInt ∧ len.toInt ≤ 99) ∧ (strlen(src) ≤ 3 → -99 ≤ len.toInt ∧ len.toInt ≤ 999) ∧ (strlen(src) ≤ 4 → -999 ≤ len.toInt ∧ len.toInt ≤ 9999) ∧ (strlen(src) ≤ 5 → -9999 ≤ len.toInt ∧ len.toInt ≤ 99999) ∧ (strlen(src) ≤ 6 → -99999 ≤ len.toInt ∧ len.toInt ≤ 999999) ∧ (strlen(src) ≤ 7 → -999999 ≤ len.toInt ∧ len.toInt ≤ 9999999) ∧ (strlen(src) ≤ 8 → -9999999 ≤ len.toInt ∧ len.toInt ≤ 99999999) ∧ (strlen(src) ≤ 9 → -99999999 ≤ len.toInt ∧ len.toInt ≤ 999999999)",
+          "assumption_ids": [
+            "checked-length"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "copy_unchecked:6b2e20bb17",
+      "role": "internal",
+      "qualified_name": "copy_unchecked",
+      "linkage_name": "_Z14copy_uncheckedPcPKci",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 41,
+      "end_line": 46,
+      "preconditions": [
+        {
+          "precondition_id": "copied-text",
+          "statement": "src is a zero-terminated text of at most 131071 bytes, and dst has 64 writable bytes apart from it.",
+          "lean_expr": "terminated(src) ∧ strlen(src) ≤ 131071 ∧ writable(dst, 64) ∧ separate(dst, 64, src, strlen(src) + 1)",
+          "assumption_ids": [
+            "copied-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "dispatch:ef75be5bce",
+      "role": "internal",
+      "qualified_name": "dispatch",
+      "linkage_name": "_Z8dispatchP7HandlerPcPKc",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 24,
+      "end_line": 26,
+      "preconditions": [
+        {
+          "precondition_id": "copied-text",
+          "statement": "src is a zero-terminated text of at most 131071 bytes, and dst has 64 writable bytes apart from it.",
+          "lean_expr": "terminated(src) ∧ strlen(src) ≤ 131071 ∧ writable(dst, 64) ∧ separate(dst, 64, src, strlen(src) + 1)",
+          "assumption_ids": [
+            "copied-text"
+          ]
+        },
+        {
+          "precondition_id": "new-handler",
+          "statement": "The handler is a live and aligned object of 8 bytes from new.",
+          "lean_expr": "from_new(h) ∧ writable(h, 8) ∧ aligned(h, 8)",
+          "assumption_ids": [
+            "new-handler"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "forward:70143198e8",
+      "role": "internal",
+      "qualified_name": "forward",
+      "linkage_name": "_Z7forwardiPKc",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 48,
+      "end_line": 50,
+      "preconditions": [
+        {
+          "precondition_id": "sent-array",
+          "statement": "sock is 3, and src points to 64 writable bytes.",
+          "lean_expr": "sock.toInt = 3 ∧ writable(src, 64)",
+          "assumption_ids": [
+            "sent-array"
+          ]
+        },
+        {
+          "precondition_id": "sent-text",
+          "statement": "src holds a zero-terminated text of at most 131071 bytes.",
+          "lean_expr": "terminated(src) ∧ strlen(src) ≤ 131071",
+          "assumption_ids": [
+            "sent-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "main:274a3bfb1c",
+      "role": "entry",
+      "qualified_name": "main",
+      "linkage_name": "main",
+      "unit": "src/synthetic.cpp",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 52,
+      "end_line": 64,
+      "preconditions": [
+        {
+          "precondition_id": "arguments",
+          "statement": "argc is not negative. argv is a live array of argc pointers followed by a null pointer, and each of the first two pointers that exist points to a zero-terminated text of at most 131071 bytes, the longest that Linux passes with 4 KiB pages. If the program is started without an argument, argv[1] is null. The same holds for later texts, but main never reads them and no expression can say it for an open number of texts. Whoever starts the program chooses the texts.",
+          "lean_expr": "0 ≤ argc.toInt ∧ aligned(argv, 8) ∧ initialized(argv, 8 * (argc.toInt + 1)) ∧ ptr(argv + 8 * argc.toInt) = null ∧ (1 ≤ argc.toInt → terminated(ptr(argv + 0)) ∧ strlen(ptr(argv + 0)) ≤ 131071) ∧ (2 ≤ argc.toInt → terminated(ptr(argv + 8)) ∧ strlen(ptr(argv + 8)) ≤ 131071)",
+          "assumption_ids": [
+            "arguments"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "run_callback:c597aeee4f",
+      "role": "internal",
+      "qualified_name": "run_callback",
+      "linkage_name": "_Z12run_callbackPFvPKcES0_",
+      "source_path": "src/synthetic.cpp",
+      "start_line": 28,
+      "end_line": 30,
+      "preconditions": []
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "command-line",
+      "description": "The first argument that smoke_synthetic is started with. main copies it and also reads it as a number. Whoever starts the program chooses it.",
+      "calls": []
+    },
+    {
+      "interface_id": "input-length",
+      "description": "The environment variable INPUT_LEN, which main reads as a number of bytes to copy. Whoever starts the program chooses it.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "arguments",
+      "kind": "environment",
+      "statement": "argc is not negative. argv is a live array of argc pointers followed by a null pointer, and each of the first two pointers that exist points to a zero-terminated text of at most 131071 bytes, the longest that Linux passes with 4 KiB pages. If the program is started without an argument, argv[1] is null. The same holds for later texts, but main never reads them and no expression can say it for an open number of texts. Whoever starts the program chooses the texts.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux and the start code of the C library, which call main",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ argc.toInt ∧ aligned(argv, 8) ∧ initialized(argv, 8 * (argc.toInt + 1)) ∧ ptr(argv + 8 * argc.toInt) = null ∧ (1 ≤ argc.toInt → terminated(ptr(argv + 0)) ∧ strlen(ptr(argv + 0)) ≤ 131071) ∧ (2 ≤ argc.toInt → terminated(ptr(argv + 8)) ∧ strlen(ptr(argv + 8)) ≤ 131071)",
+      "origin": "model",
+      "source_refs": [
+        "src/synthetic.cpp main: argv[1]"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "main@src/synthetic.cpp",
+          "sha256": "58b07ccf589dc32b6415f28e3acbb5797690ff6d7f35af24ec8107384970bd38"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "main@src/synthetic.cpp",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        }
+      ]
+    },
+    {
+      "assumption_id": "copied-text",
+      "kind": "caller_obligation",
+      "statement": "src is a zero-terminated text of at most 131071 bytes, and dst has 64 writable bytes apart from it. main passes its local array buf and the first command line argument, which Linux limits to 131071 bytes before the zero. main has already read that argument with atoi, so it is not null. Whoever starts the program chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, which passes buf and argv[1]",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(src) ∧ strlen(src) ≤ 131071 ∧ writable(dst, 64) ∧ separate(dst, 64, src, strlen(src) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/synthetic.cpp main: buf, atoi(argv[1]) and the calls after it"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z12copy_checkedPcPKci",
+          "sha256": "fe5496b9104eaef406d7643bed8560ef8ab92b9d2a8be3238e0cc2138850b961"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_Z14copy_uncheckedPcPKci",
+          "sha256": "d2e50b315ed6575736c7126d521078f00ce04ddf7313c66f26c45966e940a83f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_Z8dispatchP7HandlerPcPKc",
+          "sha256": "19dd5b698857f741e8feb2bdcb9554842d6048ebd17f35a327cfa905747c1b1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handled-text",
+      "kind": "caller_obligation",
+      "statement": "src is a zero-terminated text of at most 131071 bytes, and dst has 64 writable bytes apart from it. dispatch is the only function that calls handle, and it passes on what main gives it. main passes its local array buf and the first command line argument, which Linux limits to 131071 bytes before the zero. main has already read that argument with atoi, so it is not null. Whoever starts the program chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, which passes buf and argv[1], and dispatch, which passes them on",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(src) ∧ strlen(src) ≤ 131071 ∧ writable(dst, 64) ∧ separate(dst, 64, src, strlen(src) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/synthetic.cpp dispatch",
+        "src/synthetic.cpp main: dispatch(h, buf, argv[1])"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z8dispatchP7HandlerPcPKc",
+          "sha256": "19dd5b698857f741e8feb2bdcb9554842d6048ebd17f35a327cfa905747c1b1d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CopyHandler6handleEPcPKc",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z8dispatchP7HandlerPcPKc",
+          "sha256": "9f8e3ce736dbbfd0bcb59cd1c3c86c24d9c87ac81b1e4d774c0fe80f095de023"
+        }
+      ]
+    },
+    {
+      "assumption_id": "checked-length",
+      "kind": "caller_obligation",
+      "statement": "len is the number that atoi reads from src, so a short text can only give a small number. An empty text gives 0. A text of k characters, from 1 to 9, gives at most k digits, or a minus sign and at most k - 1 digits. A longer text can give any int. The exact number that belongs to a text cannot be written here.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, which passes atoi(argv[1]) together with argv[1]",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(src) ∧ (strlen(src) = 0 → len.toInt = 0) ∧ (strlen(src) ≤ 1 → 0 ≤ len.toInt ∧ len.toInt ≤ 9) ∧ (strlen(src) ≤ 2 → -9 ≤ len.toInt ∧ len.toInt ≤ 99) ∧ (strlen(src) ≤ 3 → -99 ≤ len.toInt ∧ len.toInt ≤ 999) ∧ (strlen(src) ≤ 4 → -999 ≤ len.toInt ∧ len.toInt ≤ 9999) ∧ (strlen(src) ≤ 5 → -9999 ≤ len.toInt ∧ len.toInt ≤ 99999) ∧ (strlen(src) ≤ 6 → -99999 ≤ len.toInt ∧ len.toInt ≤ 999999) ∧ (strlen(src) ≤ 7 → -999999 ≤ len.toInt ∧ len.toInt ≤ 9999999) ∧ (strlen(src) ≤ 8 → -9999999 ≤ len.toInt ∧ len.toInt ≤ 99999999) ∧ (strlen(src) ≤ 9 → -99999999 ≤ len.toInt ∧ len.toInt ≤ 999999999)",
+      "origin": "model",
+      "source_refs": [
+        "src/synthetic.cpp main: n = atoi(argv[1]) and copy_checked(buf, argv[1], n)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z12copy_checkedPcPKci",
+          "sha256": "fe5496b9104eaef406d7643bed8560ef8ab92b9d2a8be3238e0cc2138850b961"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-handler",
+      "kind": "caller_obligation",
+      "statement": "The handler is a live and aligned object of 8 bytes from new. main creates the only handler of the program with new CopyHandler, passes it to dispatch and deletes it afterwards. A handler holds nothing but the pointer to its table of virtual functions.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, which creates the handler and deletes it last",
+      "formal_role": "hypothesis",
+      "lean_expr": "from_new(this_) ∧ writable(this_, 8) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/synthetic.cpp main: new CopyHandler, dispatch and delete h"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z8dispatchP7HandlerPcPKc",
+          "sha256": "19dd5b698857f741e8feb2bdcb9554842d6048ebd17f35a327cfa905747c1b1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN11CopyHandlerC2Ev",
+          "sha256": "97524af5bc8e908c096d53c55c86dfd15f96e8c89e415e0137d71580a729839d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN7HandlerC2Ev",
+          "sha256": "4675e4ae6f063ed91464e686b09699dfa7c8f4a9f1e80c54251b9ec8ea808914"
+        }
+      ]
+    },
+    {
+      "assumption_id": "live-handler",
+      "kind": "caller_obligation",
+      "statement": "The handler is a live and aligned object of 8 bytes from new. main creates the only one with new CopyHandler, and only two things reach it through its table of virtual functions: the call in dispatch, and then the one delete at the end of main. The deleting destructor calls the other destructors before it gives the memory back. No object is a plain Handler, because that class is abstract, so nothing calls the deleting destructor of Handler.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, which creates the handler and deletes it once, and dispatch, which calls it",
+      "formal_role": "hypothesis",
+      "lean_expr": "from_new(this_) ∧ writable(this_, 8) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/synthetic.cpp main: new CopyHandler, dispatch and delete h",
+        "src/synthetic.cpp dispatch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CopyHandler6handleEPcPKc",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CopyHandlerD0Ev",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CopyHandlerD2Ev",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7HandlerD0Ev",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7HandlerD2Ev",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sent-array",
+      "kind": "caller_obligation",
+      "statement": "sock is 3, and src points to an array of 64 writable bytes. main passes the constant 3 and its local array buf. It calls forward once, directly after dispatch.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, which passes 3 and buf",
+      "formal_role": "hypothesis",
+      "lean_expr": "sock.toInt = 3 ∧ writable(src, 64)",
+      "origin": "model",
+      "source_refs": [
+        "src/synthetic.cpp main: forward(3, buf)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z7forwardiPKc",
+          "sha256": "b3c0cd5c040b4ec76052527fd9495b4cf0cd7b48b0c3636478ecc175c3279af5"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sent-text",
+      "kind": "data_invariant",
+      "statement": "src holds a zero-terminated text of at most 131071 bytes. CopyHandler::handle makes this true, because it copies the command line argument with its zero, and forward has to keep it. copy_checked and copy_unchecked write the same array, but main calls them before dispatch, and after them the array need not hold a zero. Whoever starts the program chooses the text.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "CopyHandler::handle, which copies the text into the array just before main sends it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(src) ∧ strlen(src) ≤ 131071",
+      "origin": "model",
+      "source_refs": [
+        "src/synthetic.cpp CopyHandler::handle",
+        "src/synthetic.cpp main: dispatch, then forward"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12copy_checkedPcPKci",
+          "sha256": "9090b99d549f5c4de55cd37e360ae7ec4fa7656ccdbefe9a73a67870bf09a13d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z14copy_uncheckedPcPKci",
+          "sha256": "4013b4443a5d9d46f909c46bf9e5174e56a7ce2ecaa7badb729fa6966e6a030c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z7forwardiPKc",
+          "sha256": "a5bfbf96710bb844056093a300d28ef59cbba5a47959e0920cbc32794676b393"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z8dispatchP7HandlerPcPKc",
+          "sha256": "9f8e3ce736dbbfd0bcb59cd1c3c86c24d9c87ac81b1e4d774c0fe80f095de023"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN11CopyHandler6handleEPcPKc",
+          "sha256": "12546fde5b029c8588aea5cbda6c64959d414695342bb0fbd9bef49fc2f510b7"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "CopyHandler.handle:1e5696ef4f"
+        ],
+        "kept_by": [
+          "forward:70143198e8"
+        ],
+        "ended_by": [
+          "copy_checked:dfa1f93ea9",
+          "copy_unchecked:6b2e20bb17"
+        ],
+        "wordings": [
+          {
+            "function_id": "CopyHandler.handle:1e5696ef4f",
+            "lean_expr": "terminated(dst) ∧ strlen(dst) ≤ 131071"
+          }
+        ]
+      }
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "code that nothing runs (LogHandler and run_callback in src/synthetic.cpp)",
+      "reason": "No code creates a LogHandler, so the compiler leaves its functions out. No code calls run_callback. The contract says nothing about how a new caller would have to use them."
+    },
+    {
+      "subject": "the number in INPUT_LEN (main in src/synthetic.cpp)",
+      "reason": "The second call of copy_unchecked takes its length from the environment. That number has nothing to do with the text, so the contract leaves the length of copy_unchecked open."
+    },
+    {
+      "subject": "descriptor 3 (main in src/synthetic.cpp)",
+      "reason": "main sends to descriptor 3 without opening it. Whoever starts the program decides what it is, and send fails if it is no socket."
+    },
+    {
+      "subject": "other programs of the project",
+      "reason": "CMakeLists.txt builds src/synthetic.cpp as a program of its own, smoke_synthetic. smoke_server and the application do not contain it, so a result here says nothing about them."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_synthetic, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how smoke_synthetic is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_synthetic",
+      "main_path": "src/synthetic.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "sources": [
+    "src/protocol.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::NoticeQueue::NoticeQueue": "this_:Ptr",
+    "(anonymous namespace)::NoticeQueue::~NoticeQueue": "this_:Ptr",
+    "(anonymous namespace)::NoticeQueue::count": "this_:Ptr",
+    "(anonymous namespace)::NoticeQueue::pending_bytes": "this_:Ptr",
+    "(anonymous namespace)::NoticeQueue::add": "this_:Ptr text_coerce0:64 text_coerce1:Ptr",
+    "(anonymous namespace)::NoticeQueue::cancel": "this_:Ptr index:64",
+    "(anonymous namespace)::NoticeQueue::take": "this_:Ptr out:Ptr",
+    "run_notice_script": "script:Ptr out:Ptr"
+  },
+  "outside": {
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "strcspn": "i64 (ptr, ptr)",
+    "memchr": "ptr (ptr, i32, i64)",
+    "_ZSt24__throw_out_of_range_fmtPKcz": "void (ptr, ptr, i64, i64)"
+  }
+}

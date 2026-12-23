@@ -1,0 +1,26 @@
+{
+  "sources": [
+    "src/protocol.cpp",
+    "src/protocol.h",
+    "src/util.c"
+  ],
+  "parameters": {
+    "format_wire_headers": "raw_list:Ptr out:Ptr out_cap:64",
+    "strip_frame_padding": "frame:Ptr frame_len:64 out:Ptr out_cap:64",
+    "StreamAssembler::begin_frame": "this_:Ptr stream_id:32",
+    "StreamAssembler::append_segment": "this_:Ptr seg:Ptr seg_len:64",
+    "StreamAssembler::finalize_frame": "this_:Ptr",
+    "StreamAssembler::StreamAssembler": "this_:Ptr",
+    "StreamAssembler::~StreamAssembler": "this_:Ptr",
+    "checked_tile_bytes": "cols:32 rows:32 stride:32 out:Ptr",
+    "format_kv_header": "key:Ptr val:Ptr",
+    "frame_fill": "f:Ptr src:Ptr n:64",
+    "frame_reset": "f:Ptr",
+    "frame_tag": "f:Ptr value:32",
+    "legacy_copy": "dst:Ptr src:Ptr len:64",
+    "valid_flat_name": "name:Ptr"
+  },
+  "outside": {
+    "system": "i32 (ptr)"
+  }
+}

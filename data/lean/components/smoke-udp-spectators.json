@@ -1,0 +1,1969 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-spectators",
+  "title": "Smoke C++ game server: feeds for spectators",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.SpectatorHub.attach:447dfc583b",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::attach",
+      "linkage_name": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+      "unit": "gameserver/src/session_tools_test.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 51,
+      "end_line": 68,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "feed-name",
+          "statement": "name is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) < 65535",
+          "assumption_ids": [
+            "feed-name"
+          ]
+        },
+        {
+          "precondition_id": "feed-name-apart",
+          "statement": "name and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "feed-name-apart"
+          ]
+        },
+        {
+          "precondition_id": "viewer",
+          "statement": "viewer is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(viewer, 8) ∧ u64(viewer + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(viewer), u64(viewer + 8) + 1) ∧ u64(viewer + 8) < 65535",
+          "assumption_ids": [
+            "viewer"
+          ]
+        },
+        {
+          "precondition_id": "viewer-apart",
+          "statement": "viewer and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "assumption_ids": [
+            "viewer-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "attach-memory-1"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.attach:850a17ae2e",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::attach",
+      "linkage_name": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 51,
+      "end_line": 68,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "feed-name",
+          "statement": "name is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) < 65535",
+          "assumption_ids": [
+            "feed-name"
+          ]
+        },
+        {
+          "precondition_id": "feed-name-apart",
+          "statement": "name and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "feed-name-apart"
+          ]
+        },
+        {
+          "precondition_id": "viewer",
+          "statement": "viewer is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(viewer, 8) ∧ u64(viewer + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(viewer), u64(viewer + 8) + 1) ∧ u64(viewer + 8) < 65535",
+          "assumption_ids": [
+            "viewer"
+          ]
+        },
+        {
+          "precondition_id": "viewer-apart",
+          "statement": "viewer and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "assumption_ids": [
+            "viewer-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "attach-memory-2"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.detach:eb300cac13",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::detach",
+      "linkage_name": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "gameserver/src/session_tools_test.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 70,
+      "end_line": 81,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "viewer",
+          "statement": "viewer is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(viewer, 8) ∧ u64(viewer + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(viewer), u64(viewer + 8) + 1) ∧ u64(viewer + 8) < 65535",
+          "assumption_ids": [
+            "viewer"
+          ]
+        },
+        {
+          "precondition_id": "viewer-apart",
+          "statement": "viewer and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "assumption_ids": [
+            "viewer-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.detach:9967738d72",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::detach",
+      "linkage_name": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 70,
+      "end_line": 81,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "viewer",
+          "statement": "viewer is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(viewer, 8) ∧ u64(viewer + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(viewer), u64(viewer + 8) + 1) ∧ u64(viewer + 8) < 65535",
+          "assumption_ids": [
+            "viewer"
+          ]
+        },
+        {
+          "precondition_id": "viewer-apart",
+          "statement": "viewer and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "assumption_ids": [
+            "viewer-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.retire:46b0be1264",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::retire",
+      "linkage_name": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "gameserver/src/session_tools_test.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 39,
+      "end_line": 49,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "feed-name",
+          "statement": "name is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) < 65535",
+          "assumption_ids": [
+            "feed-name"
+          ]
+        },
+        {
+          "precondition_id": "feed-name-apart",
+          "statement": "name and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "feed-name-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.retire:0fd67003aa",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::retire",
+      "linkage_name": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 39,
+      "end_line": 49,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "feed-name",
+          "statement": "name is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) < 65535",
+          "assumption_ids": [
+            "feed-name"
+          ]
+        },
+        {
+          "precondition_id": "feed-name-apart",
+          "statement": "name and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "feed-name-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.publish:4748328f0a",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::publish",
+      "linkage_name": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+      "unit": "gameserver/src/session_tools_test.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 24,
+      "end_line": 37,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "feed-name",
+          "statement": "name is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) < 65535",
+          "assumption_ids": [
+            "feed-name"
+          ]
+        },
+        {
+          "precondition_id": "feed-name-apart",
+          "statement": "name and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "feed-name-apart"
+          ]
+        },
+        {
+          "precondition_id": "frame",
+          "statement": "frame is a live std::string of at most 512 bytes that is no part of the hub.",
+          "lean_expr": "aligned(frame, 8) ∧ u64(frame + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(frame), u64(frame + 8) + 1) ∧ u64(frame + 8) ≤ 512 ∧ separate(this_, 96, frame, 32) ∧ separate(this_, 96, ptr(frame), u64(frame + 8) + 1)",
+          "assumption_ids": [
+            "frame-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "publish-memory-2"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.publish:2237b850e1",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::publish",
+      "linkage_name": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 24,
+      "end_line": 37,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "feed-name",
+          "statement": "name is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) < 65535",
+          "assumption_ids": [
+            "feed-name"
+          ]
+        },
+        {
+          "precondition_id": "feed-name-apart",
+          "statement": "name and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+          "assumption_ids": [
+            "feed-name-apart"
+          ]
+        },
+        {
+          "precondition_id": "frame",
+          "statement": "frame is a live std::string of at most 512 bytes that is no part of the hub.",
+          "lean_expr": "aligned(frame, 8) ∧ u64(frame + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(frame), u64(frame + 8) + 1) ∧ u64(frame + 8) ≤ 512 ∧ separate(this_, 96, frame, 32) ∧ separate(this_, 96, ptr(frame), u64(frame + 8) + 1)",
+          "assumption_ids": [
+            "frame-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "publish-memory-1"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.SpectatorHub:b88d9f7579",
+      "role": "internal",
+      "qualified_name": "studio_udp::SpectatorHub::SpectatorHub",
+      "linkage_name": "_ZN10studio_udp12SpectatorHubC2Ev",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 22,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.-SpectatorHub:48520396f6",
+      "role": "internal",
+      "qualified_name": "studio_udp::SpectatorHub::~SpectatorHub",
+      "linkage_name": "_ZN10studio_udp12SpectatorHubD2Ev",
+      "unit": "gameserver/src/session_tools_test.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 22,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67",
+      "role": "internal",
+      "qualified_name": "studio_udp::SpectatorHub::~SpectatorHub",
+      "linkage_name": "_ZN10studio_udp12SpectatorHubD2Ev",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 22,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorFeed.SpectatorFeed:f79c8b61b6",
+      "role": "internal",
+      "qualified_name": "studio_udp::SpectatorFeed::SpectatorFeed",
+      "linkage_name": "_ZN10studio_udp13SpectatorFeedC2Ev",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 14,
+      "end_line": 19,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "feed-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorFeed.-SpectatorFeed:fc4ffbd53f",
+      "role": "internal",
+      "qualified_name": "studio_udp::SpectatorFeed::~SpectatorFeed",
+      "linkage_name": "_ZN10studio_udp13SpectatorFeedD2Ev",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 14,
+      "end_line": 14,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 80 bytes.",
+          "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "feed-storage"
+          ]
+        },
+        {
+          "precondition_id": "texts",
+          "statement": "The name and the frame are live texts that the feed owns.",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 80, ptr(this_), u64(this_ + 16) + 1))) ∧ u64(this_ + 40) < 513 ∧ plain(ptr(this_ + 32), u64(this_ + 40) + 1) ∧ ((ptr(this_ + 32) = this_ + 48 ∧ u64(this_ + 40) ≤ 15) ∨ (from_new(ptr(this_ + 32)) ∧ writable(ptr(this_ + 32), u64(this_ + 48) + 1) ∧ ¬ writable(ptr(this_ + 32), u64(this_ + 48) + 2) ∧ separate(this_, 80, ptr(this_ + 32), u64(this_ + 48) + 1))) ∧ ptr(this_) ≠ ptr(this_ + 32)",
+          "assumption_ids": [
+            "feed-texts"
+          ]
+        },
+        {
+          "precondition_id": "state",
+          "statement": "The feed has at most 16 viewers.",
+          "lean_expr": "initialized(this_ + 64, 10) ∧ u8(this_ + 72) ≤ 16 ∧ u8(this_ + 73) ≤ 1",
+          "assumption_ids": [
+            "feed-state"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.feed_count:356af62df2",
+      "role": "internal",
+      "qualified_name": "studio_udp::SpectatorHub::feed_count",
+      "linkage_name": "_ZNK10studio_udp12SpectatorHub10feed_countEv",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 96,
+      "end_line": 96,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.view:624cfce16a",
+      "role": "internal",
+      "qualified_name": "studio_udp::SpectatorHub::view",
+      "linkage_name": "_ZNK10studio_udp12SpectatorHub4viewERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 83,
+      "end_line": 86,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "viewer",
+          "statement": "viewer is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(viewer, 8) ∧ u64(viewer + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(viewer), u64(viewer + 8) + 1) ∧ u64(viewer + 8) < 65535",
+          "assumption_ids": [
+            "viewer"
+          ]
+        },
+        {
+          "precondition_id": "viewer-apart",
+          "statement": "viewer and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "assumption_ids": [
+            "viewer-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.view_line:9edc52659a",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::view_line",
+      "linkage_name": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "gameserver/src/session_tools_test.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 88,
+      "end_line": 94,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "viewer",
+          "statement": "viewer is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(viewer, 8) ∧ u64(viewer + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(viewer), u64(viewer + 8) + 1) ∧ u64(viewer + 8) < 65535",
+          "assumption_ids": [
+            "viewer"
+          ]
+        },
+        {
+          "precondition_id": "viewer-apart",
+          "statement": "viewer and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "assumption_ids": [
+            "viewer-apart"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 32 bytes for the returned text.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, this_, 96) ∧ separate(agg_result, 32, viewer, 32) ∧ separate(agg_result, 32, ptr(viewer), u64(viewer + 8) + 1)",
+          "assumption_ids": [
+            "line-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "line-memory-1"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.SpectatorHub.view_line:f5225acd79",
+      "role": "entry",
+      "qualified_name": "studio_udp::SpectatorHub::view_line",
+      "linkage_name": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/spectator.hpp",
+      "start_line": 88,
+      "end_line": 94,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "hub-storage"
+          ]
+        },
+        {
+          "precondition_id": "feeds",
+          "statement": "feeds_ is a std::map with at most 16 entries.",
+          "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+          "assumption_ids": [
+            "hub-feeds"
+          ]
+        },
+        {
+          "precondition_id": "viewers",
+          "statement": "watching_ is a std::map with at most 256 entries.",
+          "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+          "assumption_ids": [
+            "hub-viewers"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "viewer",
+          "statement": "viewer is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(viewer, 8) ∧ u64(viewer + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(viewer), u64(viewer + 8) + 1) ∧ u64(viewer + 8) < 65535",
+          "assumption_ids": [
+            "viewer"
+          ]
+        },
+        {
+          "precondition_id": "viewer-apart",
+          "statement": "viewer and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+          "assumption_ids": [
+            "viewer-apart"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 32 bytes for the returned text.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, this_, 96) ∧ separate(agg_result, 32, viewer, 32) ∧ separate(agg_result, 32, ptr(viewer), u64(viewer + 8) + 1)",
+          "assumption_ids": [
+            "line-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "line-memory-2"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port. main passes it to handle_datagram, which decodes its JSON text, and SessionTools::handle passes values from it on. Any host that can reach the port chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "hub-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is a live, aligned SpectatorHub, 96 bytes in the analysed build. The only one is a member of SessionTools, which is a member of the server object, a local variable of main.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools and main",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: class SessionTools, hub_",
+        "gameserver/src/udp_server.cpp: main, server"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "cdd3a8451b08c899a15738afa13fe3bcb473fca41eb3af05b04c65cece64c4b9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "cddf40fc7db55d5cafbeb4c8b2d50bd2e8b703f4ce233921870269bde27d9abb"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "2a2a34a844a02935f47d1c6c802d251e8bfc33cb97db6fe5a1ada42328669a74"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "11f33dffff25898b15c3abd6cb6822210d1b3fb534aba1c678ddc27f5d6865d0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "6cd5330d71a0f7764fa6049b08ad8ff64f241b04857511506c8822510a5e3f55"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "7d2d7faf8090d0f5d50ee25329b817e00b61e833d260d4391aa660eb4d116d78"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "f034b66146eb20567abee1298efc13c30cee90a3bd4c987df41df5ce3763661c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "3dfefd100b009e0aa143ffe4377dfd61780e3bf18f40d2b8658eeaf564f0f6ff"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHubC2Ev",
+          "sha256": "d55308b4fd6578eedf9ccce0bbbd20be86e31ec2dc9306a2ed0786fc2fcfa50f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHubD2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "4e9ef715c6c4d58031023834cd0bbec4041c4ad5590a81483a314af1afcd97e5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHubD2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "80d9e88a7b8bd8080a20f7fcb1020a3f8d35fabe9a0f9213f8d769191b249870"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub10feed_countEv",
+          "sha256": "96a106535391ca307dbf924c53474c081f751d76fcd1a5620c64e7afcf980505"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub4viewERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "4ccd8af36056b05346185ed959bbb68b12b97d7c39db49ab97bb50383d4cc7fa"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "19f2e17999006f80418877d5cb8546b58bb0af1a9a1b17fd525a6669d25b4fb7"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "f33f3a41ea91c62bd94ad416ad470b48d1eae033fa6d11586563e935a8913dcb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "hub-feeds",
+      "kind": "data_invariant",
+      "statement": "Between calls, feeds_ is a std::map with at most 16 entries, one for each feed. publish adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. feeds_ is at offset 0 and its number of entries at offset 40 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SpectatorHub: publish, retire and detach are its only functions that add or remove feeds",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 8, 4) ∧ initialized(this_ + 16, 32) ∧ u64(this_ + 40) ≤ 16 ∧ (u64(this_ + 40) = 0 → ptr(this_ + 16) = null ∧ ptr(this_ + 24) = this_ + 8 ∧ ptr(this_ + 32) = this_ + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: class SpectatorHub, feeds_, publish, kMaxFeeds",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "c632608e8b2f6e498d0dda462d6daca09b61302905ae52bf45b19c9d6756d0db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "874a3ec51af4264e66ce350db35703053868e54eee18d0e3e0984107eacb635b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "4973e9d1baae19ab64cc5318ae03fe142e61e97289e97cbab3794370c57d03db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "4c5640d1a849c52d9c944cee83c1bff3de38545f0f9c54c554607a061942cfe9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHubC2Ev",
+          "sha256": "ba0af378c1cfed409349a5b8389b8ee26e5771122a7fdfdfe75201c3f67e63a9"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SpectatorHub"
+        ],
+        "established_by": [
+          "studio_udp.SpectatorHub.SpectatorHub:b88d9f7579"
+        ],
+        "kept_by": [
+          "studio_udp.SpectatorHub.publish:2237b850e1",
+          "studio_udp.SpectatorHub.publish:4748328f0a",
+          "studio_udp.SpectatorHub.retire:0fd67003aa",
+          "studio_udp.SpectatorHub.retire:46b0be1264",
+          "studio_udp.SpectatorHub.attach:447dfc583b",
+          "studio_udp.SpectatorHub.attach:850a17ae2e",
+          "studio_udp.SpectatorHub.detach:9967738d72",
+          "studio_udp.SpectatorHub.detach:eb300cac13",
+          "studio_udp.SpectatorHub.view:624cfce16a",
+          "studio_udp.SpectatorHub.view_line:9edc52659a",
+          "studio_udp.SpectatorHub.view_line:f5225acd79",
+          "studio_udp.SpectatorHub.feed_count:356af62df2"
+        ],
+        "ended_by": [
+          "studio_udp.SpectatorHub.-SpectatorHub:48520396f6",
+          "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "hub-viewers",
+      "kind": "data_invariant",
+      "statement": "Between calls, watching_ is a std::map with at most 256 entries, one for each viewer with a feed. A feed has at most 16 viewers, and there are at most 16 feeds. A map without entries has no root, and its first and last links point back to its own header. watching_ is at offset 48 and its number of entries at offset 88 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SpectatorHub: attach and detach are its only functions that change the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 56, 4) ∧ initialized(this_ + 64, 32) ∧ u64(this_ + 88) ≤ 256 ∧ (u64(this_ + 88) = 0 → ptr(this_ + 64) = null ∧ ptr(this_ + 72) = this_ + 56 ∧ ptr(this_ + 80) = this_ + 56)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: class SpectatorHub, watching_, attach, detach, kMaxFeedViewers",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "c632608e8b2f6e498d0dda462d6daca09b61302905ae52bf45b19c9d6756d0db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "874a3ec51af4264e66ce350db35703053868e54eee18d0e3e0984107eacb635b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "4973e9d1baae19ab64cc5318ae03fe142e61e97289e97cbab3794370c57d03db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "4c5640d1a849c52d9c944cee83c1bff3de38545f0f9c54c554607a061942cfe9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHubC2Ev",
+          "sha256": "ba0af378c1cfed409349a5b8389b8ee26e5771122a7fdfdfe75201c3f67e63a9"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SpectatorHub"
+        ],
+        "established_by": [
+          "studio_udp.SpectatorHub.SpectatorHub:b88d9f7579"
+        ],
+        "kept_by": [
+          "studio_udp.SpectatorHub.publish:2237b850e1",
+          "studio_udp.SpectatorHub.publish:4748328f0a",
+          "studio_udp.SpectatorHub.retire:0fd67003aa",
+          "studio_udp.SpectatorHub.retire:46b0be1264",
+          "studio_udp.SpectatorHub.attach:447dfc583b",
+          "studio_udp.SpectatorHub.attach:850a17ae2e",
+          "studio_udp.SpectatorHub.detach:9967738d72",
+          "studio_udp.SpectatorHub.detach:eb300cac13",
+          "studio_udp.SpectatorHub.view:624cfce16a",
+          "studio_udp.SpectatorHub.view_line:9edc52659a",
+          "studio_udp.SpectatorHub.view_line:f5225acd79",
+          "studio_udp.SpectatorHub.feed_count:356af62df2"
+        ],
+        "ended_by": [
+          "studio_udp.SpectatorHub.-SpectatorHub:48520396f6",
+          "studio_udp.SpectatorHub.-SpectatorHub:e7cb360d67"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "map-entries",
+      "kind": "library_behavior",
+      "statement": "feeds_ holds each feed under its name, and watching_ holds the address of the feed that each viewer watches. The C++ library keeps the entries of a std::map in a valid tree. Every entry is a live block of its own from operator new that holds the complete key and value, the links between the entries agree with each other and with the header, the keys are in order, and the map's count is the number of entries.",
+      "guarantor": "library",
+      "guarantor_detail": "std::map of the C++ library",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "gameserver/src/spectator.hpp: class SpectatorHub, feeds_, watching_"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv@gameserver/src/session_tools_test.cpp",
+          "sha256": "40b4cc0568b75810ca5d76ea61209e4631414a2a26b6edecb2a95b39243f43de"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv@gameserver/src/udp_server.cpp",
+          "sha256": "dfbf716245ea159023f11962c95f3e973493114fb8b965eff1dbe1544e712d57"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteISA_EEEEptEv",
+          "sha256": "303014736957e753bd3c761fa6543299028c20aeffc1c6d4ad280338c749dc99"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt23_Rb_tree_const_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedEEEptEv",
+          "sha256": "91411971899e876f35e87faec12dce6989ea3ae1531e6369b9ae27c016d98712"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE3endEv",
+          "sha256": "8248ce3440e6dac4c02480fc3a726089dfd1bffad1ea0b2de7b8388aa09cd72a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE4findERSC_",
+          "sha256": "fe3aacac1c750c8c523222f2a61e6c1b98e863299fd354b56d806a725e81cba8"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE4sizeEv",
+          "sha256": "1027135ba76994e01722610a397672e29346e660e4910e7de443e2e34fc3de8c"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE3endEv",
+          "sha256": "130a34e3333822451a561f94051f6b54e6d70c502cbe380ddfcb8440a1b25cee"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE4findERSC_",
+          "sha256": "181f57558d4a73657fe74a18c0fd651a97eb8a4861c6e8a5b985fc87dec93a35"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISD_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "5ff85e0d6c938b0fcef87669f2b1fe452558c7232c742487c357bc3bec1c5153"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISD_E@gameserver/src/udp_server.cpp",
+          "sha256": "a0530d9e685ea02833e5f7041b152093e0c88bb30cd6cc7239d221a238651c25"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "d0fdebefa36987ed5e099e65c160368fa9000e621a331b9ff8396b671d5a1d9e"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "9b64ded22b107ca437aafccc29eaa5dc8d24cf220a0c236c21ea9ce815c58bba"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEEixERSC_@gameserver/src/session_tools_test.cpp",
+          "sha256": "3188666cc9473b3ab973e2eaae47042ccc142b8180bee7ca0c112e4d17c04ca4"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPN10studio_udp13SpectatorFeedESt4lessIS5_ESaISt4pairIKS5_S8_EEEixERSC_@gameserver/src/udp_server.cpp",
+          "sha256": "a457317746283beaf90b4a4c0ae3a31cd43b62309472ada2d33e641b8a7fa022"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE3endEv",
+          "sha256": "0d6c155df7ece2d49402b091ab04ce284f7e3a245d3ee72852a3e870fbd5c400"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE4findERSF_",
+          "sha256": "11ec113b963605f0ffab0376c2d047f02b9d9c1b4f4374dcc044630e7800d373"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISG_E@gameserver/src/session_tools_test.cpp",
+          "sha256": "6f8ac8bf9ef05cfcf78d7a7ce9c347d6705e4008259d89058b06064b8cbe5947"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE5eraseB5cxx11ESt17_Rb_tree_iteratorISG_E@gameserver/src/udp_server.cpp",
+          "sha256": "ce274a4989378f2f36850a721c79d209783ef5022fb017171e31ad9b2901a765"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE7emplaceIJRSF_SB_EEESE_ISt17_Rb_tree_iteratorISG_EbEDpOT_@gameserver/src/session_tools_test.cpp",
+          "sha256": "da34e959496941a5bf2c0149f8b553374be2b285b5e420508d2629417d1a858a"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEE7emplaceIJRSF_SB_EEESE_ISt17_Rb_tree_iteratorISG_EbEDpOT_@gameserver/src/udp_server.cpp",
+          "sha256": "1688e3a4f8971f6132e79b9fbaaebde93c2ca5e707d994dfdfc065a56950177f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEED2Ev@gameserver/src/session_tools_test.cpp",
+          "sha256": "c17fd2a5c2cc595e6758edca4e81e7698fe99a26b7ff4acdcd17d8774d84c8de"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt10unique_ptrIN10studio_udp13SpectatorFeedESt14default_deleteIS8_EESt4lessIS5_ESaISt4pairIKS5_SB_EEED2Ev@gameserver/src/udp_server.cpp",
+          "sha256": "b6693d4aca5cd167b059257003441dabbdf9da52f16e410be96b19995b65062e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "feed-name",
+      "kind": "caller_obligation",
+      "statement": "name is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses it. on_spectate uses main when the request has no feed. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_spectate",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(name, 8) ∧ u64(name + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(name), u64(name + 8) + 1) ∧ u64(name + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "23c7a1087324a043036839706a70c22dbee5fe323b97fc8247bbb23d48f6d6c4"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "741c954cc8377222074cadfc41b0bce6f07eb721575d2d0f495a262661b8d63b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "487161b7d8db5ba7eae3436c7c8990edb1b5e699b26357deaaba95e031981b14"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "2d061d9c5c7d2a2c86ae599ee07b48ab52a8cd41bbb268511795471fa2fd2403"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "3473c2d2e94e69fadbf20478f50f1c627d8955920bb0ee1dc918e2f6605c45b9"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "e2d711eb904bf2b0f805f8dda498b9924948330a214682a8439a16efc11b60dc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "feed-name-apart",
+      "kind": "caller_obligation",
+      "statement": "name and its text are no part of the object. name is a local variable or a temporary value of the caller with a text of its own.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_spectate",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 96, name, 32) ∧ separate(this_, 96, ptr(name), u64(name + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "23c7a1087324a043036839706a70c22dbee5fe323b97fc8247bbb23d48f6d6c4"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "741c954cc8377222074cadfc41b0bce6f07eb721575d2d0f495a262661b8d63b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "487161b7d8db5ba7eae3436c7c8990edb1b5e699b26357deaaba95e031981b14"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6retireERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "2d061d9c5c7d2a2c86ae599ee07b48ab52a8cd41bbb268511795471fa2fd2403"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "3473c2d2e94e69fadbf20478f50f1c627d8955920bb0ee1dc918e2f6605c45b9"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "e2d711eb904bf2b0f805f8dda498b9924948330a214682a8439a16efc11b60dc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "viewer",
+      "kind": "caller_obligation",
+      "statement": "viewer is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses it. on_spectate uses guest when the request has no name, and attach and view_line pass on what they get. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_spectate, SpectatorHub::attach and SpectatorHub::view_line",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(viewer, 8) ∧ u64(viewer + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(viewer), u64(viewer + 8) + 1) ∧ u64(viewer + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "gameserver/src/spectator.hpp: SpectatorHub::attach, SpectatorHub::view_line",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "23c7a1087324a043036839706a70c22dbee5fe323b97fc8247bbb23d48f6d6c4"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "741c954cc8377222074cadfc41b0bce6f07eb721575d2d0f495a262661b8d63b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "191ef983e0baf2eedc9993a5e8e86ed86fd5d28be430627e9da12682cf2e2eee"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "1679e1e95aedb63aacf91e4d2fe91167fa5c6951742418f6efd7fb1d1e7bd107"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub4viewERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "7ce984c4dd1224b943c7a77387918f1afece9f9920f6e8eb40a8c3e25ac5aae3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "be1d80bac54b530ed1ed1aff175293578c7f2571dcca3ca77dc761b8ae91eba3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "2068bfe73dae66898a3dc4c8efdc470183de616e356758da43d7c31e3e2b7810"
+        }
+      ]
+    },
+    {
+      "assumption_id": "viewer-apart",
+      "kind": "caller_obligation",
+      "statement": "viewer and its text are no part of the object. viewer is a local variable or a temporary value of the caller with a text of its own.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_spectate, SpectatorHub::attach and SpectatorHub::view_line",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 96, viewer, 32) ∧ separate(this_, 96, ptr(viewer), u64(viewer + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "gameserver/src/spectator.hpp: SpectatorHub::attach, SpectatorHub::view_line"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "23c7a1087324a043036839706a70c22dbee5fe323b97fc8247bbb23d48f6d6c4"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "741c954cc8377222074cadfc41b0bce6f07eb721575d2d0f495a262661b8d63b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "191ef983e0baf2eedc9993a5e8e86ed86fd5d28be430627e9da12682cf2e2eee"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "1679e1e95aedb63aacf91e4d2fe91167fa5c6951742418f6efd7fb1d1e7bd107"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub4viewERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "7ce984c4dd1224b943c7a77387918f1afece9f9920f6e8eb40a8c3e25ac5aae3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "be1d80bac54b530ed1ed1aff175293578c7f2571dcca3ca77dc761b8ae91eba3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "2068bfe73dae66898a3dc4c8efdc470183de616e356758da43d7c31e3e2b7810"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frame-text",
+      "kind": "caller_obligation",
+      "statement": "frame is a live std::string of at most 512 bytes that is no part of the hub. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses the text. on_spectate cuts it to the length that clip_length gives, which is at most 512, and passes a temporary value.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_spectate, through clip_length",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(frame, 8) ∧ u64(frame + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(frame), u64(frame + 8) + 1) ∧ u64(frame + 8) ≤ 512 ∧ separate(this_, 96, frame, 32) ∧ separate(this_, 96, ptr(frame), u64(frame + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "gameserver/src/session_tools.hpp: kMaxFeedFrameText",
+        "gameserver/src/event_log.hpp: clip_length"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "f034b66146eb20567abee1298efc13c30cee90a3bd4c987df41df5ce3763661c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "3dfefd100b009e0aa143ffe4377dfd61780e3bf18f40d2b8658eeaf564f0f6ff"
+        }
+      ]
+    },
+    {
+      "assumption_id": "publish-memory-1",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. A new feed has 80 bytes, an entry of the map, two copies of a name of fewer than 65535 bytes and a frame of at most 512 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: SpectatorHub::publish",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "publish-memory-2",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. A new feed has 80 bytes, an entry of the map, two copies of a name of fewer than 65535 bytes and a frame of at most 512 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: SpectatorHub::publish",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
+        }
+      ]
+    },
+    {
+      "assumption_id": "attach-memory-1",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. A new entry needs one block for itself and one for a name of fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: SpectatorHub::attach",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "attach-memory-2",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. A new entry needs one block for itself and one for a name of fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: SpectatorHub::attach",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "line-result",
+      "kind": "caller_obligation",
+      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result. It is no part of the hub or of viewer.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 32, this_, 96) ∧ separate(agg_result, 32, viewer, 32) ∧ separate(agg_result, 32, ptr(viewer), u64(viewer + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: SpectatorHub::view_line",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "19f2e17999006f80418877d5cb8546b58bb0af1a9a1b17fd525a6669d25b4fb7"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "f33f3a41ea91c62bd94ad416ad470b48d1eae033fa6d11586563e935a8913dcb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "line-memory-1",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The line has a name of fewer than 65535 bytes, a number, a frame of at most 512 bytes and two more characters. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: SpectatorHub::view_line",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "31496e975380d3c48647f458def2f6ec3c490e5277ab4f9cd5d537613b8a988e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "line-memory-2",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The line has a name of fewer than 65535 bytes, a number, a frame of at most 512 bytes and two more characters. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: SpectatorHub::view_line",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp12SpectatorHub9view_lineERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "667c489a9bdcc41c3b7d89f3d99f680520f2361338500e429a6b52d31f2c1a2c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "feed-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for one SpectatorFeed, 80 bytes in the analysed build. publish makes every feed with std::make_unique, so each is a block of its own from operator new.",
+      "guarantor": "caller",
+      "guarantor_detail": "SpectatorHub::publish and std::unique_ptr of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 80) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: struct SpectatorFeed, SpectatorHub::publish",
+        "libstdc++ of GCC 13, bits/unique_ptr.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13SpectatorFeedC2Ev",
+          "sha256": "7794c3a88582e04623d6a567ebd006c62cacda32b653c0f29eeacefa5e81ca50"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13SpectatorFeedD2Ev",
+          "sha256": "be9d0ae3c626381cfc448b31a8a1eddd75714eb545923bb9b300be17da3a5196"
+        }
+      ]
+    },
+    {
+      "assumption_id": "feed-texts",
+      "kind": "data_invariant",
+      "statement": "Between calls, the name of a SpectatorFeed is a live text of fewer than 65535 bytes, and its frame is a live text of at most 512 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. The two texts do not share a block. A new feed has two empty texts, and publish then copies the name and the frame that the client chose. The name is at offset 0 and the frame at offset 32 in the analysed build. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SpectatorHub::publish, which writes the members of a feed",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 80, ptr(this_), u64(this_ + 16) + 1))) ∧ u64(this_ + 40) < 513 ∧ plain(ptr(this_ + 32), u64(this_ + 40) + 1) ∧ ((ptr(this_ + 32) = this_ + 48 ∧ u64(this_ + 40) ≤ 15) ∨ (from_new(ptr(this_ + 32)) ∧ writable(ptr(this_ + 32), u64(this_ + 48) + 1) ∧ ¬ writable(ptr(this_ + 32), u64(this_ + 48) + 2) ∧ separate(this_, 80, ptr(this_ + 32), u64(this_ + 48) + 1))) ∧ ptr(this_) ≠ ptr(this_ + 32)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: struct SpectatorFeed, SpectatorHub::publish",
+        "gameserver/src/session_tools.hpp: SessionTools::on_spectate",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "021ce3d028ed384048252ac68483a77ab4a028487066f18cad9e2f84913899ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub7publishERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "28bdc4a319cdcb1196736b6d1b851fb311fcc4382b345762aae0d8c10a8d37d4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp13SpectatorFeedC2Ev",
+          "sha256": "64fceb6d35228cd1a920a71ca0b5e8ee62e1148f2c7cda9ebe1f3b5c4e20d3dc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp13SpectatorFeedD2Ev",
+          "sha256": "fa98ee4c0607b9f544525b5f1901922f10701a83004916bf43132c0813be67c0"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SpectatorFeed",
+          "studio_udp::SpectatorHub"
+        ],
+        "established_by": [
+          "studio_udp.SpectatorFeed.SpectatorFeed:f79c8b61b6"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "studio_udp.SpectatorFeed.-SpectatorFeed:fc4ffbd53f"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "feed-state",
+      "kind": "data_invariant",
+      "statement": "Between calls, viewers is from 0 to 16, and retired is 0 or 1. attach adds a viewer only when there are fewer than 16, and detach takes one away only for a viewer that attach has added. A new feed has no viewers and is not retired. frame_number is at offset 64, viewers at offset 72 and retired at offset 73 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "SpectatorHub: publish, retire, attach and detach write the members of a feed",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 64, 10) ∧ u8(this_ + 72) ≤ 16 ∧ u8(this_ + 73) ≤ 1",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/spectator.hpp: struct SpectatorFeed, class SpectatorHub, kMaxFeedViewers"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/session_tools_test.cpp",
+          "sha256": "2cad221c434ccea2d053a2ff8d6ba5be5ab07fc78918627725ead0326daf2c3e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6attachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES8_@gameserver/src/udp_server.cpp",
+          "sha256": "ee98ae92e32270038d4aac86607c59ca5d7ad6fca65c5fb8866d891c5aca56a7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/session_tools_test.cpp",
+          "sha256": "c632608e8b2f6e498d0dda462d6daca09b61302905ae52bf45b19c9d6756d0db"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp12SpectatorHub6detachERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "874a3ec51af4264e66ce350db35703053868e54eee18d0e3e0984107eacb635b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp13SpectatorFeedC2Ev",
+          "sha256": "64fceb6d35228cd1a920a71ca0b5e8ee62e1148f2c7cda9ebe1f3b5c4e20d3dc"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::SpectatorFeed",
+          "studio_udp::SpectatorHub"
+        ],
+        "established_by": [
+          "studio_udp.SpectatorFeed.SpectatorFeed:f79c8b61b6"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "studio_udp.SpectatorFeed.-SpectatorFeed:fc4ffbd53f"
+        ],
+        "wordings": []
+      }
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the entries of a std::map",
+      "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+    },
+    {
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

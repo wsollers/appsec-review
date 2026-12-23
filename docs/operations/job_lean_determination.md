@@ -1,0 +1,403 @@
+---
+title: "Deciding findings with Lean"
+kind: "operations"
+subsystem: "review inference and guidance"
+status: "current"
+jobs: ["job_lean_determination"]
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+---
+# Deciding findings with Lean
+
+## Purpose
+
+`job_lean_determination` gives every claim in the claim set exactly one result:
+
+| Outcome | Meaning |
+| --- | --- |
+| `refuted` | A proof shows that the reported failure cannot happen for any input that the stated assumptions allow. |
+| `confirmed` | A concrete input makes the model fail, and the compiled code fails in the same way. |
+| `code_removed` | The code of a claim from an earlier round no longer exists in any build of this run. |
+| `undecided` | None of these. The result says why. |
+
+A missing or failed proof never counts as evidence of a bug, and a search that finds no failing input
+never counts as evidence of safety. The rules for each outcome are in
+`src/appsec_review/lean/determination/acceptance.py`. No step waits for a person.
+
+The job is off by default. It publishes `NOT_APPLICABLE` when `job_lean_model_generation` published no
+component contract.
+
+> **Not ready for real decisions.** Some models still disagree with their compiled code
+> ([model comparison](job_lean_correspondence.md)). Until that is solved, use results for measurement
+> only.
+
+## Process
+
+### `publish`
+
+The job has one step, `publish.decisions`.
+
+1. **Earlier rounds:** A decision stays when nothing it rests on has changed. If only the model or the
+   checker changed, the old proof or failing input is tried again. Otherwise the claim starts over.
+2. **Facts about objects:** Statements such as "a buffer never counts more than four packets" are
+   proved once, for all contracts, before the first claim that rests on them.
+3. **Search for a failing input:** Lean runs the model on many inputs. A failure confirms the claim
+   only if the native build fails too, and the input limits of the entry function have a `yes` from the
+   [statement check](job_lean_statement_check.md).
+4. **Proof search:** This runs only when nothing rules out a refutation in advance. A rejected
+   assumption, an untested model or a caller that was not checked would rule it out. A model writes a
+   Lean proof in [small pieces](#how-a-proof-is-made), and the proof checker examines it.
+5. **Checks on a refutation:** At least one allowed input has to reach the claimed code, and a
+   deliberately broken variant of the model has to fail the same statement. If an earlier round
+   confirmed the claim and its code is unchanged, the result is `undecided` with
+   `conflicting_evidence`.
+
+**A refutation because no caller passes the input:** A condition of the contract may leave out the input
+that a finding reports. The refutation then also needs a `yes` to the question whether the source of all
+callers rules out that input. It lists the condition and both answers under `ruled_out_inputs`. The list is
+empty when no condition left the input out, and a refutation without it is refused. If the answer is missing
+or not `yes`, the claim is undecided with `input_not_ruled_out`. Conditions about threads, the environment,
+the toolchain or the model can't be excused this way (`disputed_assumption`).
+
+**A refutation that rests on a fact about an object** holds only if no memory error happened earlier in
+the same run of the program. A write that leaves another object, or goes through a dead pointer, could
+change the object without any of the functions that the fact covers. The result says so with
+`no_earlier_memory_error` under `standing_assumptions`. Nothing checks this, and it doesn't stop the
+refutation: such an error is a finding of its own.
+
+Two kernels must accept each proof. A proof that adds axioms or uses `sorry`,
+`native_decide` or `bv_decide` is refused.
+
+### How a proof is made
+
+A proof consists of groups of lemmas. Each group is about one function and is a Lean module of its own.
+
+1. **The question:** The writer gets the statement, the model of the claimed function, the signatures of
+   the functions it calls, and every lemma that was already proved about them.
+2. **Its answer** is one of three:
+   - *Lemmas* for the statement or for a loop on the way to it. The job compiles them.
+   - *What it needs* to know about a called function. The job asks for lemmas about that function first, in
+     the same way, and then comes back. The proof therefore grows from the called functions up to the
+     statement.
+   - *It gives up*, and says what the statement would have to assume.
+3. **A group that compiles is kept.** A group that does not mention the statement serves every later claim
+   and fact about the same component. If only some lemmas of a group fail, the others are kept.
+4. **A group that fails** goes back to the writer with the errors. If a lemma about a called function turns
+   out to be false or too weak, the writer asks for another one. Whatever used the old one is written and
+   compiled again.
+5. **The final check:** When the statement itself is proved, the proof checker examines the whole proof with
+   both kernels. Only this check counts. A group that compiles is no evidence for anything.
+
+Each function has its own `tries_per_function`. If they are used up without a single kept lemma, no further
+lemmas about that function are tried in this run, and every claim that needs them stays undecided with that
+reason.
+
+## Dataflow
+
+```mermaid
+flowchart LR
+  claims["job_lean_claim_intake<br/>claims"] --> job["job_lean_determination"]
+  models["job_lean_model_generation<br/>models, contracts, inventory"] --> job
+  compared["job_lean_correspondence<br/>model compared with compiled code"] --> job
+  frozen["job_lean_proposition_freeze<br/>statements"] --> job
+  checked["job_lean_statement_check<br/>answers about statements"] --> job
+  job --> facts["Facts about objects<br/>proved once"]
+  facts --> search["Search for a failing input<br/>Lean and native build"]
+  search --> proof["Proof search<br/>model writes, proof checker examines"]
+  proof --> results["One result for each claim"]
+```
+
+## Model usage
+
+One model writes proofs. Role: `lean_proof_writer`; skill: `lean-proof-search`. Each statement gets its
+own session, which is never the statement checker's. The model's word counts for nothing: only the
+proof checker accepts a proof.
+
+The model sees the Lean statement and its plain-language reading, the Lean model, the support library,
+the checker's errors, and an earlier proof of the same statement if there is one. While it works on a called function, it sees that function and
+what the caller needs, but not the statement or the claim. It is never shown:
+
+- where the claim came from, its label or its earlier decisions;
+- results of scanners, reviewers or other checkers;
+- the answers of the statement check.
+
+It cannot change the statement, the assumptions or the model. If a proof needs something that is not
+stated, the claim stays undecided and the result says what was missing.
+
+## Settings
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Off by default. |
+| `workers` | Proof searches that run at the same time. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
+| `tries_per_function` | Answers of the writer for each function of one statement, and for the statement itself. |
+| `proof_seconds` | Time for one statement, with all the lemmas it needs. No new answer is asked for after it. |
+| `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
+| `edits` | Broken variants of the model tried for one statement. |
+| `total_seconds` | When this time is over, claims and facts that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. See [How long it takes](#how-long-it-takes). |
+| `models.default` | The model that writes proofs, with its limits. |
+| `retry` | Attempts when a model call fails or its answer cannot be read. |
+
+Earlier rounds, the Lean image and its limits come from the settings of
+[`job_lean_model_generation`](job_lean_model_generation.md).
+
+## Published files
+
+| Artifact | Files |
+| --- | --- |
+| `lean_determination_result` | One file for each claim |
+| `lean_fact_statement`, `lean_fact_proof` | Each needed fact about an object, and the record of its proof or of why there is none |
+| `lean_proof_source` | The Lean text of every proof that a result or a fact names, one file for each module |
+| `lean_determination_round_items` | One file for the run: every claim and fact with its steps, time and model use |
+| `lean_determination_tool_io` | Model requests and answers, every compiled group of lemmas, checker and native output, container receipts. Protected |
+
+## Reading time and cost
+
+`lean-determination-round-items.json` has a row for each claim and each fact:
+
+- `route` says how the claim got its result, for example `kept`, `rechecked`, `searched` or `stopped`.
+- `obstacles` lists what ruled out a refutation.
+- `steps` lists each search and proof attempt with its result. A proof step has one entry in `tries`
+  for each answer of the writer. It names the function and the lemmas that compiled, and its result is
+  `accepted`, `kept`, `asked_for_lemmas`, `refused`, `gave_up`, `bad_answer`, `model_failed` or
+  `tool_failed`. Lemmas about a called
+  function are listed, with their cost, under the claim or fact that asked for them first.
+- `cost` has the wall time, container time, model calls and tokens. `lean` has the Lean runs, their
+  time, and how long they waited for other users of the Lean container. The waiting time is an
+  estimate.
+- `preparation` is work for the whole run, such as compiling the models.
+
+Every model call is also in the run's telemetry as `MODEL_CALL_COMPLETED`, with its tokens.
+
+## How long it takes
+
+Measured before proofs were made in small pieces, with `copilot-prod-opus-5.6`, 2 workers and two Lean
+containers, on 14 made-up claims about real models of one Smoke C++ component. The host was busy, so these
+are upper bounds.
+
+| Work | Whole time | Lean | Tokens in / out |
+| --- | --- | --- | --- |
+| A refuted claim | 512 s (189 to 823) | 41 s | 161,000 / 55,000 |
+| A claim without a proof attempt | 6 to 71 s | 2 to 49 s | none |
+| A proved fact | 304 s (249 to 365) | 37 s | 82,000 / 31,000 |
+| A fact for which the writer gave up | about 60 s | 19 s | 52,000 / 2,100 |
+
+Almost all the time is the model writing. If half the claims need a proof, 250 claims take about 9 hours
+with 2 workers, plus the facts they rest on. More `workers` shorten this until the Lean containers are
+busy, at about 8 workers for one container.
+
+## Gaps
+
+The job ends with gaps that name each claim and fact that a failure or a limit left open.
+
+- **A model call, a proof check or a container fails:** Only that claim or fact is affected. The claim
+  is undecided because of `tool_failure` and the job goes on. A claim that rests on an unproved fact is
+  undecided because of `internal_fact_not_proved`.
+- **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
+  claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
+  cut off because of `resource_limit`. The next run continues with both. The order in which claims get
+  their turn depends only on their IDs, not on the tool or list that reported them. The facts that most
+  claims need come first.
+- **The Lean image cannot be started at all:** The job fails.
+
+An `undecided` result alone is not a gap. The result names its reasons.
+
+## Acceptance
+
+1. **A. Inputs:** Each result names the claim, statement, model, contract and checker by hash. Compare
+   them with the accepted outputs of the five jobs above.
+2. **B. Independent comparison:** Count the claims in the claim set and the results: every claim has
+   exactly one. For each `refuted` result, find the modules of its proof in `lean_proof_source`
+   and check them again, in the listed order, with the Lean image. For each `confirmed` result, run its
+   input in the native build again.
+3. **C. Gaps:** Compare the gaps with the claims that ended with `tool_failure`, `resource_limit` or
+   `not_reached`, and with the facts whose record says `unfinished`.
+4. **D. Baseline:** Keep the results and `lean-determination-round-items.json` of the accepted run.
+   Compare outcomes, reasons, time and model use with the next run.
+
+## Resume and invalidation
+
+An interrupted job starts over as a whole in a new attempt, like every other job. Nothing is read from
+the old attempt, but its model calls stay in the telemetry. A finished job is reused while its inputs,
+settings and code stay the same.
+
+A new run can keep decisions from an earlier round, as described under [Process](#process). Those come
+from the saved round that `job_lean_model_generation` names, not from an earlier attempt.
+
+<!-- generated:begin job=job_lean_determination -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+## Declared job contract
+
+Decide each claim by an accepted proof or a reproduced failing input, or record why neither exists.
+
+Job: `job_lean_determination`. Enabled in the dev recipe: **false**.
+Declarations describe possible work, not successful execution or consumed evidence.
+
+### Steps and tasks
+
+| Step | Task | Workers | Pool | Bound tool or gap | Handler |
+| --- | --- | --- | --- | --- | --- |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/job.py#L180) |
+
+### Accepted input declarations
+
+| Producer | Dataset | Schema | Channel | Availability | Missing policy |
+| --- | --- | --- | --- | --- | --- |
+| `job_lean_claim_intake` | `lean_claim_set` | `appsec-review/lean-claim-set/1` | current_out | required | reject |
+| `job_lean_model_generation` | `lean_component_contract` | `appsec-review/lean-component-contract/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_model_package` | `appsec-review/lean-source/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
+| `job_lean_correspondence` | `lean_function_correspondence` | `appsec-review/lean-function-correspondence/1` | current_out | optional | gap |
+| `job_lean_correspondence` | `lean_correspondence_round_items` | `appsec-review/lean-correspondence-round-items/1` | current_out | optional | gap |
+| `job_lean_proposition_freeze` | `lean_frozen_proposition` | `appsec-review/lean-frozen-proposition/1` | current_out | optional | gap |
+| `job_lean_proposition_freeze` | `lean_unfrozen_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
+| `job_lean_statement_check` | `lean_statement_check` | `appsec-review/lean-statement-check/1` | current_out | optional | gap |
+
+### Published dataset declarations
+
+| Dataset | Step | Schema | Stage | Indexes | MCP route |
+| --- | --- | --- | --- | --- | --- |
+| `lean_determination_result` | `publish` | `appsec-review/lean-determination-result/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_determination_round_items` | `publish` | `appsec-review/lean-determination-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_determination_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_fact_proof` | `publish` | `appsec-review/lean-fact-proof/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_fact_statement` | `publish` | `appsec-review/lean-fact-statement/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_proof_source` | `publish` | `appsec-review/lean-proof-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+
+Protected and artifact-only routes expose sanitized metadata, not payload access.
+
+### Model and guidance declarations
+
+These are job-level declarations; exact per-task selection is not declared ([T-147](../TODO.md)).
+
+```json
+{
+  "models": {
+    "default": {
+      "max_input_tokens": 128000,
+      "max_output_tokens": 32768,
+      "max_queries": 0,
+      "max_turns": 2,
+      "model": "claude-sonnet-5-5",
+      "provider": "claude-cli",
+      "reasoning": "high",
+      "thinking_min_output_tokens": 4096,
+      "timeout_seconds": 600
+    }
+  },
+  "retry": {
+    "max_attempts": 3,
+    "retry_on_invalid_output": true,
+    "retry_on_provider_error": true,
+    "retry_on_timeout": true
+  }
+}
+```
+
+- Role: [lean_proof_writer](../generated/guidance.md#roles-lean_proof_writer).
+- Task prompt: `write_lean_proof`.
+- Runtime skill: [lean-proof-search](../generated/guidance.md#runtime_skills-lean-proof-search).
+
+### Test selection
+
+| Tier | Files or selectors |
+| --- | --- |
+| acceptance | None declared |
+| integration | None declared |
+| live | None declared |
+| unit | `tests/unit/job_lean_determination/test_contract.py`<br>`tests/unit/job_lean_determination/test_facts.py`<br>`tests/unit/job_lean_determination/test_job.py`<br>`tests/unit/job_lean_determination/test_proving.py`<br>`tests/unit/job_lean_determination/test_rounds.py`<br>`tests/unit/job_lean_determination/test_shared_facts.py` |
+
+### Dagster placement
+
+Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **false**.
+
+Declared predecessors: `job_lean_correspondence`, `job_lean_statement_check`.
+
+### Declared dataflow
+
+```mermaid
+flowchart LR
+  job["job_lean_determination"]
+  producer0["job_lean_claim_intake"]
+  input0["lean_claim_set"]
+  input_schema0["appsec-review/lean-claim-set/1"]
+  producer0 --> input0 --> job
+  input0 -. schema .-> input_schema0
+  producer1["job_lean_model_generation"]
+  input1["lean_component_contract"]
+  input_schema1["appsec-review/lean-component-contract/1"]
+  producer1 --> input1 --> job
+  input1 -. schema .-> input_schema1
+  producer2["job_lean_model_generation"]
+  input2["lean_snapshot_inventory"]
+  input_schema2["appsec-review/lean-snapshot-inventory/1"]
+  producer2 --> input2 --> job
+  input2 -. schema .-> input_schema2
+  producer3["job_lean_model_generation"]
+  input3["lean_model_manifest"]
+  input_schema3["appsec-review/lean-model-manifest/1"]
+  producer3 --> input3 --> job
+  input3 -. schema .-> input_schema3
+  producer4["job_lean_model_generation"]
+  input4["lean_model_package"]
+  input_schema4["appsec-review/lean-source/1"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
+  producer5["job_lean_model_generation"]
+  input5["lean_model_generation_tool_io"]
+  input_schema5["appsec-review/container-execution/1"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
+  producer6["job_lean_correspondence"]
+  input6["lean_function_correspondence"]
+  input_schema6["appsec-review/lean-function-correspondence/1"]
+  producer6 --> input6 --> job
+  input6 -. schema .-> input_schema6
+  producer7["job_lean_correspondence"]
+  input7["lean_correspondence_round_items"]
+  input_schema7["appsec-review/lean-correspondence-round-items/1"]
+  producer7 --> input7 --> job
+  input7 -. schema .-> input_schema7
+  producer8["job_lean_proposition_freeze"]
+  input8["lean_frozen_proposition"]
+  input_schema8["appsec-review/lean-frozen-proposition/1"]
+  producer8 --> input8 --> job
+  input8 -. schema .-> input_schema8
+  producer9["job_lean_proposition_freeze"]
+  input9["lean_unfrozen_result"]
+  input_schema9["appsec-review/lean-determination-result/1"]
+  producer9 --> input9 --> job
+  input9 -. schema .-> input_schema9
+  producer10["job_lean_statement_check"]
+  input10["lean_statement_check"]
+  input_schema10["appsec-review/lean-statement-check/1"]
+  producer10 --> input10 --> job
+  input10 -. schema .-> input_schema10
+  output0["lean_determination_result"]
+  output_schema0["appsec-review/lean-determination-result/1"]
+  job --> output0
+  output0 -. schema .-> output_schema0
+  output1["lean_determination_round_items"]
+  output_schema1["appsec-review/lean-determination-round-items/1"]
+  job --> output1
+  output1 -. schema .-> output_schema1
+  output2["lean_determination_tool_io"]
+  output_schema2["appsec-review/container-execution/1"]
+  job --> output2
+  output2 -. schema .-> output_schema2
+  output3["lean_fact_proof"]
+  output_schema3["appsec-review/lean-fact-proof/1"]
+  job --> output3
+  output3 -. schema .-> output_schema3
+  output4["lean_fact_statement"]
+  output_schema4["appsec-review/lean-fact-statement/1"]
+  job --> output4
+  output4 -. schema .-> output_schema4
+  output5["lean_proof_source"]
+  output_schema5["appsec-review/lean-proof-source/1"]
+  job --> output5
+  output5 -. schema .-> output_schema5
+```
+
+<!-- generated:end -->

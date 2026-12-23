@@ -1,0 +1,985 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-notices",
+  "title": "Smoke C++ edge daemon: the queue of short notices",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.NoticeQueue.-NoticeQueue:9cba0ebf1e",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::NoticeQueue::~NoticeQueue",
+      "linkage_name": "_ZN12_GLOBAL__N_111NoticeQueueD2Ev",
+      "unit": "src/protocol.cpp",
+      "source_path": "src/protocol.cpp",
+      "start_line": 117,
+      "end_line": 117,
+      "preconditions": [
+        {
+          "precondition_id": "queue-storage",
+          "statement": "The object is a live, aligned NoticeQueue of 280 bytes.",
+          "lean_expr": "writable(this_, 280) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "queue-storage"
+          ]
+        },
+        {
+          "precondition_id": "queue-buffer",
+          "statement": "The queue owns a live block of exactly 256 bytes from new[] that does not overlap the queue.",
+          "lean_expr": "initialized(this_, 8) ∧ from_new_array(ptr(this_)) ∧ writable(ptr(this_), 256) ∧ ¬ writable(ptr(this_), 257) ∧ separate(ptr(this_), 256, this_, 280)",
+          "assumption_ids": [
+            "queue-buffer"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.NoticeQueue.NoticeQueue:4077a5bef9",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::NoticeQueue::NoticeQueue",
+      "linkage_name": "_ZN12_GLOBAL__N_111NoticeQueueC2Ev",
+      "unit": "src/protocol.cpp",
+      "source_path": "src/protocol.cpp",
+      "start_line": 116,
+      "end_line": 137,
+      "preconditions": [
+        {
+          "precondition_id": "queue-storage",
+          "statement": "The object is a live, aligned NoticeQueue of 280 bytes.",
+          "lean_expr": "writable(this_, 280) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "queue-storage"
+          ]
+        },
+        {
+          "precondition_id": "queue-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "queue-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.NoticeQueue.add:09c0e80210",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::NoticeQueue::add",
+      "linkage_name": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE",
+      "unit": "src/protocol.cpp",
+      "source_path": "src/protocol.cpp",
+      "start_line": 140,
+      "end_line": 149,
+      "preconditions": [
+        {
+          "precondition_id": "queue-storage",
+          "statement": "The object is a live, aligned NoticeQueue of 280 bytes.",
+          "lean_expr": "writable(this_, 280) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "queue-storage"
+          ]
+        },
+        {
+          "precondition_id": "queue-buffer",
+          "statement": "The queue owns a live block of exactly 256 bytes from new[] that does not overlap the queue.",
+          "lean_expr": "initialized(this_, 8) ∧ from_new_array(ptr(this_)) ∧ writable(ptr(this_), 256) ∧ ¬ writable(ptr(this_), 257) ∧ separate(ptr(this_), 256, this_, 280)",
+          "assumption_ids": [
+            "queue-buffer"
+          ]
+        },
+        {
+          "precondition_id": "queue-slots",
+          "statement": "There are 0 to 16 notices, and all 16 places are set and have a length of at most 256.",
+          "lean_expr": "plain(this_ + 8, 260) ∧ u32(this_ + 264) ≤ 16 ∧ u64(this_ + 16) ≤ 256 ∧ u64(this_ + 32) ≤ 256 ∧ u64(this_ + 48) ≤ 256 ∧ u64(this_ + 64) ≤ 256 ∧ u64(this_ + 80) ≤ 256 ∧ u64(this_ + 96) ≤ 256 ∧ u64(this_ + 112) ≤ 256 ∧ u64(this_ + 128) ≤ 256 ∧ u64(this_ + 144) ≤ 256 ∧ u64(this_ + 160) ≤ 256 ∧ u64(this_ + 176) ≤ 256 ∧ u64(this_ + 192) ≤ 256 ∧ u64(this_ + 208) ≤ 256 ∧ u64(this_ + 224) ≤ 256 ∧ u64(this_ + 240) ≤ 256 ∧ u64(this_ + 256) ≤ 256",
+          "assumption_ids": [
+            "queue-slots"
+          ]
+        },
+        {
+          "precondition_id": "queue-pending",
+          "statement": "The number of waiting bytes is at most 256.",
+          "lean_expr": "plain(this_ + 272, 8) ∧ u64(this_ + 272) ≤ 256",
+          "assumption_ids": [
+            "queue-pending"
+          ]
+        },
+        {
+          "precondition_id": "notice-text",
+          "statement": "text is empty or a range of at most 1023 set bytes apart from the queue and its block.",
+          "lean_expr": "text_coerce0.toNat ≤ 1023 ∧ (text_coerce0.toNat = 0 ∨ (plain(text_coerce1, text_coerce0.toNat) ∧ separate(text_coerce1, text_coerce0.toNat, this_, 280) ∧ separate(text_coerce1, text_coerce0.toNat, ptr(this_), 256)))",
+          "assumption_ids": [
+            "notice-text"
+          ]
+        },
+        {
+          "precondition_id": "notice-length",
+          "statement": "The text has at most 1011 bytes.",
+          "lean_expr": "text_coerce0.toNat ≤ 1011",
+          "assumption_ids": [
+            "notice-length"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.NoticeQueue.cancel:d5965075a1",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::NoticeQueue::cancel",
+      "linkage_name": "_ZN12_GLOBAL__N_111NoticeQueue6cancelEl",
+      "unit": "src/protocol.cpp",
+      "source_path": "src/protocol.cpp",
+      "start_line": 151,
+      "end_line": 161,
+      "preconditions": [
+        {
+          "precondition_id": "queue-storage",
+          "statement": "The object is a live, aligned NoticeQueue of 280 bytes.",
+          "lean_expr": "writable(this_, 280) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "queue-storage"
+          ]
+        },
+        {
+          "precondition_id": "queue-buffer",
+          "statement": "The queue owns a live block of exactly 256 bytes from new[] that does not overlap the queue.",
+          "lean_expr": "initialized(this_, 8) ∧ from_new_array(ptr(this_)) ∧ writable(ptr(this_), 256) ∧ ¬ writable(ptr(this_), 257) ∧ separate(ptr(this_), 256, this_, 280)",
+          "assumption_ids": [
+            "queue-buffer"
+          ]
+        },
+        {
+          "precondition_id": "queue-slots",
+          "statement": "There are 0 to 16 notices, and all 16 places are set and have a length of at most 256.",
+          "lean_expr": "plain(this_ + 8, 260) ∧ u32(this_ + 264) ≤ 16 ∧ u64(this_ + 16) ≤ 256 ∧ u64(this_ + 32) ≤ 256 ∧ u64(this_ + 48) ≤ 256 ∧ u64(this_ + 64) ≤ 256 ∧ u64(this_ + 80) ≤ 256 ∧ u64(this_ + 96) ≤ 256 ∧ u64(this_ + 112) ≤ 256 ∧ u64(this_ + 128) ≤ 256 ∧ u64(this_ + 144) ≤ 256 ∧ u64(this_ + 160) ≤ 256 ∧ u64(this_ + 176) ≤ 256 ∧ u64(this_ + 192) ≤ 256 ∧ u64(this_ + 208) ≤ 256 ∧ u64(this_ + 224) ≤ 256 ∧ u64(this_ + 240) ≤ 256 ∧ u64(this_ + 256) ≤ 256",
+          "assumption_ids": [
+            "queue-slots"
+          ]
+        },
+        {
+          "precondition_id": "queue-pending",
+          "statement": "The number of waiting bytes is at most 256.",
+          "lean_expr": "plain(this_ + 272, 8) ∧ u64(this_ + 272) ≤ 256",
+          "assumption_ids": [
+            "queue-pending"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.NoticeQueue.count:9b56ffd497",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::NoticeQueue::count",
+      "linkage_name": "_ZNK12_GLOBAL__N_111NoticeQueue5countEv",
+      "unit": "src/protocol.cpp",
+      "source_path": "src/protocol.cpp",
+      "start_line": 125,
+      "end_line": 125,
+      "preconditions": [
+        {
+          "precondition_id": "queue-storage",
+          "statement": "The object is a live, aligned NoticeQueue of 280 bytes.",
+          "lean_expr": "writable(this_, 280) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "queue-storage"
+          ]
+        },
+        {
+          "precondition_id": "queue-buffer",
+          "statement": "The queue owns a live block of exactly 256 bytes from new[] that does not overlap the queue.",
+          "lean_expr": "initialized(this_, 8) ∧ from_new_array(ptr(this_)) ∧ writable(ptr(this_), 256) ∧ ¬ writable(ptr(this_), 257) ∧ separate(ptr(this_), 256, this_, 280)",
+          "assumption_ids": [
+            "queue-buffer"
+          ]
+        },
+        {
+          "precondition_id": "queue-slots",
+          "statement": "There are 0 to 16 notices, and all 16 places are set and have a length of at most 256.",
+          "lean_expr": "plain(this_ + 8, 260) ∧ u32(this_ + 264) ≤ 16 ∧ u64(this_ + 16) ≤ 256 ∧ u64(this_ + 32) ≤ 256 ∧ u64(this_ + 48) ≤ 256 ∧ u64(this_ + 64) ≤ 256 ∧ u64(this_ + 80) ≤ 256 ∧ u64(this_ + 96) ≤ 256 ∧ u64(this_ + 112) ≤ 256 ∧ u64(this_ + 128) ≤ 256 ∧ u64(this_ + 144) ≤ 256 ∧ u64(this_ + 160) ≤ 256 ∧ u64(this_ + 176) ≤ 256 ∧ u64(this_ + 192) ≤ 256 ∧ u64(this_ + 208) ≤ 256 ∧ u64(this_ + 224) ≤ 256 ∧ u64(this_ + 240) ≤ 256 ∧ u64(this_ + 256) ≤ 256",
+          "assumption_ids": [
+            "queue-slots"
+          ]
+        },
+        {
+          "precondition_id": "queue-pending",
+          "statement": "The number of waiting bytes is at most 256.",
+          "lean_expr": "plain(this_ + 272, 8) ∧ u64(this_ + 272) ≤ 256",
+          "assumption_ids": [
+            "queue-pending"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.NoticeQueue.pending_bytes:42d8d48db2",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::NoticeQueue::pending_bytes",
+      "linkage_name": "_ZNK12_GLOBAL__N_111NoticeQueue13pending_bytesEv",
+      "unit": "src/protocol.cpp",
+      "source_path": "src/protocol.cpp",
+      "start_line": 126,
+      "end_line": 126,
+      "preconditions": [
+        {
+          "precondition_id": "queue-storage",
+          "statement": "The object is a live, aligned NoticeQueue of 280 bytes.",
+          "lean_expr": "writable(this_, 280) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "queue-storage"
+          ]
+        },
+        {
+          "precondition_id": "queue-buffer",
+          "statement": "The queue owns a live block of exactly 256 bytes from new[] that does not overlap the queue.",
+          "lean_expr": "initialized(this_, 8) ∧ from_new_array(ptr(this_)) ∧ writable(ptr(this_), 256) ∧ ¬ writable(ptr(this_), 257) ∧ separate(ptr(this_), 256, this_, 280)",
+          "assumption_ids": [
+            "queue-buffer"
+          ]
+        },
+        {
+          "precondition_id": "queue-slots",
+          "statement": "There are 0 to 16 notices, and all 16 places are set and have a length of at most 256.",
+          "lean_expr": "plain(this_ + 8, 260) ∧ u32(this_ + 264) ≤ 16 ∧ u64(this_ + 16) ≤ 256 ∧ u64(this_ + 32) ≤ 256 ∧ u64(this_ + 48) ≤ 256 ∧ u64(this_ + 64) ≤ 256 ∧ u64(this_ + 80) ≤ 256 ∧ u64(this_ + 96) ≤ 256 ∧ u64(this_ + 112) ≤ 256 ∧ u64(this_ + 128) ≤ 256 ∧ u64(this_ + 144) ≤ 256 ∧ u64(this_ + 160) ≤ 256 ∧ u64(this_ + 176) ≤ 256 ∧ u64(this_ + 192) ≤ 256 ∧ u64(this_ + 208) ≤ 256 ∧ u64(this_ + 224) ≤ 256 ∧ u64(this_ + 240) ≤ 256 ∧ u64(this_ + 256) ≤ 256",
+          "assumption_ids": [
+            "queue-slots"
+          ]
+        },
+        {
+          "precondition_id": "queue-pending",
+          "statement": "The number of waiting bytes is at most 256.",
+          "lean_expr": "plain(this_ + 272, 8) ∧ u64(this_ + 272) ≤ 256",
+          "assumption_ids": [
+            "queue-pending"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.NoticeQueue.take:4d99dff276",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::NoticeQueue::take",
+      "linkage_name": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "src/protocol.cpp",
+      "source_path": "src/protocol.cpp",
+      "start_line": 163,
+      "end_line": 179,
+      "preconditions": [
+        {
+          "precondition_id": "queue-storage",
+          "statement": "The object is a live, aligned NoticeQueue of 280 bytes.",
+          "lean_expr": "writable(this_, 280) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "queue-storage"
+          ]
+        },
+        {
+          "precondition_id": "queue-buffer",
+          "statement": "The queue owns a live block of exactly 256 bytes from new[] that does not overlap the queue.",
+          "lean_expr": "initialized(this_, 8) ∧ from_new_array(ptr(this_)) ∧ writable(ptr(this_), 256) ∧ ¬ writable(ptr(this_), 257) ∧ separate(ptr(this_), 256, this_, 280)",
+          "assumption_ids": [
+            "queue-buffer"
+          ]
+        },
+        {
+          "precondition_id": "queue-slots",
+          "statement": "There are 0 to 16 notices, and all 16 places are set and have a length of at most 256.",
+          "lean_expr": "plain(this_ + 8, 260) ∧ u32(this_ + 264) ≤ 16 ∧ u64(this_ + 16) ≤ 256 ∧ u64(this_ + 32) ≤ 256 ∧ u64(this_ + 48) ≤ 256 ∧ u64(this_ + 64) ≤ 256 ∧ u64(this_ + 80) ≤ 256 ∧ u64(this_ + 96) ≤ 256 ∧ u64(this_ + 112) ≤ 256 ∧ u64(this_ + 128) ≤ 256 ∧ u64(this_ + 144) ≤ 256 ∧ u64(this_ + 160) ≤ 256 ∧ u64(this_ + 176) ≤ 256 ∧ u64(this_ + 192) ≤ 256 ∧ u64(this_ + 208) ≤ 256 ∧ u64(this_ + 224) ≤ 256 ∧ u64(this_ + 240) ≤ 256 ∧ u64(this_ + 256) ≤ 256",
+          "assumption_ids": [
+            "queue-slots"
+          ]
+        },
+        {
+          "precondition_id": "queue-pending",
+          "statement": "The number of waiting bytes is at most 256.",
+          "lean_expr": "plain(this_ + 272, 8) ∧ u64(this_ + 272) ≤ 256",
+          "assumption_ids": [
+            "queue-pending"
+          ]
+        },
+        {
+          "precondition_id": "sent-string",
+          "statement": "out points to a live std::string apart from the queue and its block.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256)))",
+          "assumption_ids": [
+            "sent-string"
+          ]
+        },
+        {
+          "precondition_id": "sent-length",
+          "statement": "The text in out has at most 1015 bytes.",
+          "lean_expr": "u64(out + 8) ≤ 1015",
+          "assumption_ids": [
+            "sent-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "sent-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "sent-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "run_notice_script:6f80efeb6f",
+      "role": "entry",
+      "qualified_name": "run_notice_script",
+      "linkage_name": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/protocol.cpp",
+      "start_line": 183,
+      "end_line": 202,
+      "preconditions": [
+        {
+          "precondition_id": "script-text",
+          "statement": "script is a zero-terminated text of at most 1023 bytes.",
+          "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1023",
+          "assumption_ids": [
+            "script-text"
+          ]
+        },
+        {
+          "precondition_id": "script-result",
+          "statement": "out points to a new, empty std::string that does not overlap script.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+          "assumption_ids": [
+            "script-result"
+          ]
+        },
+        {
+          "precondition_id": "script-length",
+          "statement": "The text has at most 1015 bytes and does not end with a line feed or a carriage return.",
+          "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1015 ∧ (strlen(script) = 0 ∨ (u8(script + strlen(script) - 1) ≠ 10 ∧ u8(script + strlen(script) - 1) ≠ 13))",
+          "assumption_ids": [
+            "script-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "script-memory",
+          "statement": "Every request for memory during the call succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "script-memory"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "script-text",
+      "kind": "caller_obligation",
+      "statement": "script is a zero-terminated text of at most 1023 bytes. handle_studio_request passes the rest of the request line, which serve_once received into a static array of 1024 bytes and ended with a zero. The client chooses the text, so it can be empty or hold any bytes except zero.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-result",
+      "kind": "caller_obligation",
+      "statement": "out points to a new, empty std::string that does not overlap script. handle_studio_request declares it directly before the call and passes it on unchanged. The text of an empty string is stored inside the object, after a pointer and a length.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, with its new local string out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-length",
+      "kind": "caller_obligation",
+      "statement": "The text has at most 1015 bytes and does not end with a line feed or a carriage return. A request has at most 1023 bytes, the command word NOTICES and the space after it take 8 of them, and trim_line_end removes line ends before the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes on part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1015 ∧ (strlen(script) = 0 ∨ (u8(script + strlen(script) - 1) ≠ 10 ∧ u8(script + strlen(script) - 1) ≠ 13))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request",
+        "src/studio.cpp trim_line_end"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    },
+    {
+      "assumption_id": "script-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function makes one queue with a block of 256 bytes. The notices it sends have at most 1015 bytes together with their line feeds, and it adds three numbers and short constants, so it needs less than 32 KiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 32 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp run_notice_script: NoticeQueue queue, sent and *out = ..."
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "7dedd41a56dd6c4c161e081f007a1fa4e580c3d8f4aa4747031af6775eb16548"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17run_notice_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "queue-storage",
+      "kind": "caller_obligation",
+      "statement": "The object is a live, aligned NoticeQueue of 280 bytes. run_notice_script keeps the only one in a local variable, and take passes it on to cancel.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_notice_script, with its local variable queue",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 280) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp run_notice_script: NoticeQueue queue",
+        "src/protocol.cpp class NoticeQueue"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE@src/protocol.cpp",
+          "sha256": "11876746b04f6cd53577b8ad6e3964528dfa242356fe84395fcf4661323021d9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
+          "sha256": "e09c19f720bc23b6b88202d2267052a5d8eec777a2b4af85ec89642b4e31d6ed"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue6cancelEl@src/protocol.cpp",
+          "sha256": "d5e438c12e5d78a2be555bbf56dfdec7536aaa086387def1b0168cf24da77cca"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueC2Ev@src/protocol.cpp",
+          "sha256": "22cefefe2d696560ae01ffa358bafabe312690b7655f7cfaae66e6f92915f208"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueD2Ev@src/protocol.cpp",
+          "sha256": "e7b8987870bef61fc05f747f60b4d0cf4da94c4be74f08ea701a21a029b698a3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111NoticeQueue13pending_bytesEv@src/protocol.cpp",
+          "sha256": "41cea3f73ee2382ad32ea51e183df701cd4da7e7ca5475bf47df44d9b8e6decb"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111NoticeQueue5countEv@src/protocol.cpp",
+          "sha256": "1870cf1118b5b188b35135971a45cde161509824892ded9286d1dc00e7041d6c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "queue-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The constructor makes one block of 256 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for one block of 256 bytes",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp NoticeQueue::NoticeQueue: new char[kNoticeBytes]"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueC2Ev@src/protocol.cpp",
+          "sha256": "cea951443fc5bc8491da7eb69222a3e450530904977173c5817634bad62fcf28"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueC2Ev@src/protocol.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "queue-buffer",
+      "kind": "data_invariant",
+      "statement": "The queue owns a live block of exactly 256 bytes from new[], which does not overlap the queue. The constructor makes the block and the destructor releases it. No other function changes the pointer. The field is private and the queue can't be copied, so no other code has the block.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of NoticeQueue",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 8) ∧ from_new_array(ptr(this_)) ∧ writable(ptr(this_), 256) ∧ ¬ writable(ptr(this_), 257) ∧ separate(ptr(this_), 256, this_, 280)",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp class NoticeQueue",
+        "src/protocol.cpp NoticeQueue::NoticeQueue and ~NoticeQueue"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE@src/protocol.cpp",
+          "sha256": "fdc47892f61bf9bb6f111de2c15d98285d36c769567b2778c1b6574d533b2328"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
+          "sha256": "bc7cd8f958b611e4f51e0fe86b90b678bf178e120486050c942c14a20ff497af"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue6cancelEl@src/protocol.cpp",
+          "sha256": "0639b3fb2fb438ba2636cb0bbfc6002cb9e3012662ad38059e413cfcbfadaeb4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueC2Ev@src/protocol.cpp",
+          "sha256": "cea951443fc5bc8491da7eb69222a3e450530904977173c5817634bad62fcf28"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueD2Ev@src/protocol.cpp",
+          "sha256": "38bab61f86de1dc21bb3d2f64574f2be142d0a75066d2e116716b72b1b4eb7c7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111NoticeQueue13pending_bytesEv@src/protocol.cpp",
+          "sha256": "e156063d797736da732c106d552105474d2cc374c394005ab7045f9c95990cd0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111NoticeQueue5countEv@src/protocol.cpp",
+          "sha256": "db48cb247f930a684cbbff9186814c5cfcd4334a67f08681e3b1a823317aa4c6"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::NoticeQueue"
+        ],
+        "established_by": [
+          "anonymous-namespace-.NoticeQueue.NoticeQueue:4077a5bef9"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.NoticeQueue.add:09c0e80210",
+          "anonymous-namespace-.NoticeQueue.cancel:d5965075a1",
+          "anonymous-namespace-.NoticeQueue.take:4d99dff276",
+          "anonymous-namespace-.NoticeQueue.count:9b56ffd497",
+          "anonymous-namespace-.NoticeQueue.pending_bytes:42d8d48db2"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.NoticeQueue.-NoticeQueue:9cba0ebf1e"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "queue-slots",
+      "kind": "data_invariant",
+      "statement": "The number of notices is between 0 and 16. The offset and the length of all 16 places are set, and no length is above 256. The constructor sets everything to zero. add writes a place only if there are fewer than 16 notices, and only with a length of at most 256. cancel and take move places forward, and take lowers offsets. All five have to keep this. The fields are private, so no other code writes them.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of NoticeQueue",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_ + 8, 260) ∧ u32(this_ + 264) ≤ 16 ∧ u64(this_ + 16) ≤ 256 ∧ u64(this_ + 32) ≤ 256 ∧ u64(this_ + 48) ≤ 256 ∧ u64(this_ + 64) ≤ 256 ∧ u64(this_ + 80) ≤ 256 ∧ u64(this_ + 96) ≤ 256 ∧ u64(this_ + 112) ≤ 256 ∧ u64(this_ + 128) ≤ 256 ∧ u64(this_ + 144) ≤ 256 ∧ u64(this_ + 160) ≤ 256 ∧ u64(this_ + 176) ≤ 256 ∧ u64(this_ + 192) ≤ 256 ∧ u64(this_ + 208) ≤ 256 ∧ u64(this_ + 224) ≤ 256 ∧ u64(this_ + 240) ≤ 256 ∧ u64(this_ + 256) ≤ 256",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp class NoticeQueue",
+        "src/protocol.cpp NoticeQueue::add, cancel and take"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE@src/protocol.cpp",
+          "sha256": "fdc47892f61bf9bb6f111de2c15d98285d36c769567b2778c1b6574d533b2328"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
+          "sha256": "bc7cd8f958b611e4f51e0fe86b90b678bf178e120486050c942c14a20ff497af"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue6cancelEl@src/protocol.cpp",
+          "sha256": "0639b3fb2fb438ba2636cb0bbfc6002cb9e3012662ad38059e413cfcbfadaeb4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueC2Ev@src/protocol.cpp",
+          "sha256": "cea951443fc5bc8491da7eb69222a3e450530904977173c5817634bad62fcf28"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueD2Ev@src/protocol.cpp",
+          "sha256": "38bab61f86de1dc21bb3d2f64574f2be142d0a75066d2e116716b72b1b4eb7c7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111NoticeQueue13pending_bytesEv@src/protocol.cpp",
+          "sha256": "e156063d797736da732c106d552105474d2cc374c394005ab7045f9c95990cd0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111NoticeQueue5countEv@src/protocol.cpp",
+          "sha256": "db48cb247f930a684cbbff9186814c5cfcd4334a67f08681e3b1a823317aa4c6"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::NoticeQueue"
+        ],
+        "established_by": [
+          "anonymous-namespace-.NoticeQueue.NoticeQueue:4077a5bef9"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.NoticeQueue.add:09c0e80210",
+          "anonymous-namespace-.NoticeQueue.cancel:d5965075a1",
+          "anonymous-namespace-.NoticeQueue.take:4d99dff276",
+          "anonymous-namespace-.NoticeQueue.count:9b56ffd497",
+          "anonymous-namespace-.NoticeQueue.pending_bytes:42d8d48db2"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.NoticeQueue.-NoticeQueue:9cba0ebf1e"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "queue-pending",
+      "kind": "data_invariant",
+      "statement": "The number of waiting bytes is set and at most 256. It is the sum of the lengths of the notices in the queue. The constructor sets it to zero, add refuses a notice that would take it above 256, and cancel subtracts the length of the notice it removes. The formal text says only that the number is at most 256, because the sum over up to 16 notices is longer than the format allows. That alone does not show that cancel keeps it, so the fact is expected to stay unproved. The field is private, so no other code writes it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of NoticeQueue",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_ + 272, 8) ∧ u64(this_ + 272) ≤ 256",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp class NoticeQueue",
+        "src/protocol.cpp NoticeQueue::add and cancel"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE@src/protocol.cpp",
+          "sha256": "fdc47892f61bf9bb6f111de2c15d98285d36c769567b2778c1b6574d533b2328"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
+          "sha256": "bc7cd8f958b611e4f51e0fe86b90b678bf178e120486050c942c14a20ff497af"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue6cancelEl@src/protocol.cpp",
+          "sha256": "0639b3fb2fb438ba2636cb0bbfc6002cb9e3012662ad38059e413cfcbfadaeb4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueC2Ev@src/protocol.cpp",
+          "sha256": "cea951443fc5bc8491da7eb69222a3e450530904977173c5817634bad62fcf28"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueueD2Ev@src/protocol.cpp",
+          "sha256": "38bab61f86de1dc21bb3d2f64574f2be142d0a75066d2e116716b72b1b4eb7c7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111NoticeQueue13pending_bytesEv@src/protocol.cpp",
+          "sha256": "e156063d797736da732c106d552105474d2cc374c394005ab7045f9c95990cd0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111NoticeQueue5countEv@src/protocol.cpp",
+          "sha256": "db48cb247f930a684cbbff9186814c5cfcd4334a67f08681e3b1a823317aa4c6"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::NoticeQueue"
+        ],
+        "established_by": [
+          "anonymous-namespace-.NoticeQueue.NoticeQueue:4077a5bef9"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.NoticeQueue.add:09c0e80210",
+          "anonymous-namespace-.NoticeQueue.cancel:d5965075a1",
+          "anonymous-namespace-.NoticeQueue.take:4d99dff276",
+          "anonymous-namespace-.NoticeQueue.count:9b56ffd497",
+          "anonymous-namespace-.NoticeQueue.pending_bytes:42d8d48db2"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.NoticeQueue.-NoticeQueue:9cba0ebf1e"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "notice-text",
+      "kind": "caller_obligation",
+      "statement": "text is empty or a range of at most 1023 readable, set bytes that overlaps neither the queue nor its block. run_notice_script passes the part of a command after the colon. next_script_op takes it from the script, which lies in the static request line of serve_once. The client chooses the bytes, and they can have any value except zero.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_notice_script, with op.arg from next_script_op",
+      "formal_role": "hypothesis",
+      "lean_expr": "text_coerce0.toNat ≤ 1023 ∧ (text_coerce0.toNat = 0 ∨ (plain(text_coerce1, text_coerce0.toNat) ∧ separate(text_coerce1, text_coerce0.toNat, this_, 280) ∧ separate(text_coerce1, text_coerce0.toNat, ptr(this_), 256)))",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp run_notice_script: queue.add(op.arg)",
+        "src/script.cpp next_script_op",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "b1f58c76facec0187ae0bc58fb43cba745171da99b9f387187d1b52c82197952"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE@src/protocol.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "notice-length",
+      "kind": "caller_obligation",
+      "statement": "The text has at most 1011 bytes. A request has at most 1023 bytes, and the command word NOTICES, the space after it and add: take 12.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_notice_script, with a part of the request line that serve_once received",
+      "formal_role": "hypothesis",
+      "lean_expr": "text_coerce0.toNat ≤ 1011",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp run_notice_script: queue.add(op.arg)",
+        "src/script.cpp next_script_op",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "b1f58c76facec0187ae0bc58fb43cba745171da99b9f387187d1b52c82197952"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE@src/protocol.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sent-string",
+      "kind": "caller_obligation",
+      "statement": "out points to a live, aligned std::string. run_notice_script passes its local variable sent, which only take changes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the object nor its block overlaps the queue or the block of the queue.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_notice_script, with its local variable sent",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, this_, 280) ∧ separate(out, 32, ptr(this_), 256) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 280) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(this_), 256)))",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp run_notice_script: std::string sent, queue.take(&sent)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
+          "sha256": "e09c19f720bc23b6b88202d2267052a5d8eec777a2b4af85ec89642b4e31d6ed"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sent-length",
+      "kind": "caller_obligation",
+      "statement": "The text in out has at most 1015 bytes. take adds one line feed and one notice at a time. The command that queued the notice was at least four bytes longer than the notice and is used only once, and all commands together have at most 1015 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_notice_script, which starts with an empty text",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(out + 8) ≤ 1015",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp run_notice_script: std::string sent, queue.add and queue.take",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "b1f58c76facec0187ae0bc58fb43cba745171da99b9f387187d1b52c82197952"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue3addESt17basic_string_viewIcSt11char_traitsIcEE@src/protocol.cpp",
+          "sha256": "fdc47892f61bf9bb6f111de2c15d98285d36c769567b2778c1b6574d533b2328"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sent-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function adds at most 257 bytes to a text of at most 1015. A std::string doubles its block when it is full, so the function needs less than 4 KiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and the repository has no file that deploys the daemon or limits its memory.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 4 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp NoticeQueue::take: push_back and append"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
+          "sha256": "bc7cd8f958b611e4f51e0fe86b90b678bf178e120486050c942c14a20ff497af"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111NoticeQueue4takeEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/protocol.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "cpp-library",
+      "analysed": "The C++ library of GCC in the image the program is built in. Its std::string_view holds the length in the first 8 bytes and the pointer in the next 8.",
+      "deployed": "Not known: nothing in the repository names the C++ library that the daemon is built with. Another one can store them the other way round.",
+      "assumptions": [
+        "notice-text",
+        "notice-length"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}

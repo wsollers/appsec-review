@@ -1,0 +1,1740 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp",
+  "title": "Smoke C++ game datagrams, session tickets and SHA-256 (gameserver/src/udp_protocol.hpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.hex_encode:7ca256a2d2",
+      "role": "entry",
+      "qualified_name": "studio_udp::hex_encode",
+      "linkage_name": "_ZN10studio_udp10hex_encodeB5cxx11EPKhm",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 157,
+      "end_line": 166,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "encoder-result"
+          ]
+        },
+        {
+          "precondition_id": "input-readable",
+          "statement": "data has len initialized bytes, at most 1 MiB, apart from the result.",
+          "lean_expr": "plain(data, len.toNat) ∧ len.toNat ≤ 0x100000 ∧ separate(agg_result, 32, data, len.toNat)",
+          "assumption_ids": [
+            "encoder-bytes"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "encoder-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.write_be32:218c161b24",
+      "role": "internal",
+      "qualified_name": "studio_udp::write_be32",
+      "linkage_name": "_ZN10studio_udp10write_be32EPhj",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 54,
+      "end_line": 59,
+      "preconditions": [
+        {
+          "precondition_id": "four-bytes",
+          "statement": "p has 4 writable bytes.",
+          "lean_expr": "writable(p, 4)",
+          "assumption_ids": [
+            "be32-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.hmac_sha256:4129f5a617",
+      "role": "entry",
+      "qualified_name": "studio_udp::hmac_sha256",
+      "linkage_name": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 359,
+      "end_line": 383,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has 32 writable bytes.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 1)",
+          "assumption_ids": [
+            "digest-storage"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "key and message are live std::string objects that do not overlap the result.",
+          "lean_expr": "aligned(key, 8) ∧ u64(key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(key), u64(key + 8) + 1) ∧ aligned(message, 8) ∧ u64(message + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(message), u64(message + 8) + 1) ∧ separate(agg_result, 32, key, 32) ∧ separate(agg_result, 32, ptr(key), u64(key + 8) + 1) ∧ separate(agg_result, 32, message, 32) ∧ separate(agg_result, 32, ptr(message), u64(message + 8) + 1)",
+          "assumption_ids": [
+            "hmac-inputs"
+          ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+          "assumption_ids": [
+            "mac-key-text"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "key has at most 128 KiB.",
+          "lean_expr": "u64(key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "mac-key-size"
+          ]
+        },
+        {
+          "precondition_id": "message-size",
+          "statement": "message has between 1 and 65534 bytes.",
+          "lean_expr": "1 ≤ u64(message + 8) ∧ u64(message + 8) < 65535",
+          "assumption_ids": [
+            "mac-message-size"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "ticket-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.pack_datagram:45c26e4090",
+      "role": "entry",
+      "qualified_name": "studio_udp::pack_datagram",
+      "linkage_name": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE",
+      "unit": "gameserver/src/udp_protocol_test.cpp",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 61,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "datagram-result"
+          ]
+        },
+        {
+          "precondition_id": "payload-value",
+          "statement": "payload is a live JSON value.",
+          "lean_expr": "aligned(payload, 8)",
+          "assumption_ids": [
+            "datagram-json"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.pack_datagram:5afaea1abf",
+      "role": "entry",
+      "qualified_name": "studio_udp::pack_datagram",
+      "linkage_name": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 61,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "datagram-result"
+          ]
+        },
+        {
+          "precondition_id": "payload-value",
+          "statement": "payload is a live JSON value.",
+          "lean_expr": "aligned(payload, 8)",
+          "assumption_ids": [
+            "datagram-json"
+          ]
+        },
+        {
+          "precondition_id": "reply-or-ping",
+          "statement": "payload is a JSON object, and the message is a reply or the health check.",
+          "lean_expr": "initialized(payload, 4) ∧ u32(payload) = 1 ∧ (128 ≤ opcode.toNat ∨ (opcode.toNat = 4 ∧ sequence.toNat = 1))",
+          "assumption_ids": [
+            "datagram-server-messages"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.unpack_datagram:4627f7e9eb",
+      "role": "entry",
+      "qualified_name": "studio_udp::unpack_datagram",
+      "linkage_name": "_ZN10studio_udp15unpack_datagramEPKhmRNS_13DatagramFrameE",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 75,
+      "end_line": 92,
+      "preconditions": [
+        {
+          "precondition_id": "input-readable",
+          "statement": "data has len initialized bytes.",
+          "lean_expr": "plain(data, len.toNat)",
+          "assumption_ids": [
+            "datagram-input"
+          ]
+        },
+        {
+          "precondition_id": "frame-storage",
+          "statement": "out is a live, aligned DatagramFrame apart from the input.",
+          "lean_expr": "writable(out, 144) ∧ aligned(out, 8) ∧ separate(out, 144, data, len.toNat)",
+          "assumption_ids": [
+            "datagram-frame-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.base64url_decode:b39ba9f2fb",
+      "role": "internal",
+      "qualified_name": "studio_udp::base64url_decode",
+      "linkage_name": "_ZN10studio_udp16base64url_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERS5_",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 203,
+      "end_line": 254,
+      "preconditions": [
+        {
+          "precondition_id": "input-text",
+          "statement": "input is a live std::string.",
+          "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(input), u64(input + 8) + 1)",
+          "assumption_ids": [
+            "payload-text"
+          ]
+        },
+        {
+          "precondition_id": "result-string",
+          "statement": "out is a short std::string stored inside the object, apart from input.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15 ∧ separate(out, 32, input, 32) ∧ separate(out, 32, ptr(input), u64(input + 8) + 1)",
+          "assumption_ids": [
+            "payload-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "ticket-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.base64url_encode:954bf7ccbc",
+      "role": "entry",
+      "qualified_name": "studio_udp::base64url_encode",
+      "linkage_name": "_ZN10studio_udp16base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 168,
+      "end_line": 201,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "encoder-result"
+          ]
+        },
+        {
+          "precondition_id": "input-text",
+          "statement": "input is a live std::string of at most 1 MiB, apart from the result.",
+          "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x100000 ∧ plain(ptr(input), u64(input + 8) + 1) ∧ separate(agg_result, 32, input, 32) ∧ separate(agg_result, 32, ptr(input), u64(input + 8) + 1)",
+          "assumption_ids": [
+            "encoder-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "encoder-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.verify_session_ticket:2764a474e9",
+      "role": "entry",
+      "qualified_name": "studio_udp::verify_session_ticket",
+      "linkage_name": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE",
+      "unit": "gameserver/src/udp_protocol_test.cpp",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 385,
+      "end_line": 452,
+      "preconditions": [
+        {
+          "precondition_id": "ticket-text",
+          "statement": "token and hmac_key are live std::string objects.",
+          "lean_expr": "aligned(token, 8) ∧ u64(token + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(token), u64(token + 8) + 1) ∧ aligned(hmac_key, 8) ∧ u64(hmac_key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hmac_key), u64(hmac_key + 8) + 1)",
+          "assumption_ids": [
+            "ticket-text"
+          ]
+        },
+        {
+          "precondition_id": "claims-storage",
+          "statement": "out is a new SessionTicketClaims with four empty strings and expiry time 0, apart from the arguments.",
+          "lean_expr": "writable(out, 136) ∧ aligned(out, 8) ∧ ptr(out + 0) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ ptr(out + 32) = out + 48 ∧ u64(out + 40) = 0 ∧ u8(out + 48) = 0 ∧ ptr(out + 64) = out + 80 ∧ u64(out + 72) = 0 ∧ u8(out + 80) = 0 ∧ ptr(out + 96) = out + 112 ∧ u64(out + 104) = 0 ∧ u8(out + 112) = 0 ∧ u64(out + 128) = 0 ∧ separate(out, 136, token, 32) ∧ separate(out, 136, ptr(token), u64(token + 8) + 1) ∧ separate(out, 136, hmac_key, 32) ∧ separate(out, 136, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+          "assumption_ids": [
+            "ticket-claims-storage"
+          ]
+        },
+        {
+          "precondition_id": "ticket-size",
+          "statement": "token has fewer than 65535 bytes.",
+          "lean_expr": "u64(token + 8) < 65535",
+          "assumption_ids": [
+            "ticket-size"
+          ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "hmac_key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+          "assumption_ids": [
+            "ticket-key-text"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "hmac_key has at most 128 KiB.",
+          "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "ticket-key-size"
+          ]
+        },
+        {
+          "precondition_id": "clock-range",
+          "statement": "now_epoch_sec is between 0 and 2^40.",
+          "lean_expr": "0 ≤ now_epoch_sec.toInt ∧ now_epoch_sec.toInt ≤ 0x10000000000",
+          "assumption_ids": [
+            "ticket-clock-range"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "ticket-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.verify_session_ticket:d0d01b099c",
+      "role": "entry",
+      "qualified_name": "studio_udp::verify_session_ticket",
+      "linkage_name": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 385,
+      "end_line": 452,
+      "preconditions": [
+        {
+          "precondition_id": "ticket-text",
+          "statement": "token and hmac_key are live std::string objects.",
+          "lean_expr": "aligned(token, 8) ∧ u64(token + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(token), u64(token + 8) + 1) ∧ aligned(hmac_key, 8) ∧ u64(hmac_key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hmac_key), u64(hmac_key + 8) + 1)",
+          "assumption_ids": [
+            "ticket-text"
+          ]
+        },
+        {
+          "precondition_id": "claims-storage",
+          "statement": "out is a new SessionTicketClaims with four empty strings and expiry time 0, apart from the arguments.",
+          "lean_expr": "writable(out, 136) ∧ aligned(out, 8) ∧ ptr(out + 0) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ ptr(out + 32) = out + 48 ∧ u64(out + 40) = 0 ∧ u8(out + 48) = 0 ∧ ptr(out + 64) = out + 80 ∧ u64(out + 72) = 0 ∧ u8(out + 80) = 0 ∧ ptr(out + 96) = out + 112 ∧ u64(out + 104) = 0 ∧ u8(out + 112) = 0 ∧ u64(out + 128) = 0 ∧ separate(out, 136, token, 32) ∧ separate(out, 136, ptr(token), u64(token + 8) + 1) ∧ separate(out, 136, hmac_key, 32) ∧ separate(out, 136, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+          "assumption_ids": [
+            "ticket-claims-storage"
+          ]
+        },
+        {
+          "precondition_id": "ticket-size",
+          "statement": "token has fewer than 65535 bytes.",
+          "lean_expr": "u64(token + 8) < 65535",
+          "assumption_ids": [
+            "ticket-size"
+          ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "hmac_key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+          "assumption_ids": [
+            "ticket-key-text"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "hmac_key has at most 128 KiB.",
+          "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "ticket-key-size"
+          ]
+        },
+        {
+          "precondition_id": "clock-range",
+          "statement": "now_epoch_sec is between 0 and 2^40.",
+          "lean_expr": "0 ≤ now_epoch_sec.toInt ∧ now_epoch_sec.toInt ≤ 0x10000000000",
+          "assumption_ids": [
+            "ticket-clock-range"
+          ]
+        },
+        {
+          "precondition_id": "decoded-token",
+          "statement": "token contains no zero byte.",
+          "lean_expr": "terminated(ptr(token)) ∧ strlen(ptr(token)) = u64(token + 8)",
+          "assumption_ids": [
+            "ticket-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "ticket-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.detail.b64u_value:a3d5c75240",
+      "role": "internal",
+      "qualified_name": "studio_udp::detail::b64u_value",
+      "linkage_name": "_ZN10studio_udp6detail10b64u_valueEh",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 131,
+      "end_line": 138,
+      "preconditions": []
+    },
+    {
+      "function_id": "studio_udp.detail.hex_nibble:fc0ce14e1e",
+      "role": "internal",
+      "qualified_name": "studio_udp::detail::hex_nibble",
+      "linkage_name": "_ZN10studio_udp6detail10hex_nibbleEcRh",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 100,
+      "end_line": 114,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "out is one writable byte.",
+          "lean_expr": "writable(out, 1)",
+          "assumption_ids": [
+            "nibble-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.detail.hex_decode_32:6150294118",
+      "role": "internal",
+      "qualified_name": "studio_udp::detail::hex_decode_32",
+      "linkage_name": "_ZN10studio_udp6detail13hex_decode_32ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt5arrayIhLm32EE",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 116,
+      "end_line": 129,
+      "preconditions": [
+        {
+          "precondition_id": "input-text",
+          "statement": "hex is a live std::string.",
+          "lean_expr": "aligned(hex, 8) ∧ u64(hex + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hex), u64(hex + 8) + 1)",
+          "assumption_ids": [
+            "signature-text"
+          ]
+        },
+        {
+          "precondition_id": "result-storage",
+          "statement": "out has 32 writable bytes that do not overlap the string.",
+          "lean_expr": "writable(out, 32) ∧ separate(out, 32, hex, 32) ∧ separate(out, 32, ptr(hex), u64(hex + 8) + 1)",
+          "assumption_ids": [
+            "signature-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.detail.parse_positive_int64:92657a2cce",
+      "role": "internal",
+      "qualified_name": "studio_udp::detail::parse_positive_int64",
+      "linkage_name": "_ZN10studio_udp6detail20parse_positive_int64ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 140,
+      "end_line": 153,
+      "preconditions": [
+        {
+          "precondition_id": "input-text",
+          "statement": "text is a live std::string.",
+          "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1)",
+          "assumption_ids": [
+            "expiry-text"
+          ]
+        },
+        {
+          "precondition_id": "result-storage",
+          "statement": "out is a live, aligned 64-bit integer apart from the string.",
+          "lean_expr": "writable(out, 8) ∧ aligned(out, 8) ∧ separate(out, 8, text, 32) ∧ separate(out, 8, ptr(text), u64(text + 8) + 1)",
+          "assumption_ids": [
+            "expiry-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.detail.rotr32:60d7b9a81e",
+      "role": "internal",
+      "qualified_name": "studio_udp::detail::rotr32",
+      "linkage_name": "_ZN10studio_udp6detail6rotr32Ejj",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 96,
+      "end_line": 97,
+      "preconditions": [
+        {
+          "precondition_id": "count-range",
+          "statement": "n is between 1 and 31.",
+          "lean_expr": "1 ≤ n.toNat ∧ n.toNat ≤ 31",
+          "assumption_ids": [
+            "rotation-count"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.sha256:75267a87cc",
+      "role": "internal",
+      "qualified_name": "studio_udp::sha256",
+      "linkage_name": "_ZN10studio_udp6sha256EPKhm",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 256,
+      "end_line": 353,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has 32 writable bytes.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 1)",
+          "assumption_ids": [
+            "digest-storage"
+          ]
+        },
+        {
+          "precondition_id": "input-readable",
+          "statement": "data has len initialized bytes that do not overlap the result.",
+          "lean_expr": "plain(data, len.toNat) ∧ separate(agg_result, 32, data, len.toNat)",
+          "assumption_ids": [
+            "digest-input"
+          ]
+        },
+        {
+          "precondition_id": "input-size",
+          "statement": "len is below 2^47.",
+          "lean_expr": "len.toNat < 0x800000000000",
+          "assumption_ids": [
+            "digest-input-size"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "ticket-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.sha256:a89845ccaf",
+      "role": "entry",
+      "qualified_name": "studio_udp::sha256",
+      "linkage_name": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 355,
+      "end_line": 356,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has 32 writable bytes.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 1)",
+          "assumption_ids": [
+            "digest-storage"
+          ]
+        },
+        {
+          "precondition_id": "input-text",
+          "statement": "input is a live std::string that does not overlap the result.",
+          "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(input), u64(input + 8) + 1) ∧ separate(agg_result, 32, input, 32) ∧ separate(agg_result, 32, ptr(input), u64(input + 8) + 1)",
+          "assumption_ids": [
+            "digest-text"
+          ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "input is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(input)) ∧ strlen(ptr(input)) = u64(input + 8) ∧ 1 ≤ u64(input + 8)",
+          "assumption_ids": [
+            "digest-key-text"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "input has at most 128 KiB.",
+          "lean_expr": "u64(input + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "digest-key-size"
+          ]
+        },
+        {
+          "precondition_id": "long-key-or-test-text",
+          "statement": "input is longer than 64 bytes or is the text abc.",
+          "lean_expr": "65 ≤ u64(input + 8) ∨ (u64(input + 8) = 3 ∧ u16(ptr(input)) = 0x6261 ∧ u8(ptr(input) + 2) = 0x63)",
+          "assumption_ids": [
+            "digest-calls"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "ticket-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.read_be32:92815106da",
+      "role": "entry",
+      "qualified_name": "studio_udp::read_be32",
+      "linkage_name": "_ZN10studio_udp9read_be32EPKh",
+      "source_path": "gameserver/src/udp_protocol.hpp",
+      "start_line": 47,
+      "end_line": 51,
+      "preconditions": [
+        {
+          "precondition_id": "four-bytes",
+          "statement": "p has 4 initialized bytes.",
+          "lean_expr": "plain(p, 4)",
+          "assumption_ids": [
+            "be32-input"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port, which main receives and passes to handle_datagram. Any host that can reach the port chooses its bytes and its length.",
+      "calls": []
+    },
+    {
+      "interface_id": "ping-reply",
+      "description": "The answer that the program receives when it is started with --ping. The host it was told to ask chooses the bytes.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings",
+      "description": "The command line and the environment variables the program is started with, which include the key for session tickets. Whoever starts the program chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "be32-input",
+      "kind": "caller_obligation",
+      "statement": "p points to at least 4 initialized bytes. unpack_datagram and handle_datagram read bytes 4 to 7 of a datagram after rejecting anything shorter than the 8-byte header. run_ping reads bytes 4 to 7 of a zero-filled 4096-byte vector. sha256 reads words from complete 64-byte blocks of a vector it filled itself. Whoever sent the datagram chooses its bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "unpack_datagram, sha256, StudioUdpServer::handle_datagram and run_ping",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(p, 4)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: unpack_datagram, sha256",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, run_ping"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9read_be32EPKh",
+          "sha256": "7f5c45e4a11fb8578fc12fa7b4b1f59313d7aea42fe5789f55c1433679fd186a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "be32-output",
+      "kind": "caller_obligation",
+      "statement": "p points to at least 4 writable bytes. pack_datagram passes byte 4 of a new vector that holds at least the 8-byte header. sha256 passes the positions 0, 4, up to 28 of its local 32-byte digest.",
+      "guarantor": "caller",
+      "guarantor_detail": "pack_datagram and sha256, the only callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(p, 4)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: pack_datagram, sha256"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10write_be32EPhj",
+          "sha256": "55ce18b59bf6f2cc65f687349d297503633435df18c293c0a791d1acf27d8d2e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZNSt6vectorIhSaIhEE6insertIPKhvEEN9__gnu_cxx17__normal_iteratorIPhS1_EENS6_IS4_S1_EET_SA_",
+      "kind": "library_behavior",
+      "statement": "std::vector<uint8_t>::insert copies the bytes from arg3 up to arg4 to the position arg2 of the vector at arg1. It is described only for the end of a vector that already has room for them, and for bytes outside the vector. Then it writes the copies behind the last byte, moves the end of the vector behind them and returns arg2. It throws nothing, frees nothing and changes no other memory. sha256 reserves the padded length before its only call.",
+      "guarantor": "library",
+      "guarantor_detail": "The C++ library headers bits/stl_vector.h and bits/vector.tcc, as the analysed build compiles them",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires readable(arg1, 24) ∧ aligned(arg1, 8) ∧ initialized(arg1, 24) ∧ arg2 = ptr(arg1 + 8) ∧ 0 ≤ distance(arg3, arg4) ∧ distance(arg3, arg4) ≤ distance(ptr(arg1 + 8), ptr(arg1 + 16)) ∧ plain(arg3, distance(arg3, arg4)) ∧ separate(arg3, distance(arg3, arg4), arg1, 24) ∧ separate(arg3, distance(arg3, arg4), ptr(arg1 + 8), distance(arg3, arg4)) ∧ separate(arg1, 24, ptr(arg1 + 8), distance(arg3, arg4)); changes ptr(arg1 + 8), distance(arg3, arg4); changes arg1 + 8, 8; ensures result = arg2 ∧ ptr(arg1 + 8) = arg2 + old(distance(arg3, arg4)) ∧ plain(arg2, old(distance(arg3, arg4))) ∧ same(arg2, arg3, old(distance(arg3, arg4)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: sha256, padded",
+        "libstdc++ 13, bits/stl_vector.h and bits/vector.tcc: insert(const_iterator, It, It), _M_range_insert",
+        "C++17 [vector.modifiers]: no reallocation happens if the new size fits the capacity"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNSt6vectorIhSaIhEE6insertIPKhvEEN9__gnu_cxx17__normal_iteratorIPhS1_EENS6_IS4_S1_EET_SA_@app/src/media.cpp",
+          "sha256": "e25b49ab510b41f242fb854f9e780c321c4459750b6270ea29d82a430fa6b2b0"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rotation-count",
+      "kind": "caller_obligation",
+      "statement": "The rotation count is between 1 and 31. Only sha256 calls rotr32, and every count there is a constant from 2 to 25.",
+      "guarantor": "caller",
+      "guarantor_detail": "sha256, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ n.toNat ∧ n.toNat ≤ 31",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: sha256, the rotr32 calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail6rotr32Ejj",
+          "sha256": "8432062944d99fcdbb90b0f73d73008077dd2f890bbdaaeed1380d800d39c9ef"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-storage",
+      "kind": "caller_obligation",
+      "statement": "The returned std::array of 32 bytes is written to live storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned array in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: sha256, hmac_sha256"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "34e36e5445745c87146269abb2623782b6ff2ac2996b3f077c40dcaca0845dca"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256EPKhm",
+          "sha256": "456646a951651661dfe1525c8ce9792fde448f9a835d4b64739133f30beddf3b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "bc8d736d335a803bd35febbda852cdf447ce844100fc2660e4576c4a4c917b75"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-input",
+      "kind": "caller_obligation",
+      "statement": "data points to at least len initialized bytes that do not overlap the result. The callers are the std::string form of sha256, which passes a string's own data and size, and hmac_sha256, which passes a local vector or array with its size. Only sha256 calls rotr32. The content can be chosen by a client.",
+      "guarantor": "caller",
+      "guarantor_detail": "sha256(const std::string&) and hmac_sha256, the only callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(data, len.toNat) ∧ separate(agg_result, 32, data, len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: sha256(const std::string&), hmac_sha256"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail6rotr32Ejj",
+          "sha256": "8432062944d99fcdbb90b0f73d73008077dd2f890bbdaaeed1380d800d39c9ef"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256EPKhm",
+          "sha256": "456646a951651661dfe1525c8ce9792fde448f9a835d4b64739133f30beddf3b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-input-size",
+      "kind": "environment",
+      "statement": "len is below 2^47. It is the size of an object in memory, and x86-64 Linux gives a process less than 2^47 bytes of addresses.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through the size of the user address space",
+      "formal_role": "hypothesis",
+      "lean_expr": "len.toNat < 0x800000000000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: sha256(const std::string&), hmac_sha256"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256EPKhm",
+          "sha256": "456646a951651661dfe1525c8ce9792fde448f9a835d4b64739133f30beddf3b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-text",
+      "kind": "caller_obligation",
+      "statement": "input is a live std::string that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. hmac_sha256 passes its key when it is longer than 64 bytes, and the test program passes a constant.",
+      "guarantor": "caller",
+      "guarantor_detail": "hmac_sha256 and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(input), u64(input + 8) + 1) ∧ separate(agg_result, 32, input, 32) ∧ separate(agg_result, 32, ptr(input), u64(input + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: hmac_sha256",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail6rotr32Ejj",
+          "sha256": "8432062944d99fcdbb90b0f73d73008077dd2f890bbdaaeed1380d800d39c9ef"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256EPKhm",
+          "sha256": "456646a951651661dfe1525c8ce9792fde448f9a835d4b64739133f30beddf3b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "bc8d736d335a803bd35febbda852cdf447ce844100fc2660e4576c4a4c917b75"
+        }
+      ]
+    },
+    {
+      "assumption_id": "hmac-inputs",
+      "kind": "caller_obligation",
+      "statement": "key and message are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. verify_session_ticket passes the server's key and the part of the client's ticket before the dot, before anything has checked the ticket. The test program passes constants. The client chooses the content of the message. Only sha256(const std::string&) and hmac_sha256 call the pointer form of sha256, and only that one calls rotr32.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_session_ticket and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(key, 8) ∧ u64(key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(key), u64(key + 8) + 1) ∧ aligned(message, 8) ∧ u64(message + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(message), u64(message + 8) + 1) ∧ separate(agg_result, 32, key, 32) ∧ separate(agg_result, 32, ptr(key), u64(key + 8) + 1) ∧ separate(agg_result, 32, message, 32) ∧ separate(agg_result, 32, ptr(message), u64(message + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "34e36e5445745c87146269abb2623782b6ff2ac2996b3f077c40dcaca0845dca"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail6rotr32Ejj",
+          "sha256": "8432062944d99fcdbb90b0f73d73008077dd2f890bbdaaeed1380d800d39c9ef"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256EPKhm",
+          "sha256": "456646a951651661dfe1525c8ce9792fde448f9a835d4b64739133f30beddf3b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-key-text",
+      "kind": "caller_obligation",
+      "statement": "key is not empty and contains no zero byte. verify_session_ticket passes the result of ticket_hmac_key(), which copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes constants. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "ticket_hmac_key, through on_ticket_join and verify_session_ticket, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key, StudioUdpServer::on_ticket_join",
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "11adf5212a0b973d8d5ca62611298cb48a517ff4c686d898c621c1ca299cecd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-key-size",
+      "kind": "environment",
+      "statement": "key has at most 128 KiB. The server's key comes from one environment variable, and Linux refuses to start a program with a longer one. The constant used without the variable and the keys of the test program are at most 131 bytes long.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(key + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "11adf5212a0b973d8d5ca62611298cb48a517ff4c686d898c621c1ca299cecd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-message-size",
+      "kind": "caller_obligation",
+      "statement": "message has between 1 and 65534 bytes. verify_session_ticket passes the part of the ticket before the first dot and has already returned if that part is empty. The ticket is a string from the JSON text of one datagram, which the server receives into 65535 bytes, and decoding a JSON string never makes it longer. The test program passes constants shorter than 200 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_session_ticket, main of the server through its receive buffer, and main of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(message + 8) ∧ u64(message + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket, payload_b64u",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_ticket_join, token",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "11adf5212a0b973d8d5ca62611298cb48a517ff4c686d898c621c1ca299cecd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-key-text",
+      "kind": "caller_obligation",
+      "statement": "input is not empty and contains no zero byte. hmac_sha256 passes its key, which the server copies from zero-terminated text or a constant and never leaves empty. The test program passes constants.",
+      "guarantor": "caller",
+      "guarantor_detail": "ticket_hmac_key, through the callers of hmac_sha256, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(input)) ∧ strlen(ptr(input)) = u64(input + 8) ∧ 1 ≤ u64(input + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: hmac_sha256",
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3241456cd31deaecd7ef6a89756e5444258a57b8729599585fa38d36221fcb0c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-key-size",
+      "kind": "environment",
+      "statement": "input has at most 128 KiB. The server only hashes its key this way. That key comes from one environment variable, and Linux refuses to start a program with a longer one, or from a constant. The test program passes 3 and 131 bytes.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(input + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "gameserver/src/udp_protocol.hpp: hmac_sha256",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3241456cd31deaecd7ef6a89756e5444258a57b8729599585fa38d36221fcb0c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-calls",
+      "kind": "caller_obligation",
+      "statement": "input is longer than 64 bytes or is the text abc. hmac_sha256 hashes its key only when it is longer than one 64-byte block. The only other call is in the test program and passes abc.",
+      "guarantor": "caller",
+      "guarantor_detail": "hmac_sha256 and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "65 ≤ u64(input + 8) ∨ (u64(input + 8) = 3 ∧ u16(ptr(input)) = 0x6261 ∧ u8(ptr(input) + 2) = 0x63)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: hmac_sha256",
+        "gameserver/src/udp_protocol_test.cpp: main, abc_digest"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "bc8d736d335a803bd35febbda852cdf447ce844100fc2660e4576c4a4c917b75"
+        }
+      ]
+    },
+    {
+      "assumption_id": "nibble-result",
+      "kind": "caller_obligation",
+      "statement": "out refers to one writable byte. Only hex_decode_32 calls hex_nibble, with one of its two local bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "hex_decode_32, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: detail::hex_decode_32"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail10hex_nibbleEcRh",
+          "sha256": "5f59107f0fb9166ba1561d8f34bb7d6dc663b66ddc893591a36152cd5bce46b5"
+        }
+      ]
+    },
+    {
+      "assumption_id": "signature-text",
+      "kind": "caller_obligation",
+      "statement": "hex is a live std::string. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only verify_session_ticket calls hex_decode_32, with the part of the client's ticket after the dot, so the client chooses its length and content. Only hex_decode_32 calls hex_nibble.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_session_ticket, the only caller, with its local string sig_hex",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(hex, 8) ∧ u64(hex + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hex), u64(hex + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket, sig_hex"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail10hex_nibbleEcRh",
+          "sha256": "5f59107f0fb9166ba1561d8f34bb7d6dc663b66ddc893591a36152cd5bce46b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail13hex_decode_32ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt5arrayIhLm32EE",
+          "sha256": "7bfeb03437fa922dacfbcdb2865af9d66fd7a9aa93e9dcf1b526754f5004872c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "signature-result",
+      "kind": "caller_obligation",
+      "statement": "out is a live array of 32 bytes that does not overlap the string. verify_session_ticket passes its local array provided and its local string sig_hex.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_session_ticket, the only caller, with its local array provided",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ separate(out, 32, hex, 32) ∧ separate(out, 32, ptr(hex), u64(hex + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket, provided"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail13hex_decode_32ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt5arrayIhLm32EE",
+          "sha256": "7bfeb03437fa922dacfbcdb2865af9d66fd7a9aa93e9dcf1b526754f5004872c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "expiry-text",
+      "kind": "caller_obligation",
+      "statement": "text is a live std::string. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only verify_session_ticket calls parse_positive_int64, with the value stored under exp in its local map, or the empty string if the ticket has none. The value may have any length and content.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_session_ticket, the only caller, with a value of its local map claims",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket, claims[\"exp\"]"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail20parse_positive_int64ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl",
+          "sha256": "eaed4df3334905a06049cea7a6485eab2ee3ee021f955c5f50e73df195c42b83"
+        }
+      ]
+    },
+    {
+      "assumption_id": "expiry-result",
+      "kind": "caller_obligation",
+      "statement": "out is a live, aligned 64-bit integer that does not overlap the string. verify_session_ticket passes its local variable exp_val.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_session_ticket, the only caller, with its local variable exp_val",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 8) ∧ aligned(out, 8) ∧ separate(out, 8, text, 32) ∧ separate(out, 8, ptr(text), u64(text + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket, exp_val"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail20parse_positive_int64ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl",
+          "sha256": "eaed4df3334905a06049cea7a6485eab2ee3ee021f955c5f50e73df195c42b83"
+        }
+      ]
+    },
+    {
+      "assumption_id": "payload-text",
+      "kind": "caller_obligation",
+      "statement": "input is a live std::string. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only verify_session_ticket calls base64url_decode, with the part of the ticket before the dot. It may have any length and content. Only base64url_decode calls b64u_value.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_session_ticket, the only caller, with its local string payload_b64u",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(input), u64(input + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket, payload_b64u"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16base64url_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERS5_",
+          "sha256": "baea45dd34da5bdf2e4b409949d85054ddab54d7a24bb1565b107449db5d0877"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail10b64u_valueEh",
+          "sha256": "261887986224ee1c756e2c14b05a8c68432af3425e855db487b06e3a41114469"
+        }
+      ]
+    },
+    {
+      "assumption_id": "payload-result",
+      "kind": "caller_obligation",
+      "statement": "out is a live std::string whose text is still stored inside the object, and it does not overlap input. verify_session_ticket declares the string canonical directly before the call and passes it unchanged, so it is empty and has no heap block yet.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_session_ticket, the only caller, with its new local string canonical",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15 ∧ separate(out, 32, input, 32) ∧ separate(out, 32, ptr(input), u64(input + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket, canonical"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16base64url_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERS5_",
+          "sha256": "baea45dd34da5bdf2e4b409949d85054ddab54d7a24bb1565b107449db5d0877"
+        }
+      ]
+    },
+    {
+      "assumption_id": "encoder-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: hex_encode, base64url_encode",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10hex_encodeB5cxx11EPKhm",
+          "sha256": "a055bde576b763e861d51f91b6d4885ecf2b20127110caf81aaba00d99b979e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f635a05120422fe560168b90c610900e48ee32154ccda7e2f75bcd977d446d41"
+        }
+      ]
+    },
+    {
+      "assumption_id": "encoder-text",
+      "kind": "caller_obligation",
+      "statement": "input is a live std::string of at most 1 MiB that does not overlap the result. Only the main function of the test program calls base64url_encode, with one constant text shorter than 100 bytes. The server never calls it.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function of the test program, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x100000 ∧ plain(ptr(input), u64(input + 8) + 1) ∧ separate(agg_result, 32, input, 32) ∧ separate(agg_result, 32, ptr(input), u64(input + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol_test.cpp: main, canonical"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f635a05120422fe560168b90c610900e48ee32154ccda7e2f75bcd977d446d41"
+        }
+      ]
+    },
+    {
+      "assumption_id": "encoder-bytes",
+      "kind": "caller_obligation",
+      "statement": "data points to len initialized bytes, at most 1 MiB, that do not overlap the result. Only the main function of the test program calls hex_encode, with 32-byte digests and their size. The server never calls it.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function of the test program, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(data, len.toNat) ∧ len.toNat ≤ 0x100000 ∧ separate(agg_result, 32, data, len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol_test.cpp: main, the hex_encode calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10hex_encodeB5cxx11EPKhm",
+          "sha256": "a055bde576b763e861d51f91b6d4885ecf2b20127110caf81aaba00d99b979e9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "encoder-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The test program is the only caller and encodes fewer than 100 bytes per call, so a request is far below 1 KiB. A 64-bit Linux process with that little memory left could not have been started.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux, for requests below 1 KiB from the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol_test.cpp: main",
+        "gameserver/src/udp_protocol.hpp: hex_encode, base64url_encode"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp10hex_encodeB5cxx11EPKhm",
+          "sha256": "a055bde576b763e861d51f91b6d4885ecf2b20127110caf81aaba00d99b979e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f635a05120422fe560168b90c610900e48ee32154ccda7e2f75bcd977d446d41"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp10hex_encodeB5cxx11EPKhm",
+          "sha256": "168ff1afaa1bc78e88b2ca0bed89da3b772923f0fbb89bab42a74d055533660d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp16base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "4b1301347da5ffc8983b1f3e90169b382b9d05268b0b33fe87dd2bff645ada70"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-text",
+      "kind": "caller_obligation",
+      "statement": "token and hmac_key are live std::string objects. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. StudioUdpServer::on_ticket_join passes the ticket_token string of the client's JSON request, so the client chooses its length and content, and the result of ticket_hmac_key(). The test program passes constants. Only verify_session_ticket calls hex_decode_32, base64url_decode and parse_positive_int64, and only those call hex_nibble and b64u_value.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_ticket_join and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(token, 8) ∧ u64(token + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(token), u64(token + 8) + 1) ∧ aligned(hmac_key, 8) ∧ u64(hmac_key + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(hmac_key), u64(hmac_key + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_ticket_join, ticket_hmac_key",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16base64url_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERS5_",
+          "sha256": "baea45dd34da5bdf2e4b409949d85054ddab54d7a24bb1565b107449db5d0877"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "a34cc7a9971f1030bbd0a1142774ee7ee1f0dd44f8efc29f352f24963e50f1f1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail10b64u_valueEh",
+          "sha256": "261887986224ee1c756e2c14b05a8c68432af3425e855db487b06e3a41114469"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail10hex_nibbleEcRh",
+          "sha256": "5f59107f0fb9166ba1561d8f34bb7d6dc663b66ddc893591a36152cd5bce46b5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail13hex_decode_32ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt5arrayIhLm32EE",
+          "sha256": "7bfeb03437fa922dacfbcdb2865af9d66fd7a9aa93e9dcf1b526754f5004872c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6detail20parse_positive_int64ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl",
+          "sha256": "eaed4df3334905a06049cea7a6485eab2ee3ee021f955c5f50e73df195c42b83"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-claims-storage",
+      "kind": "caller_obligation",
+      "statement": "out is a live SessionTicketClaims whose four strings are still empty and stored inside the object and whose expiry time is 0. It overlaps neither string argument. on_ticket_join passes a local variable that it declares directly before the call. The test program does the same, and it uses one object again only after a rejected ticket, which leaves the object unchanged.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_ticket_join and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 136) ∧ aligned(out, 8) ∧ ptr(out + 0) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ ptr(out + 32) = out + 48 ∧ u64(out + 40) = 0 ∧ u8(out + 48) = 0 ∧ ptr(out + 64) = out + 80 ∧ u64(out + 72) = 0 ∧ u8(out + 80) = 0 ∧ ptr(out + 96) = out + 112 ∧ u64(out + 104) = 0 ∧ u8(out + 112) = 0 ∧ u64(out + 128) = 0 ∧ separate(out, 136, token, 32) ∧ separate(out, 136, ptr(token), u64(token + 8) + 1) ∧ separate(out, 136, hmac_key, 32) ∧ separate(out, 136, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_ticket_join, claims",
+        "gameserver/src/udp_protocol_test.cpp: main, claims and rejected_claims",
+        "gameserver/src/udp_protocol.hpp: SessionTicketClaims"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "a34cc7a9971f1030bbd0a1142774ee7ee1f0dd44f8efc29f352f24963e50f1f1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "55d94c7dda9503e7e9bad213ff16272fb9a7610634db325ab00f6d26823c7019"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "003450f72fe5ffb95987786fe63d0839d54cff91afadaaf04a25740bb2f64a11"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The ticket comes from one datagram of at most 65535 bytes, and the key from one environment variable, which Linux limits to 128 KiB, or from a constant. One call therefore needs a few megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for the few megabytes one datagram can need",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, recv_buf and recvfrom",
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "34e36e5445745c87146269abb2623782b6ff2ac2996b3f077c40dcaca0845dca"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp16base64url_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERS5_",
+          "sha256": "baea45dd34da5bdf2e4b409949d85054ddab54d7a24bb1565b107449db5d0877"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256EPKhm",
+          "sha256": "456646a951651661dfe1525c8ce9792fde448f9a835d4b64739133f30beddf3b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "bc8d736d335a803bd35febbda852cdf447ce844100fc2660e4576c4a4c917b75"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "55d94c7dda9503e7e9bad213ff16272fb9a7610634db325ab00f6d26823c7019"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "003450f72fe5ffb95987786fe63d0839d54cff91afadaaf04a25740bb2f64a11"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-size",
+      "kind": "caller_obligation",
+      "statement": "token has fewer than 65535 bytes. on_ticket_join takes it from the JSON text of one datagram, which the server receives into 65535 bytes, and decoding a JSON string never makes it longer. The test program passes tokens of 171 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "main of the server, through its receive buffer, and main of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(token + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, on_ticket_join",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-key-text",
+      "kind": "caller_obligation",
+      "statement": "hmac_key is not empty and contains no zero byte. ticket_hmac_key copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "ticket_hmac_key, whose result on_ticket_join passes on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key, StudioUdpServer::on_ticket_join",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-key-size",
+      "kind": "environment",
+      "statement": "hmac_key has at most 128 KiB. The server reads it from one environment variable, and Linux refuses to start a program with a longer one. The constant used without the variable has 34 bytes.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-clock-range",
+      "kind": "environment",
+      "statement": "now_epoch_sec is between 0 and 2^40. on_ticket_join passes the system clock in seconds. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds since 1970, which ends in the year 2262, and refuses to set an earlier date than 1970. The test program passes 1796400000 and 1893456001. Nothing here says that the clock is right.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through the range of its real-time clock",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ now_epoch_sec.toInt ∧ now_epoch_sec.toInt ≤ 0x10000000000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: now_epoch_ms, StudioUdpServer::on_ticket_join",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-decoded-text",
+      "kind": "caller_obligation",
+      "statement": "token contains no zero byte. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_ticket_join, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(token)) ∧ strlen(ptr(token)) = u64(token + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_ticket_join, token",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-result",
+      "kind": "caller_obligation",
+      "statement": "The returned vector is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: pack_datagram"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "8fa4243ee6c45e6919297fdf71be4728aa7759ca10a80b70e8bc9ff80a65ad30"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "51b479f6a510e3040def3abd7b0472fbf6d2c28b5c0a7bd6e0fdcc0472dca14f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-json",
+      "kind": "caller_obligation",
+      "statement": "payload is a live JSON value. StudioUdpServer::handle_datagram passes values it has just built, run_ping and the test program pass constant objects or values they built. Some of the texts inside come from clients and may hold any bytes. The condition covers only the address, because no expression can describe the tree below the value.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::handle_datagram, run_ping and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(payload, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, run_ping",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "8fa4243ee6c45e6919297fdf71be4728aa7759ca10a80b70e8bc9ff80a65ad30"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "51b479f6a510e3040def3abd7b0472fbf6d2c28b5c0a7bd6e0fdcc0472dca14f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-server-messages",
+      "kind": "caller_obligation",
+      "statement": "payload is a JSON object. opcode is at least 128, or it is 4 with the sequence number 1. handle_datagram sends only replies, whose opcode has the top bit set. run_ping sends the diagnostic request with sequence number 1. Both build the payload from a list of names and values, which makes it an object.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::handle_datagram and run_ping, the only callers of this version",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(payload, 4) ∧ u32(payload) = 1 ∧ (128 ≤ opcode.toNat ∨ (opcode.toNat = 4 ∧ sequence.toNat = 1))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, run_ping",
+        "gameserver/src/udp_protocol.hpp: kOpDiagConsole"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "51b479f6a510e3040def3abd7b0472fbf6d2c28b5c0a7bd6e0fdcc0472dca14f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-input",
+      "kind": "caller_obligation",
+      "statement": "data points to at least len initialized bytes. Only the test program calls unpack_datagram, with the data and the size of a vector. The server parses datagrams in handle_datagram instead. A future caller would pass bytes that the sender chooses, so nothing is assumed about their content or about len.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function of the test program, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(data, len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol_test.cpp: main",
+        "gameserver/src/udp_server.cpp: handle_datagram"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15unpack_datagramEPKhmRNS_13DatagramFrameE",
+          "sha256": "c8e1ea8f19047747c0ce9cb3267df61b7cf6f87ab4073393f7e22a2e1dbfd247"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-frame-storage",
+      "kind": "caller_obligation",
+      "statement": "out is a live, aligned DatagramFrame of 144 bytes that does not overlap the input. The test program passes local variables. The JSON value inside is valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function of the test program, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 144) ∧ aligned(out, 8) ∧ separate(out, 144, data, len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol_test.cpp: main, decoded, diag_frame and ticket_frame",
+        "gameserver/src/udp_protocol.hpp: DatagramFrame"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp15unpack_datagramEPKhmRNS_13DatagramFrameE",
+          "sha256": "c8e1ea8f19047747c0ce9cb3267df61b7cf6f87ab4073393f7e22a2e1dbfd247"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp15unpack_datagramEPKhmRNS_13DatagramFrameE",
+          "sha256": "cb400d061f32cc17cbf42bf3f1169491ca4435211f5bc2f7a7bb6a3fd181e1de"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "receiving datagrams (recvfrom in gameserver/src/udp_server.cpp)",
+      "reason": "The bytes come from anyone who can reach the UDP port, so every byte and every length up to 65535 is possible. Identical calls return different data. No assumption limits what arrives."
+    },
+    {
+      "subject": "the system clock behind now_epoch_sec",
+      "reason": "on_ticket_join passes std::chrono::system_clock in seconds. Whether a ticket has expired is only as right as that clock, which the host's operator can set and which can go backwards. Two identical requests can see different times. A model treats the time as an input between 0 and 2^40."
+    },
+    {
+      "subject": "the ticket key (STUDIO_TICKET_HMAC_KEY)",
+      "reason": "The server reads the key from its environment on every ticket and uses a constant from the source when the variable is missing or empty. Nothing here says that the key is secret, random or long. A model treats it as an input: any text of 1 byte to 128 KiB without a zero byte."
+    },
+    {
+      "subject": "the strength of HMAC-SHA-256",
+      "reason": "The ticket check relies on nobody being able to compute a matching code without the key. That is a belief about the algorithm, not a fact about this code, and no expression can state it. SHA-256 and HMAC themselves are written in this header and belong to the component."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. None of its functions is described for the model. dump() needs the whole tree below the value to be intact and of limited depth. Assigning or destroying a value can free any number of blocks, and a description can name only one. No condition can say either of these, so both functions stay outside the model."
+    },
+    {
+      "subject": "the parameter map of a ticket (std::map<std::string, std::string>)",
+      "reason": "verify_session_ticket collects the ticket's name=value pairs in a std::map. Looking up a name needs the whole tree of the map to be intact, and destroying the map frees one block for every entry. No condition can say the first, and a description can name only one freed block. So the functions of the map are not described, and both compiled versions of verify_session_ticket stay outside the model."
+    },
+    {
+      "subject": "a byte vector that has to grow (std::vector<unsigned char>::insert)",
+      "reason": "The description of this function covers only a call that adds bytes at the end of a vector that already has room for them, as in sha256. If the room is missing, the function moves the content to a new block and frees the old one. That call is not covered, so no result can rest on it."
+    },
+    {
+      "subject": "programs that contain this header",
+      "reason": "CMakeLists.txt builds udp_protocol.hpp into the server studio-udp-server and into test programs. Of the test programs, only udp-protocol calls its functions. The assumptions cover the callers in the server and in udp-protocol. The server never calls unpack_datagram, base64url_encode or hex_encode. For these three, and for the versions of pack_datagram and verify_session_ticket that exist only in the test program, what the test program passes is not listed as a limit."
+    },
+    {
+      "subject": "memory limits of the deployed server",
+      "reason": "The deployment files set no memory limit for the game server. If an operator adds one, the assumption that every request for memory succeeds has to be checked again."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [
+        "datagram-frame-storage",
+        "datagram-server-messages",
+        "ticket-decoded-text"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with GCC, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

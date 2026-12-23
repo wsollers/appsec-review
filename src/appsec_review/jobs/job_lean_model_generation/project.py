@@ -1,0 +1,311 @@
+"""What to model and from which code: the contracts, the source state, and the compiled project."""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from collections import defaultdict
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Protocol
+
+from appsec_review.container_runtime import ContainerExecutor
+from appsec_review.jobs.compiler_options import OPTIMIZATION
+from appsec_review.jobs.cpp_index_scopes import (
+    IndexScope,
+    _catalog_for_tool,
+    container_compile_database,
+    partition_compile_commands,
+    project_prefix,
+)
+from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.describing import expand, load_libraries
+from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef
+from appsec_review.lean.determination.model import LinkedLibrary
+from appsec_review.lean.extract.build_difference import BuildCommand, Invocation, front_end
+from appsec_review.lean.extract.capture import (
+    Capture,
+    CaptureError,
+    CapturedUnit,
+    CompileUnit,
+    base_arguments,
+    capture,
+)
+from appsec_review.lean.extract.inventory import Origins, Program, code_arguments
+from appsec_review.lean.extract.linked import linked_libraries
+from appsec_review.lean.extract.regions import SourceRegions, source_regions
+from appsec_review.lean.saved_capture import folder_sha256
+from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
+
+NATIVE_TOOL_ID = "tool-native-cpp"
+TARGET = "/target"
+SYSROOT = "/sysroot"
+MOUNTS = {"build": "/build", "sysroot": SYSROOT}
+CONTENT_ALGORITHM = "sha256-bounded-tree-v1"
+SHOWN_OPTIONS = 8
+
+
+@dataclass(frozen=True)
+class Selection:
+    """The contracts of this target, ready to use. ``others`` lists contracts written for other targets.
+
+    ``readable`` has them as they were written, together with those that cannot be used.
+    """
+
+    contracts: tuple[ComponentContract, ...]
+    readable: tuple[ComponentContract, ...]
+    others: tuple[tuple[str, str], ...]
+    problems: tuple[str, ...]
+
+
+def select_contracts(folder: Path, targets: Collection[str], libraries_folder: Path, commit: str | None) -> Selection:
+    """The contracts of this target, with the shared descriptions of the libraries that each one names."""
+    libraries, unusable = load_libraries(libraries_folder)
+    found: dict[str, list[tuple[str, ComponentContract]]] = defaultdict(list)
+    usable, readable, others, problems = [], [], [], [*unusable]
+    for path in sorted(folder.glob("*.json")):
+        try:
+            contract = ComponentContract.from_mapping(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as error:
+            problems.append(f"component contract {path.name} cannot be used: {error}")
+            continue
+        if contract.snapshot.target in targets:
+            found[contract.contract_id].append((path.name, contract))
+        else:
+            others.append((contract.contract_id, contract.snapshot.target))
+    for name, rows in sorted(found.items()):
+        if len(rows) > 1:
+            files = ", ".join(file for file, _ in rows)
+            rows = [row for row in rows if commit is not None and row[1].snapshot.git_sha == commit]
+            used = f"only {rows[0][0]} is used, which is for the commit of this run" if len(rows) == 1 else "none is used"
+            problems.append(f"component contracts {files} have the same ID {name}, so {used}")
+            if len(rows) != 1:
+                continue
+        [(file, contract)] = rows
+        readable.append(contract)
+        try:
+            usable.append(expand(contract, libraries))
+        except ValueError as error:
+            problems.append(f"component contract {file} cannot be used: {error}")
+    return Selection(tuple(usable), tuple(readable), tuple(others), tuple(problems))
+
+
+def folder_identity(*folders: Path) -> str:
+    """A digest of the JSON files in these folders, to be compared between runs of the job."""
+    rows = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+            for folder in folders for path in sorted(folder.glob("*.json"))]
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+
+
+def target_names(identity: ResolvedTargetIdentity, configured: str | None) -> tuple[str, ...]:
+    """The names a contract may use for this target."""
+    if configured:
+        return (configured,)
+    return tuple(dict.fromkeys((identity.target_id, identity.target_id.rsplit("/", 1)[-1])))
+
+
+def beginnings(targets: Collection[str], others: Collection[str]) -> list[str]:
+    """The names in ``others`` that a target name begins with, such as ``ddnet`` for ``ddnet-20.2.1``."""
+    return sorted({name for name in others for target in targets if target.casefold().startswith(name.casefold())})
+
+
+def run_commit(identity: ResolvedTargetIdentity) -> str | None:
+    """The commit of the run if it is recorded in full."""
+    commit = identity.snapshot_commit
+    return commit if commit and len(commit) in (40, 64) else None
+
+
+def snapshot_of(target: str, identity: ResolvedTargetIdentity) -> SnapshotRef:
+    """The source state of this run. The content digest tells a changed checkout from its commit."""
+    commit, content = identity.snapshot_commit, identity.source_fingerprint
+    label = commit or content
+    if label is None:
+        raise ValueError("the run records neither a commit nor a content digest of the target")
+    return SnapshotRef.from_mapping({
+        "target": target,
+        "snapshot_id": label,
+        "content_algorithm": CONTENT_ALGORITHM if content else None,
+        "content_sha256": content,
+        "git_sha": run_commit(identity),
+    })
+
+
+def choose_scope(scopes: Sequence[IndexScope], contract: ComponentContract) -> IndexScope:
+    """The C++ project that has the source files of a contract."""
+    wanted = {row.source_path for row in contract.functions}
+    found = {scope.scope_id: len(wanted & {str(row["target_path"]) for row in scope.files}) for scope in scopes}
+    best = max(found.values(), default=0)
+    fitting = [scope for scope in scopes if found[scope.scope_id] == best]
+    if not best:
+        raise ValueError(f"no accepted C++ project has a source file of component {contract.contract_id}")
+    if len(fitting) > 1:
+        raise ValueError(f"component {contract.contract_id} fits several C++ projects equally: "
+                         + ", ".join(scope.scope_id for scope in fitting))
+    return fitting[0]
+
+
+@dataclass(frozen=True)
+class Project:
+    """A C++ project ready to compile. Every path below ``source_root`` is relative to the target.
+
+    ``repeats`` has the further commands of files that the build compiles more than once. ``commands`` has
+    all commands of each file with what the build's own command has besides.
+    """
+
+    source_root: Path
+    recorded: Mapping[str, str]
+    mounts: Mapping[Path, str]
+    units: tuple[CompileUnit, ...]
+    failed: tuple[CapturedUnit, ...]
+    repeats: Mapping[str, tuple[CompileUnit, ...]] = field(default_factory=dict)
+    commands: Mapping[str, tuple[BuildCommand, ...]] = field(default_factory=dict)
+
+
+def optimization(argv: Sequence[str]) -> str:
+    """The optimization level of a command. The compiler follows the last ``-O``."""
+    return next((item for item in reversed(argv) if OPTIMIZATION.fullmatch(item)), "-O0")
+
+
+def without_optimization(argv: Sequence[str]) -> tuple[str, ...]:
+    """The same command without optimization. The original level stays visible."""
+    return tuple(argv) if optimization(argv) == "-O0" else (*argv, "-O0")
+
+
+def distinct_commands(units: Collection[CompileUnit], recorded: Mapping[str, str]) -> tuple[CompileUnit, ...]:
+    """The commands of one file that may give different code, in an order that does not depend on the build's."""
+    found: dict[tuple[str, tuple[str, ...]], CompileUnit] = {}
+    for unit in sorted(units, key=lambda unit: (unit.directory, unit.argv, unit.removed)):
+        try:
+            argv = base_arguments(unit, recorded)
+        except CaptureError:
+            argv = (*unit.argv, *unit.removed)
+        found.setdefault((unit.directory, argv), unit)
+    return tuple(found.values())
+
+
+def open_project(scope: IndexScope, folder: Path) -> Project:
+    """Prepare the accepted files of ``scope``. ``folder`` is used only for a project below the target root.
+
+    A file that is not C or C++ is returned as failed, because the inventory must not describe the
+    project as complete without it. Each unit keeps the options that the C++ job removed from its command,
+    so that :func:`base_arguments` can refuse it.
+    """
+    prefix = project_prefix(scope.root)
+    source = scope.case_root / "source"
+    if prefix:
+        shutil.copytree(source, folder / "source" / prefix, symlinks=True)
+        source = folder / "source"
+    supported, unsupported = partition_compile_commands(scope.compile_commands)
+    rows = container_compile_database(scope.root, supported, TARGET, case_root=scope.case_root)
+    recorded = {TARGET: f"{TARGET}/{prefix}".rstrip("/")}
+    commands: dict[str, list[CompileUnit]] = defaultdict(list)
+    built: dict[str, set[BuildCommand]] = defaultdict(set)
+    for command, row in zip(supported, rows, strict=True):
+        path = prefix + row["file"][len(TARGET) + 1:]
+        unit = CompileUnit(path, row["directory"], without_optimization(row["arguments"]),
+                           tuple(command.get("dropped_options", ())))
+        level = optimization(row["arguments"])
+        commands[path].append(unit)
+        built[path].add(BuildCommand(unit, (*command.get("left_out_options", ()), *[level] * (level != "-O0")),
+                                     command.get("build_compiler")))
+    units = {path: distinct_commands(found, recorded) for path, found in sorted(commands.items())}
+    failed = tuple(CapturedUnit(row.path, (), TARGET, None, None, f"not C or C++: {row.reason}") for row in unsupported)
+    mounts = {scope.case_root / name: target for name, target in MOUNTS.items() if (scope.case_root / name).is_dir()}
+    return Project(source, recorded, mounts, tuple(found[0] for found in units.values()), failed,
+                   {path: found[1:] for path, found in units.items() if len(found) > 1},
+                   {path: tuple(sorted(found, key=repr)) for path, found in sorted(built.items())})
+
+
+class NativeTools(Protocol):
+    """The compiler image. Tests replace it."""
+
+    image: OutsideSource
+
+    def capture(self, project: Project, work: Path) -> Capture: ...
+
+    def regions(self, captured: Capture, work: Path) -> SourceRegions: ...
+
+    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]: ...
+
+    def front_end(self, project: Project, commands: Sequence[Invocation], work: Path) -> Sequence[str | CaptureError]:
+        """The IR of each command for the comparison with the build, or why there is none."""
+        ...
+
+
+class ContainerTools:
+    def __init__(self, repository_root: Path, run_root: Path) -> None:
+        catalog = _catalog_for_tool(repository_root, NATIVE_TOOL_ID)
+        tool: Any = catalog.tool(NATIVE_TOOL_ID)
+        self.executor = ContainerExecutor(catalog, run_root)
+        self.image = OutsideSource(tool.tag, self.executor.resolve_image(tool).removeprefix("sha256:"))
+
+    def capture(self, project: Project, work: Path) -> Capture:
+        return capture(self.executor, project.source_root, project.units, work,
+                       recorded=project.recorded, mounts=project.mounts)
+
+    def regions(self, captured: Capture, work: Path) -> SourceRegions:
+        return source_regions(self.executor, captured, work)
+
+    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+        return linked_libraries(self.executor, program, work)
+
+    def front_end(self, project: Project, commands: Sequence[Invocation], work: Path) -> Sequence[str | CaptureError]:
+        try:
+            return front_end(self.executor, project.source_root, commands, work, project.recorded, project.mounts)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def compared(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:
+    """``first``, or a failed unit when the other command for the same file gives other code."""
+    def code(unit: CapturedUnit) -> tuple[object, ...]:
+        return unit.ir_sha256, unit.argv[0], code_arguments(unit.argv, unit.path)
+
+    if other.error:
+        reason = f"compiled more than once, and one of the commands fails: {other.error}"
+    elif code(first) == code(other):
+        return first
+    else:
+        options = sorted({*first.argv} ^ {*other.argv})
+        shown = [*options[:SHOWN_OPTIONS], *["..."] * (len(options) > SHOWN_OPTIONS),
+                 *["the folder they run in"] * (first.cwd != other.cwd)]
+        reason = ("compiled more than once with different results; the commands differ in "
+                  + (", ".join(shown) or "the order of their options"))
+    return replace(first, ir_sha256=None, ir_path=None, error=reason)
+
+
+def compile_project(tools: NativeTools, project: Project, work: Path) -> Capture:
+    """Compile every unit. The result names each one that failed and why.
+
+    A file that the build compiles more than once is one unit if every command gives the same code.
+    Otherwise its functions have several versions and no source line tells which one is meant.
+    """
+    work.mkdir(parents=True, exist_ok=True)
+    captured = (tools.capture(project, work) if project.units
+                else Capture(project.source_root, {}, {}, {str(host): target for host, target in project.mounts.items()}))
+    for number in range(max(map(len, project.repeats.values()), default=0)):
+        layer = tuple(found[number] for found in project.repeats.values() if len(found) > number)
+        folder = work / f"again-{number}"
+        for path, other in tools.capture(replace(project, units=layer), folder).units.items():
+            if not captured.units[path].error:
+                captured.units[path] = compared(captured.units[path], other)
+        shutil.rmtree(folder)
+    captured.units.update({unit.path: unit for unit in project.failed})
+    return captured
+
+
+def library_files(tools: NativeTools, project: Project, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+    """The library files of the image that have the functions this project calls and doesn't define.
+
+    A project with a system root was built in another image, and only the headers of that one are here.
+    """
+    return () if SYSROOT in project.mounts.values() else tools.libraries(program, work)
+
+
+def origins_of(project: Project, image: OutsideSource) -> Origins:
+    """Where code outside the target came from: the build folder, the system root, or the image."""
+    outside = {"/": image}
+    for host, target in project.mounts.items():
+        outside[target] = OutsideSource(f"the target's {host.name} folder", folder_sha256(host))
+    return Origins(project.source_root, outside)

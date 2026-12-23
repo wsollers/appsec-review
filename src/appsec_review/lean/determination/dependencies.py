@@ -2,19 +2,42 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from ._fields import Fields
+from appsec_review.storage.atomic import canonical_json_sha256
+
+from ._fields import Fields, plain
 from .claims import Claim
-from .component import ComponentContract
+from .component import ComponentContract, Program
+from .facts import (
+    NOT_ATTEMPTED,
+    ContractNeeds,
+    FactNeed,
+    FactProof,
+    facts_needed,
+    relied_assumptions,
+    relied_functions,
+)
 from .identity import Dependency, Tool
 from .inventory import CallGraph
-from .model import FunctionCorrespondence, ModelManifest, assumption_index
+from .model import FunctionCorrespondence, ModelManifest, UncaughtException, assumption_index
 from .proposition import FrozenProposition, used_assumptions
-from .statement_check import StatementCheck
+from .result import BuildDifference, FactUse, RunUse
+from .statement_check import (
+    StatementCheck,
+    assumption_sha256,
+    has_known_caller,
+    input_limits_sha256,
+    kind_sha256,
+    kinds_to_check,
+    reported_input_sha256,
+    reported_inputs,
+)
+from .tracing import functions_at, may_be_generated
 from .vocabulary import CheckSubject, DependencyChangeKind, DependencyKind
 
 K = DependencyKind
+NO_KNOWN_CALLER = canonical_json_sha256("no known caller")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +87,11 @@ class DecisionState:
     """Everything current in one round that a decision can rest on.
 
     ``checks`` holds the standing answers from ``index_checks``. A missing one counts as not yes.
+    ``facts`` holds what ``index_facts`` found for each statement about a fact, by its digest.
+    ``others`` holds the states of the run's other contracts in the same round, by contract ID. A fact
+    that their functions keep as well is proved only with them.
+    ``proof_library_sha256`` is the current lemma library. While it is None, a proof that used the
+    library doesn't count.
     """
 
     contract: ComponentContract
@@ -74,11 +102,106 @@ class DecisionState:
     settings_sha256: str
     native_environment_sha256: str
     checks: Mapping[str, StatementCheck] = field(default_factory=dict)
+    facts: Mapping[str, FactProof] = field(default_factory=dict)
+    others: Mapping[str, DecisionState] = field(default_factory=dict, repr=False)
+    proof_library_sha256: str | None = None
+    _needs: dict[tuple[str, str], tuple[FactNeed, ...]] = field(
+        default_factory=dict, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.contract.contract_id in self.others or any(
+                name != row.contract.contract_id for name, row in self.others.items()):
+            raise ValueError("others requires the states of the other contracts, by contract ID")
 
     def check(self, subject: CheckSubject, sha256: str | None) -> StatementCheck | None:
         """The standing answer about exactly this content, if there is one."""
         found = self.checks.get(sha256) if sha256 is not None else None
         return found if found and (found.subject, found.subject_sha256) == (subject, sha256) else None
+
+    def facts_needed(self, assumption_ids: tuple[str, ...]) -> dict[str, ContractNeeds]:
+        """What has to be proved for these assumptions, in this contract and in each that shares a fact."""
+        name = self.contract.contract_id
+        return facts_needed({name: assumption_ids}, {**self.others, name: self}, self._needs)
+
+    def fact_needs(self, assumption_ids: tuple[str, ...]) -> tuple[FactNeed, ...]:
+        """The part of ``facts_needed`` that is about this contract's own functions."""
+        return self.facts_needed(assumption_ids)[self.contract.contract_id].needs
+
+
+@dataclass(frozen=True, slots=True)
+class Grounds:
+    """What a decision about one statement rests on, with the proofs of the facts it relies on.
+
+    ``stated`` are the functions that the statement or one of those proofs is about. ``proved`` are
+    the facts with nothing left to prove: not for this contract's functions, not for another contract
+    that keeps the same fact, and not for a fact that one of the proofs relies on. ``parts`` holds what
+    those other contracts add.
+    """
+
+    needs: tuple[FactNeed, ...]
+    facts: tuple[FactUse, ...]
+    assumption_ids: tuple[str, ...]
+    functions: tuple[str, ...]
+    stated: tuple[str, ...]
+    proved: frozenset[str]
+    parts: tuple[Part, ...] = ()
+
+    @classmethod
+    def of(cls, proposition: FrozenProposition, state: DecisionState) -> Grounds:
+        needed, own = state.facts_needed(proposition.assumption_ids), state.contract.contract_id
+        everyone = {**state.others, own: state}
+        states = {name: state if name == own else replace(everyone[name], others={
+            other: row for other, row in everyone.items() if other != name}) for name in needed}
+        uses = {name: tuple(_fact_use(row, states[name]) for row in part.needs) for name, part in needed.items()}
+        proved = _proved(needed, uses, states)
+
+        def ground(name: str, assumptions: tuple[str, ...], functions: tuple[str, ...], stated: tuple[str, ...],
+                   parts: tuple[Part, ...] = ()) -> Grounds:
+            facts, needs = needed[name].facts, needed[name].needs
+            return cls(needs, uses[name], relied_assumptions((*assumptions, *facts), needs, states[name].contract),
+                       relied_functions(functions, needs),
+                       tuple(sorted({*stated, *(row.function_id for row in needs if row.function_id)})),
+                       frozenset(fact for where, fact in proved if where == name), parts)
+
+        return ground(own, proposition.assumption_ids, proposition.model_functions, proposition.stated_functions,
+                      tuple(Part(states[name], needed[name].facts, ground(name, (), (), ()))
+                            for name in sorted(needed) if name != own))
+
+
+@dataclass(frozen=True, slots=True)
+class Part:
+    """What a decision rests on in another contract, because functions there keep the same facts."""
+
+    state: DecisionState
+    facts: tuple[str, ...]
+    ground: Grounds
+
+
+def _proved(needed: Mapping[str, ContractNeeds], uses: Mapping[str, tuple[FactUse, ...]],
+            states: Mapping[str, DecisionState]) -> set[tuple[str, str]]:
+    """The facts, by contract, that are proved with everything they rest on. One without any proof is not."""
+    shared = {(name, fact): {(name, fact), *((other, fact) for other in row.keepers.contracts)}
+              for name, part in needed.items() for fact in part.facts
+              if (row := states[name].contract.assumption(fact)) is not None and row.keepers is not None}
+    broken = {(name, row.fact) for name, rows in uses.items() for row in rows if row.problem is not None}
+    attempted = {(name, row.fact) for name, rows in uses.items() for row in rows}
+    rests_on = {pair: set(everyone) for pair, everyone in shared.items()}
+    for name, part in needed.items():
+        for row in part.needs:
+            if row.statement is not None:
+                rests_on[name, row.fact].update((name, item) for item in row.statement.assumption_ids)
+    while more := {pair for pair, needs in rests_on.items() if pair not in broken and not needs.isdisjoint(broken)}:
+        broken |= more
+    return {pair for pair, everyone in shared.items() if pair not in broken and not everyone.isdisjoint(attempted)}
+
+
+def _fact_use(need: FactNeed, state: DecisionState) -> FactUse:
+    if need.statement is None:
+        return FactUse(need.fact, need.function_id, None, need.problem)
+    found = state.facts.get(need.statement.ref.sha256)
+    if found is None or found.statement != need.statement.ref:
+        return FactUse(need.fact, need.function_id, None, NOT_ATTEMPTED)
+    return FactUse(need.fact, need.function_id, found.ref, found.problem(state.checker, state.proof_library_sha256))
 
 
 def _tool(kind: DependencyKind, tool: Tool) -> Dependency:
@@ -118,16 +241,19 @@ def _code(function_id: str, manifest: ModelManifest, graph: CallGraph) -> Depend
             else graph.dependency(K.FUNCTION_CLOSURE, row.key))
 
 
-def proposition_dependencies(claim: Claim, function_id: str, contract: ComponentContract,
-                             manifest: ModelManifest, graph: CallGraph) -> tuple[Dependency, ...]:
-    scoped, known = contract.function(function_id), assumption_index(contract, manifest)
-    rows = [Dependency(K.CLAIM, "claim", claim.content_sha256),
-            Dependency(K.CONTRACT_FUNCTION, function_id, scoped.content_sha256 if scoped else None),
-            _code(function_id, manifest, graph)]
+def proposition_dependencies(claim: Claim, function_id: str, contract: ComponentContract, manifest: ModelManifest,
+                             graph: CallGraph, other_versions: tuple[str, ...] = ()) -> tuple[Dependency, ...]:
+    known, stated = assumption_index(contract, manifest), (function_id, *other_versions)
+    rows = [Dependency(K.CLAIM, "claim", claim.content_sha256)]
+    for item in stated:
+        scoped = contract.function(item)
+        rows += [Dependency(K.CONTRACT_FUNCTION, item, scoped.content_sha256 if scoped else None),
+                 _code(item, manifest, graph)]
     rows.extend(Dependency(K.ASSUMPTION_TEXT, item, known[item].text_sha256 if item in known else None)
-                for item in used_assumptions(function_id, contract, manifest))
-    rows.extend(Dependency(K.MODEL, row.function_id, row.model_sha256) for row in manifest.closure(function_id))
-    return _sorted(rows)
+                for item in used_assumptions(function_id, contract, manifest, other_versions))
+    rows.extend(Dependency(K.MODEL, row.function_id, row.model_sha256)
+                for item in stated for row in manifest.closure(item))
+    return _sorted(list({row.key: row for row in rows}.values()))
 
 
 def evidence_dependencies(proposition: FrozenProposition, state: DecisionState) -> tuple[Dependency, ...]:
@@ -140,28 +266,196 @@ def evidence_dependencies(proposition: FrozenProposition, state: DecisionState) 
     return _sorted(rows)
 
 
-def decision_dependencies(claim: Claim, proposition: FrozenProposition,
-                          state: DecisionState) -> tuple[Dependency, ...]:
-    """Everything a decision rests on. A carried decision needs all of it unchanged."""
-    function_id = proposition.function_id
-    modeled = state.manifest.function(function_id)
-    rows = {row.key: row for row in (
-        *proposition_dependencies(claim, function_id, state.contract, state.manifest, state.graph),
-        *evidence_dependencies(proposition, state))} if modeled is not None else {}
+def _claimed_code(claim: Claim, manifest: ModelManifest, graph: CallGraph) -> Dependency:
+    """Which compiled functions are at the claim's places and which of them are modeled, without line numbers."""
+    modeled = {row.key for row in manifest.functions if row.modeled}
+    return Dependency(K.CLAIMED_CODE, "claim", canonical_json_sha256([
+        {"functions": [[key, key in modeled] for key in sorted(functions_at(place, graph))],
+         "generated": may_be_generated(place, graph)} for place in claim.locations]))
+
+
+def containing_programs(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> tuple[Program, ...]:
+    """The programs of the contract that contain the claimed code or a function the statement is about.
+
+    The contract cannot say which programs contain a function outside it, so for one every program counts.
+    """
+    here = {key for place in claim.locations for key in functions_at(place, state.graph)}
+    names = {*proposition.stated_functions,
+             *(row.function_id for row in state.manifest.functions if row.key in here)}
+    outside = any(state.contract.function(item) is None for item in names)
+    return tuple(row for row in state.contract.programs
+                 if outside or row.function_ids is None or not names.isdisjoint(row.function_ids))
+
+
+def callers_unseen(program: Program, graph: CallGraph) -> str | None:
+    """Why the analysed build does not show everything in this program that calls the component."""
+    if not program.callers_checked:
+        return "its callers were not checked"
+    if not any(row.linkage_name == "main" and row.in_target and row.source_path == program.main_path
+               for row in graph.inventory.functions):
+        return f"the analysed build has no main function in {program.main_path}"
+    return None
+
+
+def rests_on_callers(proposition: FrozenProposition, ground: Grounds, state: DecisionState) -> bool:
+    """Whether another program with the same functions could break what the decision relies on.
+
+    One could also pass the reported input that the callers looked at do not.
+    """
     known = assumption_index(state.contract, state.manifest)
-    texts = {item: known[item].content_sha256 if item in known and known[item].pinned else None
-             for item in proposition.assumption_ids}
-    asked = {"statement": state.check(CheckSubject.LEAN_STATEMENT, proposition.reading_sha256),
-             **{f"assumption:{item}": state.check(CheckSubject.ASSUMPTION, digest) for item, digest in texts.items()}}
-    extra = [Dependency(K.ASSUMPTION, item, digest) for item, digest in texts.items()]
-    extra.extend(Dependency(K.STATEMENT_CHECK, name, found.identity_sha256 if found else None)
-                 for name, found in asked.items())
-    extra.extend(Dependency(K.CORRESPONDENCE, item, record.identity_sha256 if (
-        record := state.correspondences.get(item)) else None) for item in proposition.model_functions)
+    return bool(reported_inputs(proposition, state.contract)) or any(
+        known[item].differs_by_program for item in ground.assumption_ids if item in known)
+
+
+def _caller_coverage(claim: Claim, proposition: FrozenProposition, ground: Grounds,
+                     state: DecisionState) -> list[Dependency]:
+    if not rests_on_callers(proposition, ground, state):
+        return []
+    return [Dependency(K.CALLER_COVERAGE, "programs", canonical_json_sha256([
+        [row.program_id, row.main_path, callers_unseen(row, state.graph)]
+        for row in containing_programs(claim, proposition, state)]))]
+
+
+def differences_touching(ground: Grounds, state: DecisionState) -> tuple[BuildDifference, ...]:
+    """The stated differences to the deployed program that touch code or assumptions of these grounds."""
+    paths = {row.source_path for item in ground.functions if (row := state.manifest.function(item))}
+    return tuple(row for row in state.contract.differences if row.affects(ground.assumption_ids, paths))
+
+
+Question = tuple[CheckSubject, str, str | None]
+
+
+def ground_questions(ground: Grounds, state: DecisionState, setup: tuple[str, ...] = ()) -> tuple[Question, ...]:
+    """What the independent check has to answer about the assumptions of one contract."""
+    known = assumption_index(state.contract, state.manifest)
+    names = (*ground.assumption_ids, *(item for item in setup if item not in ground.assumption_ids))
+    return (
+        *((CheckSubject.ASSUMPTION, item, assumption_sha256(known[item], state.contract, state.others)
+           if item in known and known[item].pinned else None) for item in names),
+        *((CheckSubject.ASSUMPTION_KIND, row.assumption_id, kind_sha256(row, state.contract) if row.pinned else None)
+          for row in kinds_to_check(ground.assumption_ids, state.contract)))
+
+
+def questions(proposition: FrozenProposition, state: DecisionState,
+              used: RunUse = RunUse()) -> tuple[Question, ...]:
+    """What the independent check has to answer for this decision, with the digest each answer is for.
+
+    A native run adds the assumptions it set up itself and what stand-ins answered in it. Its input
+    limits are not in this list. Neither are the questions about other contracts, which
+    ``ground_questions`` gives for each part of the grounds.
+    """
+    contract = state.contract
+    return (
+        (CheckSubject.LEAN_STATEMENT, "statement", proposition.reading_sha256),
+        *ground_questions(Grounds.of(proposition, state), state, used.setup),
+        *((CheckSubject.REPORTED_INPUT, item, reported_input_sha256(
+            proposition, row, contract, state.manifest, state.graph, state.others))
+          for item in reported_inputs(proposition, contract) if (row := contract.assumption(item)) is not None),
+        *((CheckSubject.OUTSIDE_ANSWER, row.answer_id, row.content_sha256) for row in used.scripted))
+
+
+def _run_dependencies(used: RunUse, proposition: FrozenProposition, state: DecisionState) -> list[Dependency]:
+    """What a native run adds: who can reach the function it started at, and with what."""
+    manifest, graph = state.manifest, state.graph
+
+    def callers(item: str) -> Dependency:
+        row = manifest.function(item)
+        return (graph.dependency(K.TRANSITIVE_CALLERS, row.key) if row and row.key in graph.rows
+                else Dependency(K.TRANSITIVE_CALLERS, item, None))
+
+    rows = []
+    if used.program:
+        rows += [graph.dependency(K.PROGRAM, "program"), *map(callers, proposition.stated_functions)]
+    if used.entry is not None:
+        scoped = state.contract.function(used.entry)
+        found = state.check(CheckSubject.INPUT_LIMITS, input_limits_sha256(
+            used.entry, state.contract, manifest, graph))
+        known = has_known_caller(used.entry, state.contract, manifest, graph)
+        rows += [Dependency(K.CONTRACT_FUNCTION, used.entry, scoped.content_sha256 if scoped else None),
+                 _code(used.entry, manifest, graph), callers(used.entry),
+                 Dependency(K.STATEMENT_CHECK, f"input_limits:{used.entry}",
+                            NO_KNOWN_CALLER if not known else found.identity_sha256 if found else None)]
+    return rows
+
+
+def _fact_dependencies(ground: Grounds) -> list[Dependency]:
+    """One row for each fact: everything that has to be proved for it, and what came of that."""
+    rows: dict[str, list[object]] = {}
+    for need, use in zip(ground.needs, ground.facts):
+        rows.setdefault(need.fact, []).append([
+            need.function_id, need.statement.ref.sha256 if need.statement else None,
+            use.proof.sha256 if use.proof else None, use.problem])
+    return [Dependency(K.FACT_PROOF, name, canonical_json_sha256(found)) for name, found in rows.items()]
+
+
+def _ground_dependencies(ground: Grounds, state: DecisionState, asked: tuple[Question, ...]) -> list[Dependency]:
+    rows = []
+    for subject, name, digest in asked:
+        found = state.check(subject, digest)
+        rows.append(Dependency(
+            K.STATEMENT_CHECK, name if subject is CheckSubject.LEAN_STATEMENT else f"{subject.value}:{name}",
+            found.identity_sha256 if found else None))
+        if subject is CheckSubject.ASSUMPTION:
+            rows.append(Dependency(K.ASSUMPTION, name, digest))
+    rows.extend(Dependency(K.CORRESPONDENCE, item, record.identity_sha256 if (
+        record := state.correspondences.get(item)) else None) for item in ground.functions)
+    return [*rows, *_fact_dependencies(ground), *_exception_dependencies(ground, state)]
+
+
+def leaves_out_exceptions(ground: Grounds, state: DecisionState) -> tuple[str, ...]:
+    """The descriptions used here that leave out calls which throw, because the exception ends the program."""
+    known = assumption_index(state.contract, state.manifest)
+    return tuple(name for name in ground.assumption_ids if name in known and known[name].ends_by_exception)
+
+
+def exception_answers(name: str, state: DecisionState) -> tuple[tuple[Program, UncaughtException | None], ...]:
+    """For each program of the contract, whether an exception from this function ends it. None if nothing says so."""
+    found = {row.program_id: row for row in state.manifest.uncaught_exceptions}
+    return tuple((row, found[row.program_id].of(name) if row.program_id in found else None)
+                 for row in state.contract.programs)
+
+
+def _exception_dependencies(ground: Grounds, state: DecisionState) -> list[Dependency]:
+    """The answers come from code that can lie outside the contract, so nothing else shows that they changed."""
+    rows = []
+    for name in leaves_out_exceptions(ground, state):
+        answers = [(program, found) for program, found in exception_answers(name, state) if found is not None]
+        known = bool(answers) and len(answers) == len(state.contract.programs)
+        rows.append(Dependency(DependencyKind.UNCAUGHT_EXCEPTIONS, name, canonical_json_sha256(
+            [[program.program_id, program.main_path, found.ends_at_once] for program, found in answers])
+            if known else None))
+    return rows
+
+
+def _shared_dependency(part: Part) -> Dependency:
+    """One row for everything a decision rests on in another contract. Unknown when any of it is."""
+    rows = _sorted(_ground_dependencies(part.ground, part.state, ground_questions(part.ground, part.state)))
+    return Dependency(K.SHARED_FACTS, part.state.contract.contract_id, None if any(
+        row.sha256 is None for row in rows) else canonical_json_sha256(
+            [plain(rows), plain(differences_touching(part.ground, part.state))]))
+
+
+def decision_dependencies(claim: Claim, proposition: FrozenProposition, state: DecisionState,
+                          used: RunUse = RunUse()) -> tuple[Dependency, ...]:
+    """Everything a decision rests on. A carried decision needs all of it unchanged.
+
+    The translator is not listed. What an edit to it can change is here by itself: the models, which
+    of the claimed functions have one, and the generated assumptions.
+    """
+    stated, ground = proposition.stated_functions, Grounds.of(proposition, state)
+    rows = {row.key: row for row in (
+        *proposition_dependencies(claim, stated[0], state.contract, state.manifest, state.graph, stated[1:]),
+        *evidence_dependencies(proposition, state))
+        } if all(state.manifest.function(item) is not None for item in stated) else {}
+    extra = _ground_dependencies(ground, state, questions(proposition, state, used))
+    extra.extend(map(_shared_dependency, ground.parts))
+    extra.extend(_caller_coverage(claim, proposition, ground, state))
     extra.extend((
-        _tool(K.TRANSLATOR, state.manifest.translator),
+        _claimed_code(claim, state.manifest, state.graph),
         _tool(K.SUPPORT_LIBRARY, state.manifest.support_library),
-        Dependency(K.SETTINGS, "search", state.settings_sha256), _code(function_id, state.manifest, state.graph),
+        Dependency(K.SETTINGS, "search", state.settings_sha256),
+        *(_code(item, state.manifest, state.graph) for item in stated),
+        *_run_dependencies(used, proposition, state),
     ))
     rows.update({row.key: row for row in extra})
     return _sorted(list(rows.values()))

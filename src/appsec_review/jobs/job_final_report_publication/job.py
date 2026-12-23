@@ -7,8 +7,11 @@ format references, and
 ``final-report.html`` from that JSON plus gate-bound dossier summaries. ``report.render_pdf``
 renders the executive ``final-report.pdf`` (with its ``final-report.tex``
 and a receipt) from that JSON plus the gate-bound dossier documents, and ``acceptance.publish_handoff``
-re-proves every file and publishes the hash-pinned handoff. The job calls no model and reads nothing
-the gate does not bind.
+re-proves every file and publishes the hash-pinned handoff. The job calls no model, and the report
+holds nothing the gate does not bind, except the Lean decisions of the run if there are any. Those mark
+findings in the Markdown, HTML and PDF reports and have a page of their own, ``lean-decisions``. They change
+nothing in ``final-report.json``, the SARIF export, the executive candidates or the issue trackers. What the
+Lean coverage index says about the whole target goes into a separate ``lean-coverage.json``.
 """
 from __future__ import annotations
 
@@ -25,9 +28,12 @@ from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.artifacts import (
+    FINAL_REPORT_LEAN_COVERAGE,
     FINAL_REPORT_PUBLICATIONS,
     FINAL_REPORT_SARIF,
     FINAL_REPORT_SARIF_ACCOUNTING,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
     PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound, read_bound_json
@@ -38,8 +44,17 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
     load_accepted_gate, verify_gate_snapshot as _verify_bindings,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.lean_decisions import (
+    PAGE_INPUTS,
+    check_page,
+    read_decisions,
+    with_decisions,
+    write_page,
+)
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
+from appsec_review.lean.coverage.report import write_run_summary
 from appsec_review.observability.funnel import is_non_scanner_tool_id, scanner_owner_job
+from appsec_review.private_index import PRIVATE_JOBS
 from appsec_review.reporting.dimensions import radar_telemetry
 from appsec_review.reporting.executive_candidates import (
     CANDIDATE_IDS,
@@ -92,10 +107,14 @@ PRODUCES: tuple[Artifact, ...] = (
     FINAL_REPORT_PUBLICATIONS,
     FINAL_REPORT_SARIF,
     FINAL_REPORT_SARIF_ACCOUNTING,
+    FINAL_REPORT_LEAN_COVERAGE,
 )
 
 CONSUMES: tuple[Artifact, ...] = (
     PUBLICATION_GATE_DECISIONS,
+    *PAGE_INPUTS,
+    LEAN_COVERAGE_INDEX,
+    LEAN_COVERAGE_MANIFEST,
 )
 
 
@@ -645,6 +664,7 @@ def _deterministic_tracker_observed_at(run_root: Path) -> str:
             "job_detailed_finding_report",
             "job_threat_model_report",
             "job_openvex_export",
+            *PRIVATE_JOBS,
         }
         for job_dir in sorted(jobs_dir.iterdir()):
             if not job_dir.is_dir() or job_dir.name in _parallel_leaf_jobs:
@@ -684,6 +704,22 @@ def _deterministic_tracker_observed_at(run_root: Path) -> str:
 
 def _settings(unit: UnitContext) -> FinalReportSettings:
     return FinalReportSettings.from_mapping(unit.job.config.settings)
+
+
+def _lean_decisions(unit: UnitContext) -> dict[str, Any]:
+    """Write the page about the Lean run. Returns what this report shows of it, or nothing if the Lean jobs were off."""
+    root = unit.job.run_root
+    found = read_decisions(unit.job, move_refuted=_settings(unit).move_refuted_findings)
+    if found is None:
+        return {}
+    markdown, html = write_page(unit.job, found, unit.job.output_dir(FINAL_REPORT_PUBLICATIONS))
+    unit.job.events.write(found.event, **found.measures)
+    return {"lean": {**found.shown,
+                     "page": {"markdown": artifact_ref(root, markdown), "html": artifact_ref(root, html)}}}
+
+
+def _shown(report: Mapping[str, Any], assembled: Mapping[str, Any]) -> Mapping[str, Any]:
+    return with_decisions(report, assembled, "claim_id", "state", ("findings", "verification_backlog"), ("withheld",))
 
 
 def _validate(context: Any, _result: Any) -> None:
@@ -805,6 +841,7 @@ def build_job(*, repository_root: Path | None = None,
         return {"artifact": artifact_ref(unit.job.run_root, path),
                 "sarif": artifact_ref(unit.job.run_root, sarif_path),
                 "sarif_result": artifact_ref(unit.job.run_root, sarif_result_path),
+                **_lean_decisions(unit),
                 "gaps": list(sarif.gaps), "terminal_status": sarif.result["terminal_status"]}
 
     def render(unit: UnitContext) -> Mapping[str, Any]:
@@ -818,14 +855,15 @@ def build_job(*, repository_root: Path | None = None,
         claim_meta, club_doc = bind_gate_render_context(root, gate, report, rem_meta)
         lean_ctx = _gate_bound_lean_context(root, gate)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
-        text = render_markdown(report, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
+        shown = _shown(report, unit.output("report.assemble"))
+        text = render_markdown(shown, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
                                dossier_formats=formats, lean_context=lean_ctx)
-        if text != render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
+        if text != render_markdown(shown, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats,
                                    lean_context=lean_ctx):
             raise IntegrityError("report rendering is not deterministic")
         html_text = render_executive_html(
-            report,
+            shown,
             dossiers,
             poc_metadata=poc_meta,
             remediation_metadata=rem_meta,
@@ -833,7 +871,7 @@ def build_job(*, repository_root: Path | None = None,
             independent_club_verification=club_doc,
         )
         if html_text != render_executive_html(
-            report,
+            shown,
             dossiers,
             poc_metadata=poc_meta,
             remediation_metadata=rem_meta,
@@ -934,10 +972,11 @@ def build_job(*, repository_root: Path | None = None,
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
         _, rem_meta_pdf = _bind_workbench_metadata(run_root, report, gate["bindings"])
         claim_meta_pdf, club_doc_pdf = bind_gate_render_context(run_root, gate, report, rem_meta_pdf)
+        shown = _shown(report, assembled)
         report_for_tex: Mapping[str, Any] = (
-            ChainMap({"independent_club_verification": club_doc_pdf}, report)
+            ChainMap({"independent_club_verification": club_doc_pdf}, shown)
             if club_doc_pdf is not None and "independent_club_verification" not in report
-            else report
+            else shown
         )
         from appsec_review.reporting.executive_candidates import render_executive_candidate_latex
 
@@ -1067,13 +1106,15 @@ def build_job(*, repository_root: Path | None = None,
         poc_meta, rem_meta = _bind_workbench_metadata(run_root, report, gate["bindings"])
         claim_meta, club_doc = bind_gate_render_context(run_root, gate, report, rem_meta)
         lean_ctx = _gate_bound_lean_context(run_root, gate)
+        check_page(run_root, assembled)
+        shown = _shown(report, assembled)
         report_for_tex_pub: Mapping[str, Any] = (
-            ChainMap({"independent_club_verification": club_doc}, report)
+            ChainMap({"independent_club_verification": club_doc}, shown)
             if club_doc is not None and "independent_club_verification" not in report
-            else report
+            else shown
         )
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
-        expected = render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
+        expected = render_markdown(shown, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats,
                                    lean_context=lean_ctx).encode("utf-8")
         if read_bound(run_root, rendered["artifact"]) != expected:
@@ -1081,7 +1122,7 @@ def build_job(*, repository_root: Path | None = None,
         if report["provenance"]["gate_handoff"] != loaded["gate_handoff"]:
             raise IntegrityError("final report is not bound to the accepted gate handoff")
         expected_html = render_executive_html(
-            report,
+            shown,
             dossiers,
             poc_metadata=poc_meta,
             remediation_metadata=rem_meta,
@@ -1189,6 +1230,7 @@ def build_job(*, repository_root: Path | None = None,
             release_readiness=posture.get("release_readiness", "UNKNOWN"),
             pdf=receipt["status"],
         )
+        write_run_summary(unit.job, FINAL_REPORT_LEAN_COVERAGE)
         return {
             "schema": FINAL_REPORT_HANDOFF_SCHEMA,
             "report_schema": FINAL_REPORT_SCHEMA,

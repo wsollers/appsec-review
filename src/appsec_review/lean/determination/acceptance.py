@@ -6,41 +6,71 @@ dismissing a real issue is the failure this pipeline must not make.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
+import re
+from typing import Any
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ..contracts import ALLOWED_STANDARD_AXIOMS
+from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack
 from .claims import Claim, ClaimSet
+from .component import ExternalAssumption
 from .dependencies import (
     DecisionState,
+    Grounds,
+    Part,
+    Question,
+    callers_unseen,
     compare_dependencies,
+    containing_programs,
     correspondence_dependencies,
     decision_dependencies,
+    differences_touching,
+    exception_answers,
+    ground_questions,
+    leaves_out_exceptions,
     proposition_dependencies,
+    questions,
+    rests_on_callers,
 )
+from .facts import entry_problems, misfiled_state, relying_on_facts
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
+from .library_module import libraries_behind
+from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
+from .render import describe, stated_questions
 from .result import (
     AssumptionUse,
+    BuildUse,
     CheckUse,
     CorrespondenceUse,
     Counterexample,
     DeterminationResult,
     RemovalEvidence,
+    RuledOutInput,
+    RunUse,
+    SensitivityCheck,
+    SharedPart,
 )
+from .statement_check import has_known_caller, input_limits_sha256, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
+from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
+    AssumptionKind,
+    AssumptionSupport,
     CheckAnswer,
     CheckSubject,
     CorrespondenceLevel,
     DecisionBasis,
     DependencyKind,
+    FunctionRole,
     ModelErrorKind,
     ModelGeneration,
     Outcome,
     PropertyTemplate,
+    RemainingEffect,
     TraceStatus,
     UndecidedReason,
 )
@@ -51,7 +81,17 @@ FIRST_DECISION = "This claim had no earlier decision."
 _REFUSED = {
     UndecidedReason.STATEMENT_NOT_ACCEPTED: CheckSubject.LEAN_STATEMENT,
     UndecidedReason.ASSUMPTION_NOT_SUPPORTED: CheckSubject.ASSUMPTION,
+    UndecidedReason.INPUT_NOT_RULED_OUT: CheckSubject.REPORTED_INPUT,
+    UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED: CheckSubject.INPUT_LIMITS,
+    UndecidedReason.OUTSIDE_ANSWER_NOT_SUPPORTED: CheckSubject.OUTSIDE_ANSWER,
 }
+_REFUSED_BY = {
+    CheckSubject.LEAN_STATEMENT: UndecidedReason.STATEMENT_NOT_ACCEPTED,
+    CheckSubject.ASSUMPTION: UndecidedReason.ASSUMPTION_NOT_SUPPORTED,
+    CheckSubject.ASSUMPTION_KIND: UndecidedReason.OBJECT_STATE_ASSUMED,
+    CheckSubject.REPORTED_INPUT: UndecidedReason.INPUT_NOT_RULED_OUT,
+}
+_CALLERS = (DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS)
 
 
 def _within(site: SourceLocation, places: Iterable[SourceLocation]) -> bool:
@@ -67,11 +107,26 @@ def _within(site: SourceLocation, places: Iterable[SourceLocation]) -> bool:
 
 
 def _kind_matches(proposition: FrozenProposition, error: ModelErrorKind | None) -> bool:
-    """Whether a failure is the one the claim is about, not another fault in the same function."""
+    """Whether a failure is the one the claim is about, not another fault in the same function.
+
+    A claim without a kind of fault is about a call that never ends, which no counterexample shows.
+    """
     if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
-        return error is not None and (not proposition.claimed_error_kinds
-                                      or error in proposition.claimed_error_kinds)
+        return error in proposition.claimed_error_kinds
     return error is None or error in proposition.claimed_error_kinds
+
+
+def _variant_matches(claim: Claim, proposition: FrozenProposition, check: SensitivityCheck) -> bool:
+    """Whether the broken variant fails as claimed.
+
+    One that was still running at its limits counts only for a claim about a call that never ends. For
+    such a claim nothing else counts, not even an exception, which is no fault of the model either.
+    """
+    if check.still_running or not proposition.claimed_error_kinds and (
+            proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR):
+        return (check.still_running and not proposition.claimed_error_kinds
+                and never_ends(claim, proposition.mapping.derived_failure))
+    return _kind_matches(proposition, check.model_error)
 
 
 def counterexample_matches(claim: Claim, proposition: FrozenProposition, example: Counterexample) -> bool:
@@ -99,85 +154,453 @@ def correspondence_use(function_id: str, state: DecisionState) -> Correspondence
     return CorrespondenceUse(function_id, record.level if current else CorrespondenceLevel.NONE, record.ref)
 
 
+def _callers(assumption: ExternalAssumption, ground: Grounds, state: DecisionState) -> tuple[str, ...]:
+    """The target's own functions that have to keep to this assumption when they make a call."""
+    graph = state.graph
+    called = {row.subject for row in assumption.describes if row.kind in _CALLERS}
+    for item in ground.stated:
+        scoped, modeled = state.contract.function(item), state.manifest.function(item)
+        if scoped and modeled and any(assumption.assumption_id in row.assumption_ids for row in scoped.required):
+            called.add(modeled.key)
+    return tuple(sorted({key for item in called if item in graph.rows for key in graph.callers(item)
+                         if graph.rows[key].in_target}))
+
+
+def _support(assumption: ExternalAssumption, ground: Grounds,
+             state: DecisionState) -> tuple[AssumptionSupport, tuple[str, ...]]:
+    """Whether this was proved, is judged from the target's own code, or is about something outside it."""
+    judged, name = AssumptionSupport.JUDGED, assumption.assumption_id
+    kinds, graph = {row.kind for row in assumption.describes}, state.graph
+    if assumption.internal:
+        return AssumptionSupport.PROVED if name in ground.proved else judged, ()
+    if assumption.kind is AssumptionKind.CALLER_OBLIGATION or not kinds.isdisjoint(_CALLERS):
+        callers = _callers(assumption, ground, state)
+        if callers or DependencyKind.PROGRAM in kinds or graph.inventory.incomplete_units:
+            return judged, callers
+    elif assumption.kind is AssumptionKind.CONCURRENCY or any(
+            row.kind is DependencyKind.FUNCTION_CLOSURE and row.subject in graph.rows
+            and graph.rows[row.subject].in_target for row in assumption.describes):
+        return judged, ()
+    return AssumptionSupport.ASSUMED, ()
+
+
+def _assumption_uses(ground: Grounds, state: DecisionState) -> tuple[AssumptionUse, ...]:
+    known = assumption_index(state.contract, state.manifest)
+    return tuple(AssumptionUse(item, known[item].content_sha256, *_support(known[item], ground, state))
+                 for item in ground.assumption_ids if item in known)
+
+
 def assumption_uses(proposition: FrozenProposition, state: DecisionState) -> tuple[AssumptionUse, ...]:
-    known = assumption_index(state.contract, state.manifest)
-    return tuple(AssumptionUse(item, known[item].content_sha256)
-                 for item in sorted(proposition.assumption_ids) if item in known)
+    """Every assumption the decision relies on, also those that only the proof of a fact needs."""
+    return _assumption_uses(Grounds.of(proposition, state), state)
 
 
-def check_uses(proposition: FrozenProposition, state: DecisionState) -> tuple[CheckUse, ...]:
-    """What the independent check said about the statement, then about each assumption it uses."""
-    known = assumption_index(state.contract, state.manifest)
-    asked = [(CheckSubject.LEAN_STATEMENT, "statement", proposition.reading_sha256)]
-    asked.extend((CheckSubject.ASSUMPTION, item, known[item].content_sha256
-                  if item in known and known[item].pinned else None) for item in sorted(proposition.assumption_ids))
+def _check_uses(asked: Iterable[Question], state: DecisionState) -> tuple[CheckUse, ...]:
     found = [(subject, name, state.check(subject, digest)) for subject, name, digest in asked]
     return tuple(CheckUse(subject, name, row.answer if row else None, row.ref if row else None)
                  for subject, name, row in found)
 
 
+def shared_part(part: Part) -> SharedPart:
+    """What a decision rests on in another contract, with everything the proofs there rely on."""
+    ground, state = part.ground, part.state
+    return SharedPart(
+        state.contract.ref, state.manifest.ref, ground.facts, _assumption_uses(ground, state),
+        tuple(correspondence_use(item, state) for item in ground.functions),
+        _check_uses(ground_questions(ground, state), state),
+        tuple(row.difference_id for row in differences_touching(ground, state)))
+
+
+def build_use(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> BuildUse:
+    """The build and programs the decision is about, and which stated differences touch what it rests on."""
+    return BuildUse(
+        state.manifest.build.profile, state.contract.differences,
+        tuple(row.difference_id for row in differences_touching(Grounds.of(proposition, state), state)),
+        tuple(row.program_id for row in containing_programs(claim, proposition, state)))
+
+
+def remaining_effects(proposition: FrozenProposition) -> tuple[RemainingEffect, ...]:
+    """What a refutation of this statement leaves possible in place of the claimed failure."""
+    allowed = ((RemainingEffect.MAY_THROW, proposition.property.may_throw),
+               (RemainingEffect.MAY_ABORT, proposition.property.may_abort))
+    return tuple(effect for effect, possible in allowed if possible)
+
+
+def ruled_out_inputs(proposition: FrozenProposition, state: DecisionState) -> tuple[RuledOutInput, ...]:
+    """The conditions that may leave out the reported input, each with the answers that allow it."""
+    accepted = {(row.subject, row.subject_id): row.record for row in check_uses(proposition, state)
+                if row.answer is CheckAnswer.YES}
+    found = []
+    for item in reported_inputs(proposition, state.contract):
+        condition, true = state.contract.assumption(item), accepted.get((CheckSubject.ASSUMPTION, item))
+        never = accepted.get((CheckSubject.REPORTED_INPUT, item))
+        if condition is not None and true is not None and never is not None:
+            found.append(RuledOutInput(item, condition.kind, true, never))
+    return tuple(found)
+
+
+def check_uses(proposition: FrozenProposition, state: DecisionState,
+               used: RunUse = RunUse()) -> tuple[CheckUse, ...]:
+    """What the independent check said about everything in ``questions``, and about input limits.
+
+    Input limits count for the function a native run started at. A function that nothing is known to
+    call has no limits to compare with, so its answer is ``cannot_tell`` without asking.
+    """
+    asked = list(questions(proposition, state, used))
+    unreached = used.entry is not None and not has_known_caller(
+        used.entry, state.contract, state.manifest, state.graph)
+    if used.entry is not None and not unreached:
+        asked.append((CheckSubject.INPUT_LIMITS, used.entry, input_limits_sha256(
+            used.entry, state.contract, state.manifest, state.graph)))
+    uses = _check_uses(asked, state)
+    if used.entry is not None and unreached:
+        return (*uses, CheckUse(CheckSubject.INPUT_LIMITS, used.entry, CheckAnswer.CANNOT_TELL, None))
+    return uses
+
+
+def derived(claim: Claim, proposition: FrozenProposition, state: DecisionState, outcome: Outcome,
+            used: RunUse = RunUse()) -> dict[str, Any]:
+    """The parts of a result that follow from the state, so that no job has to work them out itself."""
+    ground = Grounds.of(proposition, state)
+    return {
+        "depends_on": decision_dependencies(claim, proposition, state, used),
+        "assumptions": _assumption_uses(ground, state),
+        "correspondence": tuple(correspondence_use(item, state) for item in ground.functions),
+        "checks": check_uses(proposition, state, used),
+        "facts": ground.facts,
+        "shared": tuple(map(shared_part, ground.parts)),
+        "build": build_use(claim, proposition, state),
+        "remaining_effects": remaining_effects(proposition) if outcome is Outcome.REFUTED else (),
+        "ruled_out_inputs": ruled_out_inputs(proposition, state) if outcome is Outcome.REFUTED else None,
+        "standing_assumptions": relying_on_facts(
+            outcome is Outcome.REFUTED and bool(ground.facts or ground.parts)),
+    }
+
+
+_DERIVED = {
+    "depends_on": "result does not record its current dependencies",
+    "assumptions": "result does not list exactly the assumptions it uses",
+    "correspondence": "result does not list the current correspondence of every model function",
+    "checks": "result does not list the current independent checks",
+    "facts": "result does not list what is proved about the objects it relies on",
+    "shared": "result does not list what it rests on in the other contracts that keep the same facts",
+    "build": "result does not say which build and programs it is about and how the deployed program differs",
+    "remaining_effects": "result does not say what may still happen",
+    "ruled_out_inputs": "result does not say which conditions leave out the reported input and what allowed that",
+    "standing_assumptions": "result does not say what relying on a fact about an object takes for granted",
+}
+
+
+def _refused(row: CheckUse) -> str | None:
+    if row.answer is CheckAnswer.YES:
+        return None
+    return (f"the independent check of {row.subject.value} {row.subject_id} "
+            + (f"answered {row.answer.value}" if row.answer else "was not made"))
+
+
 def _not_accepted(result: DeterminationResult, *subjects: CheckSubject) -> tuple[str, ...]:
-    return tuple(f"the independent check of {row.subject.value} {row.subject_id} "
-                 + (f"answered {row.answer.value}" if row.answer else "was not made")
-                 for row in result.checks if row.subject in subjects and row.answer is not CheckAnswer.YES)
+    return tuple(text for row in result.checks if row.subject in subjects and (text := _refused(row)))
+
+
+@dataclass(frozen=True, slots=True)
+class Obstacle:
+    """Why no proof of a statement could be accepted, with the reason an undecided result gives."""
+
+    reason: UndecidedReason
+    subject: str | None
+    text: str
+
+
+def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> tuple[Obstacle, ...]:
+    """What already rules out a refutation, whatever a proof search finds.
+
+    With any of these a search for a proof is wasted. A confirmation stays possible, because a
+    failure that the native code shows does not rest on them.
+    """
+    R, ground = UndecidedReason, Grounds.of(proposition, state)
+    found = []
+    if state.manifest.generation is not ModelGeneration.MECHANICAL:
+        found.append(Obstacle(R.FUNCTION_NOT_MODELED, proposition.function_id,
+                              "refutation needs a mechanically generated model"))
+    found.extend(Obstacle(_REFUSED_BY[row.subject], row.subject_id, text)
+                 for row in check_uses(proposition, state) if (text := _refused(row)))
+    asked = reported_inputs(proposition, state.contract)
+    found.extend(Obstacle(R.DISPUTED_ASSUMPTION, item, "the claim disputes an assumption the proof uses")
+                 for item in proposition.disputed_assumption_ids if item not in asked)
+    found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, item,
+                          f"{item} leaves out the reported input, but it is not proved")
+                 for item in asked if item not in ground.proved
+                 and (row := state.contract.assumption(item)) is not None and row.internal)
+    found.extend(Obstacle(R.OBJECT_STATE_ASSUMED, name, f"{name} is filed as somebody's duty: {text}")
+                 for name, text in misfiled_state(ground.stated, state.contract, state.manifest))
+    found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in _unproved(ground))
+    found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in entry_problems(
+        proposition.stated_functions, proposition.property.template, proposition.assumption_ids,
+        state.contract, state.manifest, state.graph, state.others))
+    found.extend(Obstacle(R.ASSUMPTION_UNCONFIRMED, name, text) for name, text in _may_be_caught(ground, state))
+    for part in ground.parts:
+        found.extend(_shared_obstacles(part))
+    found.extend(_left_out_stops(claim, proposition, ground, state))
+    found.extend(_unseen_callers(claim, proposition, ground, state))
+    found.extend(_blind_spots(claim, proposition, state))
+    found.extend(Obstacle(R.ASSUMPTION_UNCONFIRMED, name, text)
+                 for name, text in _not_shown_possible(proposition, ground, state))
+    if not claim.locations:
+        found.append(Obstacle(R.CODE_NOT_TRACEABLE, None,
+                              "the claim names no location, so nothing shows the proof covers it"))
+    for place in uncovered_locations(claim, proposition, state):
+        reason, subject = _why_uncovered(place, proposition, state)
+        found.append(Obstacle(
+            reason, subject, f"the proof does not cover all code at {place.path}:{place.start_line or place.function}"))
+    for item in ground.functions:
+        if correspondence_use(item, state).level is CorrespondenceLevel.NONE:
+            record = state.correspondences.get(item)
+            found.append(Obstacle(
+                R.CORRESPONDENCE_DISAGREES if record is not None and record.disagrees
+                else R.CORRESPONDENCE_MISSING, item, f"function {item} has no correspondence evidence"))
+    return tuple(found)
+
+
+def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> Iterable[Obstacle]:
+    """Failures that the model does not show, or not in this function."""
+    failure = proposition.mapping.derived_failure
+    if why := out_of_stack(claim, failure):
+        yield Obstacle(UndecidedReason.STACK_USE_NOT_MODELED, STACK_ASSUMPTION, why)
+    if about := not_modeled(claim, failure):
+        yield Obstacle(about.reason, None, about.text)
+    kinds = proposition.claimed_error_kinds
+    if kinds and proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not names_fault(
+            claim, kinds, failure):
+        yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, f"{NOT_NAMED}: {', '.join(kinds)}")
+    why, endless = why_out_of_bounds(claim, kinds, failure), never_ends(claim, failure)
+    counted = _counts_memory(claim, proposition)
+    if why is None and not endless and not counted:
+        return
+    try:
+        questions = stated_questions(proposition, state.contract, state.manifest)
+    except ValueError as error:
+        yield Obstacle(UndecidedReason.TOOL_FAILURE, None, f"the statement does not follow from its parts: {error}")
+        return
+    if why is not None:
+        texts = [text for row in questions for text in unseen(row, only_past_end=only_past_the_end(claim, failure))]
+        for text in dict.fromkeys(texts):
+            yield Obstacle(UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, f"{why}. {text}")
+    if endless:
+        waiting = {part.assumption_id: part.symbol for row in questions for part in row.outside if may_wait(part.symbol)}
+        for name, symbol in waiting.items():
+            yield Obstacle(UndecidedReason.CONCURRENCY_NOT_MODELED, name, why_may_wait(symbol))
+    if counted:
+        for name, symbol in {part.assumption_id: part.symbol for row in questions for part in row.outside}.items():
+            yield Obstacle(UndecidedReason.COST_NOT_MODELED, name, (
+                f"the claim is about how much memory is used, and the call can reach {symbol}, which is outside the model. "
+                "The contract does not say how much memory it uses until it returns, so a proof would not count that"))
+
+
+def _counts_memory(claim: Claim, proposition: FrozenProposition) -> bool:
+    """Whether an answer needs the amount of memory that is used, by the rule or by what the property measures."""
+    hint = hint_of(claim)
+    return hint is not None and PropertyTemplate.BOUNDED_OUTPUT in hint.templates or re.search(
+        r"\ballocated\b", proposition.property.measure or "") is not None
+
+
+def _not_shown_possible(proposition: FrozenProposition, ground: Grounds,
+                        state: DecisionState) -> Iterable[tuple[str, str]]:
+    """Libraries whose descriptions the statement or a proof it rests on assumes together.
+
+    Descriptions that contradict each other would make everything true, so each such library needs a
+    stand-in that is proved to behave as described. No record of such a proof exists yet, so nothing
+    counts as shown.
+    """
+    for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
+        statements = [row.statement.statement for row in used.needs if row.statement is not None]
+        if used is ground:
+            statements.append(proposition.statement)
+        for name in dict.fromkeys(item for row in statements for item in libraries_behind(row, where.contract.libraries)):
+            yield name, f"nothing shows that a library can behave as everything said about {name} requires"
+
+
+def _may_be_caught(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
+    """Descriptions that leave out exceptions although one may not end every program. Unknown counts as no."""
+    for name in leaves_out_exceptions(ground, state):
+        start = f"{name} leaves out exceptions because they end the program, but"
+        answers = exception_answers(name, state)
+        if not answers:
+            yield name, f"{start} the contract lists no program"
+        for program, found in answers:
+            if found is None:
+                yield name, f"{start} nothing says what one does in program {program.program_id}"
+            elif not found.ends_at_once:
+                reason = found.reasons[0]
+                place = f" ({reason.source_path}:{reason.line})" if reason.source_path else ""
+                yield name, f"{start} that is not shown for program {program.program_id}: {reason.detail}{place}"
+
+
+def _left_out_stops(claim: Claim, proposition: FrozenProposition, ground: Grounds,
+                    state: DecisionState) -> Iterable[Obstacle]:
+    """The end of the program is no answer to a claim about a crash, also where only a description leaves it out."""
+    why = about_a_stop(claim, proposition.claimed_error_kinds, proposition.mapping.derived_failure)
+    if why is None:
+        return
+    for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
+        for name in leaves_out_exceptions(used, where):
+            yield Obstacle(UndecidedReason.STOP_NOT_ACCEPTED, name,
+                           f"{name} leaves out exceptions because they end the program, but {why}")
+
+
+def _unproved(ground: Grounds) -> list[tuple[str, str]]:
+    return [(row.fact, f"{row.fact} is not proved" + (f" for {row.function_id}" if row.function_id else "")
+             + f": {row.problem}") for row in ground.facts if row.problem is not None]
+
+
+def _shared_obstacles(part: Part) -> Iterable[Obstacle]:
+    """Why another contract does not establish the facts it shares.
+
+    The reason is always that a fact is not proved, because the statement itself rests on nothing else there.
+    """
+    ground, state, reason = part.ground, part.state, UndecidedReason.INTERNAL_FACT_NOT_PROVED
+    where = f"contract {state.contract.contract_id}"
+    for name, text in _unproved(ground):
+        yield Obstacle(reason, name, f"{where}: {text}")
+    texts = [] if state.manifest.generation is ModelGeneration.MECHANICAL else ["its model was not generated mechanically"]
+    texts += [text for row in _check_uses(ground_questions(ground, state), state) if (text := _refused(row))]
+    texts += [f"{name} is filed as somebody's duty: {text}"
+              for name, text in misfiled_state(ground.stated, state.contract, state.manifest)]
+    texts += [f"function {item} has no correspondence evidence" for item in ground.functions
+              if correspondence_use(item, state).level is CorrespondenceLevel.NONE]
+    texts += [text for _, text in _may_be_caught(ground, state)]
+    for text in texts:
+        yield Obstacle(reason, part.facts[0], f"{where}, whose functions keep {', '.join(part.facts)}: {text}")
+
+
+def _unseen_callers(claim: Claim, proposition: FrozenProposition, ground: Grounds,
+                    state: DecisionState) -> Iterable[Obstacle]:
+    """What a caller has to do was looked at only in the programs whose callers were checked."""
+    if not rests_on_callers(proposition, ground, state):
+        return
+    programs, reason = containing_programs(claim, proposition, state), UndecidedReason.CALLERS_NOT_COVERED
+    if not programs:
+        yield Obstacle(reason, None, "the contract does not say which programs contain this code and whether "
+                       "their callers were checked")
+    for row in programs:
+        if problem := callers_unseen(row, state.graph):
+            yield Obstacle(reason, row.program_id, f"program {row.program_id} contains this code, but {problem}")
+
+
+def _why_uncovered(place: SourceLocation, proposition: FrozenProposition,
+                   state: DecisionState) -> tuple[UndecidedReason, str | None]:
+    """The compiled function at a claimed place that the statement leaves out, and why it probably does."""
+    covered = {row.key for item in proposition.model_functions if (row := state.manifest.function(item))}
+    left = sorted(functions_at(place, state.graph) - covered)
+    if not left:
+        return UndecidedReason.CODE_NOT_TRACEABLE, None
+    modeled = next((row for row in state.manifest.functions if row.key == left[0]), None)
+    if modeled is None or state.contract.function(modeled.function_id) is None:
+        return UndecidedReason.FUNCTION_NOT_IN_SCOPE, left[0]
+    return (UndecidedReason.PROPERTY_NOT_EXPRESSIBLE if modeled.modeled else UndecidedReason.FUNCTION_NOT_MODELED,
+            modeled.function_id)
 
 
 def _refutation_problems(result: DeterminationResult, claim: Claim, proposition: FrozenProposition,
                          state: DecisionState) -> Iterable[str]:
-    proof, satisfiable, sensitive = result.proof, result.satisfiability, result.sensitivity
-    if proof is None or satisfiable is None or sensitive is None:
+    proof = result.proof
+    if proof is None or result.satisfiability is None or result.sensitivity is None:
         yield "refutation lacks proof, satisfiability or sensitivity evidence"
         return
     frozen = proposition.ref.sha256
-    if state.manifest.generation is not ModelGeneration.MECHANICAL:
-        yield "refutation needs a mechanically generated model"
-    if proof.proposition_sha256 != frozen or not proof.type_is_frozen_statement:
-        yield "the proof is not of the frozen statement"
-    if not proof.kernel_replayed:
-        yield "the proof was not replayed by the kernel"
-    if proof.checker != state.checker:
-        yield "the proof was checked by a different checker"
-    extra = sorted(set(proof.axioms) - ALLOWED_STANDARD_AXIOMS)
-    if extra:
-        yield f"the proof uses axioms that are not allowed: {extra}"
-    if satisfiable.proposition_sha256 != frozen or not satisfiable.satisfiable:
-        yield "no input was shown to meet the assumptions"
-    if sensitive.statement_sha256 != proposition.statement_sha256:
-        yield "sensitivity was checked with a different statement"
-    if not (sensitive.statement_fails and sensitive.native.reproduced
-            and _kind_matches(proposition, sensitive.model_error)):
-        yield "the statement was not shown to fail where the claimed issue is real"
-    modeled = state.manifest.function(proposition.function_id)
-    if modeled is not None and sensitive.variant_model_sha256 == modeled.model_sha256:
-        yield "the sensitivity variant is the same model"
-    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT, CheckSubject.ASSUMPTION)
-    if proposition.disputed_assumption_ids:
-        yield "the claim disputes an assumption the proof uses"
-    if not claim.locations:
-        yield "the claim names no location, so nothing shows the proof covers it"
-    for place in uncovered_locations(claim, proposition, state):
-        yield f"the proof does not cover all code at {place.path}:{place.start_line or place.function}"
-    for row in result.correspondence:
-        if row.level is CorrespondenceLevel.NONE:
-            yield f"function {row.function_id} has no correspondence evidence"
+    yield from proof.problems(frozen, state.checker, state.proof_library_sha256)
+    if {row.function_id for row in result.other_versions} != set(proposition.other_versions):
+        yield "the evidence is not about the compiled versions that the statement covers"
+    for name, satisfiable, sensitive in (
+            (proposition.function_id, result.satisfiability, result.sensitivity),
+            *((row.function_id, row.satisfiability, row.sensitivity) for row in result.other_versions)):
+        where = "" if name == proposition.function_id else f" for {name}"
+        if satisfiable.proposition_sha256 != frozen or not satisfiable.satisfiable:
+            yield f"no input was shown to meet the assumptions{where}"
+        elif not satisfiable.exercised:
+            yield f"no allowed input was shown to reach the situation the statement is about{where}"
+        if sensitive.statement_sha256 != proposition.statement_sha256:
+            yield f"sensitivity was checked with a different statement{where}"
+        if not (sensitive.statement_fails and sensitive.native.reproduced
+                and _variant_matches(claim, proposition, sensitive)):
+            yield f"the statement was not shown to fail where the claimed issue is real{where}"
+        modeled = state.manifest.function(name)
+        if modeled is not None and sensitive.variant_model_sha256 == modeled.model_sha256:
+            yield f"the sensitivity variant is the same model{where}"
+    yield from (row.text for row in refutation_obstacles(claim, proposition, state))
 
 
-def _confirmation_problems(result: DeterminationResult, claim: Claim,
-                           proposition: FrozenProposition) -> Iterable[str]:
+def _confirmation_problems(result: DeterminationResult, claim: Claim, proposition: FrozenProposition,
+                           state: DecisionState) -> Iterable[str]:
     example = result.counterexample
     if example is None:
         yield "confirmation lacks a counterexample"
         return
-    # A failure reproduced in the native code stays real when an assumption turns out to be wrong.
-    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT)
+    # A failure that the native code shows stays real when an assumption about its inputs turns out to
+    # be wrong. It is an issue only if the target can get there, so where the run started, what it set
+    # up and what stood in for outside functions count.
+    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT, CheckSubject.INPUT_LIMITS,
+                             CheckSubject.OUTSIDE_ANSWER)
     if example.proposition_sha256 != proposition.ref.sha256:
         yield "the counterexample is for a different statement"
+    yield from (text for _, text in _not_shown_possible(proposition, Grounds.of(proposition, state), state))
     if not example.satisfies_preconditions:
         yield "the counterexample breaks a precondition"
+    if example.version is not None and example.version not in proposition.other_versions:
+        yield "the counterexample is for a compiled version that the statement does not cover"
     if example.native is None or not example.native.reproduced:
         yield "the counterexample was not reproduced in the native code"
+    else:
+        if problem := start_problem(example.native, state.contract):
+            yield problem
+        start = state.contract.function(example.native.started_at)
+        if start is not None and start.limits and example.satisfies_limits is not True:
+            yield f"the run was not shown to keep to the limits that the contract sets for {start.function_id}"
+        supported = {row.subject_id for row in result.checks
+                     if row.subject is CheckSubject.ASSUMPTION and row.answer is CheckAnswer.YES}
+        for item in example.native.setup:
+            if state.contract.assumption(item) is None:
+                yield f"the run set up {item}, which the contract does not list"
+            elif item not in supported:
+                yield f"the run set up {item}, which the independent check did not support"
     if not counterexample_matches(claim, proposition, example):
         yield "the counterexample shows a different fault from the one claimed"
+
+
+def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: FrozenProposition,
+                        state: DecisionState) -> Iterable[str]:
+    """A reason that names evidence has to be true of that evidence."""
+    reason, example = result.undecided_reason, result.counterexample
+    if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
+                  UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.STACK_USE_NOT_MODELED,
+                  UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
+                  UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,
+                  UndecidedReason.COST_NOT_MODELED, UndecidedReason.ASSUMPTION_UNCONFIRMED,
+                  UndecidedReason.STOP_NOT_ACCEPTED) and not any(
+            (row.reason, row.subject) == (reason, result.undecided_subject)
+            for row in refutation_obstacles(claim, proposition, state)):
+        yield f"nothing shows that {result.undecided_subject or 'the finding'} is {reason.value}"
+    if (refused := _REFUSED.get(reason) if reason else None) and not _not_accepted(result, refused):
+        yield f"the independent check accepted every {refused.value}"
+    if reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
+        entry = result.run_use.entry
+        scoped = state.contract.function(entry) if entry else None
+        if scoped is None or scoped.role is not FunctionRole.ENTRY or entry != result.undecided_subject:
+            yield "the result does not name the entry function whose input limits were not accepted"
+    if reason is UndecidedReason.COUNTEREXAMPLE_NOT_FROM_ENTRY and (
+            example is None or example.native is None or not example.native.reproduced
+            or start_problem(example.native, state.contract) is None):
+        yield "the result keeps no failure that was seen only below an entry function"
+
+
+def _reading_problems(proposition: FrozenProposition, claim: Claim, state: DecisionState) -> Iterable[str]:
+    """The Lean text and its reading must be what the proposition's other parts produce."""
+    try:
+        lines = describe(proposition, claim, state.contract, state.manifest).lines
+    except ValueError as error:
+        yield f"the statement does not follow from its parts: {error}"
+        return
+    if lines != proposition.reading:
+        yield "the checking agent was shown a different reading of the statement"
 
 
 def _claim_problems(result: DeterminationResult, claim: Claim) -> list[str]:
@@ -210,31 +633,23 @@ def check_determination(result: DeterminationResult, claim: Claim, proposition: 
         problems.append("result is for a different contract or model")
     if result.snapshot is None or not result.snapshot.same_source(state.manifest.snapshot):
         problems.append("result and model name different snapshots")
-    if state.manifest.function(proposition.function_id) is None:
+    if any(state.manifest.function(item) is None for item in proposition.stated_functions):
         return (*problems, "proposition function is not in the current model")
     if compare_dependencies(proposition.depends_on, proposition_dependencies(
-            claim, proposition.function_id, state.contract, state.manifest, state.graph)):
+            claim, proposition.function_id, state.contract, state.manifest, state.graph, proposition.other_versions)):
         problems.append("something the proposition was frozen from is different or not recorded")
     if result.snapshot is not None and proposition.snapshot.same_source(result.snapshot):
-        problems.extend(check_proposition(proposition, claim, state.contract, state.manifest))
+        found = check_proposition(proposition, claim, state.contract, state.manifest)
+        problems.extend(found or _reading_problems(proposition, claim, state))
     else:
         problems.extend(check_coverage(proposition, state.contract, state.manifest))
-    if result.depends_on != decision_dependencies(claim, proposition, state):
-        problems.append("result does not record its current dependencies")
-    if result.assumptions != assumption_uses(proposition, state):
-        problems.append("result does not list exactly the assumptions it uses")
-    expected = tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions))
-    if tuple(sorted(result.correspondence, key=lambda row: row.function_id)) != expected:
-        problems.append("result does not list the current correspondence of every model function")
-    if result.checks != check_uses(proposition, state):
-        problems.append("result does not list the current independent checks")
-    refused = _REFUSED.get(result.undecided_reason) if result.undecided_reason else None
-    if refused is not None and not _not_accepted(result, refused):
-        problems.append(f"the independent check accepted every {refused.value}")
+    expected = derived(claim, proposition, state, result.outcome, result.run_use)
+    problems.extend(_DERIVED[name] for name, value in expected.items() if getattr(result, name) != value)
+    problems.extend(_undecided_problems(result, claim, proposition, state))
     if result.outcome is Outcome.REFUTED:
         problems.extend(_refutation_problems(result, claim, proposition, state))
     elif result.outcome is Outcome.CONFIRMED:
-        problems.extend(_confirmation_problems(result, claim, proposition))
+        problems.extend(_confirmation_problems(result, claim, proposition, state))
     return tuple(problems)
 
 

@@ -12,15 +12,21 @@ import re
 import subprocess
 import sys
 from bisect import bisect_left
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import libraries
 import skipped
 
 SYMBOLIZER = "/usr/bin/llvm-symbolizer-18"
 FRAME = re.compile(r"^\s*#(\d+) 0x[0-9a-f]+ .*?\(([^()]+)\+0x([0-9a-f]+)\)")
 UBSAN = re.compile(r"^(.+?):(\d+):(\d+): runtime error: (.*)$", re.M)
 REPORT = re.compile(r"^\s*([0-9a-f]+):\s+(?:call|jmp)\w*\s+[0-9a-f]+ <__ubsan_handle_")
+INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):\s")
+FUNCTION = re.compile(r"^([0-9a-f]+) <.*>:$")
+#: The call that checks a load of so many bytes, in the memory build.
+LOAD = re.compile(r"^\s*([0-9a-f]+):\s+call\w*\s+[0-9a-f]+ <__sanitizer_cov_load(\d+)>")
 BROKEN = re.compile(r"Sanitizer: CHECK failed")
 MEMORY = re.compile(r"^==\d+==(?:ERROR|WARNING): MemorySanitizer: (load of an indeterminate.*|use-of-uninit.*)$", re.M)
 ACCESS = re.compile(r"^(READ|WRITE) of size |The signal is caused by a (READ|WRITE) memory access", re.M)
@@ -57,54 +63,113 @@ def capture(request: dict) -> dict:
     return {"compilers": versions, "units": units}
 
 
-def symbolize(binary: str, addresses: list[str]) -> dict[str, tuple[str, str, int]]:
+def look_up(binary: str, addresses: list[str]) -> dict[str, dict]:
+    """What the debug information says about each address."""
     if not addresses:
         return {}
     p = subprocess.run(
         [SYMBOLIZER, f"--obj={binary}", "--output-style=JSON", "--functions=linkage", "--no-demangle", "--no-inlines"],
         input="\n".join("0x" + a for a in addresses), capture_output=True, text=True, check=True,
     )
-    table = {}
-    for a, line in zip(addresses, p.stdout.splitlines(), strict=True):
-        s = (json.loads(line).get("Symbol") or [{}])[0]
-        table[a] = (s.get("FunctionName", ""), s.get("FileName", ""), int(s.get("Line", 0)))
-    return table
+    lines = zip(addresses, p.stdout.splitlines(), strict=True)
+    return {a: (json.loads(line).get("Symbol") or [{}])[0] for a, line in lines}
 
 
-def layout(binary: str) -> tuple[dict[int, set[str]], list[int]]:
-    """Names of the functions at each address, and where undefined-behaviour reports are called."""
+def symbolize(binary: str, addresses: list[str]) -> dict[str, tuple[str, str, int]]:
+    return {
+        a: (s.get("FunctionName", ""), s.get("FileName", ""), int(s.get("Line", 0)))
+        for a, s in look_up(binary, addresses).items()
+    }
+
+
+def functions_of(binary: str) -> dict[int, set[str]]:
+    """Names of the functions at each address."""
     table = subprocess.run(["nm", binary], capture_output=True, text=True, check=True).stdout
     functions: dict[int, set[str]] = {}
     for line in table.splitlines():
         words = line.split()
         if len(words) == 3 and words[1] in "tTwW":
             functions.setdefault(int(words[0], 16), set()).add(words[2])
+    return functions
+
+
+def disassembly(binary: str) -> Iterator[str]:
     code = subprocess.Popen(["objdump", "-d", "--no-show-raw-insn", binary], stdout=subprocess.PIPE, text=True)
     assert code.stdout is not None
-    calls = [int(m[1], 16) for m in map(REPORT.match, code.stdout) if m]
-    code.wait()
-    return functions, sorted(calls)
+    yield from code.stdout
+    if code.wait():
+        raise RuntimeError(f"objdump failed on {binary}")
+
+
+def layout(binary: str) -> tuple[dict[int, set[str]], list[int]]:
+    """Names of the functions at each address, and where undefined-behaviour reports are called."""
+    return functions_of(binary), sorted(int(m[1], 16) for m in map(REPORT.match, disassembly(binary)) if m)
+
+
+def copies(binary: str, places: list[list]) -> list[str]:
+    """Where the checks of the given loads return to, and the bytes that each of them has to check.
+
+    A place is a function, file, line, column and size, followed by a number with a bit for each such byte.
+    The binary has one check in front of each load."""
+    wanted: dict[str, dict[tuple, int]] = {}
+    for function, *place, needed in places:
+        known = wanted.setdefault(function, {})
+        known[tuple(place)] = known.get(tuple(place), 0) | needed
+    if not wanted:
+        return []
+    starts = functions_of(binary)
+    here: dict[tuple, int] = {}
+    call: tuple[str, int, dict[tuple, int]] | None = None
+    found: dict[str, tuple[str, int, dict[tuple, int]]] = {}
+    for line in disassembly(binary):
+        if m := FUNCTION.match(line.rstrip()):
+            here = {p: n for name in starts.get(int(m[1], 16), ()) for p, n in wanted.get(name, {}).items()}
+        elif m := INSTRUCTION.match(line):
+            if call:
+                found[call[0]] = (m[1], *call[1:])
+            m = LOAD.match(line) if here else None
+            call = (m[1], int(m[2]), here) if m else None
+    table = look_up(binary, sorted(found))
+    lines = []
+    for at, (back, size, known) in found.items():
+        place = (*(table[at].get(k, other) for k, other in (("FileName", ""), ("Line", 0), ("Column", 0))), size)
+        if place in known:
+            lines.append(f"{back} {known[place]:x}")
+    return sorted(lines)
+
+
+def installed(library: str) -> bool:
+    """Whether the image can link ``-l<name>``. Clang prints a path only for a file it finds."""
+    names = [f"lib{library.removeprefix('-l')}.{kind}" for kind in ("so", "a")]
+    return any(run(["clang++-18", f"-print-file-name={name}"], ".")[1].strip() != name for name in names)
 
 
 def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
-    """Compile the target units and link them with the runtime. Returns an error record on failure."""
+    """Compile the target units and link them with the runtime. Returns an error record on failure.
+
+    A library the image lacks is left out. Code that needs it then calls address zero, and those cases
+    count as failed."""
     objects = []
-    for item in request["units"]:
+    for n, item in enumerate(request["units"]):
         out = str(Path(f"{name}-{item['output']}").resolve())
         code, text = run([*item["argv"], *sanitize, "-c", "-o", out], item["cwd"])
         if code:
             return {"error": f"native build of {item['name']} failed", "detail": text}
-        edits = ["--redefine-sym", "main=lx_target_main"]
+        # Units of different programs can be linked together, and each has its own main.
+        edits = ["--redefine-sym", f"main=lx_target_main_{n}"]
         edits += [f"--globalize-symbol={s}" for s in item["globalize"]]
         code, text = run(["objcopy", *edits, out], ".")
         if code:
             return {"error": "objcopy failed", "detail": text}
         objects.append(out)
+    wrapped = [f"-Wl,--wrap={function}" for function in request.get("wrapped", {}).get(name, ())]
+    # The target's objects come first, so its own copy of a function wins over any other.
+    harness = {source: f"{name}-{Path(source).stem}.o" for source in request["runtime"]}
     for argv in (
-        ["clang++-18", "-std=gnu++17", "-O1", "-g", "-fno-omit-frame-pointer", sanitize[0],
-         "-I.", "-c", request["runtime"], "-o", f"{name}-runtime.o"],
-        ["clang++-18", "-no-pie", *sanitize[:2], "-Wl,--unresolved-symbols=ignore-all", "-o", name, *objects,
-         f"{name}-runtime.o", *request["libraries"]],
+        *(["clang++-18", "-std=gnu++17", "-O1", "-g", "-fno-omit-frame-pointer", sanitize[0],
+           "-I.", "-c", source, "-o", out] for source, out in harness.items()),
+        ["clang++-18", "-no-pie", *sanitize[:2], *wrapped, "-Wl,--unresolved-symbols=ignore-all", "-o", name, *objects,
+         *harness.values(), *filter(installed, request["libraries"])],
     ):
         code, text = run(argv, ".")
         if code:
@@ -141,7 +206,7 @@ def execute(request: dict, name: str) -> dict | None:
     """Run every case. Results go to ``<name>.out`` with report frames resolved to source lines."""
     env = dict(os.environ)
     common = (
-        "symbolize=0:exitcode=77:strict_string_checks=1:allocator_may_return_null=1:malloc_context_size=2:"
+        "symbolize=0:exitcode=77:strict_string_checks=1:handle_abort=1:handle_sigill=1:allocator_may_return_null=1:malloc_context_size=2:"
         f"max_allocation_size_mb={request['allocation_limit_mb']}"
     )
     env["ASAN_OPTIONS"] = (
@@ -150,7 +215,9 @@ def execute(request: dict, name: str) -> dict | None:
     )
     env["MSAN_OPTIONS"] = common
     env["UBSAN_OPTIONS"] = "print_stacktrace=0:symbolize=0:halt_on_error=1:exitcode=78"
-    argv = [f"./{name}", request["cases"], f"{name}.raw", f"{name}.coverage", f"{name}.stderr"]
+    passed = copies(name, request["copies"]) if name == "memory" else []
+    Path(f"{name}.copies").write_text("\n".join([str(len(passed)), *passed]) + "\n")
+    argv = [f"./{name}", request["cases"], *(f"{name}.{kind}" for kind in ("raw", "coverage", "stderr", "copies"))]
     for _ in range(STARTS):
         p = subprocess.run(argv, env=env, capture_output=True, timeout=request["timeout"], check=False)
         if not (p.returncode and NO_ROOM.search(p.stderr)):
@@ -162,8 +229,10 @@ def execute(request: dict, name: str) -> dict | None:
     for line in Path(f"{name}.raw").read_text().splitlines():
         cid, status, *rest = line.split(" ", 2)
         if status == "died":
-            code, _, blob = rest[0].partition(" ")
-            rep = report(bytes.fromhex(blob).decode("utf-8", "replace"), int(code), name)
+            code, blob, *state = rest[0].split(" ", 2)
+            rep = report(bytes.fromhex(blob.strip("-")).decode("utf-8", "replace"), int(code), name)
+            if state:
+                rep["state"] = state[0].strip()
             wanted.update(rep["frames"])
             lines.append((cid, rep))
         else:
@@ -222,7 +291,8 @@ def compare(request: dict) -> dict:
 
 def main() -> int:
     request = json.loads(Path("request.json").read_text())
-    result = {"capture": capture, "compare": compare, "regions": skipped.regions}[request["operation"]](request)
+    operations = {"capture": capture, "compare": compare, "regions": skipped.regions, "libraries": libraries.libraries}
+    result = operations[request["operation"]](request)
     Path("result.json").write_text(json.dumps(result, sort_keys=True))
     return 0
 

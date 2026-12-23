@@ -33,8 +33,14 @@
       "enum": [
         "lean_statement",
         "assumption",
+        "assumption_kind",
+        "reported_input",
+        "outside_answer",
         "harness",
-        "harness_condition"
+        "harness_condition",
+        "input_limits",
+        "harness_limits",
+        "harness_setup"
       ]
     },
     "subject_id": {

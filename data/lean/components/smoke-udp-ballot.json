@@ -1,0 +1,1371 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-ballot",
+  "title": "Smoke C++ game server: ballots",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.Ballot.cast:b4b0178305",
+      "role": "entry",
+      "qualified_name": "studio_udp::Ballot::cast",
+      "linkage_name": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 25,
+      "end_line": 41,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "voter",
+          "statement": "voter is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(voter, 8) ∧ u64(voter + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(voter), u64(voter + 8) + 1) ∧ u64(voter + 8) < 65535",
+          "assumption_ids": [
+            "voter"
+          ]
+        },
+        {
+          "precondition_id": "voter-apart",
+          "statement": "voter and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1)",
+          "assumption_ids": [
+            "voter-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "cast-memory"
+          ]
+        },
+        {
+          "precondition_id": "voters",
+          "statement": "voters_ is the number of entries in roll_.",
+          "lean_expr": "i32(this_ + 88) = u64(this_ + 80)",
+          "assumption_ids": [
+            "voters-counted"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.open:b5c2524758",
+      "role": "entry",
+      "qualified_name": "studio_udp::Ballot::open",
+      "linkage_name": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 13,
+      "end_line": 23,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "topic",
+          "statement": "topic is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(topic, 8) ∧ u64(topic + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(topic), u64(topic + 8) + 1) ∧ u64(topic + 8) < 65535",
+          "assumption_ids": [
+            "topic"
+          ]
+        },
+        {
+          "precondition_id": "topic-apart",
+          "statement": "topic and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1)",
+          "assumption_ids": [
+            "topic-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "open-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.close:ce68f8a3a0",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::close",
+      "linkage_name": "_ZN10studio_udp6Ballot5closeEv",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 56,
+      "end_line": 62,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.finish:433a25821a",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::finish",
+      "linkage_name": "_ZN10studio_udp6Ballot6finishERb",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 72,
+      "end_line": 79,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        },
+        {
+          "precondition_id": "passed",
+          "statement": "passed is a live bool of 1 byte apart from the ballot and its topic.",
+          "lean_expr": "writable(passed, 1) ∧ separate(passed, 1, this_, 96) ∧ separate(passed, 1, ptr(this_ + 8), u64(this_ + 16) + 1)",
+          "assumption_ids": [
+            "passed-out"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.reopen:1ca9862c04",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::reopen",
+      "linkage_name": "_ZN10studio_udp6Ballot6reopenEv",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 64,
+      "end_line": 70,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.withdraw:23cd0fe878",
+      "role": "entry",
+      "qualified_name": "studio_udp::Ballot::withdraw",
+      "linkage_name": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 43,
+      "end_line": 54,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        },
+        {
+          "precondition_id": "voter",
+          "statement": "voter is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(voter, 8) ∧ u64(voter + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(voter), u64(voter + 8) + 1) ∧ u64(voter + 8) < 65535",
+          "assumption_ids": [
+            "voter"
+          ]
+        },
+        {
+          "precondition_id": "voter-apart",
+          "statement": "voter and its text are no part of the object.",
+          "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1)",
+          "assumption_ids": [
+            "voter-apart"
+          ]
+        },
+        {
+          "precondition_id": "voters",
+          "statement": "voters_ is the number of entries in roll_.",
+          "lean_expr": "i32(this_ + 88) = u64(this_ + 80)",
+          "assumption_ids": [
+            "voters-counted"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.Ballot:892703247c",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::Ballot",
+      "linkage_name": "_ZN10studio_udp6BallotC2Ev",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 11,
+      "end_line": 97,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.-Ballot:2b5b98fbaa",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::~Ballot",
+      "linkage_name": "_ZN10studio_udp6BallotD2Ev",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 11,
+      "end_line": 11,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        },
+        {
+          "precondition_id": "entries",
+          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "map-entries"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.phase_name:80cb5ca1c2",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::phase_name",
+      "linkage_name": "_ZNK10studio_udp6Ballot10phase_nameEv",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 86,
+      "end_line": 87,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.approval_percent:bef4750513",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::approval_percent",
+      "linkage_name": "_ZNK10studio_udp6Ballot16approval_percentEv",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 81,
+      "end_line": 81,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        },
+        {
+          "precondition_id": "voters",
+          "statement": "The ballot has at least one voter.",
+          "lean_expr": "1 ≤ i32(this_ + 88)",
+          "assumption_ids": [
+            "some-voters"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.topic:f0d467d51d",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::topic",
+      "linkage_name": "_ZNK10studio_udp6Ballot5topicB5cxx11Ev",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 83,
+      "end_line": 83,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.voters:e9ecf625eb",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::voters",
+      "linkage_name": "_ZNK10studio_udp6Ballot6votersEv",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 84,
+      "end_line": 84,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.Ballot.approvals:c366918bfe",
+      "role": "internal",
+      "qualified_name": "studio_udp::Ballot::approvals",
+      "linkage_name": "_ZNK10studio_udp6Ballot9approvalsEv",
+      "source_path": "gameserver/src/ballot.hpp",
+      "start_line": 85,
+      "end_line": 85,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 96 bytes.",
+          "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ballot-storage"
+          ]
+        },
+        {
+          "precondition_id": "roll",
+          "statement": "roll_ is a std::map with at most 64 entries.",
+          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "assumption_ids": [
+            "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "counts",
+          "statement": "The phase is valid, and the numbers of voters and approvals fit the entries of roll_.",
+          "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+          "assumption_ids": [
+            "ballot-counts"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "topic_ is a live text of fewer than 65535 bytes that the ballot owns.",
+          "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+          "assumption_ids": [
+            "ballot-topic"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port. main passes it to handle_datagram, which decodes its JSON text, and SessionTools::handle passes values from it on. Any host that can reach the port chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "ballot-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is a live, aligned Ballot, 96 bytes in the analysed build. The only one is a member of SessionTools, which is a member of the server object, a local variable of main.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools and main",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 96) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: class SessionTools, ballot_",
+        "gameserver/src/udp_server.cpp: main, server"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "6edc25269af094e3bfb72f9e7b21b4b2f556c602fc35977172c8a5a16d39972e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "275f840aa1fddc966417ea4570ccf10dd09187b23dcdcc4b202b4b6b674c728b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6Ballot5closeEv",
+          "sha256": "9c2f9b323b95fa818fe71bbcb8c91c455d96252ba151272ccc4df2932b453f19"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6Ballot6finishERb",
+          "sha256": "96df7a006e8e65fa4fbb46626041b8bb94da971f7b93974395d03004a329e434"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6Ballot6reopenEv",
+          "sha256": "98792a24641b013fb8e15663d4f4394d089d08a25c36cf6410af61251db95a4e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "cfec8178da4dd181bbb8bba65361a87df60cd2a0f2ec41a60c28979c7e36769a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6BallotC2Ev",
+          "sha256": "ad1f89d86378188fc169d90910d008806c17c0354ec0e5fbc31ecba1a25e2ea2"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6BallotD2Ev",
+          "sha256": "0fe3243c5fede521d07824d962d2455f79e830a4d0fd5a3e9dbd789c2e2272dd"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp6Ballot10phase_nameEv",
+          "sha256": "16d3756b51440f8e324d0e833c07da2cb511e9b292ec3cfeda214a65d45214d9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp6Ballot16approval_percentEv",
+          "sha256": "4d1eee6eaa239b839f94cfc1659745adc6d39342e0543f7a89ac12397076f977"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp6Ballot5topicB5cxx11Ev",
+          "sha256": "39fce48df77f490d55bb083528a66ba1d62f3be6834d3839ef22ac82b0ed99c4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp6Ballot6votersEv",
+          "sha256": "18fe54233d467ffc743ac55cd28b6114fb58e329d15801c522538838704acde8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp6Ballot9approvalsEv",
+          "sha256": "fb2d92f435d77278c6aa740bf4707c7d1b4c41e97220255077f81ab26043d68d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ballot-roll",
+      "kind": "data_invariant",
+      "statement": "Between calls, roll_ is a std::map with at most 64 entries, one for each voter. cast adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. roll_ is at offset 40 and its number of entries at offset 80 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: open, cast and withdraw are its only functions that change the map",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/ballot.hpp: class Ballot, roll_, cast, kMaxVoters",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "ff551ed7bafcf6db8e4106d23e02fa2a1df25991761e291a0fdd5b6e02eabb0f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "a7147bf88819cc1712236a08ed399c2cf024f0beef3d82932856057175de85f2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot5closeEv",
+          "sha256": "dd72a2fb7b05ac0308c522c47e002d76bf21b29300f171c726daf907eb1bfb7e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6finishERb",
+          "sha256": "caee1aeffd8ec0b7a8097e0909586d3bda8bef322120c138d5c96426947e2ab3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6reopenEv",
+          "sha256": "761c5fc32732723f6d483c840605d23fef9d0924c42f349a2113ea0288cf4df2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "c80c65fb8767c62d2a03c30905083c31832dc28a14952d20de3835f8b3b1abc8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6BallotC2Ev",
+          "sha256": "35572c016bdeb88c5a96a2e97308aba1145436b896597c1363018715fd5d4b24"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::Ballot"
+        ],
+        "established_by": [
+          "studio_udp.Ballot.Ballot:892703247c"
+        ],
+        "kept_by": [
+          "studio_udp.Ballot.open:b5c2524758",
+          "studio_udp.Ballot.cast:b4b0178305",
+          "studio_udp.Ballot.withdraw:23cd0fe878",
+          "studio_udp.Ballot.close:ce68f8a3a0",
+          "studio_udp.Ballot.reopen:1ca9862c04",
+          "studio_udp.Ballot.finish:433a25821a",
+          "studio_udp.Ballot.approval_percent:bef4750513",
+          "studio_udp.Ballot.topic:f0d467d51d",
+          "studio_udp.Ballot.voters:e9ecf625eb",
+          "studio_udp.Ballot.approvals:c366918bfe",
+          "studio_udp.Ballot.phase_name:80cb5ca1c2"
+        ],
+        "ended_by": [
+          "studio_udp.Ballot.-Ballot:2b5b98fbaa"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "ballot-counts",
+      "kind": "data_invariant",
+      "statement": "Between calls, phase_ is 0 for idle, 1 for open or 2 for closed. approvals_ is not negative and at most the number of entries in roll_, and voters_ is at least that number. A closed ballot has at least one voter, because close refuses a ballot without voters and withdraw makes a ballot idle when its last voter leaves. finish leaves the counts as they are, and open sets them to 0. phase_ is at offset 0, voters_ at offset 88 and approvals_ at offset 92 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: its functions are the only ones that change these members",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 4) ∧ 0 ≤ i32(this_) ∧ i32(this_) ≤ 2 ∧ initialized(this_ + 88, 8) ∧ 0 ≤ i32(this_ + 92) ∧ i32(this_ + 92) ≤ u64(this_ + 80) ∧ u64(this_ + 80) ≤ i32(this_ + 88) ∧ (i32(this_) = 2 → 1 ≤ i32(this_ + 88))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/ballot.hpp: class Ballot"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "ff551ed7bafcf6db8e4106d23e02fa2a1df25991761e291a0fdd5b6e02eabb0f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "a7147bf88819cc1712236a08ed399c2cf024f0beef3d82932856057175de85f2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot5closeEv",
+          "sha256": "dd72a2fb7b05ac0308c522c47e002d76bf21b29300f171c726daf907eb1bfb7e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6finishERb",
+          "sha256": "caee1aeffd8ec0b7a8097e0909586d3bda8bef322120c138d5c96426947e2ab3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6reopenEv",
+          "sha256": "761c5fc32732723f6d483c840605d23fef9d0924c42f349a2113ea0288cf4df2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "c80c65fb8767c62d2a03c30905083c31832dc28a14952d20de3835f8b3b1abc8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6BallotC2Ev",
+          "sha256": "35572c016bdeb88c5a96a2e97308aba1145436b896597c1363018715fd5d4b24"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::Ballot"
+        ],
+        "established_by": [
+          "studio_udp.Ballot.Ballot:892703247c"
+        ],
+        "kept_by": [
+          "studio_udp.Ballot.open:b5c2524758",
+          "studio_udp.Ballot.cast:b4b0178305",
+          "studio_udp.Ballot.withdraw:23cd0fe878",
+          "studio_udp.Ballot.close:ce68f8a3a0",
+          "studio_udp.Ballot.reopen:1ca9862c04",
+          "studio_udp.Ballot.finish:433a25821a",
+          "studio_udp.Ballot.approval_percent:bef4750513",
+          "studio_udp.Ballot.topic:f0d467d51d",
+          "studio_udp.Ballot.voters:e9ecf625eb",
+          "studio_udp.Ballot.approvals:c366918bfe",
+          "studio_udp.Ballot.phase_name:80cb5ca1c2"
+        ],
+        "ended_by": [
+          "studio_udp.Ballot.-Ballot:2b5b98fbaa"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "ballot-topic",
+      "kind": "data_invariant",
+      "statement": "Between calls, topic_ is a live text of fewer than 65535 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. A new ballot has an empty topic. open copies the topic that on_ballot passes, which the client chooses. topic_ is at offset 8 in the analysed build. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: open is its only function that changes the topic",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/ballot.hpp: class Ballot, topic_, open",
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "ff551ed7bafcf6db8e4106d23e02fa2a1df25991761e291a0fdd5b6e02eabb0f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "a7147bf88819cc1712236a08ed399c2cf024f0beef3d82932856057175de85f2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot5closeEv",
+          "sha256": "dd72a2fb7b05ac0308c522c47e002d76bf21b29300f171c726daf907eb1bfb7e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6finishERb",
+          "sha256": "caee1aeffd8ec0b7a8097e0909586d3bda8bef322120c138d5c96426947e2ab3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6reopenEv",
+          "sha256": "761c5fc32732723f6d483c840605d23fef9d0924c42f349a2113ea0288cf4df2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "c80c65fb8767c62d2a03c30905083c31832dc28a14952d20de3835f8b3b1abc8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6BallotC2Ev",
+          "sha256": "35572c016bdeb88c5a96a2e97308aba1145436b896597c1363018715fd5d4b24"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::Ballot"
+        ],
+        "established_by": [
+          "studio_udp.Ballot.Ballot:892703247c"
+        ],
+        "kept_by": [
+          "studio_udp.Ballot.open:b5c2524758",
+          "studio_udp.Ballot.cast:b4b0178305",
+          "studio_udp.Ballot.withdraw:23cd0fe878",
+          "studio_udp.Ballot.close:ce68f8a3a0",
+          "studio_udp.Ballot.reopen:1ca9862c04",
+          "studio_udp.Ballot.finish:433a25821a",
+          "studio_udp.Ballot.approval_percent:bef4750513",
+          "studio_udp.Ballot.topic:f0d467d51d",
+          "studio_udp.Ballot.voters:e9ecf625eb",
+          "studio_udp.Ballot.approvals:c366918bfe",
+          "studio_udp.Ballot.phase_name:80cb5ca1c2"
+        ],
+        "ended_by": [
+          "studio_udp.Ballot.-Ballot:2b5b98fbaa"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "map-entries",
+      "kind": "library_behavior",
+      "statement": "roll_ holds the vote of each voter under the voter's name. The C++ library keeps the entries of a std::map in a valid tree. Every entry is a live block of its own from operator new that holds the complete key and value, the links between the entries agree with each other and with the header, the keys are in order, and the map's count is the number of entries.",
+      "guarantor": "library",
+      "guarantor_detail": "std::map of the C++ library",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "gameserver/src/ballot.hpp: class Ballot, roll_"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbEEptEv",
+          "sha256": "15eeff090036088c52680aa74dc305203572635d9f35abdc27d7a3be903d1738"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4sizeEv",
+          "sha256": "8c816469055ec050d931a535d770a817ad6ed00477a29d0d91b9808cc2834f96"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE3endEv",
+          "sha256": "afe2bed560e495343634e10aed7831feab9c2219ea5643eaac9b5ad8ba5ddf7b"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4findERS9_",
+          "sha256": "764811f6e4dad49806f59a57a2870bbdd31ef1bbc2e31659ce718cedbd25fd62"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5clearEv",
+          "sha256": "b4f34aeeddfd2232f51f3f42a1d0766bbd12169245f9a3c6224a71147f951468"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E",
+          "sha256": "acfec762893cf319f69502a27e336970b04f77ead61e8f85c998822403df894f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEED2Ev",
+          "sha256": "573589fd2ffa2fab7d43234813246c4a04e3f38aa1418d263b746a51d3c0ae1c"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEEixERS9_",
+          "sha256": "e4f6ef2868477901d429d61ea30170ca812ef83315e6da386799fab9e677fb69"
+        }
+      ]
+    },
+    {
+      "assumption_id": "topic",
+      "kind": "caller_obligation",
+      "statement": "topic is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses it. on_ballot uses map_change when the request has no topic. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_ballot",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(topic, 8) ∧ u64(topic + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(topic), u64(topic + 8) + 1) ∧ u64(topic + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "63797cf656a3e44a0a84e0bfab51d8edcc7cc92a6f009bf5e7fa8f43f8941d30"
+        }
+      ]
+    },
+    {
+      "assumption_id": "topic-apart",
+      "kind": "caller_obligation",
+      "statement": "topic and its text are no part of the object. topic is a local variable or a temporary value of the caller with a text of its own.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_ballot",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "63797cf656a3e44a0a84e0bfab51d8edcc7cc92a6f009bf5e7fa8f43f8941d30"
+        }
+      ]
+    },
+    {
+      "assumption_id": "voter",
+      "kind": "caller_obligation",
+      "statement": "voter is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses it. on_ballot uses guest when the request has no name. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_ballot",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(voter, 8) ∧ u64(voter + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(voter), u64(voter + 8) + 1) ∧ u64(voter + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "3db9bdaad543fe65c811aeeadd5c42240b3fe531e6b1719580bbb5a206ef2196"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "b87e6d11d70c9b08cd53a6f26445d513b3e2c4d0594cdacabe2fc409206ca589"
+        }
+      ]
+    },
+    {
+      "assumption_id": "voter-apart",
+      "kind": "caller_obligation",
+      "statement": "voter and its text are no part of the object. voter is a local variable or a temporary value of the caller with a text of its own.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_ballot",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "3db9bdaad543fe65c811aeeadd5c42240b3fe531e6b1719580bbb5a206ef2196"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "b87e6d11d70c9b08cd53a6f26445d513b3e2c4d0594cdacabe2fc409206ca589"
+        }
+      ]
+    },
+    {
+      "assumption_id": "open-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The ballot keeps one copy of the topic, which has fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/ballot.hpp: Ballot::open",
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "a7147bf88819cc1712236a08ed399c2cf024f0beef3d82932856057175de85f2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "cast-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. A new entry needs one block for itself and one for a name of fewer than 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/ballot.hpp: Ballot::cast",
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "ff551ed7bafcf6db8e4106d23e02fa2a1df25991761e291a0fdd5b6e02eabb0f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "voters-counted",
+      "kind": "data_invariant",
+      "statement": "Between calls, voters_ is the number of entries in roll_. Both start at 0. cast and withdraw change both by one, open sets both to 0, and no other function changes them. cast counts a voter before the map makes the entry, so this rests on the condition that requests for memory succeed. voters_ is at offset 88 and the number of entries at offset 80 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: open, cast and withdraw are its only functions that change the map or voters_",
+      "formal_role": "hypothesis",
+      "lean_expr": "i32(this_ + 88) = u64(this_ + 80)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/ballot.hpp: class Ballot, open, cast, withdraw"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "ff551ed7bafcf6db8e4106d23e02fa2a1df25991761e291a0fdd5b6e02eabb0f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "a7147bf88819cc1712236a08ed399c2cf024f0beef3d82932856057175de85f2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot5closeEv",
+          "sha256": "dd72a2fb7b05ac0308c522c47e002d76bf21b29300f171c726daf907eb1bfb7e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6finishERb",
+          "sha256": "caee1aeffd8ec0b7a8097e0909586d3bda8bef322120c138d5c96426947e2ab3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6reopenEv",
+          "sha256": "761c5fc32732723f6d483c840605d23fef9d0924c42f349a2113ea0288cf4df2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "c80c65fb8767c62d2a03c30905083c31832dc28a14952d20de3835f8b3b1abc8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6BallotC2Ev",
+          "sha256": "35572c016bdeb88c5a96a2e97308aba1145436b896597c1363018715fd5d4b24"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::Ballot"
+        ],
+        "established_by": [
+          "studio_udp.Ballot.Ballot:892703247c"
+        ],
+        "kept_by": [
+          "studio_udp.Ballot.open:b5c2524758",
+          "studio_udp.Ballot.cast:b4b0178305",
+          "studio_udp.Ballot.withdraw:23cd0fe878",
+          "studio_udp.Ballot.close:ce68f8a3a0",
+          "studio_udp.Ballot.reopen:1ca9862c04",
+          "studio_udp.Ballot.finish:433a25821a",
+          "studio_udp.Ballot.approval_percent:bef4750513",
+          "studio_udp.Ballot.topic:f0d467d51d",
+          "studio_udp.Ballot.voters:e9ecf625eb",
+          "studio_udp.Ballot.approvals:c366918bfe",
+          "studio_udp.Ballot.phase_name:80cb5ca1c2"
+        ],
+        "ended_by": [
+          "studio_udp.Ballot.-Ballot:2b5b98fbaa"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "some-voters",
+      "kind": "caller_obligation",
+      "statement": "The ballot has at least one voter. finish is the only caller, and it makes this call only for a closed ballot, which has at least one.",
+      "guarantor": "caller",
+      "guarantor_detail": "Ballot::finish",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ i32(this_ + 88)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/ballot.hpp: Ballot::finish, Ballot::close, Ballot::withdraw"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp6Ballot16approval_percentEv",
+          "sha256": "4d1eee6eaa239b839f94cfc1659745adc6d39342e0543f7a89ac12397076f977"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot5closeEv",
+          "sha256": "dd72a2fb7b05ac0308c522c47e002d76bf21b29300f171c726daf907eb1bfb7e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "c80c65fb8767c62d2a03c30905083c31832dc28a14952d20de3835f8b3b1abc8"
+        }
+      ]
+    },
+    {
+      "assumption_id": "passed-out",
+      "kind": "caller_obligation",
+      "statement": "passed refers to a live bool of 1 byte apart from the ballot and its topic. It is a local variable of on_ballot.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_ballot",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(passed, 1) ∧ separate(passed, 1, this_, 96) ∧ separate(passed, 1, ptr(this_ + 8), u64(this_ + 16) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6Ballot6finishERb",
+          "sha256": "96df7a006e8e65fa4fbb46626041b8bb94da971f7b93974395d03004a329e434"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the entries of a std::map",
+      "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+    },
+    {
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

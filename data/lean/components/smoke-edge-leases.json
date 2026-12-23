@@ -1,0 +1,886 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-leases",
+  "title": "Smoke C++ edge daemon: the LEASES command, a table of eight leases",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.LeaseTable.-LeaseTable:d1e1d7aa43",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LeaseTable::~LeaseTable",
+      "linkage_name": "_ZN12_GLOBAL__N_110LeaseTableD2Ev",
+      "unit": "src/leases.cpp",
+      "source_path": "src/leases.cpp",
+      "start_line": 40,
+      "end_line": 44,
+      "preconditions": [
+        {
+          "precondition_id": "table-variable",
+          "statement": "this points to 88 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 88) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "table-variable"
+          ]
+        },
+        {
+          "precondition_id": "lease-slots",
+          "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "assumption_ids": [
+            "lease-slots"
+          ]
+        },
+        {
+          "precondition_id": "leases-differ",
+          "statement": "No two slots point to the same lease.",
+          "lean_expr": "every(i, 8, every(j, 8, i < j → ptr(this_ + 8 * j) = null ∨ ptr(this_ + 8 * i) ≠ ptr(this_ + 8 * j)))",
+          "assumption_ids": [
+            "leases-differ"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LeaseTable.LeaseTable:e662d319fc",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LeaseTable::LeaseTable",
+      "linkage_name": "_ZN12_GLOBAL__N_110LeaseTableC2Ev",
+      "unit": "src/leases.cpp",
+      "source_path": "src/leases.cpp",
+      "start_line": 20,
+      "end_line": 37,
+      "preconditions": [
+        {
+          "precondition_id": "table-variable",
+          "statement": "this points to 88 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 88) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "table-variable"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LeaseTable.back:ce25370fe6",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LeaseTable::back",
+      "linkage_name": "_ZN12_GLOBAL__N_110LeaseTable4backEv",
+      "unit": "src/leases.cpp",
+      "source_path": "src/leases.cpp",
+      "start_line": 96,
+      "end_line": 103,
+      "preconditions": [
+        {
+          "precondition_id": "table-variable",
+          "statement": "this points to 88 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 88) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "table-variable"
+          ]
+        },
+        {
+          "precondition_id": "lease-slots",
+          "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "assumption_ids": [
+            "lease-slots"
+          ]
+        },
+        {
+          "precondition_id": "current-lease",
+          "statement": "current_ is null or points to a lease in one of the slots.",
+          "lean_expr": "ptr(this_ + 64) = null ∨ ¬ every(i, 8, ptr(this_ + 64) ≠ ptr(this_ + 8 * i))",
+          "assumption_ids": [
+            "current-lease"
+          ]
+        },
+        {
+          "precondition_id": "previous-lease",
+          "statement": "previous_ is null or points to a lease in one of the slots that is not the current one.",
+          "lean_expr": "ptr(this_ + 72) = null ∨ (ptr(this_ + 72) ≠ ptr(this_ + 64) ∧ ¬ every(i, 8, ptr(this_ + 72) ≠ ptr(this_ + 8 * i)))",
+          "assumption_ids": [
+            "previous-lease"
+          ]
+        },
+        {
+          "precondition_id": "lease-uses",
+          "statement": "The use count of the lease at previous_ is between 1 and 203.",
+          "lean_expr": "ptr(this_ + 72) = null ∨ (1 ≤ i32(ptr(this_ + 72) + 16) ∧ i32(ptr(this_ + 72) + 16) ≤ 203)",
+          "assumption_ids": [
+            "lease-uses"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LeaseTable.close:fed9bccccc",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LeaseTable::close",
+      "linkage_name": "_ZN12_GLOBAL__N_110LeaseTable5closeEl",
+      "unit": "src/leases.cpp",
+      "source_path": "src/leases.cpp",
+      "start_line": 61,
+      "end_line": 77,
+      "preconditions": [
+        {
+          "precondition_id": "table-variable",
+          "statement": "this points to 88 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 88) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "table-variable"
+          ]
+        },
+        {
+          "precondition_id": "lease-slots",
+          "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "assumption_ids": [
+            "lease-slots"
+          ]
+        },
+        {
+          "precondition_id": "leases-differ",
+          "statement": "No two slots point to the same lease.",
+          "lean_expr": "every(i, 8, every(j, 8, i < j → ptr(this_ + 8 * j) = null ∨ ptr(this_ + 8 * i) ≠ ptr(this_ + 8 * j)))",
+          "assumption_ids": [
+            "leases-differ"
+          ]
+        },
+        {
+          "precondition_id": "current-lease",
+          "statement": "current_ is null or points to a lease in one of the slots.",
+          "lean_expr": "ptr(this_ + 64) = null ∨ ¬ every(i, 8, ptr(this_ + 64) ≠ ptr(this_ + 8 * i))",
+          "assumption_ids": [
+            "current-lease"
+          ]
+        },
+        {
+          "precondition_id": "previous-lease",
+          "statement": "previous_ is null or points to a lease in one of the slots that is not the current one.",
+          "lean_expr": "ptr(this_ + 72) = null ∨ (ptr(this_ + 72) ≠ ptr(this_ + 64) ∧ ¬ every(i, 8, ptr(this_ + 72) ≠ ptr(this_ + 8 * i)))",
+          "assumption_ids": [
+            "previous-lease"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LeaseTable.current_id:86684c423c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LeaseTable::current_id",
+      "linkage_name": "_ZNK12_GLOBAL__N_110LeaseTable10current_idEv",
+      "unit": "src/leases.cpp",
+      "source_path": "src/leases.cpp",
+      "start_line": 31,
+      "end_line": 31,
+      "preconditions": [
+        {
+          "precondition_id": "table-variable",
+          "statement": "this points to 88 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 88) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "table-variable"
+          ]
+        },
+        {
+          "precondition_id": "lease-slots",
+          "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "assumption_ids": [
+            "lease-slots"
+          ]
+        },
+        {
+          "precondition_id": "current-lease",
+          "statement": "current_ is null or points to a lease in one of the slots.",
+          "lean_expr": "ptr(this_ + 64) = null ∨ ¬ every(i, 8, ptr(this_ + 64) ≠ ptr(this_ + 8 * i))",
+          "assumption_ids": [
+            "current-lease"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LeaseTable.live:480862f7e0",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LeaseTable::live",
+      "linkage_name": "_ZNK12_GLOBAL__N_110LeaseTable4liveEv",
+      "unit": "src/leases.cpp",
+      "source_path": "src/leases.cpp",
+      "start_line": 105,
+      "end_line": 111,
+      "preconditions": [
+        {
+          "precondition_id": "table-variable",
+          "statement": "this points to 88 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 88) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "table-variable"
+          ]
+        },
+        {
+          "precondition_id": "lease-slots",
+          "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "assumption_ids": [
+            "lease-slots"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LeaseTable.open:6b33f97728",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LeaseTable::open",
+      "linkage_name": "_ZN12_GLOBAL__N_110LeaseTable4openEl",
+      "unit": "src/leases.cpp",
+      "source_path": "src/leases.cpp",
+      "start_line": 46,
+      "end_line": 59,
+      "preconditions": [
+        {
+          "precondition_id": "table-variable",
+          "statement": "this points to 88 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 88) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "table-variable"
+          ]
+        },
+        {
+          "precondition_id": "lease-slots",
+          "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "assumption_ids": [
+            "lease-slots"
+          ]
+        },
+        {
+          "precondition_id": "leases-differ",
+          "statement": "No two slots point to the same lease.",
+          "lean_expr": "every(i, 8, every(j, 8, i < j → ptr(this_ + 8 * j) = null ∨ ptr(this_ + 8 * i) ≠ ptr(this_ + 8 * j)))",
+          "assumption_ids": [
+            "leases-differ"
+          ]
+        },
+        {
+          "precondition_id": "current-lease",
+          "statement": "current_ is null or points to a lease in one of the slots.",
+          "lean_expr": "ptr(this_ + 64) = null ∨ ¬ every(i, 8, ptr(this_ + 64) ≠ ptr(this_ + 8 * i))",
+          "assumption_ids": [
+            "current-lease"
+          ]
+        },
+        {
+          "precondition_id": "lease-numbers",
+          "statement": "next_id_ is between 1 and 145.",
+          "lean_expr": "1 ≤ i32(this_ + 80) ∧ i32(this_ + 80) ≤ 145",
+          "assumption_ids": [
+            "lease-numbers"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LeaseTable.tick:384a26e06c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LeaseTable::tick",
+      "linkage_name": "_ZN12_GLOBAL__N_110LeaseTable4tickEl",
+      "unit": "src/leases.cpp",
+      "source_path": "src/leases.cpp",
+      "start_line": 79,
+      "end_line": 94,
+      "preconditions": [
+        {
+          "precondition_id": "table-variable",
+          "statement": "this points to 88 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 88) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "table-variable"
+          ]
+        },
+        {
+          "precondition_id": "lease-slots",
+          "statement": "Each slot is null or points to a live lease from new with set fields and a time between 1 and 600.",
+          "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+          "assumption_ids": [
+            "lease-slots"
+          ]
+        },
+        {
+          "precondition_id": "leases-differ",
+          "statement": "No two slots point to the same lease.",
+          "lean_expr": "every(i, 8, every(j, 8, i < j → ptr(this_ + 8 * j) = null ∨ ptr(this_ + 8 * i) ≠ ptr(this_ + 8 * j)))",
+          "assumption_ids": [
+            "leases-differ"
+          ]
+        },
+        {
+          "precondition_id": "current-lease",
+          "statement": "current_ is null or points to a lease in one of the slots.",
+          "lean_expr": "ptr(this_ + 64) = null ∨ ¬ every(i, 8, ptr(this_ + 64) ≠ ptr(this_ + 8 * i))",
+          "assumption_ids": [
+            "current-lease"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "run_lease_script:c73c7370ef",
+      "role": "entry",
+      "qualified_name": "run_lease_script",
+      "linkage_name": "_Z16run_lease_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/leases.cpp",
+      "start_line": 115,
+      "end_line": 135,
+      "preconditions": [
+        {
+          "precondition_id": "command-text",
+          "statement": "script is a zero-terminated text of at most 1016 bytes, chosen by the client.",
+          "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1016",
+          "assumption_ids": [
+            "command-text"
+          ]
+        },
+        {
+          "precondition_id": "answer-text",
+          "statement": "out is an empty std::string that does not overlap script.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+          "assumption_ids": [
+            "answer-text"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "table-variable",
+      "kind": "caller_obligation",
+      "statement": "this points to 88 bytes of live, aligned memory. The only LeaseTable is the local variable table of run_lease_script, which is constructed first and destroyed last.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_lease_script, which owns the variable",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 88) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/leases.cpp run_lease_script: LeaseTable table"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4backEv@src/leases.cpp",
+          "sha256": "a353cf506eb7e81f4951013c12dcb99f5b5b73e02b35a34cf57d61398a719c75"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4openEl@src/leases.cpp",
+          "sha256": "59c5f44775cb06a38d59224ad79edd53138a3a8fe070aa8acada714458883a61"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4tickEl@src/leases.cpp",
+          "sha256": "72f5722339fdfc28a93cde7197e0be6a9d8722a6fc1a09b413ccaf79d718e9fa"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable5closeEl@src/leases.cpp",
+          "sha256": "8d9a3910c92ab1d7b199b3f74e17da2ebce985e7a867bf91b4b20d17bbb41820"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableC2Ev@src/leases.cpp",
+          "sha256": "2a561a092089383ecd132d0799594f6d453828cb95a3ae61b41a0a211dd5ee61"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableD2Ev@src/leases.cpp",
+          "sha256": "0705d113566b131ce5ed8dea5b85f7567b8184d142cffa7788fea2cc1597e543"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable10current_idEv@src/leases.cpp",
+          "sha256": "9266335d4c17a7b827018381196688fc2296a42374ec65928f2e73675beca960"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable4liveEv@src/leases.cpp",
+          "sha256": "52ec250e48cad9329987fcac716b3904a7df178eb573eb46a2222bd7586bcc97"
+        }
+      ]
+    },
+    {
+      "assumption_id": "lease-slots",
+      "kind": "data_invariant",
+      "statement": "Each of the eight slots is null or points to a lease of its own from new, a live block of 24 bytes apart from the table. The number, the remaining time and the use count of the lease are set, and the time is between 1 and 600. tick lowers the time first and then deletes a lease that has none left, so this does not hold in between. The constructor makes an empty table. open, close, tick and back have to keep this, live and current_id only read, and the destructor deletes the leases and ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LeaseTable, whose fields are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 8, ptr(this_ + 8 * i) = null ∨ (from_new(ptr(this_ + 8 * i)) ∧ aligned(ptr(this_ + 8 * i), 8) ∧ writable(ptr(this_ + 8 * i), 24) ∧ separate(ptr(this_ + 8 * i), 24, this_, 88) ∧ plain(ptr(this_ + 8 * i), 4) ∧ plain(ptr(this_ + 8 * i) + 8, 12) ∧ 1 ≤ i64(ptr(this_ + 8 * i) + 8) ∧ i64(ptr(this_ + 8 * i) + 8) ≤ 600))",
+      "origin": "model",
+      "source_refs": [
+        "src/leases.cpp class LeaseTable"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4backEv@src/leases.cpp",
+          "sha256": "a021be766d3f2082a7aa116a5282ced6ee5a7706488dc39ac7b3e8fb41930442"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4openEl@src/leases.cpp",
+          "sha256": "02ec4b31961188ee777a5087595ab0926a8b6042820731008a94e8b5c843debe"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4tickEl@src/leases.cpp",
+          "sha256": "012bd984ad9f807c78b4dcc3b3421b8558b4ba28b8105f0d65ec70b9aa9a2d9a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable5closeEl@src/leases.cpp",
+          "sha256": "e990c9ebea5488d8da44e2233ef5dfad7cd7c0e33cdbaede38db8971cdbd3bcb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableC2Ev@src/leases.cpp",
+          "sha256": "9b561b51b1899dc1999bf21fa5b6e1e436b82c5f84e6df7df956f2a18f851999"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableD2Ev@src/leases.cpp",
+          "sha256": "17e11e2ed2efc9575078852be6eba6254da73d15b72af4a91b58b45758d9657a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable10current_idEv@src/leases.cpp",
+          "sha256": "8690928de9395ef510fec0d71d79fbe9d127a38aa6c0910f60a138b2865efc3b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable4liveEv@src/leases.cpp",
+          "sha256": "bd65c30e83e6d0a2dc554cf1350a58246acbdb8532f4e0599fe225524087a277"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LeaseTable"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LeaseTable.LeaseTable:e662d319fc"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LeaseTable.open:6b33f97728",
+          "anonymous-namespace-.LeaseTable.close:fed9bccccc",
+          "anonymous-namespace-.LeaseTable.tick:384a26e06c",
+          "anonymous-namespace-.LeaseTable.back:ce25370fe6",
+          "anonymous-namespace-.LeaseTable.live:480862f7e0",
+          "anonymous-namespace-.LeaseTable.current_id:86684c423c"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.LeaseTable.-LeaseTable:d1e1d7aa43"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "leases-differ",
+      "kind": "data_invariant",
+      "statement": "No two slots point to the same lease. The constructor makes an empty table. open, close, tick and back have to keep this, live and current_id only read, and the destructor deletes the leases and ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LeaseTable, whose fields are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 8, every(j, 8, i < j → ptr(this_ + 8 * j) = null ∨ ptr(this_ + 8 * i) ≠ ptr(this_ + 8 * j)))",
+      "origin": "model",
+      "source_refs": [
+        "src/leases.cpp class LeaseTable"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4backEv@src/leases.cpp",
+          "sha256": "a021be766d3f2082a7aa116a5282ced6ee5a7706488dc39ac7b3e8fb41930442"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4openEl@src/leases.cpp",
+          "sha256": "02ec4b31961188ee777a5087595ab0926a8b6042820731008a94e8b5c843debe"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4tickEl@src/leases.cpp",
+          "sha256": "012bd984ad9f807c78b4dcc3b3421b8558b4ba28b8105f0d65ec70b9aa9a2d9a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable5closeEl@src/leases.cpp",
+          "sha256": "e990c9ebea5488d8da44e2233ef5dfad7cd7c0e33cdbaede38db8971cdbd3bcb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableC2Ev@src/leases.cpp",
+          "sha256": "9b561b51b1899dc1999bf21fa5b6e1e436b82c5f84e6df7df956f2a18f851999"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableD2Ev@src/leases.cpp",
+          "sha256": "17e11e2ed2efc9575078852be6eba6254da73d15b72af4a91b58b45758d9657a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable10current_idEv@src/leases.cpp",
+          "sha256": "8690928de9395ef510fec0d71d79fbe9d127a38aa6c0910f60a138b2865efc3b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable4liveEv@src/leases.cpp",
+          "sha256": "bd65c30e83e6d0a2dc554cf1350a58246acbdb8532f4e0599fe225524087a277"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LeaseTable"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LeaseTable.LeaseTable:e662d319fc"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LeaseTable.open:6b33f97728",
+          "anonymous-namespace-.LeaseTable.close:fed9bccccc",
+          "anonymous-namespace-.LeaseTable.tick:384a26e06c",
+          "anonymous-namespace-.LeaseTable.back:ce25370fe6",
+          "anonymous-namespace-.LeaseTable.live:480862f7e0",
+          "anonymous-namespace-.LeaseTable.current_id:86684c423c"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.LeaseTable.-LeaseTable:d1e1d7aa43"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "current-lease",
+      "kind": "data_invariant",
+      "statement": "current_ is null or points to a lease that is in one of the slots. close deletes a lease after it has changed current_. The constructor makes an empty table. open, close, tick and back have to keep this, live and current_id only read, and the destructor deletes the leases and ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LeaseTable, whose fields are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_ + 64) = null ∨ ¬ every(i, 8, ptr(this_ + 64) ≠ ptr(this_ + 8 * i))",
+      "origin": "model",
+      "source_refs": [
+        "src/leases.cpp class LeaseTable"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4backEv@src/leases.cpp",
+          "sha256": "a021be766d3f2082a7aa116a5282ced6ee5a7706488dc39ac7b3e8fb41930442"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4openEl@src/leases.cpp",
+          "sha256": "02ec4b31961188ee777a5087595ab0926a8b6042820731008a94e8b5c843debe"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4tickEl@src/leases.cpp",
+          "sha256": "012bd984ad9f807c78b4dcc3b3421b8558b4ba28b8105f0d65ec70b9aa9a2d9a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable5closeEl@src/leases.cpp",
+          "sha256": "e990c9ebea5488d8da44e2233ef5dfad7cd7c0e33cdbaede38db8971cdbd3bcb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableC2Ev@src/leases.cpp",
+          "sha256": "9b561b51b1899dc1999bf21fa5b6e1e436b82c5f84e6df7df956f2a18f851999"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableD2Ev@src/leases.cpp",
+          "sha256": "17e11e2ed2efc9575078852be6eba6254da73d15b72af4a91b58b45758d9657a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable10current_idEv@src/leases.cpp",
+          "sha256": "8690928de9395ef510fec0d71d79fbe9d127a38aa6c0910f60a138b2865efc3b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable4liveEv@src/leases.cpp",
+          "sha256": "bd65c30e83e6d0a2dc554cf1350a58246acbdb8532f4e0599fe225524087a277"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LeaseTable"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LeaseTable.LeaseTable:e662d319fc"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LeaseTable.open:6b33f97728",
+          "anonymous-namespace-.LeaseTable.close:fed9bccccc",
+          "anonymous-namespace-.LeaseTable.tick:384a26e06c",
+          "anonymous-namespace-.LeaseTable.back:ce25370fe6",
+          "anonymous-namespace-.LeaseTable.live:480862f7e0",
+          "anonymous-namespace-.LeaseTable.current_id:86684c423c"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.LeaseTable.-LeaseTable:d1e1d7aa43"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "previous-lease",
+      "kind": "data_invariant",
+      "statement": "previous_ is null or points to a lease that is in one of the slots and is not the current one. The constructor makes an empty table. open, close, tick and back have to keep this, live and current_id only read, and the destructor deletes the leases and ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LeaseTable, whose fields are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_ + 72) = null ∨ (ptr(this_ + 72) ≠ ptr(this_ + 64) ∧ ¬ every(i, 8, ptr(this_ + 72) ≠ ptr(this_ + 8 * i)))",
+      "origin": "model",
+      "source_refs": [
+        "src/leases.cpp class LeaseTable"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4backEv@src/leases.cpp",
+          "sha256": "a021be766d3f2082a7aa116a5282ced6ee5a7706488dc39ac7b3e8fb41930442"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4openEl@src/leases.cpp",
+          "sha256": "02ec4b31961188ee777a5087595ab0926a8b6042820731008a94e8b5c843debe"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4tickEl@src/leases.cpp",
+          "sha256": "012bd984ad9f807c78b4dcc3b3421b8558b4ba28b8105f0d65ec70b9aa9a2d9a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable5closeEl@src/leases.cpp",
+          "sha256": "e990c9ebea5488d8da44e2233ef5dfad7cd7c0e33cdbaede38db8971cdbd3bcb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableC2Ev@src/leases.cpp",
+          "sha256": "9b561b51b1899dc1999bf21fa5b6e1e436b82c5f84e6df7df956f2a18f851999"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTableD2Ev@src/leases.cpp",
+          "sha256": "17e11e2ed2efc9575078852be6eba6254da73d15b72af4a91b58b45758d9657a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable10current_idEv@src/leases.cpp",
+          "sha256": "8690928de9395ef510fec0d71d79fbe9d127a38aa6c0910f60a138b2865efc3b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110LeaseTable4liveEv@src/leases.cpp",
+          "sha256": "bd65c30e83e6d0a2dc554cf1350a58246acbdb8532f4e0599fe225524087a277"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LeaseTable"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LeaseTable.LeaseTable:e662d319fc"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LeaseTable.open:6b33f97728",
+          "anonymous-namespace-.LeaseTable.close:fed9bccccc",
+          "anonymous-namespace-.LeaseTable.tick:384a26e06c",
+          "anonymous-namespace-.LeaseTable.back:ce25370fe6",
+          "anonymous-namespace-.LeaseTable.live:480862f7e0",
+          "anonymous-namespace-.LeaseTable.current_id:86684c423c"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.LeaseTable.-LeaseTable:d1e1d7aa43"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "lease-numbers",
+      "kind": "caller_obligation",
+      "statement": "next_id_ is between 1 and 145. It starts at 1 and goes up by one with each lease that open makes. Every call of open takes at least 7 bytes of the script, as in open:1; and the script has at most 1016 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_lease_script, which makes the calls the script asks for",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ i32(this_ + 80) ∧ i32(this_ + 80) ≤ 145",
+      "origin": "model",
+      "source_refs": [
+        "src/leases.cpp run_lease_script",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4openEl@src/leases.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "lease-uses",
+      "kind": "caller_obligation",
+      "statement": "The use count of the lease at previous_ is between 1 and 203. A lease starts with 1 and gets one more with each call of back that makes it the current one. Every call of back takes at least 5 bytes of the script, as in back; and the script has at most 1016 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_lease_script, which makes the calls the script asks for",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_ + 72) = null ∨ (1 ≤ i32(ptr(this_ + 72) + 16) ∧ i32(ptr(this_ + 72) + 16) ≤ 203)",
+      "origin": "model",
+      "source_refs": [
+        "src/leases.cpp run_lease_script",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110LeaseTable4backEv@src/leases.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "command-text",
+      "kind": "caller_obligation",
+      "statement": "script is a zero-terminated text of at most 1016 bytes. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word LEASES and the space after it take 7. handle_studio_request, the only caller, passes the rest of the line without the line end. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, handle_request, which passes part of it, and handle_studio_request, which cuts off the line end and calls the function",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1016",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_lease_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "answer-text",
+      "kind": "caller_obligation",
+      "statement": "out is an empty std::string that does not overlap script. handle_studio_request passes a local variable that it has just constructed, and the text lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes its local variable out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp handle_studio_request: std::string out",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_lease_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "cpp-library",
+      "analysed": "The C++ library of GCC in the image the program is built in. Its std::string takes 32 bytes: the address of the text, its length, and then the size of a block from new or a text of at most 15 bytes itself.",
+      "deployed": "Not known: nothing in the repository names the C++ library that the daemon is built with. Another one can lay them out in another way.",
+      "assumptions": [
+        "answer-text"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}

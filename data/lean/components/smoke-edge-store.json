@@ -1,0 +1,1990 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-store",
+  "title": "Smoke C++ edge daemon: blob cache, endpoint record, metrics text and sample ring",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "BlobCache.-BlobCache:9f4e70a406",
+      "role": "entry",
+      "qualified_name": "BlobCache::~BlobCache",
+      "linkage_name": "_ZN9BlobCacheD2Ev",
+      "source_path": "src/store.h",
+      "start_line": 31,
+      "end_line": 31,
+      "preconditions": [
+        {
+          "precondition_id": "cache-ending",
+          "statement": "this points to the constructed BlobCache of 112 bytes.",
+          "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "cache-ending"
+          ]
+        },
+        {
+          "precondition_id": "cache-at-exit",
+          "statement": "The map has no entry.",
+          "lean_expr": "ptr(this_ + 56) = null ∧ u64(this_ + 64) = 0 ∧ ((ptr(this_ + 40) = this_ + 88 ∧ u64(this_ + 48) = 1) ∨ (from_new(ptr(this_ + 40)) ∧ writable(ptr(this_ + 40), 104) ∧ u64(this_ + 48) = 13))",
+          "assumption_ids": [
+            "cache-at-exit"
+          ]
+        },
+        {
+          "precondition_id": "cache-policy",
+          "statement": "policy_ points to a live CachePolicy with a text of at most 47 bytes.",
+          "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64)",
+          "assumption_ids": [
+            "cache-policy"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "BlobCache.BlobCache:112cb97de1",
+      "role": "entry",
+      "qualified_name": "BlobCache::BlobCache",
+      "linkage_name": "_ZN9BlobCacheC2Ev",
+      "source_path": "src/store.cpp",
+      "start_line": 29,
+      "end_line": 36,
+      "preconditions": [
+        {
+          "precondition_id": "cache-storage",
+          "statement": "this points to the static memory for one BlobCache.",
+          "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8) ∧ initialized(this_, 112)",
+          "assumption_ids": [
+            "cache-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "BlobCache.copy_policy_prefix:12d697a8be",
+      "role": "entry",
+      "qualified_name": "BlobCache::copy_policy_prefix",
+      "linkage_name": "_ZNK9BlobCache18copy_policy_prefixEPcm",
+      "source_path": "src/store.cpp",
+      "start_line": 100,
+      "end_line": 111,
+      "preconditions": [
+        {
+          "precondition_id": "cache-object",
+          "statement": "this points to the constructed BlobCache of 112 bytes.",
+          "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "cache-object"
+          ]
+        },
+        {
+          "precondition_id": "cache-policy",
+          "statement": "policy_ points to a live CachePolicy with a text of at most 47 bytes.",
+          "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64)",
+          "assumption_ids": [
+            "cache-policy"
+          ]
+        },
+        {
+          "precondition_id": "policy-output",
+          "statement": "out has 512 writable bytes apart from the cache, and out_cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(out, 512, this_, 112)",
+          "assumption_ids": [
+            "policy-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "BlobCache.evict_prefix:5e835b022f",
+      "role": "internal",
+      "qualified_name": "BlobCache::evict_prefix",
+      "linkage_name": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/store.cpp",
+      "start_line": 52,
+      "end_line": 64,
+      "preconditions": [
+        {
+          "precondition_id": "cache-object",
+          "statement": "this points to the constructed BlobCache of 112 bytes.",
+          "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "cache-object"
+          ]
+        },
+        {
+          "precondition_id": "cache-mutex",
+          "statement": "The mutex of the cache is of the default type and free.",
+          "lean_expr": "u32(this_) = 0 ∧ u32(this_ + 16) = 0",
+          "assumption_ids": [
+            "cache-mutex"
+          ]
+        },
+        {
+          "precondition_id": "cache-entry",
+          "statement": "The map has one entry, \"tmp:hot\".",
+          "lean_expr": "u64(this_ + 64) = 1 ∧ from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), 72) ∧ aligned(ptr(this_ + 56), 8) ∧ separate(this_, 112, ptr(this_ + 56), 72) ∧ ptr(ptr(this_ + 56)) = null ∧ ptr(ptr(this_ + 56) + 8) = ptr(this_ + 56) + 24 ∧ u64(ptr(this_ + 56) + 16) = 7 ∧ u64(ptr(this_ + 56) + 24) = 0x00746f683a706d74",
+          "assumption_ids": [
+            "cache-entry"
+          ]
+        },
+        {
+          "precondition_id": "cache-value",
+          "statement": "The value of that entry is empty or a block of its own with at most 1017 bytes.",
+          "lean_expr": "(ptr(ptr(this_ + 56) + 40) = null ∧ ptr(ptr(this_ + 56) + 48) = null ∧ ptr(ptr(this_ + 56) + 56) = null) ∨ (from_new(ptr(ptr(this_ + 56) + 40)) ∧ ptr(ptr(this_ + 56) + 56) = ptr(ptr(this_ + 56) + 48) ∧ 1 ≤ distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)) ∧ distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)) ≤ 1017 ∧ writable(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ plain(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))))",
+          "assumption_ids": [
+            "cache-value"
+          ]
+        },
+        {
+          "precondition_id": "cache-buckets",
+          "statement": "The map has 13 buckets, and only number 7 is in use.",
+          "lean_expr": "u64(this_ + 48) = 13 ∧ from_new(ptr(this_ + 40)) ∧ writable(ptr(this_ + 40), 104) ∧ aligned(ptr(this_ + 40), 8) ∧ ptr(ptr(this_ + 40) + 0) = null ∧ ptr(ptr(this_ + 40) + 8) = null ∧ ptr(ptr(this_ + 40) + 16) = null ∧ ptr(ptr(this_ + 40) + 24) = null ∧ ptr(ptr(this_ + 40) + 32) = null ∧ ptr(ptr(this_ + 40) + 40) = null ∧ ptr(ptr(this_ + 40) + 48) = null ∧ ptr(ptr(this_ + 40) + 56) = this_ + 56 ∧ ptr(ptr(this_ + 40) + 64) = null ∧ ptr(ptr(this_ + 40) + 72) = null ∧ ptr(ptr(this_ + 40) + 80) = null ∧ ptr(ptr(this_ + 40) + 88) = null ∧ ptr(ptr(this_ + 40) + 96) = null",
+          "assumption_ids": [
+            "cache-buckets"
+          ]
+        },
+        {
+          "precondition_id": "cache-blocks",
+          "statement": "The object, the entry, its value and the buckets lie apart from each other.",
+          "lean_expr": "u64(ptr(this_ + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ separate(ptr(this_ + 56), 72, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (separate(this_, 112, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(this_ + 56), 72, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)), ptr(this_ + 40), 104)))",
+          "assumption_ids": [
+            "cache-blocks"
+          ]
+        },
+        {
+          "precondition_id": "evict-text",
+          "statement": "prefix is a std::string with the text \"tmp:\", apart from the cache.",
+          "lean_expr": "writable(prefix_, 32) ∧ aligned(prefix_, 8) ∧ u64(prefix_ + 8) = 4 ∧ terminated(ptr(prefix_)) ∧ u32(ptr(prefix_)) = 0x3a706d74 ∧ separate(prefix_, 32, this_, 112) ∧ separate(ptr(prefix_), 5, this_, 112) ∧ separate(prefix_, 32, ptr(this_ + 56), 72) ∧ separate(prefix_, 32, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ separate(prefix_, 32, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))))",
+          "assumption_ids": [
+            "evict-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "BlobCache.find_slice:b72041e6a5",
+      "role": "internal",
+      "qualified_name": "BlobCache::find_slice",
+      "linkage_name": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/store.cpp",
+      "start_line": 43,
+      "end_line": 50,
+      "preconditions": [
+        {
+          "precondition_id": "cache-object",
+          "statement": "this points to the constructed BlobCache of 112 bytes.",
+          "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "cache-object"
+          ]
+        },
+        {
+          "precondition_id": "cache-mutex",
+          "statement": "The mutex of the cache is of the default type and free.",
+          "lean_expr": "u32(this_) = 0 ∧ u32(this_ + 16) = 0",
+          "assumption_ids": [
+            "cache-mutex"
+          ]
+        },
+        {
+          "precondition_id": "cache-entry",
+          "statement": "The map has one entry, \"tmp:hot\".",
+          "lean_expr": "u64(this_ + 64) = 1 ∧ from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), 72) ∧ aligned(ptr(this_ + 56), 8) ∧ separate(this_, 112, ptr(this_ + 56), 72) ∧ ptr(ptr(this_ + 56)) = null ∧ ptr(ptr(this_ + 56) + 8) = ptr(this_ + 56) + 24 ∧ u64(ptr(this_ + 56) + 16) = 7 ∧ u64(ptr(this_ + 56) + 24) = 0x00746f683a706d74",
+          "assumption_ids": [
+            "cache-entry"
+          ]
+        },
+        {
+          "precondition_id": "cache-value",
+          "statement": "The value of that entry is empty or a block of its own with at most 1017 bytes.",
+          "lean_expr": "(ptr(ptr(this_ + 56) + 40) = null ∧ ptr(ptr(this_ + 56) + 48) = null ∧ ptr(ptr(this_ + 56) + 56) = null) ∨ (from_new(ptr(ptr(this_ + 56) + 40)) ∧ ptr(ptr(this_ + 56) + 56) = ptr(ptr(this_ + 56) + 48) ∧ 1 ≤ distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)) ∧ distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)) ≤ 1017 ∧ writable(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ plain(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))))",
+          "assumption_ids": [
+            "cache-value"
+          ]
+        },
+        {
+          "precondition_id": "cache-buckets",
+          "statement": "The map has 13 buckets, and only number 7 is in use.",
+          "lean_expr": "u64(this_ + 48) = 13 ∧ from_new(ptr(this_ + 40)) ∧ writable(ptr(this_ + 40), 104) ∧ aligned(ptr(this_ + 40), 8) ∧ ptr(ptr(this_ + 40) + 0) = null ∧ ptr(ptr(this_ + 40) + 8) = null ∧ ptr(ptr(this_ + 40) + 16) = null ∧ ptr(ptr(this_ + 40) + 24) = null ∧ ptr(ptr(this_ + 40) + 32) = null ∧ ptr(ptr(this_ + 40) + 40) = null ∧ ptr(ptr(this_ + 40) + 48) = null ∧ ptr(ptr(this_ + 40) + 56) = this_ + 56 ∧ ptr(ptr(this_ + 40) + 64) = null ∧ ptr(ptr(this_ + 40) + 72) = null ∧ ptr(ptr(this_ + 40) + 80) = null ∧ ptr(ptr(this_ + 40) + 88) = null ∧ ptr(ptr(this_ + 40) + 96) = null",
+          "assumption_ids": [
+            "cache-buckets"
+          ]
+        },
+        {
+          "precondition_id": "cache-blocks",
+          "statement": "The object, the entry, its value and the buckets lie apart from each other.",
+          "lean_expr": "u64(ptr(this_ + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ separate(ptr(this_ + 56), 72, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (separate(this_, 112, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(this_ + 56), 72, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)), ptr(this_ + 40), 104)))",
+          "assumption_ids": [
+            "cache-blocks"
+          ]
+        },
+        {
+          "precondition_id": "find-key",
+          "statement": "key is a std::string with the text \"tmp:hot\", apart from the cache.",
+          "lean_expr": "writable(key, 32) ∧ aligned(key, 8) ∧ u64(key + 8) = 7 ∧ terminated(ptr(key)) ∧ u64(ptr(key)) = 0x00746f683a706d74 ∧ separate(key, 32, this_, 112) ∧ separate(ptr(key), 8, this_, 112) ∧ separate(key, 32, ptr(this_ + 56), 72) ∧ separate(key, 32, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ separate(key, 32, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))))",
+          "assumption_ids": [
+            "find-key"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "BlobCache.put:0e44e81692",
+      "role": "entry",
+      "qualified_name": "BlobCache::put",
+      "linkage_name": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+      "source_path": "src/store.cpp",
+      "start_line": 38,
+      "end_line": 41,
+      "preconditions": [
+        {
+          "precondition_id": "cache-object",
+          "statement": "this points to the constructed BlobCache of 112 bytes.",
+          "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "cache-object"
+          ]
+        },
+        {
+          "precondition_id": "cache-mutex",
+          "statement": "The mutex of the cache is of the default type and free.",
+          "lean_expr": "u32(this_) = 0 ∧ u32(this_ + 16) = 0",
+          "assumption_ids": [
+            "cache-mutex"
+          ]
+        },
+        {
+          "precondition_id": "cache-empty",
+          "statement": "The map has no entry yet.",
+          "lean_expr": "ptr(this_ + 40) = this_ + 88 ∧ u64(this_ + 48) = 1 ∧ ptr(this_ + 56) = null ∧ u64(this_ + 64) = 0 ∧ ptr(this_ + 88) = null",
+          "assumption_ids": [
+            "cache-empty"
+          ]
+        },
+        {
+          "precondition_id": "put-key",
+          "statement": "key is a std::string with the text \"tmp:hot\", apart from the cache.",
+          "lean_expr": "writable(key, 32) ∧ aligned(key, 8) ∧ u64(key + 8) = 7 ∧ terminated(ptr(key)) ∧ u64(ptr(key)) = 0x00746f683a706d74 ∧ separate(key, 32, this_, 112) ∧ separate(ptr(key), 8, this_, 112)",
+          "assumption_ids": [
+            "put-key"
+          ]
+        },
+        {
+          "precondition_id": "put-data",
+          "statement": "data is a zero-terminated string of at most 1017 bytes, and len is its length, apart from the other memory in use.",
+          "lean_expr": "terminated(data) ∧ strlen(data) ≤ 1017 ∧ strlen(data) = len.toNat ∧ separate(data, strlen(data) + 1, this_, 112)",
+          "assumption_ids": [
+            "put-data"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "BlobCache.update_policy:764f236702",
+      "role": "entry",
+      "qualified_name": "BlobCache::update_policy",
+      "linkage_name": "_ZN9BlobCache13update_policyEPKcj",
+      "source_path": "src/store.cpp",
+      "start_line": 83,
+      "end_line": 98,
+      "preconditions": [
+        {
+          "precondition_id": "cache-object",
+          "statement": "this points to the constructed BlobCache of 112 bytes.",
+          "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "cache-object"
+          ]
+        },
+        {
+          "precondition_id": "cache-policy",
+          "statement": "policy_ points to a live CachePolicy with a text of at most 47 bytes.",
+          "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64)",
+          "assumption_ids": [
+            "cache-policy"
+          ]
+        },
+        {
+          "precondition_id": "policy-text",
+          "statement": "prefix_ is a zero-terminated string of at most 1016 bytes, apart from the other memory in use.",
+          "lean_expr": "terminated(prefix_) ∧ strlen(prefix_) ≤ 1016 ∧ separate(prefix_, strlen(prefix_) + 1, this_, 112)",
+          "assumption_ids": [
+            "policy-text"
+          ]
+        },
+        {
+          "precondition_id": "policy-ttl",
+          "statement": "ttl_sec is 120.",
+          "lean_expr": "ttl_sec.toNat = 120",
+          "assumption_ids": [
+            "policy-ttl"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.write_ring_entry:ea094fd738",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::write_ring_entry",
+      "linkage_name": "_ZN12_GLOBAL__N_116write_ring_entryEPNS_8RingSlotEPKcmj",
+      "unit": "src/store.cpp",
+      "source_path": "src/store.cpp",
+      "start_line": 21,
+      "end_line": 25,
+      "preconditions": [
+        {
+          "precondition_id": "ring-slot",
+          "statement": "slot points to an entry of g_ring, which has 68 bytes.",
+          "lean_expr": "writable(slot, 68) ∧ aligned(slot, 4) ∧ initialized(slot, 68)",
+          "assumption_ids": [
+            "ring-slot"
+          ]
+        },
+        {
+          "precondition_id": "ring-source",
+          "statement": "src is a zero-terminated string of at most 1018 bytes apart from slot, and n is its length modulo 64.",
+          "lean_expr": "terminated(src) ∧ strlen(src) ≤ 1018 ∧ n.toNat ≤ 63 ∧ (strlen(src) = n.toNat ∨ strlen(src) = n.toNat + 64 ∨ strlen(src) = n.toNat + 128 ∨ strlen(src) = n.toNat + 192 ∨ strlen(src) = n.toNat + 256 ∨ strlen(src) = n.toNat + 320 ∨ strlen(src) = n.toNat + 384 ∨ strlen(src) = n.toNat + 448 ∨ strlen(src) = n.toNat + 512 ∨ strlen(src) = n.toNat + 576 ∨ strlen(src) = n.toNat + 640 ∨ strlen(src) = n.toNat + 704 ∨ strlen(src) = n.toNat + 768 ∨ strlen(src) = n.toNat + 832 ∨ strlen(src) = n.toNat + 896 ∨ strlen(src) = n.toNat + 960) ∧ separate(src, strlen(src) + 1, slot, 68)",
+          "assumption_ids": [
+            "ring-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "free_endpoint_record:bcc60be550",
+      "role": "entry",
+      "qualified_name": "free_endpoint_record",
+      "linkage_name": "_Z20free_endpoint_recordP14EndpointRecord",
+      "source_path": "src/store.cpp",
+      "start_line": 129,
+      "end_line": 134,
+      "preconditions": [
+        {
+          "precondition_id": "endpoint-record",
+          "statement": "rec points to the EndpointRecord of 136 bytes that init_endpoint_record has filled.",
+          "lean_expr": "writable(rec, 136) ∧ aligned(rec, 8)",
+          "assumption_ids": [
+            "endpoint-record"
+          ]
+        },
+        {
+          "precondition_id": "endpoint-buffer",
+          "statement": "uri_buf is the start of a live malloc block of 48 bytes apart from the record.",
+          "lean_expr": "from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48)",
+          "assumption_ids": [
+            "endpoint-buffer"
+          ]
+        },
+        {
+          "precondition_id": "endpoint-one-update",
+          "statement": "The record has been updated once.",
+          "lean_expr": "u64(rec) = 2 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375",
+          "assumption_ids": [
+            "endpoint-one-update"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "init_endpoint_record:8b18eb0e0a",
+      "role": "entry",
+      "qualified_name": "init_endpoint_record",
+      "linkage_name": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+      "source_path": "src/store.cpp",
+      "start_line": 113,
+      "end_line": 127,
+      "preconditions": [
+        {
+          "precondition_id": "endpoint-storage",
+          "statement": "rec points to an EndpointRecord of 136 writable bytes.",
+          "lean_expr": "writable(rec, 136) ∧ aligned(rec, 8)",
+          "assumption_ids": [
+            "endpoint-storage"
+          ]
+        },
+        {
+          "precondition_id": "endpoint-region",
+          "statement": "region is the constant text \"us-west\", apart from rec.",
+          "lean_expr": "terminated(region) ∧ u64(region) = 0x00747365772d7375 ∧ separate(region, 8, rec, 136)",
+          "assumption_ids": [
+            "endpoint-region"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+      "role": "entry",
+      "qualified_name": "lookup_with_background_trim::(unnamed)::operator()",
+      "linkage_name": "_ZZ27lookup_with_background_trimP9BlobCachePKcPcmENK3$_0clEv",
+      "unit": "src/store.cpp",
+      "source_path": "src/store.cpp",
+      "start_line": 72,
+      "end_line": 72,
+      "preconditions": [
+        {
+          "precondition_id": "cache-object",
+          "statement": "The captured pointer points to the constructed BlobCache of 112 bytes.",
+          "lean_expr": "writable(ptr(this_), 112) ∧ aligned(ptr(this_), 8)",
+          "assumption_ids": [
+            "cache-object"
+          ]
+        },
+        {
+          "precondition_id": "cache-mutex",
+          "statement": "The mutex of the cache is of the default type and free.",
+          "lean_expr": "u32(ptr(this_)) = 0 ∧ u32(ptr(this_) + 16) = 0",
+          "assumption_ids": [
+            "cache-mutex"
+          ]
+        },
+        {
+          "precondition_id": "cache-entry",
+          "statement": "The map has one entry, \"tmp:hot\".",
+          "lean_expr": "u64(ptr(this_) + 64) = 1 ∧ from_new(ptr(ptr(this_) + 56)) ∧ writable(ptr(ptr(this_) + 56), 72) ∧ aligned(ptr(ptr(this_) + 56), 8) ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 56), 72) ∧ ptr(ptr(ptr(this_) + 56)) = null ∧ ptr(ptr(ptr(this_) + 56) + 8) = ptr(ptr(this_) + 56) + 24 ∧ u64(ptr(ptr(this_) + 56) + 16) = 7 ∧ u64(ptr(ptr(this_) + 56) + 24) = 0x00746f683a706d74",
+          "assumption_ids": [
+            "cache-entry"
+          ]
+        },
+        {
+          "precondition_id": "cache-value",
+          "statement": "The value of that entry is empty or a block of its own with at most 1017 bytes.",
+          "lean_expr": "(ptr(ptr(ptr(this_) + 56) + 40) = null ∧ ptr(ptr(ptr(this_) + 56) + 48) = null ∧ ptr(ptr(ptr(this_) + 56) + 56) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 56) + 40)) ∧ ptr(ptr(ptr(this_) + 56) + 56) = ptr(ptr(ptr(this_) + 56) + 48) ∧ 1 ≤ distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)) ∧ distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)) ≤ 1017 ∧ writable(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ plain(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))))",
+          "assumption_ids": [
+            "cache-value"
+          ]
+        },
+        {
+          "precondition_id": "cache-buckets",
+          "statement": "The map has 13 buckets, and only number 7 is in use.",
+          "lean_expr": "u64(ptr(this_) + 48) = 13 ∧ from_new(ptr(ptr(this_) + 40)) ∧ writable(ptr(ptr(this_) + 40), 104) ∧ aligned(ptr(ptr(this_) + 40), 8) ∧ ptr(ptr(ptr(this_) + 40) + 0) = null ∧ ptr(ptr(ptr(this_) + 40) + 8) = null ∧ ptr(ptr(ptr(this_) + 40) + 16) = null ∧ ptr(ptr(ptr(this_) + 40) + 24) = null ∧ ptr(ptr(ptr(this_) + 40) + 32) = null ∧ ptr(ptr(ptr(this_) + 40) + 40) = null ∧ ptr(ptr(ptr(this_) + 40) + 48) = null ∧ ptr(ptr(ptr(this_) + 40) + 56) = ptr(this_) + 56 ∧ ptr(ptr(ptr(this_) + 40) + 64) = null ∧ ptr(ptr(ptr(this_) + 40) + 72) = null ∧ ptr(ptr(ptr(this_) + 40) + 80) = null ∧ ptr(ptr(ptr(this_) + 40) + 88) = null ∧ ptr(ptr(ptr(this_) + 40) + 96) = null",
+          "assumption_ids": [
+            "cache-buckets"
+          ]
+        },
+        {
+          "precondition_id": "cache-blocks",
+          "statement": "The object, the entry, its value and the buckets lie apart from each other.",
+          "lean_expr": "u64(ptr(ptr(this_) + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 40), 104) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(this_) + 40), 104) ∧ (ptr(ptr(ptr(this_) + 56) + 40) = null ∨ (separate(ptr(this_), 112, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)), ptr(ptr(this_) + 40), 104)))",
+          "assumption_ids": [
+            "cache-blocks"
+          ]
+        },
+        {
+          "precondition_id": "trimmer-closure",
+          "statement": "this points to a function object that holds the cache pointer.",
+          "lean_expr": "readable(this_, 8) ∧ aligned(this_, 8) ∧ separate(this_, 8, ptr(this_), 112)",
+          "assumption_ids": [
+            "trimmer-closure"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "lookup_with_background_trim:f54eb6c281",
+      "role": "entry",
+      "qualified_name": "lookup_with_background_trim",
+      "linkage_name": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
+      "source_path": "src/store.cpp",
+      "start_line": 66,
+      "end_line": 81,
+      "preconditions": [
+        {
+          "precondition_id": "cache-object",
+          "statement": "cache points to the constructed BlobCache of 112 bytes.",
+          "lean_expr": "writable(cache, 112) ∧ aligned(cache, 8)",
+          "assumption_ids": [
+            "cache-object"
+          ]
+        },
+        {
+          "precondition_id": "cache-mutex",
+          "statement": "The mutex of the cache is of the default type and free.",
+          "lean_expr": "u32(cache) = 0 ∧ u32(cache + 16) = 0",
+          "assumption_ids": [
+            "cache-mutex"
+          ]
+        },
+        {
+          "precondition_id": "cache-entry",
+          "statement": "The map has one entry, \"tmp:hot\".",
+          "lean_expr": "u64(cache + 64) = 1 ∧ from_new(ptr(cache + 56)) ∧ writable(ptr(cache + 56), 72) ∧ aligned(ptr(cache + 56), 8) ∧ separate(cache, 112, ptr(cache + 56), 72) ∧ ptr(ptr(cache + 56)) = null ∧ ptr(ptr(cache + 56) + 8) = ptr(cache + 56) + 24 ∧ u64(ptr(cache + 56) + 16) = 7 ∧ u64(ptr(cache + 56) + 24) = 0x00746f683a706d74",
+          "assumption_ids": [
+            "cache-entry"
+          ]
+        },
+        {
+          "precondition_id": "cache-value",
+          "statement": "The value of that entry is empty or a block of its own with at most 1017 bytes.",
+          "lean_expr": "(ptr(ptr(cache + 56) + 40) = null ∧ ptr(ptr(cache + 56) + 48) = null ∧ ptr(ptr(cache + 56) + 56) = null) ∨ (from_new(ptr(ptr(cache + 56) + 40)) ∧ ptr(ptr(cache + 56) + 56) = ptr(ptr(cache + 56) + 48) ∧ 1 ≤ distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)) ∧ distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)) ≤ 1017 ∧ writable(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ plain(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))))",
+          "assumption_ids": [
+            "cache-value"
+          ]
+        },
+        {
+          "precondition_id": "cache-buckets",
+          "statement": "The map has 13 buckets, and only number 7 is in use.",
+          "lean_expr": "u64(cache + 48) = 13 ∧ from_new(ptr(cache + 40)) ∧ writable(ptr(cache + 40), 104) ∧ aligned(ptr(cache + 40), 8) ∧ ptr(ptr(cache + 40) + 0) = null ∧ ptr(ptr(cache + 40) + 8) = null ∧ ptr(ptr(cache + 40) + 16) = null ∧ ptr(ptr(cache + 40) + 24) = null ∧ ptr(ptr(cache + 40) + 32) = null ∧ ptr(ptr(cache + 40) + 40) = null ∧ ptr(ptr(cache + 40) + 48) = null ∧ ptr(ptr(cache + 40) + 56) = cache + 56 ∧ ptr(ptr(cache + 40) + 64) = null ∧ ptr(ptr(cache + 40) + 72) = null ∧ ptr(ptr(cache + 40) + 80) = null ∧ ptr(ptr(cache + 40) + 88) = null ∧ ptr(ptr(cache + 40) + 96) = null",
+          "assumption_ids": [
+            "cache-buckets"
+          ]
+        },
+        {
+          "precondition_id": "cache-blocks",
+          "statement": "The object, the entry, its value and the buckets lie apart from each other.",
+          "lean_expr": "u64(ptr(cache + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(cache, 112, ptr(cache + 40), 104) ∧ separate(ptr(cache + 56), 72, ptr(cache + 40), 104) ∧ (ptr(ptr(cache + 56) + 40) = null ∨ (separate(cache, 112, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(cache + 56), 72, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)), ptr(cache + 40), 104)))",
+          "assumption_ids": [
+            "cache-blocks"
+          ]
+        },
+        {
+          "precondition_id": "lookup-key",
+          "statement": "key is the constant text \"tmp:hot\".",
+          "lean_expr": "terminated(key) ∧ u64(key) = 0x00746f683a706d74",
+          "assumption_ids": [
+            "lookup-key"
+          ]
+        },
+        {
+          "precondition_id": "lookup-output",
+          "statement": "out has 512 writable bytes apart from the cache, and out_cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(out, 512, cache, 112)",
+          "assumption_ids": [
+            "lookup-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "record_ring_sample:2f18e3397b",
+      "role": "entry",
+      "qualified_name": "record_ring_sample",
+      "linkage_name": "_Z18record_ring_samplePKcm",
+      "source_path": "src/store.cpp",
+      "start_line": 171,
+      "end_line": 179,
+      "preconditions": [
+        {
+          "precondition_id": "ring-sample",
+          "statement": "sample is a zero-terminated string of at most 1018 bytes, and len is its length.",
+          "lean_expr": "terminated(sample) ∧ strlen(sample) ≤ 1018 ∧ strlen(sample) = len.toNat",
+          "assumption_ids": [
+            "ring-sample"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "serialize_metrics_batch:478cd6958d",
+      "role": "entry",
+      "qualified_name": "serialize_metrics_batch",
+      "linkage_name": "_Z23serialize_metrics_batchPKcPm",
+      "source_path": "src/store.cpp",
+      "start_line": 147,
+      "end_line": 169,
+      "preconditions": [
+        {
+          "precondition_id": "metrics-text",
+          "statement": "batch_spec is a zero-terminated string of at most 1015 bytes.",
+          "lean_expr": "terminated(batch_spec) ∧ strlen(batch_spec) ≤ 1015",
+          "assumption_ids": [
+            "metrics-text"
+          ]
+        },
+        {
+          "precondition_id": "metrics-count",
+          "statement": "written_out points to an aligned size_t that is 0, apart from batch_spec.",
+          "lean_expr": "writable(written_out, 8) ∧ aligned(written_out, 8) ∧ u64(written_out) = 0 ∧ separate(written_out, 8, batch_spec, strlen(batch_spec) + 1)",
+          "assumption_ids": [
+            "metrics-count"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "update_endpoint_uri:a04e11b479",
+      "role": "entry",
+      "qualified_name": "update_endpoint_uri",
+      "linkage_name": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+      "source_path": "src/store.cpp",
+      "start_line": 136,
+      "end_line": 145,
+      "preconditions": [
+        {
+          "precondition_id": "endpoint-record",
+          "statement": "rec points to the EndpointRecord of 136 bytes that init_endpoint_record has filled.",
+          "lean_expr": "writable(rec, 136) ∧ aligned(rec, 8)",
+          "assumption_ids": [
+            "endpoint-record"
+          ]
+        },
+        {
+          "precondition_id": "endpoint-buffer",
+          "statement": "uri_buf is the start of a live malloc block of 48 bytes apart from the record.",
+          "lean_expr": "from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48)",
+          "assumption_ids": [
+            "endpoint-buffer"
+          ]
+        },
+        {
+          "precondition_id": "endpoint-set",
+          "statement": "All bytes of the record are set.",
+          "lean_expr": "initialized(rec, 136)",
+          "assumption_ids": [
+            "endpoint-set"
+          ]
+        },
+        {
+          "precondition_id": "endpoint-first-update",
+          "statement": "Nothing has updated the record yet.",
+          "lean_expr": "u64(rec) = 1 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375 ∧ u8(ptr(rec + 128)) = 0",
+          "assumption_ids": [
+            "endpoint-first-update"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "endpoint-uri",
+          "statement": "uri is a zero-terminated string of at most 1014 bytes, and uri_len is its length, apart from the other memory in use.",
+          "lean_expr": "terminated(uri) ∧ strlen(uri) ≤ 1014 ∧ strlen(uri) = uri_len.toNat ∧ separate(uri, strlen(uri) + 1, rec, 136) ∧ separate(uri, strlen(uri) + 1, ptr(rec + 128), 48)",
+          "assumption_ids": [
+            "endpoint-uri"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "endpoint-storage",
+      "kind": "caller_obligation",
+      "statement": "rec points to the 136 writable bytes of an aligned EndpointRecord. handle_request passes its local variable, which nothing has written before.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes its local variable rec",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(rec, 136) ∧ aligned(rec, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ENDPOINT branch",
+        "src/store.h struct EndpointRecord"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+          "sha256": "d66552665c7e6ae5fa0ca44e12ea235be0ab2916844b17929653f1052c1941ef"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-region",
+      "kind": "caller_obligation",
+      "statement": "region is the constant text \"us-west\", which does not overlap the record. handle_request is the only caller and passes that literal.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes a string literal",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(region) ∧ u64(region) = 0x00747365772d7375 ∧ separate(region, 8, rec, 136)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ENDPOINT branch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+          "sha256": "d66552665c7e6ae5fa0ca44e12ea235be0ab2916844b17929653f1052c1941ef"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-record",
+      "kind": "caller_obligation",
+      "statement": "rec points to the aligned EndpointRecord of 136 bytes that init_endpoint_record filled for this request and reported as ready. handle_request passes its local variable, and it goes on after init_endpoint_record only if that returned true. It uses the record no more after free_endpoint_record.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which calls the three functions in this order on its local variable rec",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(rec, 136) ∧ aligned(rec, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ENDPOINT branch",
+        "src/store.h struct EndpointRecord"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+          "sha256": "d2da31e56b3d02ac4f0011fbb266bf798d7c3f56323e696a7222e39914804ec0"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+          "sha256": "20bdf6429bd0f03131e5b3f7e538563248499de8dc746abfe18e1519a8cc3d87"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z20free_endpoint_recordP14EndpointRecord",
+          "sha256": "71e5e946a8135f269544251d6c42d830cdb1c3e1274adc6bb90e17629e53c78f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-buffer",
+      "kind": "data_invariant",
+      "statement": "While a record is in use, uri_buf is the start of a live malloc block of at least 48 bytes that is separate from the record. init_endpoint_record makes this true if it returns true. update_endpoint_uri has to keep it. free_endpoint_record ends it by releasing the block and storing null.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The three endpoint functions of src/store.cpp; no other code writes a field of EndpointRecord",
+      "formal_role": "hypothesis",
+      "lean_expr": "from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48)",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp init_endpoint_record",
+        "src/store.cpp update_endpoint_uri",
+        "src/store.cpp free_endpoint_record",
+        "src/store.h struct EndpointRecord"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+          "sha256": "aa5cd717eaef70b6c160495b8a73a03f01160b1a58075d3a8a5255bf594221a2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z20free_endpoint_recordP14EndpointRecord",
+          "sha256": "c479e563433b547e7183dc751553e3bfd7a5c5ab583cfa7ced7eaccf81be0543"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+          "sha256": "d2da31e56b3d02ac4f0011fbb266bf798d7c3f56323e696a7222e39914804ec0"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "init_endpoint_record:8b18eb0e0a"
+        ],
+        "kept_by": [
+          "update_endpoint_uri:a04e11b479"
+        ],
+        "ended_by": [
+          "free_endpoint_record:bcc60be550"
+        ],
+        "wordings": [
+          {
+            "function_id": "init_endpoint_record:8b18eb0e0a",
+            "lean_expr": "¬result ∨ (from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48))"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "endpoint-set",
+      "kind": "data_invariant",
+      "statement": "While a record is in use, all its 136 bytes are set. init_endpoint_record makes this true if it returns true. update_endpoint_uri has to keep it, and free_endpoint_record ends the use of the record.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The three endpoint functions of src/store.cpp; no other code writes a field of EndpointRecord",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(rec, 136)",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp init_endpoint_record",
+        "src/store.cpp update_endpoint_uri",
+        "src/store.cpp free_endpoint_record",
+        "src/store.h struct EndpointRecord"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+          "sha256": "aa5cd717eaef70b6c160495b8a73a03f01160b1a58075d3a8a5255bf594221a2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z20free_endpoint_recordP14EndpointRecord",
+          "sha256": "c479e563433b547e7183dc751553e3bfd7a5c5ab583cfa7ced7eaccf81be0543"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+          "sha256": "d2da31e56b3d02ac4f0011fbb266bf798d7c3f56323e696a7222e39914804ec0"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "init_endpoint_record:8b18eb0e0a"
+        ],
+        "kept_by": [
+          "update_endpoint_uri:a04e11b479"
+        ],
+        "ended_by": [
+          "free_endpoint_record:bcc60be550"
+        ],
+        "wordings": [
+          {
+            "function_id": "init_endpoint_record:8b18eb0e0a",
+            "lean_expr": "¬result ∨ initialized(rec, 136)"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "endpoint-first-update",
+      "kind": "caller_obligation",
+      "statement": "The record still holds what init_endpoint_record wrote, because handle_request updates it only once. It has generation 1, no flags, the region \"us-west\" and an empty text in uri_buf.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which calls update_endpoint_uri once and then free_endpoint_record once",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(rec) = 1 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375 ∧ u8(ptr(rec + 128)) = 0",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ENDPOINT branch",
+        "src/store.cpp init_endpoint_record"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+          "sha256": "d2da31e56b3d02ac4f0011fbb266bf798d7c3f56323e696a7222e39914804ec0"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+          "sha256": "20bdf6429bd0f03131e5b3f7e538563248499de8dc746abfe18e1519a8cc3d87"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-one-update",
+      "kind": "caller_obligation",
+      "statement": "handle_request has updated the record exactly once, so it has generation 2. It still has no flags and the region \"us-west\".",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which calls update_endpoint_uri once and then free_endpoint_record once",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(rec) = 2 ∧ u64(rec + 8) = 0 ∧ u64(rec + 16) = 0x00747365772d7375",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ENDPOINT branch",
+        "src/store.cpp init_endpoint_record",
+        "src/store.cpp update_endpoint_uri"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+          "sha256": "aa5cd717eaef70b6c160495b8a73a03f01160b1a58075d3a8a5255bf594221a2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z20init_endpoint_recordP14EndpointRecordPKc",
+          "sha256": "d2da31e56b3d02ac4f0011fbb266bf798d7c3f56323e696a7222e39914804ec0"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z20free_endpoint_recordP14EndpointRecord",
+          "sha256": "71e5e946a8135f269544251d6c42d830cdb1c3e1274adc6bb90e17629e53c78f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-uri",
+      "kind": "caller_obligation",
+      "statement": "uri is a zero-terminated string of at most 1014 bytes. handle_request passes the argument of the ENDPOINT command. uri_len is its strlen. It lies in the static request line, so it overlaps neither the record nor the block of uri_buf. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 9. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(uri) ∧ strlen(uri) ≤ 1014 ∧ strlen(uri) = uri_len.toNat ∧ separate(uri, strlen(uri) + 1, rec, 136) ∧ separate(uri, strlen(uri) + 1, ptr(rec + 128), 48)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ENDPOINT branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z19update_endpoint_uriP14EndpointRecordPKcm",
+          "sha256": "20bdf6429bd0f03131e5b3f7e538563248499de8dc746abfe18e1519a8cc3d87"
+        }
+      ]
+    },
+    {
+      "assumption_id": "metrics-text",
+      "kind": "caller_obligation",
+      "statement": "batch_spec is a zero-terminated string of at most 1015 bytes. handle_request passes the argument of the METRICS command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 8. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(batch_spec) ∧ strlen(batch_spec) ≤ 1015",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: METRICS branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z23serialize_metrics_batchPKcPm",
+          "sha256": "44ad3cf31afd481bb06c59873a4a3d04fbf364ada4d9d90c2f5b8bbde587f59d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "metrics-count",
+      "kind": "caller_obligation",
+      "statement": "written_out points to an aligned size_t that is 0 and does not overlap batch_spec. handle_request passes its local variable written, and batch_spec lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes its local variable written",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(written_out, 8) ∧ aligned(written_out, 8) ∧ u64(written_out) = 0 ∧ separate(written_out, 8, batch_spec, strlen(batch_spec) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: METRICS branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z23serialize_metrics_batchPKcPm",
+          "sha256": "44ad3cf31afd481bb06c59873a4a3d04fbf364ada4d9d90c2f5b8bbde587f59d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ring-sample",
+      "kind": "caller_obligation",
+      "statement": "sample is a zero-terminated string of at most 1018 bytes. handle_request passes the argument of the RING command. len is its strlen. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 5. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(sample) ∧ strlen(sample) ≤ 1018 ∧ strlen(sample) = len.toNat",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: RING branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z18record_ring_samplePKcm",
+          "sha256": "423f993626fec28612bf545e369f230e6cb385ed9d932b04c801305fbfc3d2a1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ring-slot",
+      "kind": "caller_obligation",
+      "statement": "slot points to one of the 16 aligned entries of g_ring, each with 64 bytes of data and a number. record_ring_sample is the only caller and takes the lowest four bits of seq as the index. The array is static, so all its bytes are set.",
+      "guarantor": "caller",
+      "guarantor_detail": "record_ring_sample, which passes the address of an element of g_ring",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(slot, 68) ∧ aligned(slot, 4) ∧ initialized(slot, 68)",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp g_ring and struct RingSlot",
+        "src/store.cpp record_ring_sample"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116write_ring_entryEPNS_8RingSlotEPKcmj@src/store.cpp",
+          "sha256": "34d730d8bb3ffec424328731c179288a4d4040771b7de61d0f6b4e14f6371494"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ring-source",
+      "kind": "caller_obligation",
+      "statement": "src is a zero-terminated string of at most 1018 bytes that does not overlap the entry, and n is the lowest six bits of its length. record_ring_sample passes the sample it got and len & 0x3f, and handle_request passes it the argument of the RING command and its strlen. The formal text lists the 16 possible multiples of 64. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 5. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "record_ring_sample, which cuts the length, handle_request, which measures it, and serve_once, which ends the line",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(src) ∧ strlen(src) ≤ 1018 ∧ n.toNat ≤ 63 ∧ (strlen(src) = n.toNat ∨ strlen(src) = n.toNat + 64 ∨ strlen(src) = n.toNat + 128 ∨ strlen(src) = n.toNat + 192 ∨ strlen(src) = n.toNat + 256 ∨ strlen(src) = n.toNat + 320 ∨ strlen(src) = n.toNat + 384 ∨ strlen(src) = n.toNat + 448 ∨ strlen(src) = n.toNat + 512 ∨ strlen(src) = n.toNat + 576 ∨ strlen(src) = n.toNat + 640 ∨ strlen(src) = n.toNat + 704 ∨ strlen(src) = n.toNat + 768 ∨ strlen(src) = n.toNat + 832 ∨ strlen(src) = n.toNat + 896 ∨ strlen(src) = n.toNat + 960) ∧ separate(src, strlen(src) + 1, slot, 68)",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp record_ring_sample",
+        "src/request.cpp handle_request: RING branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_116write_ring_entryEPNS_8RingSlotEPKcmj@src/store.cpp",
+          "sha256": "c4b7a1577017bd3293422bdd70fa2d447dd4c25407edeb611b2dbb17e8d90dfb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "cache-storage",
+      "kind": "caller_obligation",
+      "statement": "this points to the 112 writable bytes of the static variable cache in global_cache. C++ constructs it once, on the first call of global_cache, and static memory is zero before that.",
+      "guarantor": "caller",
+      "guarantor_detail": "global_cache, whose static local is the only BlobCache of the program",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8) ∧ initialized(this_, 112)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp global_cache: static BlobCache cache",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9BlobCacheC2Ev",
+          "sha256": "9e764956e7ec951522e9db2ca456665b5005860b6d82d28f036ca0d97382bb99"
+        }
+      ]
+    },
+    {
+      "assumption_id": "cache-object",
+      "kind": "caller_obligation",
+      "statement": "The object is the constructed BlobCache of 112 bytes that global_cache returns. It is static and lives until the program ends. handle_request runs one command. CACHE calls put once and then lookup_with_background_trim once, which calls find_slice and then evict_prefix. POLICY calls update_policy once and then copy_policy_prefix once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which holds the cache as a static local of global_cache and passes it on",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp global_cache: static BlobCache cache",
+        "src/request.cpp handle_request: CACHE and POLICY branches",
+        "src/store.cpp lookup_with_background_trim",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "750530c1c49a85453796d791639462fcf1c66c5ee8675f08ca00ed726e19a4d5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
+          "sha256": "1148198efbe5c83a1881122b3fdb810f676784dfe4493d416597ce861f83ec5e"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
+          "sha256": "1cf5d6903a980f2e98b6e7d81982811418edaa3b124c3e997ff6f5f21f3305dc"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ac56f7c6f7da593fc41a657d17f5f687b97131892083d5f9cf3c6a99deb3c7a5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN9BlobCache13update_policyEPKcj",
+          "sha256": "02ec107b444cbb944f5c623578dd70ce1713db38f84c3921022292ea8c4d6ab7"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+          "sha256": "8edf4da6ee49dbfa32c7ece3da25feb3ddac182d6cb92fada268de0acc16e688"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
+          "sha256": "e7b5ea874b50a6831413b699ccbbb13fd55e6caf88e681f7537b4d596cce5a01"
+        }
+      ]
+    },
+    {
+      "assumption_id": "cache-mutex",
+      "kind": "data_invariant",
+      "statement": "Between calls, the mutex at the start of the object is of the default type and nobody holds it. The constructor makes this true. put, find_slice and evict_prefix have to keep it: each locks the mutex on entry and unlocks it on every way out. The destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "u32(this_) = 0 ∧ u32(this_ + 16) = 0",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp BlobCache::BlobCache",
+        "src/store.cpp BlobCache::put",
+        "src/store.cpp BlobCache::find_slice",
+        "src/store.cpp BlobCache::evict_prefix",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCacheC2Ev",
+          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.BlobCache:112cb97de1"
+        ],
+        "kept_by": [
+          "BlobCache.put:0e44e81692",
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.evict_prefix:5e835b022f",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888"
+        ],
+        "ended_by": [
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "u32(cache) = 0 ∧ u32(cache + 16) = 0"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "u32(ptr(this_)) = 0 ∧ u32(ptr(this_) + 16) = 0"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "cache-empty",
+      "kind": "data_invariant",
+      "statement": "Before the first put the map has no entry and one empty bucket, which lies in the object. The constructor makes this true, update_policy and copy_policy_prefix have to keep it, and put ends it. find_slice and evict_prefix run only after put, so nothing relies on it there.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_ + 40) = this_ + 88 ∧ u64(this_ + 48) = 1 ∧ ptr(this_ + 56) = null ∧ u64(this_ + 64) = 0 ∧ ptr(this_ + 88) = null",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp BlobCache::BlobCache",
+        "src/store.cpp BlobCache::put",
+        "src/store.cpp BlobCache::find_slice",
+        "src/store.cpp BlobCache::evict_prefix",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache13update_policyEPKcj",
+          "sha256": "fbdb813a3cf20290864598c0740ad1108141b2dbcf399b89a99591c90ef875a1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCacheC2Ev",
+          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
+          "sha256": "d0d0c23370dc534d7836c76439a81acf9a5407ff0bd08fde9dcd81b64893408c"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.BlobCache:112cb97de1"
+        ],
+        "kept_by": [
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.put:0e44e81692",
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.evict_prefix:5e835b022f",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "cache-entry",
+      "kind": "data_invariant",
+      "statement": "After the one put and until evict_prefix, the map has exactly one entry, in a block of its own. Its key is \"tmp:hot\", which is short enough to be stored inside the entry. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by removing the entry.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 64) = 1 ∧ from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), 72) ∧ aligned(ptr(this_ + 56), 8) ∧ separate(this_, 112, ptr(this_ + 56), 72) ∧ ptr(ptr(this_ + 56)) = null ∧ ptr(ptr(this_ + 56) + 8) = ptr(this_ + 56) + 24 ∧ u64(ptr(this_ + 56) + 16) = 7 ∧ u64(ptr(this_ + 56) + 24) = 0x00746f683a706d74",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp BlobCache::BlobCache",
+        "src/store.cpp BlobCache::put",
+        "src/store.cpp BlobCache::find_slice",
+        "src/store.cpp BlobCache::evict_prefix",
+        "src/request.cpp handle_request: CACHE branch",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCacheC2Ev",
+          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.put:0e44e81692"
+        ],
+        "kept_by": [
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "u64(cache + 64) = 1 ∧ from_new(ptr(cache + 56)) ∧ writable(ptr(cache + 56), 72) ∧ aligned(ptr(cache + 56), 8) ∧ separate(cache, 112, ptr(cache + 56), 72) ∧ ptr(ptr(cache + 56)) = null ∧ ptr(ptr(cache + 56) + 8) = ptr(cache + 56) + 24 ∧ u64(ptr(cache + 56) + 16) = 7 ∧ u64(ptr(cache + 56) + 24) = 0x00746f683a706d74"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "u64(ptr(this_) + 64) = 1 ∧ from_new(ptr(ptr(this_) + 56)) ∧ writable(ptr(ptr(this_) + 56), 72) ∧ aligned(ptr(ptr(this_) + 56), 8) ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 56), 72) ∧ ptr(ptr(ptr(this_) + 56)) = null ∧ ptr(ptr(ptr(this_) + 56) + 8) = ptr(ptr(this_) + 56) + 24 ∧ u64(ptr(ptr(this_) + 56) + 16) = 7 ∧ u64(ptr(ptr(this_) + 56) + 24) = 0x00746f683a706d74"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "cache-value",
+      "kind": "data_invariant",
+      "statement": "The value of the one entry is a vector. It has no block if the client's text is empty, and otherwise a block of its own with exactly that text, which has at most 1017 bytes. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by releasing the block. The client chooses the bytes.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(ptr(this_ + 56) + 40) = null ∧ ptr(ptr(this_ + 56) + 48) = null ∧ ptr(ptr(this_ + 56) + 56) = null) ∨ (from_new(ptr(ptr(this_ + 56) + 40)) ∧ ptr(ptr(this_ + 56) + 56) = ptr(ptr(this_ + 56) + 48) ∧ 1 ≤ distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)) ∧ distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)) ≤ 1017 ∧ writable(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ plain(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))))",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp BlobCache::BlobCache",
+        "src/store.cpp BlobCache::put",
+        "src/store.cpp BlobCache::find_slice",
+        "src/store.cpp BlobCache::evict_prefix",
+        "src/request.cpp handle_request: CACHE branch",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCacheC2Ev",
+          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.put:0e44e81692"
+        ],
+        "kept_by": [
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "(ptr(ptr(cache + 56) + 40) = null ∧ ptr(ptr(cache + 56) + 48) = null ∧ ptr(ptr(cache + 56) + 56) = null) ∨ (from_new(ptr(ptr(cache + 56) + 40)) ∧ ptr(ptr(cache + 56) + 56) = ptr(ptr(cache + 56) + 48) ∧ 1 ≤ distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)) ∧ distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)) ≤ 1017 ∧ writable(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ plain(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))))"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "(ptr(ptr(ptr(this_) + 56) + 40) = null ∧ ptr(ptr(ptr(this_) + 56) + 48) = null ∧ ptr(ptr(ptr(this_) + 56) + 56) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 56) + 40)) ∧ ptr(ptr(ptr(this_) + 56) + 56) = ptr(ptr(ptr(this_) + 56) + 48) ∧ 1 ≤ distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)) ∧ distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)) ≤ 1017 ∧ writable(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ plain(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))))"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "cache-buckets",
+      "kind": "data_invariant",
+      "statement": "After the first put the map has 13 buckets in a block of its own. \"tmp:hot\" is in bucket 7, which points to the list head inside the object, and the others are empty. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by clearing the bucket. The numbers come from the C++ library that the build compiles into the program.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 48) = 13 ∧ from_new(ptr(this_ + 40)) ∧ writable(ptr(this_ + 40), 104) ∧ aligned(ptr(this_ + 40), 8) ∧ ptr(ptr(this_ + 40) + 0) = null ∧ ptr(ptr(this_ + 40) + 8) = null ∧ ptr(ptr(this_ + 40) + 16) = null ∧ ptr(ptr(this_ + 40) + 24) = null ∧ ptr(ptr(this_ + 40) + 32) = null ∧ ptr(ptr(this_ + 40) + 40) = null ∧ ptr(ptr(this_ + 40) + 48) = null ∧ ptr(ptr(this_ + 40) + 56) = this_ + 56 ∧ ptr(ptr(this_ + 40) + 64) = null ∧ ptr(ptr(this_ + 40) + 72) = null ∧ ptr(ptr(this_ + 40) + 80) = null ∧ ptr(ptr(this_ + 40) + 88) = null ∧ ptr(ptr(this_ + 40) + 96) = null",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp BlobCache::BlobCache",
+        "src/store.cpp BlobCache::put",
+        "src/store.cpp BlobCache::find_slice",
+        "src/store.cpp BlobCache::evict_prefix",
+        "src/request.cpp handle_request: CACHE branch",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCacheC2Ev",
+          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.put:0e44e81692"
+        ],
+        "kept_by": [
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "u64(cache + 48) = 13 ∧ from_new(ptr(cache + 40)) ∧ writable(ptr(cache + 40), 104) ∧ aligned(ptr(cache + 40), 8) ∧ ptr(ptr(cache + 40) + 0) = null ∧ ptr(ptr(cache + 40) + 8) = null ∧ ptr(ptr(cache + 40) + 16) = null ∧ ptr(ptr(cache + 40) + 24) = null ∧ ptr(ptr(cache + 40) + 32) = null ∧ ptr(ptr(cache + 40) + 40) = null ∧ ptr(ptr(cache + 40) + 48) = null ∧ ptr(ptr(cache + 40) + 56) = cache + 56 ∧ ptr(ptr(cache + 40) + 64) = null ∧ ptr(ptr(cache + 40) + 72) = null ∧ ptr(ptr(cache + 40) + 80) = null ∧ ptr(ptr(cache + 40) + 88) = null ∧ ptr(ptr(cache + 40) + 96) = null"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "u64(ptr(this_) + 48) = 13 ∧ from_new(ptr(ptr(this_) + 40)) ∧ writable(ptr(ptr(this_) + 40), 104) ∧ aligned(ptr(ptr(this_) + 40), 8) ∧ ptr(ptr(ptr(this_) + 40) + 0) = null ∧ ptr(ptr(ptr(this_) + 40) + 8) = null ∧ ptr(ptr(ptr(this_) + 40) + 16) = null ∧ ptr(ptr(ptr(this_) + 40) + 24) = null ∧ ptr(ptr(ptr(this_) + 40) + 32) = null ∧ ptr(ptr(ptr(this_) + 40) + 40) = null ∧ ptr(ptr(ptr(this_) + 40) + 48) = null ∧ ptr(ptr(ptr(this_) + 40) + 56) = ptr(this_) + 56 ∧ ptr(ptr(ptr(this_) + 40) + 64) = null ∧ ptr(ptr(ptr(this_) + 40) + 72) = null ∧ ptr(ptr(ptr(this_) + 40) + 80) = null ∧ ptr(ptr(ptr(this_) + 40) + 88) = null ∧ ptr(ptr(ptr(this_) + 40) + 96) = null"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "cache-blocks",
+      "kind": "data_invariant",
+      "statement": "While the map has its entry, the object, the entry, the buckets and the value lie apart from each other. The entry also stores the hash of \"tmp:hot\", which leads to its bucket. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by removing the entry.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(ptr(this_ + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ separate(ptr(this_ + 56), 72, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (separate(this_, 112, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(this_ + 56), 72, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)), ptr(this_ + 40), 104)))",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp BlobCache::BlobCache",
+        "src/store.cpp BlobCache::put",
+        "src/store.cpp BlobCache::find_slice",
+        "src/store.cpp BlobCache::evict_prefix",
+        "src/request.cpp handle_request: CACHE branch",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCacheC2Ev",
+          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.put:0e44e81692"
+        ],
+        "kept_by": [
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f",
+          "lookup_with_background_trim:f54eb6c281",
+          "lookup_with_background_trim.-unnamed-.operator:424545d888",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": [
+          {
+            "function_id": "lookup_with_background_trim:f54eb6c281",
+            "lean_expr": "u64(ptr(cache + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(cache, 112, ptr(cache + 40), 104) ∧ separate(ptr(cache + 56), 72, ptr(cache + 40), 104) ∧ (ptr(ptr(cache + 56) + 40) = null ∨ (separate(cache, 112, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(cache + 56), 72, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)), ptr(cache + 40), 104)))"
+          },
+          {
+            "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
+            "lean_expr": "u64(ptr(ptr(this_) + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 40), 104) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(this_) + 40), 104) ∧ (ptr(ptr(ptr(this_) + 56) + 40) = null ∨ (separate(ptr(this_), 112, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)), ptr(ptr(this_) + 40), 104)))"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "cache-policy",
+      "kind": "data_invariant",
+      "statement": "Between calls, policy_ points to a live CachePolicy apart from the cache. Its prefix is a zero-terminated text of at most 47 bytes, and prefix_len is the length of that text. The constructor makes this true, and update_policy has to keep it when it stores a new policy. The other functions leave policy_ alone, and the destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64)",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp BlobCache::BlobCache",
+        "src/store.cpp BlobCache::update_policy",
+        "src/store.cpp BlobCache::copy_policy_prefix",
+        "src/store.h class BlobCache",
+        "src/store.h struct CachePolicy"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache13update_policyEPKcj",
+          "sha256": "fbdb813a3cf20290864598c0740ad1108141b2dbcf399b89a99591c90ef875a1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCacheC2Ev",
+          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
+          "sha256": "d0d0c23370dc534d7836c76439a81acf9a5407ff0bd08fde9dcd81b64893408c"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.BlobCache:112cb97de1"
+        ],
+        "kept_by": [
+          "BlobCache.put:0e44e81692",
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.evict_prefix:5e835b022f",
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "cache-at-exit",
+      "kind": "data_invariant",
+      "statement": "When the program ends, the map has no entry. It has either its first bucket, which lies in the object, or a block of 13 buckets. The constructor makes this true, put ends it, and evict_prefix makes it true again by removing the one entry. update_policy and copy_policy_prefix have to keep it. find_slice runs only between put and evict_prefix, so nothing relies on it there, and the destructor ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_ + 56) = null ∧ u64(this_ + 64) = 0 ∧ ((ptr(this_ + 40) = this_ + 88 ∧ u64(this_ + 48) = 1) ∨ (from_new(ptr(this_ + 40)) ∧ writable(ptr(this_ + 40), 104) ∧ u64(this_ + 48) = 13))",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp BlobCache::BlobCache",
+        "src/store.cpp BlobCache::put",
+        "src/store.cpp BlobCache::find_slice",
+        "src/store.cpp BlobCache::evict_prefix",
+        "src/request.cpp handle_request: CACHE and POLICY branches",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3ea509ddee1f28dc79535c1941c350cb42e282b73074abe56ca0980915e113b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ac01bb7f1a63142680b285697f9efe99a44695c2a3d47a8e728a3677afed1a15"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache13update_policyEPKcj",
+          "sha256": "fbdb813a3cf20290864598c0740ad1108141b2dbcf399b89a99591c90ef875a1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+          "sha256": "e83281ab70fb5941646e98ceb12b21b54566980b6942f8a1070659c5655b1259"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9BlobCacheC2Ev",
+          "sha256": "c90a7fd3438c3a5f370acee5030459b90e6372ff055beec92836e57fd519ca1d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
+          "sha256": "d0d0c23370dc534d7836c76439a81acf9a5407ff0bd08fde9dcd81b64893408c"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "BlobCache"
+        ],
+        "established_by": [
+          "BlobCache.BlobCache:112cb97de1",
+          "BlobCache.evict_prefix:5e835b022f"
+        ],
+        "kept_by": [
+          "BlobCache.update_policy:764f236702",
+          "BlobCache.copy_policy_prefix:12d697a8be"
+        ],
+        "ended_by": [
+          "BlobCache.put:0e44e81692",
+          "BlobCache.find_slice:b72041e6a5",
+          "BlobCache.-BlobCache:9f4e70a406"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "cache-ending",
+      "kind": "caller_obligation",
+      "statement": "this points to the constructed BlobCache of 112 bytes in global_cache. The C++ runtime destroys it once, when the program ends, and nothing uses it afterwards.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The C++ runtime, which destroys a static object once at exit",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp global_cache: static BlobCache cache",
+        "src/store.h class BlobCache"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "trimmer-closure",
+      "kind": "caller_obligation",
+      "statement": "this points to the function object of the trimmer thread, which holds one pointer. lookup_with_background_trim stores its cache argument there, std::thread copies the object for the new thread, and nothing changes it afterwards.",
+      "guarantor": "caller",
+      "guarantor_detail": "lookup_with_background_trim, which creates the object, and std::thread, which copies it",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 8) ∧ aligned(this_, 8) ∧ separate(this_, 8, ptr(this_), 112)",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp lookup_with_background_trim"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
+          "sha256": "1148198efbe5c83a1881122b3fdb810f676784dfe4493d416597ce861f83ec5e"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "put-key",
+      "kind": "caller_obligation",
+      "statement": "key is a std::string with the constant text \"tmp:hot\". It is a temporary of the caller, so it does not overlap the cache. handle_request passes that literal.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes a string literal",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(key, 32) ∧ aligned(key, 8) ∧ u64(key + 8) = 7 ∧ terminated(ptr(key)) ∧ u64(ptr(key)) = 0x00746f683a706d74 ∧ separate(key, 32, this_, 112) ∧ separate(ptr(key), 8, this_, 112)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: CACHE branch"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+          "sha256": "8edf4da6ee49dbfa32c7ece3da25feb3ddac182d6cb92fada268de0acc16e688"
+        }
+      ]
+    },
+    {
+      "assumption_id": "find-key",
+      "kind": "caller_obligation",
+      "statement": "key is a std::string with the constant text \"tmp:hot\". It is a temporary of the caller, so it does not overlap the cache or its blocks. lookup_with_background_trim makes it from its own key argument, and handle_request passes that literal.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes a string literal, and lookup_with_background_trim, which converts it",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(key, 32) ∧ aligned(key, 8) ∧ u64(key + 8) = 7 ∧ terminated(ptr(key)) ∧ u64(ptr(key)) = 0x00746f683a706d74 ∧ separate(key, 32, this_, 112) ∧ separate(ptr(key), 8, this_, 112) ∧ separate(key, 32, ptr(this_ + 56), 72) ∧ separate(key, 32, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ separate(key, 32, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: CACHE branch",
+        "src/store.cpp lookup_with_background_trim"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN9BlobCache10find_sliceERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "ac56f7c6f7da593fc41a657d17f5f687b97131892083d5f9cf3c6a99deb3c7a5"
+        }
+      ]
+    },
+    {
+      "assumption_id": "evict-text",
+      "kind": "caller_obligation",
+      "statement": "prefix is a std::string with the constant text \"tmp:\". It is a temporary of the trimmer thread, so it does not overlap the cache or its blocks. The function object in lookup_with_background_trim is the only caller and passes that literal.",
+      "guarantor": "caller",
+      "guarantor_detail": "The function object in lookup_with_background_trim, which passes a string literal",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(prefix_, 32) ∧ aligned(prefix_, 8) ∧ u64(prefix_ + 8) = 4 ∧ terminated(ptr(prefix_)) ∧ u32(ptr(prefix_)) = 0x3a706d74 ∧ separate(prefix_, 32, this_, 112) ∧ separate(ptr(prefix_), 5, this_, 112) ∧ separate(prefix_, 32, ptr(this_ + 56), 72) ∧ separate(prefix_, 32, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ separate(prefix_, 32, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))))",
+      "origin": "model",
+      "source_refs": [
+        "src/store.cpp lookup_with_background_trim"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9BlobCache12evict_prefixERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "750530c1c49a85453796d791639462fcf1c66c5ee8675f08ca00ed726e19a4d5"
+        }
+      ]
+    },
+    {
+      "assumption_id": "put-data",
+      "kind": "caller_obligation",
+      "statement": "data is a zero-terminated string of at most 1017 bytes. handle_request passes the argument of the CACHE command. len is its strlen. It lies in the static request line, so it does not overlap the cache. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 6. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(data) ∧ strlen(data) ≤ 1017 ∧ strlen(data) = len.toNat ∧ separate(data, strlen(data) + 1, this_, 112)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: CACHE branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN9BlobCache3putERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKcm",
+          "sha256": "8edf4da6ee49dbfa32c7ece3da25feb3ddac182d6cb92fada268de0acc16e688"
+        }
+      ]
+    },
+    {
+      "assumption_id": "lookup-key",
+      "kind": "caller_obligation",
+      "statement": "key is the constant text \"tmp:hot\". handle_request is the only caller and passes that literal.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes a string literal",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(key) ∧ u64(key) = 0x00746f683a706d74",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: CACHE branch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
+          "sha256": "291a65b1f6a3d0296f891df008dc3136fbb27ed63e16eac8b2ec8ce906f071fb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "lookup-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 512 writable bytes that do not overlap the cache, and out_cap is 512. handle_request passes its local array reply with sizeof(reply).",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(out, 512, cache, 112)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: reply and CACHE branch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z27lookup_with_background_trimP9BlobCachePKcPcm",
+          "sha256": "291a65b1f6a3d0296f891df008dc3136fbb27ed63e16eac8b2ec8ce906f071fb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "policy-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 512 writable bytes that do not overlap the cache, and out_cap is 512. handle_request passes its local array reply with sizeof(reply).",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(out, 512, this_, 112)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: reply and POLICY branch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9BlobCache18copy_policy_prefixEPcm",
+          "sha256": "364ba2771e35a38a38c09e21be6b22f39cacba5a0d4b48cbf685872d8d9f07e0"
+        }
+      ]
+    },
+    {
+      "assumption_id": "policy-text",
+      "kind": "caller_obligation",
+      "statement": "prefix_ is a zero-terminated string of at most 1016 bytes. handle_request passes the argument of the POLICY command. It lies in the static request line, so it does not overlap the cache. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 7. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(prefix_) ∧ strlen(prefix_) ≤ 1016 ∧ separate(prefix_, strlen(prefix_) + 1, this_, 112)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: POLICY branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN9BlobCache13update_policyEPKcj",
+          "sha256": "02ec107b444cbb944f5c623578dd70ce1713db38f84c3921022292ea8c4d6ab7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "policy-ttl",
+      "kind": "caller_obligation",
+      "statement": "ttl_sec is 120. handle_request is the only caller and passes that number.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes the constant 120",
+      "formal_role": "hypothesis",
+      "lean_expr": "ttl_sec.toNat = 120",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: POLICY branch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9BlobCache13update_policyEPKcj",
+          "sha256": "ffd8001ad5181b872e1175b2d3b7ed8a6c5d46161246b259f0c22380b2e6b13f"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the trimmer thread (lookup_with_background_trim in src/store.cpp)",
+      "reason": "For the CACHE command two threads run at the same time until join returns. A model follows one function on one thread. A result about find_slice, evict_prefix or the function object holds for that function alone. Nothing here covers what the threads do to each other's data, or whether the system can start a thread."
+    },
+    {
+      "subject": "the ring and its counter (g_ring and g_ring_seq)",
+      "reason": "record_ring_sample keeps its state in global variables. No condition can name a global variable, so nothing here says what they hold before a call."
+    },
+    {
+      "subject": "the layout of the C++ library's objects",
+      "reason": "The conditions on the cache name fields of std::unordered_map, std::string, std::vector, std::shared_ptr and std::mutex by their offsets in the analysed build. Another version of the C++ library can use other offsets, bucket counts and hash values."
+    },
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "trimmer-thread",
+      "analysed": "Each function runs alone, and no other thread changes the memory it uses.",
+      "deployed": "The CACHE command starts a second thread in lookup_with_background_trim. It calls evict_prefix on the same cache, and both threads run until lookup_with_background_trim has waited for the second one to end.",
+      "assumptions": [
+        "model:one-thread:lookup_with_background_trim:f54eb6c281",
+        "model:one-thread:lookup_with_background_trim.-unnamed-.operator:424545d888",
+        "model:one-thread:BlobCache.evict_prefix:5e835b022f"
+      ],
+      "source_paths": []
+    },
+    {
+      "difference_id": "cpp-library",
+      "analysed": "The C++ library of GCC in the image the program is built in. Its containers decide where the fields of std::string, std::unordered_map and std::vector lie, that a first entry makes 13 buckets, and which hash a key has.",
+      "deployed": "Not known: nothing in the repository names the C++ library that the daemon is built with. Another one, or another version, can choose other places and numbers.",
+      "assumptions": [
+        "cache-at-exit",
+        "cache-blocks",
+        "cache-buckets",
+        "cache-empty",
+        "cache-entry",
+        "cache-mutex",
+        "cache-policy",
+        "cache-value",
+        "evict-text",
+        "find-key",
+        "put-key"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}

@@ -3,12 +3,12 @@ title: "Job consumer read-path inventory"
 kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
-jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
+jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_independent_review_club", "job_inference_security_review", "job_language_build", "job_lean_claim_intake", "job_lean_correspondence", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_threat_model_report", "job_tree_sitter_ast"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Job consumer read-path inventory
 
-This is a navigation inventory of principal read families across all 51 registered jobs, not a
+This is a navigation inventory of principal read families across all 62 registered jobs, not a
 second runtime registry. First-class Python `Artifact` declarations in
 [`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py) and
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`PRODUCES` /
@@ -47,6 +47,7 @@ own the complete serialized declarations (`appsec-review/job-contract/2`).
 | `job_cpp_compiled_analysis` | `LANGUAGE_BUILD_RECEIPTS`, `BUILD_WORKSPACES` (`dir_inputs`), `CATALOG_DOCUMENTS`, `ANALYSIS_PLAN_DOCUMENTS`, and optional `STATIC_TOOL_OBSERVATIONS`; publishes zero-copy `CPP_CASE_MATERIAL` (`kind="dir"`). |
 | `job_clang_static_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, `SOURCE_FILES`, and optional scanner seeds. |
 | `job_cbmc_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, `SOURCE_FILES`, and exact `STATIC_TOOL_OBSERVATIONS` / `CLANG_STATIC_OBSERVATIONS` / `CODEQL_OBSERVATIONS` seeds; no target execution. |
+| `job_esbmc_analysis` | The same inputs and seeds as `job_cbmc_analysis`; no target execution. |
 | `job_svf_alias_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `LLVM_IR`, `CPP_PLAN_AND_SUMMARY`, and seed context; disabled selection stays explicit. |
 | `job_cpp_symbol_index` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, `SOURCE_FILES`, and optional scanner seeds. |
 | `job_cpg_analysis` | `CPP_CASE_MATERIAL` (`dir_inputs`), `CPP_PLAN_AND_SUMMARY`, and seed context; publishes `CPG_BINARY` (`kind="dir"`) when enabled. |
@@ -71,9 +72,20 @@ own the complete serialized declarations (`appsec-review/job-contract/2`).
 | `job_remediation_validation` | `REMEDIATION_PLANNING_SUMMARY`, `REMEDIATION_PROPOSALS`, `SCORES_AND_FINDINGS`, `LANGUAGE_BUILD_RECEIPTS`, and `BUILD_WORKSPACES` (`dir_inputs`); never executes target code. |
 | `job_dossier_publication` | `SCORES_AND_FINDINGS`, `REVIEW_DECISION_AUDIT`, `POC_GENERATION_SUMMARY`, `REMEDIATION_PLANNING_SUMMARY`, `REMEDIATION_VALIDATION_SUMMARY`, plus the downstream source-context `Artifact` set for cited excerpts. |
 | `job_final_publication_gate` | `SCORES_AND_FINDINGS`, `REVIEW_DECISION_AUDIT`, and optional completion artifacts (`POC_GENERATION_SUMMARY`, `REMEDIATION_PLANNING_SUMMARY`, `REMEDIATION_VALIDATION_SUMMARY`, `DOSSIER_PUBLICATIONS`, `LANGUAGE_BUILD_RECEIPTS`). |
-| `job_final_report_publication` | Certified `PUBLICATION_GATE_DECISIONS` from `jobs/job_final_publication_gate/default/current/out/`; no rediscovery of upstream producer heads. |
+| `job_final_report_publication` | Certified `PUBLICATION_GATE_DECISIONS` from `jobs/job_final_publication_gate/default/current/out/`; no rediscovery of upstream producer heads. `LEAN_COVERAGE_INDEX`, when it exists, for the separate `lean-coverage.json`. |
 | `job_openvex_export` | Certified `PUBLICATION_GATE_DECISIONS` and `SCORES_AND_FINDINGS`, plus optional `SCA_REACHABILITY` / `DEPENDENCY_CONTEXT`; no arbitrary source-index rescan. |
-| `job_detailed_finding_report` | Certified `PUBLICATION_GATE_DECISIONS`, `SCORES_AND_FINDINGS`, `SOURCE_FILES`, `TREE_SITTER_CFG`, and `CODE_GRAPH_FACTS` for deterministic `3a`/`3b`/`3c` visual reports. |
+| `job_detailed_finding_report` | Certified `PUBLICATION_GATE_DECISIONS`, `SCORES_AND_FINDINGS`, `SOURCE_FILES`, `TREE_SITTER_CFG`, and `CODE_GRAPH_FACTS` for deterministic `3a`/`3b`/`3c` visual reports. `LEAN_COVERAGE_INDEX`, when it exists, for the separate `lean-coverage.json`. |
+| `job_lean_formalization` | The Lean project and its `check-sources.sh`, `coverage.md` and `components.md` in the target checkout. Declares `REVIEW_INTAKE`, `SOURCE_FILES`, `TARGET_DOCUMENTS`, `COMPONENTS` and `CATALOG_DOCUMENTS`. |
+| `job_lean_history` | `LEAN_FORMALIZATION_SUMMARY` and `LEAN_FORMALIZATION_COVERAGE` of this run, compared with the history in the settings; no checkout and no Lean. |
+| `job_lean_model_generation` | `CPP_PLAN_AND_SUMMARY`, `CPP_CASE_MATERIAL` and `REVIEW_INTAKE`, plus the component contracts and saved rounds that the settings name with their SHA-256; no checkout. |
+| `job_lean_claim_intake` | `REVIEW_INTAKE`, `HISTORY_DOCUMENTS`, `LEAN_SNAPSHOT_INVENTORY`, and, when `run_findings` is on, `CLAIM_LEDGER`, `INDEPENDENT_CLUB_VERIFICATION` and the declared source-context shards. Also the lists, SARIF files and saved rounds that the settings name with their SHA-256, and the target checkout. |
+| `job_lean_correspondence` | `LEAN_COMPONENT_CONTRACT`, `LEAN_SNAPSHOT_INVENTORY`, `LEAN_MODEL_MANIFEST` and `LEAN_MODEL_GENERATION_TOOL_IO`, plus only the contract, inventory and correspondence records of a saved round; never claims, statements or results. |
+| `job_lean_proposition_freeze` | `LEAN_CLAIM_SET`, `LEAN_COMPONENT_CONTRACT`, `LEAN_SNAPSHOT_INVENTORY`, `LEAN_MODEL_MANIFEST` and `LEAN_MODEL_PACKAGE`, plus the saved rounds and the target checkout. |
+| `job_lean_statement_check` | `LEAN_CLAIM_SET`, `LEAN_FROZEN_PROPOSITION`, `LEAN_COMPONENT_CONTRACT`, `LEAN_MODEL_MANIFEST` and `LEAN_SNAPSHOT_INVENTORY`, plus the saved rounds and the target checkout; never this run's round items, proofs or results. |
+| `job_lean_determination` | `LEAN_CLAIM_SET`, `LEAN_FROZEN_PROPOSITION`, `LEAN_UNFROZEN_RESULT`, `LEAN_STATEMENT_CHECK`, `LEAN_FUNCTION_CORRESPONDENCE`, `LEAN_CORRESPONDENCE_ROUND_ITEMS`, and the contract, inventory, manifest, model package and tool records of `job_lean_model_generation`, plus the saved rounds and the target checkout. |
+| `job_lean_round_record` | The claim, contract, inventory, manifest, correspondence, statement, statement-check, fact, proof and result records of every other determination job, with their status and gaps, plus the saved rounds; no checkout and no tool. |
+| `job_lean_finding_verification` | `ACCEPTED_SCOPE`, `CLAIM_LEDGER`, `SCORES_AND_FINDINGS`, `INDEPENDENT_CLUB_VERIFICATION`, `REVIEW_INDEX_MANIFEST`, `LEAN_FORMALIZATION_SUMMARY`, `LEAN_FORMALIZATION_COVERAGE` and `LEAN_BUILD_CACHE` (`dir_inputs`), plus the declared source-context shards. |
+| `job_lean_coverage_indexing` | The published Lean records of this run (contracts, inventories, manifests, comparisons, claims, statements, checks, decisions and round records), `NORMALIZED_SYMBOLS`, `DEBUG_SYMBOL_SUMMARY`, `DEBUG_RAW_ARTIFACT_REFS`, `SYMBOL_COVERAGE`, `BUILD_SECURITY`, `CPP_BINARY_SYMBOLS`, `SOURCE_FILES` and `DECLARATION_SYMBOLS`; no checkout and no tool. Its index is read only by the two report jobs and the operator tools. |
 
 ## Downstream source-context view
 
@@ -106,7 +118,7 @@ real `JobRunner`, `JobContext`, and `builtin_registry().validate_contracts()`:
 
 - Import/build-time registry validation (`runtime/registry.py`) proves every `Artifact` in every
   job's `CONSUMES` is an exact member of `producer.produces`, every artifact name is unique within
-  its producer, and the resulting 51-job dependency graph is acyclic.
+  its producer, and the resulting 62-job dependency graph is acyclic.
 - `JobContext` unit tests verify that undeclared `Artifact` reads fail immediately with `ValueError`,
   in-progress or failed `attempt_<NNNN>` directories without a `current` symlink are invisible to
   downstream `inputs()` / `sqlite_inputs()` / `dir_inputs()`, and `seal_tree` marks published files

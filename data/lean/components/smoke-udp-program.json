@@ -1,0 +1,400 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-program",
+  "title": "Smoke C++ game server: start, settings, clock and status check",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.now_epoch_ms:353ee735b9",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::now_epoch_ms",
+      "linkage_name": "_ZN12_GLOBAL__N_112now_epoch_msEv",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 98,
+      "end_line": 103,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.handle_signal:a35d77d4df",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::handle_signal",
+      "linkage_name": "_ZN12_GLOBAL__N_113handle_signalEi",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 94,
+      "end_line": 96,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.ticket_hmac_key:83dd3b5e95",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::ticket_hmac_key",
+      "linkage_name": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 326,
+      "end_line": 329,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The storage for the returned string is live and aligned.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "key-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "settings-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.run_ping:8ade05bbb8",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::run_ping",
+      "linkage_name": "_ZN12_GLOBAL__N_18run_pingEPKcS1_",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 659,
+      "end_line": 737,
+      "preconditions": [
+        {
+          "precondition_id": "texts",
+          "statement": "host and port are zero-terminated texts.",
+          "lean_expr": "terminated(host) ∧ terminated(port)",
+          "assumption_ids": [
+            "ping-texts"
+          ]
+        },
+        {
+          "precondition_id": "text-size",
+          "statement": "host and port are each shorter than 128 KiB.",
+          "lean_expr": "strlen(host) < 0x20000 ∧ strlen(port) < 0x20000",
+          "assumption_ids": [
+            "ping-text-size"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "ping-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "main:97b5139e1b",
+      "role": "entry",
+      "qualified_name": "main",
+      "linkage_name": "main",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 741,
+      "end_line": 825,
+      "preconditions": [
+        {
+          "precondition_id": "command-line",
+          "statement": "argc and argv describe a command line as the C standard promises.",
+          "lean_expr": "0 ≤ argc.toInt ∧ aligned(argv, 8) ∧ initialized(argv, 8 * (argc.toInt + 1)) ∧ ptr(argv + 8 * argc.toInt) = null ∧ (1 ≤ argc.toInt → terminated(ptr(argv))) ∧ (2 ≤ argc.toInt → terminated(ptr(argv + 8))) ∧ (3 ≤ argc.toInt → terminated(ptr(argv + 16))) ∧ (4 ≤ argc.toInt → terminated(ptr(argv + 24)))",
+          "assumption_ids": [
+            "command-line"
+          ]
+        },
+        {
+          "precondition_id": "argument-size",
+          "statement": "Each argument that main reads is shorter than 128 KiB.",
+          "lean_expr": "(2 ≤ argc.toInt → strlen(ptr(argv)) < 0x20000 ∧ strlen(ptr(argv + 8)) < 0x20000) ∧ (4 ≤ argc.toInt → strlen(ptr(argv + 16)) < 0x20000 ∧ strlen(ptr(argv + 24)) < 0x20000)",
+          "assumption_ids": [
+            "argument-size"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port, which main receives and passes to handle_datagram. Any host that can reach the port chooses its bytes and its length.",
+      "calls": []
+    },
+    {
+      "interface_id": "ping-reply",
+      "description": "The answer that the program receives when it is started with --ping. The host it was told to ask chooses the bytes.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings",
+      "description": "The command line and the environment variables the program is started with, which include the key for session tickets and the address of the storage service. Whoever starts the program chooses them.",
+      "calls": []
+    },
+    {
+      "interface_id": "signals",
+      "description": "The signals SIGINT and SIGTERM, which end the server's receive loop. Whoever may signal the process chooses when they arrive.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "key-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_ticket_join"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@gameserver/src/udp_server.cpp",
+          "sha256": "3d5916ab24a1411894a48a1af6dd67865218d5bf1edc0982f2ffda05fe422c99"
+        }
+      ]
+    },
+    {
+      "assumption_id": "settings-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function copies one environment string, which Linux limits to 128 KiB, or a short constant. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for at most 128 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@gameserver/src/udp_server.cpp",
+          "sha256": "3d5916ab24a1411894a48a1af6dd67865218d5bf1edc0982f2ffda05fe422c99"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@gameserver/src/udp_server.cpp",
+          "sha256": "cd9fbefe29c760f55ad0c9836d07f3f4abcf56b53c7201fc3db95b281a45b38a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ping-texts",
+      "kind": "caller_obligation",
+      "statement": "host and port are zero-terminated texts. main passes the third and fourth argument of the command line, and only when there are exactly four. Nothing here says that they name a host and a port.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, with argv[2] and argv[3]",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(host) ∧ terminated(port)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main",
+        "C11 5.1.2.2.1: the members of argv point to strings"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18run_pingEPKcS1_@gameserver/src/udp_server.cpp",
+          "sha256": "547a40b8ca6a2f079448bf9a1c819b053c63f813eaf2715f7fc3aed9d6359b04"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ping-text-size",
+      "kind": "environment",
+      "statement": "host and port are each shorter than 128 KiB. Each is one argument of the command line, and Linux refuses to start a program with a longer one.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one argument",
+      "formal_role": "hypothesis",
+      "lean_expr": "strlen(host) < 0x20000 ∧ strlen(port) < 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main",
+        "execve(2), Linux manual: the limit per string is 32 pages"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18run_pingEPKcS1_@gameserver/src/udp_server.cpp",
+          "sha256": "547a40b8ca6a2f079448bf9a1c819b053c63f813eaf2715f7fc3aed9d6359b04"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ping-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function builds one request from constants, reserves 4096 bytes for the answer and reads the answer as JSON text of at most 4088 bytes. One call therefore needs a few megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for the few megabytes one call can need",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: run_ping, reply and body",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18run_pingEPKcS1_@gameserver/src/udp_server.cpp",
+          "sha256": "547a40b8ca6a2f079448bf9a1c819b053c63f813eaf2715f7fc3aed9d6359b04"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_18run_pingEPKcS1_@gameserver/src/udp_server.cpp",
+          "sha256": "b4c0a26edc6dd310829208d39cbeaaffbda50f0146ee80180a1ee4f9ec457048"
+        }
+      ]
+    },
+    {
+      "assumption_id": "command-line",
+      "kind": "environment",
+      "statement": "argc is not negative. argv is a live array of argc pointers followed by a null pointer, and each of the first four pointers that exist points to a zero-terminated text. The same holds for later ones, but main never reads them and no expression can say it for an open number of texts. Whoever starts the program chooses the texts.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux and the start code of the C library, which call main",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ argc.toInt ∧ aligned(argv, 8) ∧ initialized(argv, 8 * (argc.toInt + 1)) ∧ ptr(argv + 8 * argc.toInt) = null ∧ (1 ≤ argc.toInt → terminated(ptr(argv))) ∧ (2 ≤ argc.toInt → terminated(ptr(argv + 8))) ∧ (3 ≤ argc.toInt → terminated(ptr(argv + 16))) ∧ (4 ≤ argc.toInt → terminated(ptr(argv + 24)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main",
+        "C11 5.1.2.2.1: argc is nonnegative, argv[argc] is a null pointer, and the others point to strings",
+        "execve(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "argument-size",
+      "kind": "environment",
+      "statement": "Each of the first four arguments is shorter than 128 KiB when main can read it. Linux refuses to start a program with a longer one.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one argument",
+      "formal_role": "hypothesis",
+      "lean_expr": "(2 ≤ argc.toInt → strlen(ptr(argv)) < 0x20000 ∧ strlen(ptr(argv + 8)) < 0x20000) ∧ (4 ≤ argc.toInt → strlen(ptr(argv + 16)) < 0x20000 ∧ strlen(ptr(argv + 24)) < 0x20000)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main",
+        "execve(2), Linux manual: the limit per string is 32 pages"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the settings (GAME_UDP_PORT, STORAGE_HOST, STORAGE_PORT)",
+      "reason": "main reads each once at the start. It uses GAME_UDP_PORT when strtol reads a number from 1 to 65535 and 7777 otherwise. It passes the other two on as they are, with an empty host and port 8090 when they are missing. Nothing here limits what the variables contain."
+    },
+    {
+      "subject": "the ticket key (STUDIO_TICKET_HMAC_KEY)",
+      "reason": "The server reads the key from its environment on every ticket and uses a constant from the source when the variable is missing or empty. Nothing here says that the key is secret, random or long."
+    },
+    {
+      "subject": "the system clock behind now_epoch_ms",
+      "reason": "The host's operator can set the clock, and it can go backwards. Two identical requests can see different times. Whatever the server derives from the time is only as right as that clock."
+    },
+    {
+      "subject": "signals (handle_signal and g_running)",
+      "reason": "SIGINT and SIGTERM set g_running to 0 from a signal handler, at any moment while main runs, and main stops after the round it is in. g_running is volatile because of that. No model covers a volatile variable or a handler that interrupts another function, and no condition can state the value of a global variable."
+    },
+    {
+      "subject": "receiving datagrams (recvfrom in gameserver/src/udp_server.cpp)",
+      "reason": "The bytes come from anyone who can reach the UDP port, so every byte and every length up to 65535 is possible. Identical calls return different data. No assumption limits what arrives."
+    },
+    {
+      "subject": "name resolution and the answer to a status check (run_ping)",
+      "reason": "The host that --ping names chooses up to 4096 bytes of the answer or stays silent. getaddrinfo asks the resolver of the host, which can answer identical questions differently. run_ping relies on it to return a list of complete addresses that stays valid until freeaddrinfo. No assumption limits what arrives."
+    },
+    {
+      "subject": "sockets (socket, setsockopt, bind, poll, recvfrom and sendto)",
+      "reason": "The operating system decides whether each call succeeds, and identical calls can give different results. main relies on recvfrom to write no more bytes than the buffer holds and to return their number. None of these functions is part of the model."
+    },
+    {
+      "subject": "the streams (std::cout and std::cerr)",
+      "reason": "main and run_ping write messages to streams that the C++ library sets up before main starts. They are not part of the model. Nothing in the program reads the messages."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "run_ping relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing, and on is_object and value to report what the text holds. The library stays outside the model."
+    },
+    {
+      "subject": "memory while the server runs",
+      "reason": "No assumption says that requests for memory succeed in main. It handles any number of datagrams until a signal ends it, so no bound on a single call covers it."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    },
+    {
+      "subject": "memory limits of the deployed server",
+      "reason": "The deployment files set no memory limit for the game server. If an operator adds one, the assumption that every request for memory succeeds has to be checked again."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}

@@ -74,6 +74,16 @@ def test_target_code_that_moves_outside_is_neither_present_nor_removed() -> None
         assert rebind_contract(old.contract, new.graph, {}).missing_functions == ("parse",)
 
 
+def test_function_in_two_compiled_versions_is_reported_as_present() -> None:
+    old = Target()
+    versions = tuple(function("parse", 12, "parse", ("read_u16",), unit=unit) for unit in ("src/a.cpp", "src/b.cpp"))
+    new = Target(functions=(FUNCTIONS[0], *versions, function("serve", 22, "serve", (versions[0].key,))))
+    moved = rebind_contract(old.contract, new.graph, {})
+    assert (moved.missing_functions, moved.several_versions) == ((), ("parse",))
+    found = moved.contract.function("parse")
+    assert found is not None and found.start_line == 12
+
+
 def test_outside_code_cannot_be_in_a_contract() -> None:
     target = Target()
     rows = tuple(replace(row, outside=IMAGE) if row.function_id == "parse" else row for row in target.manifest.functions)
@@ -132,6 +142,23 @@ def test_a_location_that_names_another_function_needs_both_covered() -> None:
     assert problems(Target(), place) == (f"the proof does not cover all code at {PATH}:14",)
 
 
+def test_a_lambda_inside_the_claimed_lines_moves_with_the_function_around_it() -> None:
+    inner = function("operator", 14, "lambda", qualified_name="parse::(anonymous class)::operator()", end_line=15)
+    old = Target(functions=(*FUNCTIONS, inner))
+    row = claim(old, locations=(SourceLocation(PATH, 11, 20, function="parse"),))
+    same = follow_claim(row, old.graph, old.changed("two").graph)
+    assert same.claim.content_sha256 == row.content_sha256
+    assert same.functions == ("operator", "parse")
+    moved = old.changed("two", replace(FUNCTIONS[1], start_line=31, end_line=40),
+                        replace(inner, start_line=34, end_line=35))
+    assert follow_claim(row, old.graph, moved.graph).claim.locations == (
+        SourceLocation(PATH, 31, 40, function="parse"),)
+    edited = old.changed("two", function("parse", 31, "parse again", ("read_u16",)),
+                         replace(inner, start_line=34, end_line=35))
+    assert follow_claim(row, old.graph, edited.graph).claim.locations == (
+        SourceLocation(PATH, function="parse::(anonymous class)::operator()"), SourceLocation(PATH, function="parse"))
+
+
 def test_code_is_not_called_removed_when_a_generated_function_may_have_held_it() -> None:
     old = Target(functions=(*FUNCTIONS, hidden("Packet::Packet")))
     new = old.changed("two", function("serve", 21, "serve alone"), removed=("parse",))
@@ -150,11 +177,13 @@ def _tested(record: FunctionCorrespondence, **changes: Any) -> FunctionCorrespon
 
 def test_inconclusive_comparisons_are_recorded_and_count_as_nothing_else() -> None:
     record = Target().state.correspondences["parse"]
-    rows = (InconclusiveCases(V.ModelErrorKind.UNINITIALIZED_READ, 7, "This build does not track padding bytes."),)
+    rows = (InconclusiveCases(V.ModelErrorKind.UNINITIALIZED_READ, 7, "This build does not track padding bytes."),
+            InconclusiveCases(V.ModelLimitKind.STEP_LIMIT, 2, "Both sides ran out of steps."),
+            InconclusiveCases(None, 39, "The native code read memory it had not written."))
     kept = closed(_tested(record, inconclusive=rows))
     assert kept.level is V.CorrespondenceLevel.TESTED and kept.tested is not None and kept.tested.inconclusive == rows
     with pytest.raises(ValueError, match="do not add up"):
         FunctionCorrespondence.from_mapping(_tested(record, compared=107, inconclusive=rows).to_dict())
     with pytest.raises(ValueError, match="level must be none"):
         FunctionCorrespondence.from_mapping(
-            _tested(record, compared=0, agreed=0, error_agreements=0, inconclusive=rows).to_dict())
+            _tested(record, compared=0, agreed=0, agreed_errors=(), inconclusive=rows).to_dict())

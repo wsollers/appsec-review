@@ -1,0 +1,260 @@
+---
+title: "DDNet UDP stack: components and contracts"
+kind: "architecture"
+subsystem: "scanners and evidence collection"
+status: "current"
+jobs: []
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+---
+# DDNet UDP stack: components and contracts
+
+The UDP stack of [DDNet](https://github.com/ddnet/ddnet) 20.2.1 is split into nine components. Each gets
+one contract. It lists the component's functions, what each function needs to be true when it is called, and
+what the component takes for granted about its callers, the operating system, libraries and the build. Lean
+models of the functions are generated from the compiled code. Together they show whether a reported issue can
+happen, as long as the contract holds.
+
+Agents write the contracts, and no person has approved them. A separate agent checks each assumption against
+the source it names. When that source changes, the assumption has to be checked again.
+
+| File | What it holds |
+|---|---|
+| [`udp-components.toml`](../../data/lean/ddnet/udp-components.toml) | The hand-written part that all components share: build options, functions outside the UDP code, named conditions |
+| [`udp/`](../../data/lean/ddnet/udp) | The hand-written part of each component: entries, assumptions, conditions |
+| [`udp-build-20.2.1.json`](../../data/lean/ddnet/udp-build-20.2.1.json) | Every compiled file with its exact command and hashes |
+| [`udp-functions-20.2.1.json`](../../data/lean/ddnet/udp-functions-20.2.1.json) | Every function: whether it has a model Lean accepts, or what prevents one |
+| `data/lean/components/ddnet-udp-<component>-20.2.1.json` | The generated contracts |
+
+## What is covered
+
+The scope is every function defined in the files of `src/engine/shared` whose names start with `network`,
+`packer`, `compression`, `huffman`, `snapshot`, `protocol`, `uuid_manager` or `ringbuffer`, at commit
+`176fc2f9ab85ace703c6ec10da0249b01995ba94`.
+
+The build is the dedicated server, the game client and 20 tools on 64-bit Linux, compiled by clang 18 with
+DDNet's `RelWithDebInfo` options. `dbg_assert` and the libstdc++ checks are active in it. `-O0` replaces
+`-O2`, because a model describes the code before optimization. This also switches off `_FORTIFY_SOURCE`: where
+the released build stops at a write past the end of an object, a model reports the write.
+
+Every C and C++ file of these programs is compiled, so the list of callers of a function is complete, with two
+exceptions:
+
+- The tool `map_render` is left out. It needs EGL, which is switched off here, and would compile client files a
+  second time with other options. None of its own 17 files refers to a function of the UDP code. The files it
+  shares with other programs are compiled.
+- The Rust code is not compiled. Its bindings reach only `IConsole` and `dbg_assert_imp`.
+
+### Facts about callers
+
+A finding is about the code, not about one program. So a fact about the callers of a function has to hold in
+every program that contains the function:
+
+- Each caller in the server, the client and the tools is checked. `udp_model.py list` marks those that the
+  server never runs.
+- A fact that one of them breaks is weakened to what holds for all, or dropped. It is never limited to some
+  callers to keep a proof possible. A statement that can no longer be proved is a valid result.
+- A contract names the programs whose callers were checked. `every_program = true` in the component's file
+  says that this was done for all of them. A contract without it says "Dedicated server only" in its
+  exclusions, and its facts must not be used for the other programs.
+
+## Components in modeling order
+
+Smaller components that others use come first. `client`, `console` and `client-buffers` are last because no
+other component uses them.
+
+| | Component | Files | Functions | With a model | Contract |
+|---|---|---|---|---|---|
+| 1 | `codec`: variable-length integers, packer and unpacker | `compression`, `packer` | 23 | 23 | [published](../../data/lean/components/ddnet-udp-codec-20.2.1.json) |
+| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 34 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
+| 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 17 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
+| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 58 | 49 | [published](../../data/lean/components/ddnet-udp-snapshot-20.2.1.json) |
+| 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 79 | 47 | not yet (T2c) |
+| 6 | `server`: the server socket and its connections | `network_server` | 41 | 24 | not yet (T2c) |
+| 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 37 | 27 | not yet (T1e) |
+| 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 20 | [published](../../data/lean/components/ddnet-udp-console-20.2.1.json) |
+| 9 | `client-buffers`: the copies of the ring buffer template that the client's console, chat and graphs use | part of `ringbuffer.h` | 43 | 26 | not yet |
+
+The counts were measured with the model generator of commit `fffab6859`. `udp-functions-20.2.1.json` has the
+current value for each function. The
+[work plan](../plans/lean-vulnerability-determination.md) lists the work items named in the last column.
+
+## How they depend on each other
+
+| Component | Calls these components | Called from outside the UDP code by |
+|---|---|---|
+| `codec` | – | Message handling in the server and the client, registration with the master server, demo and ghost files, teehistorian, the tools `demo_extract_chat` and `twping` |
+| `packet` | `connection`, once: a chunk with an unexpected number asks for a resend | Engine start and stop, demo and ghost files, the server's connectionless replies, 0.7 translation in the server and the client |
+| `message-id` | `codec` | Message handling, startup registration of names, map and demo files, teehistorian, scores and saves, the tools `map_test` and `uuid` |
+| `snapshot` | `message-id`, `codec` | The snapshot code of the server and the client, demo files, teehistorian, 0.7 translation in the client |
+| `connection` | `packet` | Assertion logger (ring buffer only) |
+| `server` | `connection`, `packet`, `codec` | The server's main loop, message sending, bans and kicks |
+| `client` | `connection`, `packet` | The client's main loop, message sending and server browser, the tool `twping` |
+| `console` | – | Remote console (`econ.cpp`) |
+| `client-buffers` | `connection`: the shared base class `CRingBufferBase` | Console, chat and graphs of the client |
+
+## What each component keeps
+
+**`codec`**
+- `CUnpacker`: start, current position and end of a buffer it does not own, and an error flag.
+- `CAbstractPacker`: a buffer it does not own, its size, current position, end and an error flag. `CPacker`
+  adds a buffer of 2,048 bytes and `CTeehistorianPacker` one of 64 KiB.
+
+**`packet`**
+- Limits: 1,400 bytes per packet, of which 3 are the header. A connectionless packet carries up to 1,394
+  bytes and a chunk up to 1,023. A packet holds up to 255 chunks.
+- `CNetBase` has three static members: the Huffman coder, set up once by `CNetBase::Init`, and two optional
+  network log files.
+- `CHuffman`: 513 tree nodes, a table of 1,024 entries for decoding, the start node and the node count.
+- `CPacketChunkUnpacker`: one received packet, its sender, the connection it belongs to and the position of
+  the next chunk.
+- `CNetTokenCache`: known tokens and packets that wait for one. Only the client and the tool `twping` use it.
+
+**`message-id`**
+- `CUuidManager`: names in the order of their numbers and an index sorted by UUID. The one global manager is
+  filled at startup and only read afterwards.
+
+**`snapshot`**
+- `CSnapshot`: size of the data and number of items, followed in memory by the offsets and the items. Limits:
+  64 KiB and 1,024 items, types up to 0x7fff, IDs up to 0xffff.
+- `CSnapshotBuilder`: the snapshot under construction and up to 64 extended item types.
+- `CSnapshotDelta`: fixed sizes for 64 item types and traffic counters.
+- `CSnapshotStorage`: a linked list of earlier snapshots in the order of their ticks.
+
+**`connection`**
+- `CNetConnection`: one of six states, the last sequence numbers sent, received and acknowledged (modulo
+  1,024), tokens, times, the peer's address, the packet under construction, and 32 KiB of chunks that may have
+  to be sent again.
+- `CRingBufferBase`: linked blocks inside the memory of its owner, and a function called for each block it
+  drops.
+
+**`server`**
+- `CNetServer`: the socket, the ban list, 128 connections, the seed for tokens, limits for new connections
+  and unconnected senders, and the game's callbacks.
+
+**`client`**
+- `CNetClient`: a socket, one connection, the token cache and the STUN state.
+
+**`console`**
+- `CNetConsole`: a socket, the ban list and 4 connections. Each connection has a line buffer of 1,400 bytes.
+
+## Where outside data enters
+
+A function gets the role `entry` in a contract if all four hold:
+
+1. Code outside its component calls it directly, or something outside the source does.
+2. It gets data that came from outside the source, such as datagrams, map or demo files or a database. The data
+   comes through an argument, through the object the function is called on because it was handed over earlier, or
+   the function receives it itself. Data still counts after it was unpacked, converted or stored, and when it is
+   sent on. Settings, the command line and the clock do not count.
+3. The data decides what the function does: which way it goes, or how much memory it reads or writes, or where.
+   Copying, comparing or converting a fixed number of bytes is not enough.
+4. `main` or an outside interface named in the contract can reach it.
+
+All other functions are `internal`, even if they are public. A finding can be confirmed only by a run that
+starts at an entry or at the whole program.
+
+| Component | Outside data | It arrives at |
+|---|---|---|
+| `codec` | Message bytes from datagrams, demo and ghost files | `CUnpacker::Reset` and the `Get` functions, `CVariableInt::Decompress`. Received values are packed again by the `Add` functions |
+| `packet` | Datagrams, demo and ghost files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CPacketChunkUnpacker`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress`. Received data that is sent on passes through the sending functions, `CNetChunkHeader::Pack` and `CNetBase::Compress` |
+| `message-id` | Message numbers from datagrams; UUIDs from datagrams, map and demo files and the score database | `UnpackMessageId`, `CUuidManager::LookupUuid`, `ParseUuid` |
+| `snapshot` | Demo files, snapshots and acknowledged ticks from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotDelta::CreateDelta`, `CSnapshotStorage::Get`, `CSnapshotStorage::PurgeUntil` |
+| `connection` | Unpacked packets | `CNetConnection::Feed` |
+| `server` | Datagrams | `CNetServer::Recv` |
+| `client` | Datagrams | `CNetClient::Recv` |
+| `console` | TCP data | `CNetConsole::Update`, `CNetConsole::Recv`, `CNetConsole::Send` |
+
+Nothing is assumed about the values of these bytes. A published contract holds the exact list of entries.
+
+## What is taken for granted about outside functions
+
+These functions are not modeled. The last column says whether two calls with the same arguments and the same
+memory can return different results. A model must then not treat them as equal.
+
+| Outside | What is assumed | Same call, different result |
+|---|---|---|
+| `net_udp_recv` | Returns 0, or the size of one datagram from 1 to 1,400 bytes. Content and sender are arbitrary. The bytes stay valid until the next call for that socket | yes |
+| `net_udp_send` | Reads the given bytes. It can mark the socket as broken and changes nothing else in the UDP code. Datagrams can be lost, repeated or reordered | yes |
+| Creating, closing and checking sockets | Changes only the socket and the error number | yes |
+| TCP functions | Received bytes are arbitrary and never more than asked for | yes |
+| `time_get` | Never negative, never smaller than before. It can stay the same within one tick | yes |
+| `secure_random_fill` | Fills exactly the requested bytes with unpredictable values, or stops the process | yes |
+| `dbg_assert`, libstdc++ checks | A failed check stops the process and never returns | – |
+| Logging | Changes nothing in the UDP code, apart from two loggers of the client that store lines in their own ring buffers | – |
+| `str_format`, `net_addr_str`, `strncat` | Stay within the given size and end the text with a zero byte | no |
+| SHA-256 (OpenSSL) | Computes the hash and does not fail | no |
+| MD5 (OpenSSL), used to derive a UUID from a name | Computes the hash and does not fail | no |
+
+One case is left out: the server's own logger can send log lines to remote administrators, and so call the UDP
+code while a UDP function is logging. Sending a datagram can log as well. What the contracts say about logging
+and sending holds only while no administrator is logged in and no console client is connected.
+
+Facts that a class guarantees through its own code, such as a read position that stays inside its buffer, are
+separate assumptions with `component_owner` as guarantor. Each lists every function that writes the state it
+describes through a pointer, reference or object of the class, or copies onto memory that a member points to.
+The tool finds these in the compiler's output, and stops if it finds none for a member. A copy into a plain
+byte array that holds such an object has no class in that output, so the assumption itself names who makes
+one. These assumptions are meant to be proved in Lean later.
+
+Each of these facts also names the functions that make it true, keep it and end it. The hand-written part
+gives the exceptions, and the tool fills in the rest:
+
+- `established` lists the functions that make the fact true, of any class. Every other constructor or
+  destructor of the classes in `state` ends it, and every other method keeps it.
+- `ended` and `kept` add functions, also from other classes. `classes` replaces the classes in `state`.
+- A name without template arguments stands for every instance. `Class::Name(pArgument)` stands only for the
+  versions of a function that have this parameter.
+- Some functions reach the object through an argument or their result instead of `this`. If the fact must hold
+  when such a function is called, a `[[require]]` with `wording = true` says it in that function's words. If
+  the function only makes or keeps it, the assumption says it under `wordings`, as pairs of a name and an
+  expression.
+
+Functions of several components can keep the same fact, for example when a method of one component writes to
+an object of another. A `[[fact]]` row in the shared file then holds its ID, text, `state`, `classes` and `lean`
+expression. Each component names it in an `[[assumption]]` with only the ID and its own `established`, `kept`,
+`ended` and `wordings`. The tool states the fact in each contract in the same words and names the other
+contracts, because it is proved only when all of them have proved their part.
+
+`starts_by` names an assumption about whoever creates the object with the fact already true.
+
+A `[[require]]` with `confirms_only = true` states a limit that only the order of calls keeps. A
+counterexample has to respect it, but a proof cannot use it.
+
+## What cannot be modeled yet
+
+91 of the 312 functions outside `console` and `client-buffers` have no usable model. No network datagram
+reaches those two. A function can need several of these.
+
+| Missing in the generator | Functions that need it | Where |
+|---|---|---|
+| Calls through a function pointer | 46 | Ring buffer callback, the server's callbacks, comparison functions for sorting |
+| Global variables that change | 48 | Huffman coder and log files of `CNetBase`: everything that sends or unpacks a packet. Configuration, UUID manager |
+| Loading a pair of 64-bit values | 13 | UUIDs and MD5 sums returned by value |
+| Recursion | 10 | Building the Huffman tree, extended item types of snapshots |
+| A compiler intrinsic that counts zero bits | 8 | `std::to_chars` in `str_format` |
+| Integers converted to pointers | 3 | Setting up the Huffman coder |
+| Global variables of the C++ library | 3 | Sorting in the Huffman coder |
+| Structures passed by value to outside functions | 2 | Creating sockets |
+
+## Regenerating
+
+Run this on Linux from the repository root. `checkout` and `image` are described in
+[the snapshot tool's README](../../tools/ddnet/README.md).
+
+```sh
+export PYTHONPATH=src:tools/ddnet
+python tools/ddnet/ddnet.py checkout 20.2.1
+python tools/ddnet/ddnet.py image 20.2.1
+python tools/ddnet/udp_model.py database 20.2.1   # configure DDNet and generate its sources
+python tools/ddnet/udp_model.py capture 20.2.1    # compile every file of the server, the client and the tools
+python tools/ddnet/udp_model.py describe 20.2.1   # write the build record, function list and contracts
+python tools/ddnet/udp_model.py lean 20.2.1       # compile a statement for each contract function
+```
+
+`list` prints every function, or those of one component (`list 20.2.1 codec`): its parameters, the facts it
+needs, its callers and the programs they run in. A `+` marks a caller that the server never runs. `features`
+orders the missing generator features by how many functions they block.
+
+The first command that uses a capture reads all of its files once and saves what every later command needs to
+know about them (`saved.jsonl` in the capture's folder, written by `saved_build.py`). Later commands read only the
+files that they look into. A new capture or a new version of the generator is measured again.

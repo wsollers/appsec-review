@@ -5,12 +5,18 @@ reviewed exception declared with ``@pytest.mark.time_budget(seconds, reason=...)
 own setup and call, or setup, call and teardown, exceed it fails with the measured and declared
 times. The check is made after the phase ends; commands inside a test keep their own hard
 timeouts, so a hung test is still stopped by those, not by this budget.
+
+Waiting for a turn that another session on the machine holds, such as a Lean container, says
+nothing about the test. ``not_charged`` measures it, and it does not count.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import time
 from typing import Any, Mapping
 
 import pytest
@@ -93,21 +99,44 @@ def overrun(budget: TimeBudget, elapsed: float, phases: str) -> str | None:
             f"@pytest.mark.{MARKER}(seconds, reason=...); never raise a budget only to make a test pass.")
 
 
+_waits: list[float] = []
+
+
+@contextmanager
+def not_charged() -> Iterator[None]:
+    """Only for waiting on something that other sessions hold, never for work of the test itself."""
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        _waits.append(time.perf_counter() - started)
+
+
+def take_waited() -> float:
+    """The seconds waited since the last time this was asked."""
+    waited = sum(_waits)
+    _waits.clear()
+    return waited
+
+
 class PhaseClock:
     """Accumulates one test's phase durations and fails the first phase that crosses its budget."""
 
     def __init__(self, budget: TimeBudget) -> None:
         self.budget = budget
-        self.elapsed = 0.0
+        self.elapsed = self.waited = 0.0
         self.failed = False
 
-    def observe(self, report: pytest.TestReport) -> None:
-        self.elapsed += report.duration
+    def observe(self, report: pytest.TestReport, waited: float = 0.0) -> None:
+        self.elapsed += report.duration - waited
+        self.waited += waited
         if report.failed:
             self.failed = True
         if self.failed or report.when not in {"call", "teardown"} or not report.passed:
             return
         phases = "setup and call" if report.when == "call" else "setup, call and teardown"
+        if self.waited:
+            phases = f"{phases} without {self.waited:.1f}s of waiting for other sessions"
         message = overrun(self.budget, self.elapsed, phases)
         if message is not None:
             report.outcome = "failed"

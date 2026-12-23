@@ -15,15 +15,18 @@ from appsec_review.lean.determination.bundle import (
     check_bundle,
     complete_bundle,
     load_bundle,
+    load_correspondence_part,
     save_bundle,
 )
-from appsec_review.lean.determination.identity import Cost
-from appsec_review.lean.determination.result import EarlierDecision
-from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.identity import Cost, DocumentRef
+from appsec_review.lean.determination.model import Contradiction, DescriptionTests, NativeBuild
+from appsec_review.lean.determination.result import EarlierDecision, ProofPart
+from appsec_review.lean.determination.rounds import RefutationCount, RoundItem, check_round
 from appsec_review.lean.determination.tracing import follow_claim
 from tests.unit.lean_determination.examples import (
     Target,
     agent,
+    buffered,
     claim,
     closed,
     finished,
@@ -33,6 +36,7 @@ from tests.unit.lean_determination.examples import (
     refuted,
     removed,
     sha,
+    tool,
 )
 
 
@@ -52,6 +56,15 @@ def removal_round(target: Target, previous: RoundBundle, last: Target) -> RoundB
     row = previous.claims.claims[0]
     gone = follow_claim(row, last.graph, target.graph).claim
     return finished(target, (gone,), (), (follows(removed(target, row, last), previous),), previous)
+
+
+def called_by(target: Target, function_id: str) -> DescriptionTests:
+    """Calls of a real function made by ``function_id``, one of which its description rules out."""
+    return closed(DescriptionTests(
+        f"json_at:{function_id}", target.snapshot, DocumentRef("external:json_at", sha("json_at")),
+        NativeBuild(tool("clang"), (), "native-image", sha("binary")), "random", 7, 40, 2,
+        (Contradiction(function_id, "p = 00 01", 3, "result = has(o, key)", "result = 0"),), None, sha("transcript"),
+        Cost(container_ms=5)))
 
 
 def test_round_is_read_back_exactly(tmp_path: Path) -> None:
@@ -100,6 +113,51 @@ def test_unlisted_file_and_occupied_directory_are_refused(tmp_path: Path) -> Non
         save_bundle(tmp_path, bundle)
 
 
+def test_correspondence_part_is_read_without_opening_anything_else(tmp_path: Path) -> None:
+    one = Target()
+    first = first_round(one)
+    bundle = removal_round(without_parse(one, "two"), first, one)
+    ref = save_bundle(tmp_path, bundle)
+    needed = (bundle.contract, bundle.inventory, *bundle.correspondences, *bundle.kept_correspondences)
+    paths = {tmp_path / "documents" / f"{row.ref.sha256}.json" for row in needed}
+    others = {path for path in tmp_path.rglob("*") if path.is_file()} - paths - {tmp_path / INDEX_NAME}
+    assert bundle.kept_correspondences and others
+    for path in others:
+        path.write_bytes(b"not what the list says")
+    part = load_correspondence_part(tmp_path, ref.sha256)
+    assert (part.round_id, part.contract, part.inventory, part.correspondences, part.kept_correspondences) == (
+        bundle.record.round_id, bundle.contract, bundle.inventory, bundle.correspondences,
+        bundle.kept_correspondences)
+    for path in sorted(paths):
+        payload = path.read_bytes()
+        path.write_bytes(payload + b" ")
+        with pytest.raises(ValueError, match="was changed"):
+            load_correspondence_part(tmp_path, ref.sha256)
+        path.write_bytes(payload)
+    with pytest.raises(ValueError, match="was changed"):
+        load_correspondence_part(tmp_path, first.ref.sha256)
+
+
+def test_tests_of_a_description_are_saved_with_the_round_that_they_count_for(tmp_path: Path) -> None:
+    one = Target()
+    without = first_round(one)
+    assert "description_tests" not in without.index.to_dict(), "a round saved before keeps its digest"
+    first = replace(without, description_tests=(called_by(one, "parse"), called_by(one, "serve")))
+    ref = save_bundle(tmp_path, first)
+    closed(first.index)
+    assert load_bundle(tmp_path, ref.sha256) == first
+    assert load_correspondence_part(tmp_path, ref.sha256).description_tests == first.description_tests
+    path = tmp_path / "documents" / f"{first.description_tests[1].ref.sha256}.json"
+    payload = path.read_bytes()
+    for damage, message in ((lambda: path.write_bytes(payload.replace(b"result = 0", b"result = 1")), "was changed"),
+                            (path.unlink, "is missing")):
+        damage()
+        for load in (load_bundle, load_correspondence_part):
+            with pytest.raises(ValueError, match=message):
+                load(tmp_path, ref.sha256)
+    assert removal_round(without_parse(one, "two"), first, one).description_tests == ()
+
+
 def test_consistent_bundle_with_another_digest_is_refused(tmp_path: Path) -> None:
     """Someone who rewrites the list as well leaves a bundle that is valid but is not this one."""
     expected = first_round(Target()).ref
@@ -119,11 +177,30 @@ def test_records_that_do_not_belong_together_are_refused(tmp_path: Path) -> None
                              (replace(bundle, results=()), "has 0 results"),
                              (replace(bundle, propositions=()), "statement for claim V-1 is missing"),
                              (replace(bundle, correspondences=()), "correspondence record for claim V-1"),
-                             (replace(bundle, sources={sha("a"): b"b"}), "does not have that digest")):
+                             (replace(bundle, sources={sha("a"): b"b"}), "does not have that digest"),
+                             (replace(bundle, description_tests=(
+                                 called_by(target, "parse"), replace(called_by(target, "parse"), contradictions=()))),
+                              "tested twice for the same function")):
         assert any(message in row for row in check_bundle(changed))
         with pytest.raises(ValueError, match=message):
             save_bundle(tmp_path / "bundle", changed)
     assert not (tmp_path / "bundle").exists()
+
+
+def test_a_module_of_a_saved_proof_cannot_be_swapped(tmp_path: Path) -> None:
+    bundle = first_round(Target())
+    done = bundle.results[0].proof
+    assert done is not None
+    kept = {sha("help"): b"help", sha("proof source"): b"proof source"}
+    one = replace(bundle, sources=kept, results=(replace(bundle.results[0], proof=replace(
+        done, modules=(ProofPart("Proof.Help", sha("help")), *done.modules))),))
+    again = finished(Target(), one.claims.claims, one.propositions, one.results)
+    ref = save_bundle(tmp_path / "bundle", replace(again, sources=kept))
+    assert load_bundle(tmp_path / "bundle", ref.sha256).results == one.results
+    path = tmp_path / "bundle" / f"sources/{sha('help')}"
+    path.write_bytes(b"hel0")
+    with pytest.raises(ValueError, match="was changed"):
+        load_bundle(tmp_path / "bundle", ref.sha256)
 
 
 def test_removed_code_keeps_its_inventory_and_decision_in_every_later_round(tmp_path: Path) -> None:
@@ -228,3 +305,24 @@ def test_a_round_follows_one_component_only() -> None:
     other = replace(first, contract=replace(first.contract, contract_id="other"))
     with pytest.raises(ValueError, match="about a different component"):
         complete_bundle(second, other)
+
+
+def test_a_round_keeps_the_proofs_of_facts_that_its_decisions_name(tmp_path: Path) -> None:
+    bundle = first_round(buffered())
+    ref = save_bundle(tmp_path, bundle)
+    closed(bundle.index)
+    assert len(bundle.fact_proofs) == 3 and load_bundle(tmp_path, ref.sha256) == bundle
+    assert check_bundle(bundle) == ()
+    lost = replace(bundle, fact_proofs=bundle.fact_proofs[1:], fact_statements=bundle.fact_statements[1:])
+    assert f"the proof of a fact for claim {bundle.results[0].claim.id} is missing" in check_bundle(lost)
+    unstated = replace(bundle, fact_statements=bundle.fact_statements[1:])
+    assert check_bundle(unstated) != ()
+
+
+def test_a_round_counts_its_refutations_and_their_limits() -> None:
+    record, results = (bundle := first_round(buffered())).record, bundle.results
+    assert record.refutations == RefutationCount(
+        refuted=1, judged=1, not_carried_over=0, remaining_effects=0, standing_assumptions=1)
+    assert check_round(record, (), results) == ()
+    hidden = replace(record, refutations=replace(record.refutations, judged=0))
+    assert check_round(hidden, (), results) == ("the round miscounts its refutations or their limits",)

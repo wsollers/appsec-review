@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import fields, is_dataclass
+from dataclasses import field, fields, is_dataclass
 from enum import StrEnum
 from pathlib import PurePosixPath
 import re
@@ -165,11 +165,21 @@ def unique_by(rows: tuple[T, ...], key: Callable[[T], str], where: str) -> dict[
     return indexed
 
 
+def optional_field(default: Any) -> Any:
+    """A field that documents leave out while it has its default, so that adding it changes no hash."""
+    return field(default=default, metadata={"optional": True})
+
+
+def _shown(value: Any) -> list[str]:
+    return [item.name for item in fields(value)
+            if not item.metadata.get("optional") or getattr(value, item.name) != item.default]
+
+
 def plain(value: Any) -> Any:
     if isinstance(value, StrEnum):
         return value.value
     if is_dataclass(value) and not isinstance(value, type):
-        return {item.name: plain(getattr(value, item.name)) for item in fields(value)}
+        return {name: plain(getattr(value, name)) for name in _shown(value)}
     if isinstance(value, Mapping):
         return {str(key): plain(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
@@ -189,3 +199,8 @@ class Document:
     @property
     def identity_sha256(self) -> str:
         return canonical_json_sha256(self.to_dict())
+
+
+def read_lines(read: Fields, name: str, minimum: int = 0) -> tuple[str, ...]:
+    """Lines of text, which may be long and may repeat."""
+    return read.items(name, lambda item, at: Fields({"line": item}, at).text("line", 10_000), minimum=minimum)

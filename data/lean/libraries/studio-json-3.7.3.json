@@ -1,0 +1,685 @@
+{
+  "schema": "appsec-review/lean-library-descriptions/1",
+  "library_id": "studio-json-3.7.3",
+  "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp",
+  "origin": "model",
+  "headers": [
+    {
+      "path": "third_party/studio_compat/nlohmann/json.hpp",
+      "sha256": "1a01538c04e906f3d888f76d0849e9171a690b9a06eae8f0d27265b3e3aae151"
+    },
+    {
+      "path": "single_include/nlohmann/json.hpp",
+      "sha256": "3b5d2b8f8282b80557091514d8ab97e27f9574336c804ee666fda673a9b59926"
+    }
+  ],
+  "terms": {
+    "name": "JSON for Modern C++, as used by Smoke C++",
+    "version": "3.7.3 and the header that replaces it in the analysed build",
+    "types": [
+      {
+        "name": "json",
+        "cxx": "nlohmann::json",
+        "form": "object",
+        "meaning": "A JSON value with everything in it. A value that was moved from is valid too."
+      },
+      {
+        "name": "ref",
+        "cxx": "nlohmann::detail::json_ref",
+        "form": "object",
+        "meaning": "One part of a list { ... } from which a JSON value is made. It owns a JSON value or refers to one."
+      },
+      {
+        "name": "place",
+        "cxx": "nlohmann::json::const_iterator",
+        "form": "value",
+        "meaning": "A position in a JSON value, as find and end return it."
+      }
+    ],
+    "questions": [
+      {
+        "name": "kind",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          }
+        ],
+        "meaning": "What the value is. A value that parse could not read is discarded.",
+        "values": [
+          "null",
+          "object",
+          "array",
+          "string",
+          "boolean",
+          "number_integer",
+          "number_unsigned",
+          "number_float",
+          "discarded"
+        ]
+      },
+      {
+        "name": "count",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          }
+        ],
+        "meaning": "The number of members of an object or of elements of an array. For any other value, only the number that stands for its end.",
+        "result": "number"
+      },
+      {
+        "name": "key",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          },
+          {
+            "name": "t",
+            "type": "text"
+          }
+        ],
+        "meaning": "Where an object has the member with the name t, counted from 0 in the order of its members. It is count(p) or more if there is none, and means nothing for other values.",
+        "result": "number"
+      },
+      {
+        "name": "item",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          },
+          {
+            "name": "n",
+            "type": "number"
+          }
+        ],
+        "meaning": "The address of the value of member n of an object, or of element n of an array, counted from 0. It means something only if n is less than count(p).",
+        "result": "pointer"
+      },
+      {
+        "name": "position",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          },
+          {
+            "name": "x",
+            "type": "place"
+          }
+        ],
+        "meaning": "Which member or element of the value at p the position x stands for, counted from 0. It is count(p) for the end, and more than that if x is no position in this value.",
+        "result": "number"
+      },
+      {
+        "name": "refers",
+        "parameters": [
+          {
+            "name": "r",
+            "type": "ref"
+          }
+        ],
+        "meaning": "The JSON value r was made from, if r may only refer to it. That value then has to be valid when another value is made from r. It is null if r owns its value.",
+        "result": "pointer"
+      }
+    ],
+    "stand_in": null
+  },
+  "functions": [
+    {
+      "entry_id": "json_destroy",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4jsonD2Ev",
+          "compiled": "void (ptr)"
+        }
+      ],
+      "statement": "~json() ends the value at arg1 and frees what it owns. It does not throw.",
+      "lean_expr": "returns; ends json(arg1)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16502 and the version the compiler writes for the analysed header."
+    },
+    {
+      "entry_id": "json_from_list",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4jsonC2ESt16initializer_listINS_6detail8json_refEE",
+          "compiled": "void (ptr, ptr, i64)"
+        }
+      ],
+      "statement": "json(list) makes a value at arg1 from the arg3 references at arg2: an array, or an object if every one of them is a pair whose first part is a string. For an empty list the libraries differ: an object in 3.7.3, null in the analysed header. The references may be moved from, and stay valid. If memory runs out, nothing is made and the references stay valid.",
+      "lean_expr": "returns or throws; makes json(arg1); alters ref(arg2, arg3.toNat); requires each(i, arg3.toNat, refers(arg2 + size(ref) * i) = null ∨ json(refers(arg2 + size(ref) * i))); ensures kind(arg1) = array ∨ kind(arg1) = object ∨ arg3.toNat = 0 ∧ kind(arg1) = null; thrown ref(arg2, arg3.toNat)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L15999 and line 662 of the analysed header."
+    },
+    {
+      "entry_id": "json_array",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4json5arrayESt16initializer_listINS_6detail8json_refEE",
+          "compiled": "void (ptr, ptr, i64)"
+        }
+      ],
+      "statement": "json::array(list) makes an array of the arg3 values that the references at arg2 stand for. arg1 is where the result goes. The references may be moved from, and stay valid, also if memory runs out.",
+      "lean_expr": "returns or throws; makes json(arg1); alters ref(arg2, arg3.toNat); requires each(i, arg3.toNat, refers(arg2 + size(ref) * i) = null ∨ json(refers(arg2 + size(ref) * i))); ensures kind(arg1) = array ∧ count(arg1) = arg3.toNat; thrown ref(arg2, arg3.toNat)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16089 and line 689 of the analysed header."
+    },
+    {
+      "entry_id": "json_object",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4json6objectESt16initializer_listINS_6detail8json_refEE",
+          "compiled": "void (ptr, ptr, i64)"
+        }
+      ],
+      "statement": "json::object(list) makes an object of the arg3 pairs that the references at arg2 stand for. arg1 is where the result goes. It throws if one of them is not a pair whose first part is a string. Of two pairs with the same key one is dropped. The references may be moved from, and stay valid, also after an exception.",
+      "lean_expr": "returns or throws; makes json(arg1); alters ref(arg2, arg3.toNat); requires each(i, arg3.toNat, refers(arg2 + size(ref) * i) = null ∨ json(refers(arg2 + size(ref) * i))); ensures kind(arg1) = object ∧ count(arg1) ≤ arg3.toNat; thrown ref(arg2, arg3.toNat)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16133 and line 698 of the analysed header."
+    },
+    {
+      "entry_id": "json_parse",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4json5parseERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPvb",
+          "compiled": "void (ptr, ptr, ptr, i1)"
+        }
+      ],
+      "statement": "json::parse(text, callback, allow_exceptions) reads the text of the std::string at arg2. arg1 is where the result goes. Without a callback, a text that is not JSON gives an exception if arg4 is true, and a value of kind discarded if not. It can throw in both cases if memory runs out.",
+      "lean_expr": "returns or throws; makes json(arg1); requires has_text(arg2) ∧ arg3 = null; ensures arg4 → kind(arg1) ≠ discarded",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L20745 and line 311 of the analysed header."
+    },
+    {
+      "entry_id": "json_push_back",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4json9push_backEOS0_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "push_back(json&&) moves the value at arg2 to the end of the array at arg1. A null value becomes an empty array first. For every other kind it throws. The value at arg2 stays valid, but it is not known which one it is. After an exception the value at arg1 is known to be valid only if it was an array: 3.7.3 changes the kind of a null value before it allocates the array.",
+      "lean_expr": "returns or throws; alters json(arg1); alters json(arg2); ensures (old(kind(arg1)) = null ∨ old(kind(arg1)) = array) ∧ kind(arg1) = array ∧ (old(kind(arg1)) = null → count(arg1) = 1) ∧ (old(kind(arg1)) = array → count(arg1) = old(count(arg1)) + 1); thrown json(arg2) ∧ (old(kind(arg1)) ≠ null → json(arg1))",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L19406 and line 259 of the analysed header. The state after an exception follows from the code there and from the guarantees of std::vector::push_back."
+    },
+    {
+      "entry_id": "json_move_assign",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4jsonaSEOS0_",
+          "compiled": "ptr (ptr, ptr)"
+        }
+      ],
+      "statement": "operator=(json&&) gives the value at arg1 the contents of the one at arg2 and returns arg1. What arg1 had is freed. The value at arg2 stays valid, but it is not known which one it is. It does not throw.",
+      "lean_expr": "returns; alters json(arg1); alters json(arg2); ensures result = arg1 ∧ kind(arg1) = old(kind(arg2)) ∧ count(arg1) = old(count(arg2))",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16469 and the version the compiler writes for the analysed header."
+    },
+    {
+      "entry_id": "json_is_null",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json7is_nullEv",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "is_null() is true if the kind of the value at arg1 is null, and false otherwise.",
+      "lean_expr": "returns; requires json(arg1); ensures (result → kind(arg1) = null) ∧ (kind(arg1) = null → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16691 and line 138 of the analysed header."
+    },
+    {
+      "entry_id": "json_is_boolean",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json10is_booleanEv",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "is_boolean() is true if the kind of the value at arg1 is boolean, and false otherwise.",
+      "lean_expr": "returns; requires json(arg1); ensures (result → kind(arg1) = boolean) ∧ (kind(arg1) = boolean → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16713 and line 139 of the analysed header."
+    },
+    {
+      "entry_id": "json_is_number",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json9is_numberEv",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "is_number() is true if the kind of the value at arg1 is number_integer or number_unsigned or number_float, and false otherwise.",
+      "lean_expr": "returns; requires json(arg1); ensures (result → kind(arg1) = number_integer ∨ kind(arg1) = number_unsigned ∨ kind(arg1) = number_float) ∧ (kind(arg1) = number_integer ∨ kind(arg1) = number_unsigned ∨ kind(arg1) = number_float → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16743 and line 145 of the analysed header."
+    },
+    {
+      "entry_id": "json_is_number_integer",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json17is_number_integerEv",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "is_number_integer() is true if the kind of the value at arg1 is number_integer or number_unsigned, and false otherwise.",
+      "lean_expr": "returns; requires json(arg1); ensures (result → kind(arg1) = number_integer ∨ kind(arg1) = number_unsigned) ∧ (kind(arg1) = number_integer ∨ kind(arg1) = number_unsigned → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16772 and line 140 of the analysed header."
+    },
+    {
+      "entry_id": "json_is_number_float",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json15is_number_floatEv",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "is_number_float() is true if the kind of the value at arg1 is number_float, and false otherwise.",
+      "lean_expr": "returns; requires json(arg1); ensures (result → kind(arg1) = number_float) ∧ (kind(arg1) = number_float → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16828 and line 144 of the analysed header."
+    },
+    {
+      "entry_id": "json_is_object",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json9is_objectEv",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "is_object() is true if the kind of the value at arg1 is object, and false otherwise.",
+      "lean_expr": "returns; requires json(arg1); ensures (result → kind(arg1) = object) ∧ (kind(arg1) = object → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16850 and line 148 of the analysed header."
+    },
+    {
+      "entry_id": "json_is_array",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json8is_arrayEv",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "is_array() is true if the kind of the value at arg1 is array, and false otherwise.",
+      "lean_expr": "returns; requires json(arg1); ensures (result → kind(arg1) = array) ∧ (kind(arg1) = array → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16872 and line 147 of the analysed header."
+    },
+    {
+      "entry_id": "json_is_string",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json9is_stringEv",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "is_string() is true if the kind of the value at arg1 is string, and false otherwise.",
+      "lean_expr": "returns; requires json(arg1); ensures (result → kind(arg1) = string) ∧ (kind(arg1) = string → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16894 and line 146 of the analysed header."
+    },
+    {
+      "entry_id": "json_is_discarded",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json12is_discardedEv",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "is_discarded() is true if the kind of the value at arg1 is discarded, and false otherwise.",
+      "lean_expr": "returns; requires json(arg1); ensures (result → kind(arg1) = discarded) ∧ (kind(arg1) = discarded → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16921 and line 149 of the analysed header."
+    },
+    {
+      "entry_id": "json_size",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json4sizeEv",
+          "compiled": "i64 (ptr)"
+        }
+      ],
+      "statement": "size() is the number of elements of an array or members of an object, 0 for null and 1 for every other kind. The result has 64 bits, so nothing is said about it for a count that doesn't fit.",
+      "lean_expr": "returns; requires json(arg1); ensures ((kind(arg1) = array ∨ kind(arg1) = object) ∧ count(arg1) < 18446744073709551616 → result.toNat = count(arg1)) ∧ (kind(arg1) = null → result.toNat = 0) ∧ (kind(arg1) ≠ array ∧ kind(arg1) ≠ object ∧ kind(arg1) ≠ null → result.toNat = 1)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L19195 and line 151 of the analysed header."
+    },
+    {
+      "entry_id": "json_get_bool",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json3getIbEET_v",
+          "compiled": "i1 (ptr)"
+        }
+      ],
+      "statement": "get<bool>() returns the boolean in the value at arg1. It throws exactly if that value is of another kind.",
+      "lean_expr": "returns or throws; requires json(arg1); ensures kind(arg1) = boolean; thrown kind(arg1) ≠ boolean",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17174 and line 266 of the analysed header."
+    },
+    {
+      "entry_id": "json_get_int64",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json3getIlEET_v",
+          "compiled": "i64 (ptr)"
+        }
+      ],
+      "statement": "get<int64_t>() returns the number in the value at arg1 as a signed 64-bit number. It throws exactly if the value is not a number. For number_float the conversion is undefined unless the number fits, so that kind is left out here.",
+      "lean_expr": "returns or throws; requires kind(arg1) ≠ number_float; ensures kind(arg1) = number_integer ∨ kind(arg1) = number_unsigned; thrown kind(arg1) ≠ number_integer ∧ kind(arg1) ≠ number_unsigned",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17174 and line 266 of the analysed header."
+    },
+    {
+      "entry_id": "json_contains",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json8containsERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "compiled": "i1 (ptr, ptr)"
+        }
+      ],
+      "statement": "contains(key) is true if the value at arg1 is an object with a member of that name, and false otherwise. The std::string at arg2 is the key.",
+      "lean_expr": "returns; requires json(arg1) ∧ has_text(arg2); ensures (result → kind(arg1) = object ∧ key(arg1, text(arg2)) < count(arg1)) ∧ (kind(arg1) = object ∧ key(arg1, text(arg2)) < count(arg1) → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L18604 and line 165 of the analysed header."
+    },
+    {
+      "entry_id": "json_find",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json4findERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "compiled": "{ptr, i8} (ptr, ptr)"
+        }
+      ],
+      "statement": "find(key) returns the position of the member whose name is the std::string at arg2, or the end if the value at arg1 has none or is no object.",
+      "lean_expr": "returns; requires json(arg1) ∧ has_text(arg2); ensures (kind(arg1) = object ∧ key(arg1, text(arg2)) < count(arg1) → position(arg1, result) = key(arg1, text(arg2))) ∧ (kind(arg1) ≠ object ∨ key(arg1, text(arg2)) ≥ count(arg1) → position(arg1, result) = count(arg1))",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L18537 and line 175 of the analysed header."
+    },
+    {
+      "entry_id": "json_end",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json3endEv",
+          "compiled": "{ptr, i8} (ptr)"
+        }
+      ],
+      "statement": "end() returns the position after the last member or element of the value at arg1.",
+      "lean_expr": "returns; requires json(arg1); ensures position(arg1, result) = count(arg1)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L18755 and line 185 of the analysed header."
+    },
+    {
+      "entry_id": "json_position_equal",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json14const_iteratoreqERKS1_",
+          "compiled": "i1 (ptr, ptr)"
+        }
+      ],
+      "statement": "== tells whether these are the same, of the positions stored at arg1 and arg2, which must belong to the same value.",
+      "lean_expr": "for some json o; returns; requires position(o, at(arg1)) ≤ count(o) ∧ position(o, at(arg2)) ≤ count(o); ensures (result → position(o, at(arg1)) = position(o, at(arg2))) ∧ (position(o, at(arg1)) = position(o, at(arg2)) → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L9703 and line 74 of the analysed header."
+    },
+    {
+      "entry_id": "json_position_differs",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json14const_iteratorneERKS1_",
+          "compiled": "i1 (ptr, ptr)"
+        }
+      ],
+      "statement": "!= tells whether these are different, of the positions stored at arg1 and arg2, which must belong to the same value.",
+      "lean_expr": "for some json o; returns; requires position(o, at(arg1)) ≤ count(o) ∧ position(o, at(arg2)) ≤ count(o); ensures (result → position(o, at(arg1)) ≠ position(o, at(arg2))) ∧ (position(o, at(arg1)) ≠ position(o, at(arg2)) → result)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L9730 and line 79 of the analysed header."
+    },
+    {
+      "entry_id": "json_position_value",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json14const_iteratorptEv",
+          "compiled": "ptr (ptr)"
+        },
+        {
+          "symbol": "_ZNK8nlohmann4json14const_iteratordeEv",
+          "compiled": "ptr (ptr)"
+        }
+      ],
+      "statement": "-> and * give the value of the member at the position stored at arg1. The position must belong to an object that still exists, and may not be its end.",
+      "lean_expr": "for some json o; returns; requires kind(o) = object ∧ position(o, at(arg1)) < count(o); ensures result = item(o, position(o, at(arg1))) ∧ inside(json(o), json(result))",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L9546 and line 72 of the analysed header."
+    },
+    {
+      "entry_id": "json_member",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4jsonixEPKc",
+          "compiled": "ptr (ptr, ptr)"
+        }
+      ],
+      "statement": "operator[](key) of a constant value gives the member whose name is the C string at arg2. In 3.7.3 the behaviour is undefined if there is none, so it has to exist. It can throw if memory for the key runs out.",
+      "lean_expr": "returns or throws; requires kind(arg1) = object ∧ key(arg1, c_text(arg2)) < count(arg1); ensures result = item(arg1, key(arg1, c_text(arg2))) ∧ inside(json(arg1), json(result))",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17939 and line 229 of the analysed header."
+    },
+    {
+      "entry_id": "json_element",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4jsonixIiTnNSt9enable_ifIXaasr3stdE13is_integral_vIT_Esr3stdE11is_signed_vIS3_EEiE4typeELi0EEERKS0_S3_",
+          "compiled": "ptr (ptr, i32)"
+        }
+      ],
+      "statement": "operator[](index) of a constant value gives the element with that number. In 3.7.3 the behaviour is undefined if there is none, so it has to exist.",
+      "lean_expr": "returns; requires kind(arg1) = array ∧ 0 ≤ arg2.toInt ∧ arg2.toInt < count(arg1); ensures result = item(arg1, arg2.toInt) ∧ inside(json(arg1), json(result))",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17760 and line 249 of the analysed header."
+    },
+    {
+      "entry_id": "ref_destroy",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refD2Ev",
+          "compiled": "void (ptr)"
+        }
+      ],
+      "statement": "~json_ref() ends the reference at arg1, and the value it owns if it does. A value it only refers to stays as it is.",
+      "lean_expr": "returns; ends ref(arg1)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11130 and the version the compiler writes for the analysed header."
+    },
+    {
+      "entry_id": "ref_from_list",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2ESt16initializer_listIS1_E",
+          "compiled": "void (ptr, ptr, i64)"
+        }
+      ],
+      "statement": "json_ref(list) makes a reference at arg1 that owns the value json(list) makes from the arg3 references at arg2. They may be moved from, and stay valid, also if memory runs out.",
+      "lean_expr": "returns or throws; makes ref(arg1); alters ref(arg2, arg3.toNat); requires each(i, arg3.toNat, refers(arg2 + size(ref) * i) = null ∨ json(refers(arg2 + size(ref) * i))); ensures refers(arg1) = null; thrown ref(arg2, arg3.toNat)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11114 and line 641 of the analysed header."
+    },
+    {
+      "entry_id": "ref_to_json",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2ERKNS_4jsonE",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json_ref(const json&) makes a reference at arg1 to the value at arg2. 3.7.3 keeps only a pointer to that value. The analysed header copies it, for which memory can run out.",
+      "lean_expr": "returns or throws; makes ref(arg1); requires json(arg2); ensures refers(arg1) = arg2",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11110 and line 639 of the analysed header."
+    },
+    {
+      "entry_id": "ref_from_characters",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA10_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA11_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA12_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA13_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA14_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA15_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA16_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA17_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA19_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA21_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA23_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA3_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA4_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA5_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA6_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA7_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA8_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA9_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the C string at arg2. It throws if memory runs out.",
+      "lean_expr": "returns or throws; makes ref(arg1); requires has_c_text(arg2); ensures refers(arg1) = null",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
+    },
+    {
+      "entry_id": "ref_from_string",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEETnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISE_NS_4jsonEEsr3stdE18is_constructible_vISF_SC_EEiE4typeELi0EEEOSC_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEETnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISF_NS_4jsonEEsr3stdE18is_constructible_vISG_SD_EEiE4typeELi0EEEOSD_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the text of the std::string at arg2. It throws if memory runs out.",
+      "lean_expr": "returns or throws; makes ref(arg1); requires has_text(arg2); ensures refers(arg1) = null",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
+    },
+    {
+      "entry_id": "ref_from_character_pointer",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRPKcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the C string that is pointed to by the pointer at arg2. It throws if memory runs out.",
+      "lean_expr": "returns or throws; makes ref(arg1); requires has_c_text(ptr(arg2)); ensures refers(arg1) = null",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
+    },
+    {
+      "entry_id": "ref_from_bool",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IbTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS7_NS_4jsonEEsr3stdE18is_constructible_vIS8_S5_EEiE4typeELi0EEEOS5_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRbTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS8_NS_4jsonEEsr3stdE18is_constructible_vIS9_S6_EEiE4typeELi0EEEOS6_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the bool at arg2. It throws if memory runs out.",
+      "lean_expr": "returns or throws; makes ref(arg1); requires u8(arg2) ≤ 1; ensures refers(arg1) = null",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
+    },
+    {
+      "entry_id": "ref_from_int",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRiTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS8_NS_4jsonEEsr3stdE18is_constructible_vIS9_S6_EEiE4typeELi0EEEOS6_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the int at arg2. It throws if memory runs out.",
+      "lean_expr": "returns or throws; makes ref(arg1); requires initialized(arg2, 4); ensures refers(arg1) = null",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
+    },
+    {
+      "entry_id": "ref_from_number",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IlTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS7_NS_4jsonEEsr3stdE18is_constructible_vIS8_S5_EEiE4typeELi0EEEOS5_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRlTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS8_NS_4jsonEEsr3stdE18is_constructible_vIS9_S6_EEiE4typeELi0EEEOS6_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRKlTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS9_NS_4jsonEEsr3stdE18is_constructible_vISA_S7_EEiE4typeELi0EEEOS7_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2ImTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS7_NS_4jsonEEsr3stdE18is_constructible_vIS8_S5_EEiE4typeELi0EEEOS5_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRmTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS8_NS_4jsonEEsr3stdE18is_constructible_vIS9_S6_EEiE4typeELi0EEEOS6_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRdTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS8_NS_4jsonEEsr3stdE18is_constructible_vIS9_S6_EEiE4typeELi0EEEOS6_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRKdTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS9_NS_4jsonEEsr3stdE18is_constructible_vISA_S7_EEiE4typeELi0EEEOS7_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the 64-bit integer or double at arg2. It throws if memory runs out.",
+      "lean_expr": "returns or throws; makes ref(arg1); requires initialized(arg2, 8); ensures refers(arg1) = null",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
+    },
+    {
+      "entry_id": "ref_from_three_doubles",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRSt5arrayIdLm3EETnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRKSt5arrayIdLm3EETnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISB_NS_4jsonEEsr3stdE18is_constructible_vISC_S9_EEiE4typeELi0EEEOS9_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the std::array of three doubles at arg2. It throws if memory runs out.",
+      "lean_expr": "returns or throws; makes ref(arg1); requires initialized(arg2, 24); ensures refers(arg1) = null",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
+    }
+  ]
+}

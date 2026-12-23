@@ -1,0 +1,75 @@
+"""Reading a statement's own Lean text back, for a search that aims at what it says."""
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from appsec_review.lean.determination import stated
+from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.expressions import condition, lean_condition
+from appsec_review.lean.determination.proposition import Property
+from appsec_review.lean.determination.vocabulary import PropertyTemplate
+from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
+from tests.unit.lean_determination.test_smoke_contracts import contracts, scope
+
+OUT = (("n", "unsigned int", "BitVec 32"), ("out", "size_t *", "Ptr"))
+
+
+@pytest.mark.parametrize("said, expected", (
+    (ensures("initialized(out, 8)"), True), (ensures("n.toNat = 0 -> plain(out, n.toNat)"), True),
+    (ensures("initialized(out, 8) /\\ u64(out) = 0"), False), (ensures("u64(out) = old(u64(out))"), False),
+    (ensures("same(out, out + 8, 8)"), False), (ensures("terminated(out)"), False), (NO_UB, False),
+    (Property(PropertyTemplate.POSTCONDITION, ensures="initialized(out, 8)", may_throw=True), True)))
+def test_only_a_statement_about_unset_bytes_counts_them(said: Property, expected: bool) -> None:
+    statement = Scene.of("writable(out, 16)", parameters=OUT, result="Bool", model="Model.t.f").statement(said)
+    assert stated.read(statement, statement.constant.rpartition(".")[0]).about_unset_bytes is expected
+
+
+def test_every_condition_is_read_in_a_long_statement_and_in_each_version() -> None:
+    needs = tuple(f"n.toNat != {k} \\/ readable(out, {k} + u8(out + {k}))" for k in range(1, 20))
+    scene = Scene.of(*needs, parameters=OUT, result="Unit").compiled_twice(needs=("n.toInt < -3",))
+    statement = scene.statement(NO_UB)
+    space = statement.constant.rpartition(".")[0]
+    first, second = (stated.read(statement, f"{space}.Version{k}") for k in (0, 1))
+    assert "def Allowed18 " in stated.text_of(statement, f"{space}.Version0")
+    assert (len(first.allowed), first.unread, len(second.allowed), second.unread) == (19, (), 1, ())
+    assert first.parameters == second.parameters == {"n": "BitVec 32", "out": "CxxModel.Ptr"}
+
+
+@pytest.mark.parametrize("old, new", (("readable'", "odd'"), ("8", "8 - 2 - 1"), ("8", "other")))
+def test_a_condition_in_an_unknown_form_is_left_out(old: str, new: str) -> None:
+    statement = Scene.of("n.toNat = 7", "readable(out, 8)", parameters=OUT, result="Unit").statement(NO_UB)
+    line, = (line for line in statement.source.splitlines() if line.startswith("  (") and "readable'" in line)
+    said = stated.read(replace(statement, source=statement.source.replace(line, line.replace(old, new))),
+                       statement.constant.rpartition(".")[0])
+    assert (len(said.allowed), len(said.unread)) == (1, 1)
+
+
+@pytest.mark.parametrize("need, indexes", (
+    ("every(i, 64, u8(out + i) = 1)", 64), ("every(i, 4000, u8(out + i) = 1)", 8),
+    ("every(i, 64, every(j, 64, i < j -> u8(out + i) <= u8(out + j)))", 8),
+    ("every(i, 2, every(j, 1000, u8(out + 2 * j + i) = 1))", 2)))
+def test_a_long_condition_is_read_for_the_first_indexes(need: str, indexes: int) -> None:
+    statement = Scene.of(need, "n.toNat = 7", parameters=OUT, result="Unit").statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert (len(said.allowed), said.unread) == (2, ())
+    # That each value is there is one loop, and what it has to be is another.
+    assert [len(loop.args) for loop in said.allowed[0].args] == [indexes, indexes]
+
+
+def test_a_long_sum_is_not_read_in_part() -> None:
+    statement = Scene.of("total(i, 4000, u8(out + i)) = 9", "n.toNat = 7", parameters=OUT, result="Unit").statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert (len(said.allowed), len(said.unread)) == (1, 1)
+
+
+@contracts
+def test_every_form_in_the_published_contracts_is_known(contract: ComponentContract) -> None:
+    """One index of each loop shows the form of the rest."""
+    for function in contract.functions:
+        for need in function.preconditions:
+            if need.lean_expr not in (None, "allocations_succeed"):
+                here = scope(contract, function)
+                text = lean_condition(condition(need.lean_expr, here))
+                assert stated._Reader(dict(here.parameters), 1).read(stated._nested(text), {}).size, need.lean_expr

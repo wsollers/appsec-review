@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_finding_verification", "job_lean_formalization", "job_lean_history"]
+jobs: ["job_lean_claim_intake", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -45,6 +45,111 @@ The operator diagram above is generated deterministically via
 troubleshooting commands, see the
 [Lean operations runbook](../operations/lean-formalization-verification.md). Historical pre-buildout
 explorations remain archived under [`docs/formal-verification/`](../formal-verification/sast-to-lean-and-proof-directed-fuzzing.md).
+
+## Optional model generation (`job_lean_model_generation`)
+
+[Model generation](../operations/job_lean_model_generation.md) is off by default. It compiles the
+accepted C or C++ build to unoptimized LLVM IR, translates the functions a component contract names,
+and checks that every model compiles in Lean. The translator is in `src/appsec_review/lean/extract/`.
+The job adds this run's snapshot to the contract and compares every model and assumption with the
+previous round through `upkeep.py`.
+
+## Optional claim intake (`job_lean_claim_intake`)
+
+[Claim intake](../operations/job_lean_claim_intake.md) is off by default. It turns supplied lists,
+SARIF files, the run's own findings and the claims of earlier rounds into one claim set. It runs no
+prover and gives no verdict. The rules live in `src/appsec_review/lean/determination/`:
+
+- `intake.py` reads each format, and `run_claims.py` in the finding verification job reads the run's
+  findings.
+- `upkeep.py` follows earlier claims to the current function inventory, with the same rules the
+  planner uses later.
+- `continuity.py` matches new reports to followed claims. When it can't show that two are the same,
+  it keeps both and says so.
+- `source_search.py` looks for definitions of code that is no longer compiled, because the inventory
+  can't tell excluded code from deleted code.
+
+## Optional statement freezing (`job_lean_proposition_freeze`)
+
+[Statement freezing](../operations/job_lean_proposition_freeze.md) is off by default. For each claim, a
+model chooses a template, a function and expressions, without seeing any opinion about the finding.
+`mapping.py` and `render.py` in `src/appsec_review/lean/determination/` turn the choice into Lean, so
+the model never writes Lean itself. The job publishes a statement only if it compiles, and it never
+searches for a proof or a counterexample. A claim without a statement gets an `undecided` result that
+gives the reason. `upkeep.py` decides which statements from earlier rounds stay unchanged.
+
+## Optional statement check (`job_lean_statement_check`)
+
+[The statement check](../operations/job_lean_statement_check.md) is off by default. Before any proof
+search, a separate model session answers one question about each frozen statement and one about each
+assumption it relies on. Only `yes` lets a later result count. The files in
+`src/appsec_review/jobs/job_lean_statement_check/` split the work:
+
+- `sources.py` chooses the source lines to show and lists what did not fit.
+- `questions.py` builds the questions. An assumption shared by several findings gives one question.
+- `asking.py` makes the model call, and `answers.py` keeps earlier answers that still hold.
+- `job.py` runs this for a review, and `src/appsec_review/lean/statement_check_cli.py` for
+  `appsec-review lean check-statement`. Both send the same requests.
+
+## Optional determination (`job_lean_determination`)
+
+[The determination job](../operations/job_lean_determination.md) is off by default. It gives each claim
+one result: `refuted`, `confirmed`, `code_removed` or `undecided`. The rules are in
+`src/appsec_review/lean/determination/acceptance.py`. The files in
+`src/appsec_review/jobs/job_lean_determination/` split the work:
+
+- `inputs.py` reads the claims, statements, checks, models and earlier rounds, and plans what to keep.
+- `facts.py` proves facts about objects, for all contracts, before any claim is decided.
+- `decide.py` takes each claim through the search for a failing input and then the proof search.
+- `proving.py` asks a model for proofs and gives each one to the proof checker. The model never sees
+  where a claim came from or what another tool said about it.
+- `outcome.py` builds the results and applies the acceptance rules to each one.
+- `measure.py` and `records.py` keep the time, Lean time and model use of every step.
+
+## Optional round record (`job_lean_round_record`)
+
+[The round record](../operations/job_lean_round_record.md) is off by default. It saves a finished run, so
+that a later run can keep what still holds after a code change. It has no agent and decides nothing. The
+formats and their checks live in `src/appsec_review/lean/determination/`:
+
+- `bundle.py` saves and loads the round of one contract. Every file is checked by its hash.
+- `run_record.py` saves the claims that no round has, lists all rounds of the run, and checks that every
+  claim is in exactly one of them and that none of the earlier run is missing.
+- `upkeep.py` compares a saved round with the new code and says what to keep, check again or redo. The
+  earlier jobs of the next run use it.
+
+`assemble.py` in the job decides which round each claim belongs to.
+
+## Decisions in the reports
+
+`job_final_report_publication` and `job_detailed_finding_report` read the saved run and
+[show each finding with its decision](../operations/job_final_report_publication.md#lean-decisions).
+Neither runs Lean or a model. The work is split so that each part can be tested without a run:
+
+- `reporting/suite/lean_determination.py` turns the run record and its bundles into one checked list, with
+  one decision for each finding. It fails if a finding is lost, doubled or changed.
+- `reporting/suite/lean_determination_pages.py` builds the page from that list, and
+  `reporting/linked_page.py` writes it as Markdown and HTML with the same content and links.
+- `reporting/suite/library_advisories.py` finds what the dependency job said about each library.
+- `reporting/lean_marks.py` adds the marks to a copy of a report. The renderers read the copy. The report
+  itself, and with it the JSON and SARIF, is never changed.
+- `jobs/lean_decisions.py` connects these to the inputs of the two jobs.
+
+## Optional coverage index (`job_lean_coverage_indexing`)
+
+[The index job](../operations/job_lean_coverage_indexing.md) is off by default. It runs after the other
+Lean jobs and writes one SQLite lookup of what they published, next to what the shipped programs
+contain. It proves nothing, and nothing that decides or reviews findings can read it.
+
+- `src/appsec_review/private_index.py` says who may read it, answers everyone else as if it did not
+  exist, and logs their requests.
+- `src/appsec_review/lean/coverage/records.py` reads the Lean artifacts. `binaries.py` and `placement.py`
+  find each function in the built files.
+- `functions.py` builds the rows about functions, and `findings.py` and `decisions.py` the rows about
+  findings.
+- `query.py` answers `query_lean_coverage`, and `report.py` writes the separate file of each report job.
+
+To index another artifact, add it to `CONSUMES` in the job and read it in `records.py` or `decisions.py`.
 
 ## Optional metadata branch (`job_lean_history`)
 
@@ -109,6 +214,27 @@ flowchart LR
   contract["Owner contract and prior digests"] --> history
   history --> metadata["Declaration metadata only"]
   isr["job_inference_security_review"] --> fork["job_lean_finding_verification"]
+  build["job_cpp_compiled_analysis"] -. "Accepted build" .-> models
+  isr -. "Findings" .-> intake["job_lean_claim_intake (opt-in)"]
+  lists["Vulnerability lists and SARIF files"] --> intake
+  models["job_lean_model_generation (opt-in)"] -. "Function inventory" .-> intake
+  intake --> claims["Claims to decide, no verdicts"]
+  claims --> freeze["job_lean_proposition_freeze (opt-in)"]
+  models -. "Contract and models" .-> freeze
+  freeze --> statements["Frozen statements, no proof search"]
+  statements --> check["job_lean_statement_check (opt-in)"]
+  models -. "Contract and models" .-> check
+  check --> answers["Yes, no or cannot tell, for each statement and assumption"]
+  statements --> determine["job_lean_determination (opt-in)"]
+  answers --> determine
+  models -. "Contract and models" .-> determine
+  comparison["job_lean_correspondence (opt-in)"] -. "Model comparison" .-> determine
+  determine --> decisions["One result for each claim"]
+  decisions --> saved["job_lean_round_record (opt-in)"]
+  saved -. "Settings of a later run" .-> models
+  decisions --> coverage["job_lean_coverage_indexing (opt-in)"]
+  models -. "Models and assumptions" .-> coverage
+  comparison -. "Model comparison" .-> coverage
   form --> fork
   isr --> rem["job_remediation_planning -> job_remediation_validation"]
   isr --> poc["job_poc_generation"]
@@ -122,6 +248,8 @@ flowchart LR
   gate --> dfr["job_detailed_finding_report"]
   fork -. "optional=True formal context" .-> rep
   fork -. "optional=True formal context" .-> dfr
+  coverage -. "Separate file, not in the report" .-> rep
+  coverage -. "Separate file, not in the report" .-> dfr
 ```
 
 - **Zero critical-path stall on indexing:** `job_lean_formalization` depends on `job_target_catalog`

@@ -29,6 +29,21 @@ def storeIntDropped (n : Nat) (p : Ptr) (_ : BitVec (8 * n)) (al : Nat) (s : Sit
   let _ ← readBytes p n al s
   pure ()
 
+def storePtrDropped (p _v : Ptr) (al : Nat) (s : Site) : M Unit := do
+  let _ ← readBytes p 8 al s
+  pure ()
+
+/-- Loads of a pointer that return the next address. -/
+def loadPtrPlusOne (p : Ptr) (al : Nat) (s : Site) : M Ptr := do
+  match ← loadPtr p al s with
+  | .loc b i => pure (.loc b (i + 1))
+  | .null => pure .null
+
+/-- Releases that do nothing. -/
+def kept (_ : Ptr) (_ : Site) : M Unit := pure ()
+def deleteKept (_ : Kind) (_ : Ptr) (_ : Site) : M Unit := pure ()
+def deleteSizedKept (_ : Kind) (_ : Ptr) (_ : BitVec 64) (_ : Site) : M Unit := pure ()
+
 /-- Pointer steps that move one byte too far. -/
 def ptrIndexPlusOne (p : Ptr) (d : Int) (s : Site) : M Ptr := ptrIndex p (d + 1) s
 def ptrAddPlusOne (p : Ptr) (d : Int) (s : Site) : M Ptr := ptrAdd p (d + 1) s
@@ -39,8 +54,75 @@ def copyLess (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) :
 def fillLess (d : Ptr) (c : BitVec 8) (n : BitVec 64) (dlim : Option Nat) (s : Site) : M Unit :=
   Libc.memset d c (n - 1) dlim s
 
+/-- Calls through pointers that ignore a null pointer, never happen, or pass neighbouring arguments. -/
+def throughNull (e : Ext) (α : Type) [Word α] [Inhabited α] (p : Ptr) (args : List Val) (s : Site) : M α :=
+  if p.isNull then pure default else e.through α p args s
+
+def throughNothing (_ : Ext) (α : Type) [Word α] [Inhabited α] (_ : Ptr) (_ : List Val) (_ : Site) : M α :=
+  pure default
+
+def throughShifted (e : Ext) (α : Type) [Word α] (p : Ptr) (args : List Val) (s : Site) : M α :=
+  e.through α p (args.map fun
+    | .int w v => .int w (v + 1)
+    | .ptr (.loc b off) => .ptr (.loc b (off + 1))
+    | v => v) s
+
 def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
 
-def strlenPlusOne (p : Ptr) (s : Site) : M (BitVec 64) := do pure ((← Libc.strlen p s) + 1)
+def strlenPlusOne (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 64) := do
+  pure ((← Libc.strlen p lim s) + 1)
+
+/-- The neighbour of a number that is nearer to zero, which a rounding mistake would give. -/
+def towardZero : Fp w → Fp w
+  | .bits b => if Fp.mag b = 0 ∨ Fp.infMag w ≤ Fp.mag b then .bits b else .bits (b - 1)
+  | .nan => .nan
+
+def fpMulSub (x y z : Fp w) (s : Site) : M (Fp w) := fpMulAdd x y z.neg s
+
+def fpToSignedPlusOne (n : Nat) (x : Fp w) (s : Site) : M (BitVec n) := do pure ((← fpToSigned n x s) + 1)
+def fpToUnsignedPlusOne (n : Nat) (x : Fp w) (s : Site) : M (BitVec n) := do pure ((← fpToUnsigned n x s) + 1)
+
+def fpToSignedWraps (n : Nat) (x : Fp w) (_ : Site) : M (BitVec n) := pure (BitVec.ofInt n (x.trunc.getD 0))
+def fpToUnsignedWraps (n : Nat) (x : Fp w) (_ : Site) : M (BitVec n) := pure (BitVec.ofInt n (x.trunc.getD 0))
+
+def storeFpNegated (n : Nat) (p : Ptr) (v : Fp (8 * n)) (al : Nat) (s : Site) : M Unit := storeFp n p v.neg al s
+def loadFpNegated (n : Nat) (p : Ptr) (al : Nat) (s : Site) : M (Fp (8 * n)) := do pure (← loadFp n p al s).neg
+
+def printLess (d : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (dlim : Option Nat) (s : Site) : M (BitVec 32) :=
+  Libc.snprintf d (n - 1) fs dlim s
+
+def printMore (d : Ptr) (fs : List Libc.Fmt) (dlim : Option Nat) (s : Site) : M (BitVec 32) :=
+  Libc.sprintf d (fs ++ [.lit [32#8]]) dlim s
+
+def toTextSpaced (t : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (s : Site) : M Unit :=
+  StdString.toText t n (.lit [32#8] :: fs) s
+
+/-- Structures whose bytes change on the way into a register. `used` starts with a member. -/
+def heldWith (f : Nat → Byte → Byte) (n : Nat) (used : List (Nat × Nat)) (p : Ptr) (al : Nat) (s : Site) : M (Held n) := do
+  let h ← loadHeld n used p al s
+  pure ⟨Vector.ofFn fun i => f i.val (h.byte i.val)⟩
+
+def loadHeldPlusOne (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
+  heldWith (fun i b => match b with
+    | .val v => if some i = used.head?.map (·.1) then .val (v + 1) else b
+    | _ => b) n used
+
+def isUsed (used : List (Nat × Nat)) (i : Nat) : Bool := used.any fun r => r.1 ≤ i && i < r.1 + r.2
+
+def loadHeldFilled (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
+  heldWith (fun i b => if isUsed used i then b else .val 0) n used
+
+def loadHeldSet (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
+  heldWith (fun i b => if isUsed used i && b == .undef then .val 0 else b) n used
+
+def ctlzPlusOne (x : BitVec w) (s : Site) : M (BitVec w) := do pure ((← ctlzC x s) + 1)
+def cttzPlusOne (x : BitVec w) (s : Site) : M (BitVec w) := do pure ((← cttzC x s) + 1)
+def absNothing (x : BitVec w) (_ : Site) : M (BitVec w) := pure x
+def copyParamNot (p : Ptr) (_ _ : Nat) (_ : Site) : M Ptr := pure p
+
+/-- Guards of local statics that skip the first use, or forget it. -/
+def guardAcquireNever (_ : Ptr) (_ : Site) : M (BitVec 32) := pure 0
+def guardTestDone (_ : Ptr) (_ : Site) : M (BitVec 8) := pure 1
+def guardReleaseDropped (_ : Ptr) (_ : Site) : M Unit := pure ()
 
 end CxxModel.Wrong

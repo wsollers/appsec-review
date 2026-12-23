@@ -8,26 +8,27 @@ else, because whoever can edit a bundle can also rewrite its list.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, ClassVar, Protocol, Self, TypeVar
+from typing import Any, ClassVar, Generic, Protocol, Self, TypeVar
 
 from appsec_review.storage.atomic import atomic_bytes, canonical_json
 
-from ._fields import Document, Fields, unique_by
+from ._fields import Document, Fields, optional_field, unique_by
 from .acceptance import check_complete, check_removal
 from .claims import Claim, ClaimSet
 from .component import ComponentContract
+from .facts import FactProof, FactStatement
 from .identity import DocumentRef, read_ref
 from .inventory import CallGraph, SnapshotInventory
-from .model import FunctionCorrespondence, ModelManifest, check_manifest
+from .model import DescriptionTests, FunctionCorrespondence, ModelManifest, check_manifest
 from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision
-from .reuse import check_basis
-from .rounds import MaintenanceRound, check_round
+from .reuse import check_basis, check_reversal
+from .rounds import ClaimMove, MaintenanceRound, check_round
 from .statement_check import StatementCheck
 from .tracing import functions_at
 from .vocabulary import ClaimGap, Outcome
@@ -52,6 +53,50 @@ class _Record(Protocol):
 
 
 R = TypeVar("R", bound=_Record)
+
+
+class SavedPart(Protocol):
+    """The part of a saved run that has a claim: the round of one contract, or the uncovered claims.
+
+    ``contract_id`` is null for claims that no saved round covers, and then ``inventories`` has the
+    inventory of every build profile. A round has only the one it was made from.
+    """
+
+    @property
+    def round_id(self) -> str: ...
+    @property
+    def contract_id(self) -> str | None: ...
+    @property
+    def inventories(self) -> tuple[SnapshotInventory, ...]: ...
+    @property
+    def moves(self) -> tuple[ClaimMove, ...]: ...
+    @property
+    def claims(self) -> ClaimSet: ...
+    @property
+    def correspondences(self) -> tuple[FunctionCorrespondence, ...]: ...
+    @property
+    def propositions(self) -> tuple[FrozenProposition, ...]: ...
+    @property
+    def results(self) -> tuple[DeterminationResult, ...]: ...
+    @property
+    def statement_checks(self) -> tuple[StatementCheck, ...]: ...
+    @property
+    def fact_statements(self) -> tuple[FactStatement, ...]: ...
+    @property
+    def fact_proofs(self) -> tuple[FactProof, ...]: ...
+    @property
+    def history(self) -> tuple[ClaimHistory, ...]: ...
+    @property
+    def kept_inventories(self) -> tuple[SnapshotInventory, ...]: ...
+    @property
+    def kept_correspondences(self) -> tuple[FunctionCorrespondence, ...]: ...
+    @property
+    def kept_results(self) -> tuple[DeterminationResult, ...]: ...
+    @property
+    def sources(self) -> Mapping[str, bytes]: ...
+
+
+P = TypeVar("P", bound=SavedPart)
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,11 +139,14 @@ class BundleIndex(Document):
     propositions: tuple[DocumentRef, ...]
     results: tuple[DocumentRef, ...]
     statement_checks: tuple[DocumentRef, ...]
+    fact_statements: tuple[DocumentRef, ...]
+    fact_proofs: tuple[DocumentRef, ...]
     history: tuple[ClaimHistory, ...]
     kept_inventories: tuple[DocumentRef, ...]
     kept_correspondences: tuple[DocumentRef, ...]
     kept_results: tuple[DocumentRef, ...]
     sources: tuple[str, ...]
+    description_tests: tuple[DocumentRef, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> BundleIndex:
@@ -112,8 +160,10 @@ class BundleIndex(Document):
             read.identifier("round_id"), *(read_ref(read, name) for name in (
                 "record", "contract", "inventory", "manifest", "claims")),
             refs("correspondences"), refs("propositions"), refs("results"), refs("statement_checks"),
+            refs("fact_statements"), refs("fact_proofs"),
             read.items("history", ClaimHistory.from_mapping, limit=_LIMIT), refs("kept_inventories"),
             refs("kept_correspondences"), refs("kept_results"), read.scalars("sources", "sha256", limit=_LIMIT),
+            read.optional("description_tests", refs) or (),
         )
         read.done()
         unique_by(result.history, lambda row: row.claim_id, "bundle.history")
@@ -122,8 +172,8 @@ class BundleIndex(Document):
     @property
     def documents(self) -> tuple[DocumentRef, ...]:
         return (self.record, self.contract, self.inventory, self.manifest, self.claims, *self.correspondences,
-                *self.propositions, *self.results, *self.statement_checks, *self.kept_inventories,
-                *self.kept_correspondences, *self.kept_results)
+                *self.propositions, *self.results, *self.statement_checks, *self.fact_statements, *self.fact_proofs,
+                *self.kept_inventories, *self.kept_correspondences, *self.kept_results, *self.description_tests)
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,9 +181,11 @@ class RoundBundle:
     """Everything a later round needs from this one.
 
     ``propositions`` includes older ones that a carried decision still names. ``statement_checks``
-    has every answer ever given, oldest first, so a refused statement is not simply asked again. The
+    has every answer ever given, oldest first, so a refused statement is not simply asked again.
+    ``fact_proofs`` includes older ones that the decisions in ``kept_results`` name. The
     ``kept_`` records belong to earlier rounds and are named by ``history``. ``sources`` holds proof
-    source by digest; without it an earlier proof cannot be run again.
+    source by digest; without it an earlier proof cannot be run again. ``description_tests`` has those
+    that count for this round, also when they were run in an earlier one.
     """
 
     record: MaintenanceRound
@@ -145,26 +197,47 @@ class RoundBundle:
     propositions: tuple[FrozenProposition, ...]
     results: tuple[DeterminationResult, ...]
     statement_checks: tuple[StatementCheck, ...] = ()
+    fact_statements: tuple[FactStatement, ...] = ()
+    fact_proofs: tuple[FactProof, ...] = ()
     history: tuple[ClaimHistory, ...] = ()
     kept_inventories: tuple[SnapshotInventory, ...] = ()
     kept_correspondences: tuple[FunctionCorrespondence, ...] = ()
     kept_results: tuple[DeterminationResult, ...] = ()
     sources: Mapping[str, bytes] = field(default_factory=dict)
+    description_tests: tuple[DescriptionTests, ...] = ()
+
+    @property
+    def round_id(self) -> str:
+        return self.record.round_id
+
+    @property
+    def contract_id(self) -> str:
+        return self.contract.contract_id
+
+    @property
+    def inventories(self) -> tuple[SnapshotInventory, ...]:
+        return (self.inventory,)
+
+    @property
+    def moves(self) -> tuple[ClaimMove, ...]:
+        return self.record.moves
 
     @property
     def index(self) -> BundleIndex:
         return BundleIndex(
             self.record.round_id, self.record.ref, self.contract.ref, self.inventory.ref, self.manifest.ref,
-            self.claims.ref, _refs(self.correspondences), _refs(self.propositions), _refs(self.results),
-            _refs(self.statement_checks), self.history, _refs(self.kept_inventories),
-            _refs(self.kept_correspondences), _refs(self.kept_results), tuple(sorted(self.sources)))
+            self.claims.ref, refs_of(self.correspondences), refs_of(self.propositions), refs_of(self.results),
+            refs_of(self.statement_checks), refs_of(self.fact_statements), refs_of(self.fact_proofs), self.history,
+            refs_of(self.kept_inventories),
+            refs_of(self.kept_correspondences), refs_of(self.kept_results), tuple(sorted(self.sources)),
+            refs_of(self.description_tests))
 
     @property
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.record.round_id, self.index)
 
 
-def _refs(rows: Iterable[_Record]) -> tuple[DocumentRef, ...]:
+def refs_of(rows: Iterable[_Record]) -> tuple[DocumentRef, ...]:
     return tuple(row.ref for row in rows)
 
 
@@ -198,34 +271,44 @@ def _link_problems(bundle: RoundBundle) -> Iterable[str]:
                 record.snapshot, bundle.contract.snapshot, bundle.manifest.snapshot)):
         yield "the records of the round are about different snapshots"
     yield from check_manifest(bundle.manifest, bundle.contract)
-    yield from check_complete(bundle.claims, bundle.results)
-
-
-def _result_problems(bundle: RoundBundle) -> Iterable[str]:
+    # The ID stands for one description and one function, and either answer could hide a contradiction in the other.
+    if len({row.tests_id for row in bundle.description_tests}) != len(bundle.description_tests):
+        yield "a description was tested twice for the same function"
     contract, model = bundle.contract.ref, bundle.manifest.ref
-    known, checks = by_ref(bundle.correspondences), by_ref(bundle.statement_checks)
-    if len({row.function_id for row in bundle.correspondences}) != len(bundle.correspondences):
-        yield "a function has several correspondence records"
-    propositions = by_ref(bundle.propositions)
     for row in bundle.results:
         if row.contract not in (None, contract) or row.model not in (None, model):
             yield f"the decision for claim {row.claim.id} rests on a contract or model of another round"
+
+
+def _result_problems(part: SavedPart) -> Iterable[str]:
+    known, checks = by_ref(part.correspondences), by_ref(part.statement_checks)
+    if len({row.function_id for row in part.correspondences}) != len(part.correspondences):
+        yield "a function has several correspondence records"
+    propositions, facts = by_ref(part.propositions), by_ref(part.fact_proofs)
+    stated = by_ref(part.fact_statements)
+    for proof in part.fact_proofs:
+        if proof.statement not in stated:
+            yield f"the statement of {proof.statement.id} is missing"
+    for row in part.results:
         if row.proposition is not None and row.proposition not in propositions:
             yield f"the statement for claim {row.claim.id} is missing"
         if any(use.record is not None and use.record not in known for use in row.correspondence):
             yield f"a correspondence record for claim {row.claim.id} is missing"
         if any(use.record is not None and use.record not in checks for use in row.checks):
             yield f"a statement check for claim {row.claim.id} is missing"
+        if any(use.proof is not None and use.proof not in facts for use in row.facts):
+            yield f"the proof of a fact for claim {row.claim.id} is missing"
 
 
-def _history_problems(bundle: RoundBundle) -> Iterable[str]:
-    claims = {row.claim_id: row for row in bundle.claims.claims}
-    results = {row.claim.id: row for row in bundle.results}
-    kept, propositions = by_ref(bundle.kept_results), by_ref(bundle.propositions)
-    correspondences, checks = by_ref(bundle.kept_correspondences), by_ref(bundle.statement_checks)
-    graphs = {row.ref: CallGraph(row) for row in bundle.kept_inventories}
+def _history_problems(part: SavedPart) -> Iterable[str]:
+    claims = {row.claim_id: row for row in part.claims.claims}
+    results = {row.claim.id: row for row in part.results}
+    kept, propositions = by_ref(part.kept_results), by_ref(part.propositions)
+    correspondences, checks = by_ref(part.kept_correspondences), by_ref(part.statement_checks)
+    facts = by_ref(part.fact_proofs)
+    graphs = {row.ref: CallGraph(row) for row in part.kept_inventories}
     located = {}
-    for item in bundle.history:
+    for item in part.history:
         claim, result = claims.get(item.claim_id), results.get(item.claim_id)
         if claim is None or result is None:
             yield f"history is kept for unknown claim {item.claim_id}"
@@ -241,115 +324,200 @@ def _history_problems(bundle: RoundBundle) -> Iterable[str]:
             if (earlier is None or earlier.outcome not in DECIDED or earlier.proposition not in propositions
                     or EarlierDecision.of(earlier, item.decision.round_id) != item.decision
                     or any(use.record not in correspondences for use in earlier.correspondence if use.record)
-                    or any(use.record not in checks for use in earlier.checks if use.record)):
+                    or any(use.record not in checks for use in earlier.checks if use.record)
+                    or any(use.proof not in facts for use in earlier.facts if use.proof)):
                 yield f"the last decision for claim {item.claim_id} is incomplete"
             if result.outcome in DECIDED:
                 yield f"claim {item.claim_id} is decided and must not keep an older decision"
-    removed = [row for row in bundle.results if row.outcome is Outcome.CODE_REMOVED and row.claim.id in claims]
-    current = CallGraph(bundle.inventory) if removed else None
+    removed = [row for row in part.results if row.outcome is Outcome.CODE_REMOVED and row.claim.id in claims]
+    now = {row.ref: CallGraph(row) for row in part.inventories} if removed else {}
     for row in removed:
         graph = located.get(row.claim.id)
-        if graph is None or current is None:
+        current = now.get(row.removal.inventory) if row.removal else None
+        if graph is None:
             yield f"the removal for claim {row.claim.id} lacks the inventory that last had its code"
+        elif current is None:
+            yield f"the removal for claim {row.claim.id} was judged on an inventory of another round"
         else:
             yield from check_removal(row, claims[row.claim.id], graph, current)
+
+
+def part_problems(part: SavedPart) -> Iterable[str]:
+    """Problems that would leave a later round without something this part says it has."""
+    yield from check_complete(part.claims, part.results)
+    yield from _result_problems(part)
+    yield from _history_problems(part)
+    for key, payload in sorted(part.sources.items()):
+        if hashlib.sha256(payload).hexdigest() != key:
+            yield f"source {key} does not have that digest"
 
 
 def check_bundle(bundle: RoundBundle) -> tuple[str, ...]:
     """Problems that would leave a later round without something this bundle says it has.
 
     Whether each decision was allowed is checked when it is made, by ``check_determination``.
+    Whether the claims it lacks are elsewhere is checked by ``run_record.check_run``.
     """
-    problems = [*_link_problems(bundle), *_result_problems(bundle), *_history_problems(bundle)]
-    problems.extend(f"source {key} does not have that digest" for key, payload in sorted(bundle.sources.items())
-                    if hashlib.sha256(payload).hexdigest() != key)
-    return tuple(problems)
+    return (*_link_problems(bundle), *part_problems(bundle))
 
 
-def _require(problems: Iterable[str], what: str) -> None:
+def require(problems: Iterable[str], what: str) -> None:
     found = tuple(problems)
     if found:
         raise ValueError(f"{what}: " + "; ".join(found[:16]))
 
 
-def _follow_problems(current: RoundBundle, previous: RoundBundle | None) -> Iterable[str]:
+def follow_problems(current: SavedPart, previous: SavedPart | None,
+                    elsewhere: Iterable[SavedPart] = ()) -> Iterable[str]:
+    """What is wrong with how the decisions of one part refer to the earlier ones.
+
+    ``previous`` is the same part in the previous run. ``elsewhere`` are the other parts of that run
+    which claims moved here from. A claim that moved keeps its history but not its evidence.
+    """
+    parts = (*((previous,) if previous is not None else ()), *elsewhere)
+    if len({row.contract_id for row in (current, *parts)}) != len(parts) + (previous is None):
+        yield "each part of the previous run may be given once, and the same component only as the previous one"
+    if any(row.round_id == current.round_id for row in parts):
+        yield "the round has the ID of the previous one"
+    owners = {row.ref: part for part in parts for row in part.results}
+    results = by_ref(*(part.kept_results for part in parts), *(part.results for part in parts))
+    history = {(part.round_id, row.claim_id): row for part in parts for row in part.history}
+    for move in current.moves:
+        part = owners.get(move.previous.result)
+        if part is not None and (part.contract_id, part.round_id) != (move.from_contract, move.previous.round_id):
+            yield f"the move of claim {move.claim_id} names another contract or round than its earlier decision"
+    graph = None
+    for row in current.results:
+        part = owners.get(row.previous.result) if row.previous else None
+        earlier = results.get(row.previous.result) if row.previous else None
+        evidence = results.get(row.evidence_from.result) if row.evidence_from else None
+        yield from (f"claim {row.claim.id}: {problem}" for problem in check_basis(row, earlier, evidence))
+        if earlier is None or row.previous is None or part is None:
+            continue
+        if row.previous.round_id != part.round_id:
+            yield f"claim {row.claim.id} names the wrong round for its previous decision"
+        kept = history.get((part.round_id, earlier.claim.id))
+        if row.evidence_from not in (None, row.previous, kept.decision if kept else None):
+            yield f"claim {row.claim.id} uses evidence that is not its own last decision"
+        last = results.get(kept.decision.result) if kept and kept.decision else None
+        if row.outcome is Outcome.REFUTED:
+            graph = graph or CallGraph(current.inventories[0])
+            for old in {item.ref: item for item in (earlier, last) if item}.values():
+                yield from (f"claim {row.claim.id}: {problem}" for problem in check_reversal(old, row, graph))
+
+
+def _round_problems(current: RoundBundle, previous: RoundBundle | None,
+                    elsewhere: tuple[SavedPart, ...]) -> Iterable[str]:
     record = current.record
     expected = (None, None) if previous is None else (previous.inventory.ref, previous.claims.ref)
     if (record.previous_inventory, record.previous_claims) != expected:
         yield "the round does not follow the previous bundle"
     if previous is not None:
-        if record.round_id == previous.record.round_id:
-            yield "the round has the ID of the previous one"
         if record.previous_snapshot is None or not record.previous_snapshot.same_source(previous.inventory.snapshot):
             yield "the round names a different previous snapshot"
         if record.contract.id != previous.contract.contract_id:
             yield "the round is about a different component"
-    yield from check_round(record, previous.results if previous else (), current.results)
-    before = by_ref(previous.results, previous.kept_results) if previous else {}
-    history = {row.claim_id: row for row in previous.history} if previous else {}
-    for row in current.results:
-        earlier = before.get(row.previous.result) if row.previous else None
-        evidence = before.get(row.evidence_from.result) if row.evidence_from else None
-        yield from (f"claim {row.claim.id}: {problem}" for problem in check_basis(row, earlier, evidence))
-        if earlier is None or row.previous is None or previous is None:
-            continue
-        if row.previous.round_id != previous.record.round_id:
-            yield f"claim {row.claim.id} names the wrong round for its previous decision"
-        kept = history.get(earlier.claim.id)
-        if row.evidence_from not in (None, row.previous, kept.decision if kept else None):
-            yield f"claim {row.claim.id} uses evidence that is not its own last decision"
+    yield from check_round(record, previous.results if previous else (), current.results,
+                           [row for part in elsewhere for row in part.results])
+    yield from follow_problems(current, previous, elsewhere)
 
 
-def complete_bundle(current: RoundBundle, previous: RoundBundle | None) -> RoundBundle:
-    """Add what later rounds need from earlier ones, and refuse a round that lost or misused it.
+def _kept_checks(part: SavedPart, moved: set[str], named: set[DocumentRef]) -> list[StatementCheck]:
+    """The checks a moved claim takes along. Those about no single claim stay unless its decision needs them."""
+    return [row for row in part.statement_checks if row.ref in named or row.claim is not None and row.claim.id in moved]
 
-    ``current`` holds what this round made. The result also has the older statements and proofs its
-    decisions still name, and for each claim without code or without a decision, the last ones.
+
+def keep_earlier(current: P, previous: SavedPart | None, elsewhere: Iterable[SavedPart] = ()) -> P:
+    """``current`` with the older records that later rounds need, taken from the parts it follows.
+
+    Those are the statements and proofs its decisions still name, and for each claim without code or
+    without a decision, the last inventory and the last decision that had one.
     """
-    _require(_follow_problems(current, previous), "the round cannot follow the previous one")
-    if previous is None:
-        done = replace(current, history=(), kept_inventories=(), kept_correspondences=(), kept_results=())
-        _require(check_bundle(done), "the round is not complete")
-        return done
-    earlier_history = {row.claim_id: row for row in previous.history}
-    earlier_claims = {row.claim_id: row for row in previous.claims.claims}
+    others = tuple(elsewhere)
+    parts = (*((previous,) if previous is not None else ()), *others)
+    owners = {row.ref: part for part in parts for row in part.results}
+    results = by_ref(*(part.kept_results for part in parts), *(part.results for part in parts))
+    inventories = by_ref(*(part.kept_inventories for part in parts), *(part.inventories for part in parts),
+                         current.inventories)
+    earlier_history = {(part.round_id, row.claim_id): row for part in parts for row in part.history}
+    earlier_claims = {(part.round_id, row.claim_id): row for part in parts for row in part.claims.claims}
     claims = {row.claim_id: row for row in current.claims.claims}
-    results = by_ref(previous.kept_results, previous.results)
-    inventories = by_ref(previous.kept_inventories, (previous.inventory,))
-    before, now, here = CallGraph(previous.inventory), CallGraph(current.inventory), previous.inventory.ref
+    graphs: dict[DocumentRef, CallGraph] = {}
+
+    def places(claim: Claim, rows: Iterable[SnapshotInventory]) -> list[DocumentRef]:
+        """The inventories that have the claimed code, in their order."""
+        found = []
+        for ref in refs_of(rows):
+            if ref not in graphs:
+                graphs[ref] = CallGraph(inventories[ref])
+            if is_located(claim, graphs[ref]):
+                found.append(ref)
+        return found
+
     history = []
     for row in current.results:
         if row.previous is None:
             continue
-        claim, last = claims[row.claim.id], results[row.previous.result]
-        kept, followed = earlier_history.get(last.claim.id), earlier_claims[last.claim.id]
+        part, last, claim = owners[row.previous.result], results[row.previous.result], claims[row.claim.id]
+        key = (part.round_id, last.claim.id)
+        kept, followed = earlier_history.get(key), earlier_claims[key]
         inventory = None
         # A claim without code keeps its last locations. Different ones were not found by following it.
-        if not is_located(claim, now) and claim.locations == followed.locations:
-            inventory = here if is_located(followed, before) else kept.inventory if kept else None
+        if claim.locations == followed.locations and not places(claim, current.inventories):
+            had = places(followed, part.inventories)
+            named = row.removal.previous_inventory if row.removal else None
+            inventory = named if named in had else had[0] if had else kept.inventory if kept else None
         decision = None
         if row.outcome not in DECIDED:
-            decision = (EarlierDecision.of(last, previous.record.round_id) if last.outcome in DECIDED
+            decision = (EarlierDecision.of(last, part.round_id) if last.outcome in DECIDED
                         else kept.decision if kept else None)
         if inventory is not None or decision is not None:
             history.append(ClaimHistory(row.claim.id, inventory, decision))
     kept_results = {row.decision.result: results[row.decision.result] for row in history if row.decision}
     named = {row.proposition for row in (*current.results, *kept_results.values()) if row.proposition}
     records = {use.record for row in kept_results.values() for use in row.correspondence if use.record}
-    proofs = {row.proof.proof_source_sha256 for row in (*current.results, *kept_results.values()) if row.proof}
-    propositions = {key: row for key, row in by_ref(previous.propositions).items() if key in named}
-    done = replace(
+    checked = {use.record for row in kept_results.values() for use in row.checks if use.record}
+    proved = {use.proof for row in kept_results.values() for use in row.facts if use.proof}
+    facts = {key: row for key, row in by_ref(*(part.fact_proofs for part in parts)).items() if key in proved} | by_ref(
+        current.fact_proofs)
+    stated = by_ref(*(part.fact_statements for part in parts), current.fact_statements)
+    proofs = {key for row in (*current.results, *kept_results.values(), *facts.values()) if row.proof
+              for key in row.proof.source_sha256s}
+    propositions = {key: row for key, row in by_ref(*(part.propositions for part in parts)).items() if key in named}
+    moved = {part.round_id: {results[row.previous.result].claim.id for row in current.results
+                             if row.previous and owners[row.previous.result] is part} for part in others}
+    return replace(  # type: ignore[type-var]
         current, propositions=tuple((propositions | by_ref(current.propositions)).values()),
-        statement_checks=tuple(by_ref(previous.statement_checks, current.statement_checks).values()),
-        history=tuple(history),
+        statement_checks=tuple(by_ref(
+            previous.statement_checks if previous is not None else (),
+            *(_kept_checks(part, moved[part.round_id], checked) for part in others), current.statement_checks).values()),
+        fact_statements=tuple(stated[key] for key in dict.fromkeys(row.statement for row in facts.values())
+                              if key in stated),
+        fact_proofs=tuple(facts.values()), history=tuple(history),
         kept_inventories=tuple(inventories[key] for key in dict.fromkeys(
             row.inventory for row in history if row.inventory)),
-        kept_correspondences=tuple(row for key, row in by_ref(
-            previous.kept_correspondences, previous.correspondences).items() if key in records),
+        kept_correspondences=tuple(row for key, row in by_ref(*(
+            rows for part in parts for rows in (part.kept_correspondences, part.correspondences))).items()
+            if key in records),
         kept_results=tuple(kept_results.values()),
-        sources={**{key: payload for key, payload in previous.sources.items() if key in proofs},
+        sources={**{key: payload for part in parts for key, payload in part.sources.items() if key in proofs},
                  **current.sources})
-    _require(check_bundle(done), "the round is not complete")
+
+
+def complete_bundle(current: RoundBundle, previous: RoundBundle | None,
+                    elsewhere: Iterable[SavedPart] = ()) -> RoundBundle:
+    """Add what later rounds need from earlier ones, and refuse a round that lost or misused it.
+
+    ``current`` holds what this round made. ``previous`` is the last round of the same contract and
+    ``elsewhere`` the other parts of the previous run that claims came from, as its moves say.
+    """
+    others = tuple(elsewhere)
+    require(_round_problems(current, previous, others), "the round cannot follow the previous one")
+    if previous is None and not others:
+        done = replace(current, history=(), kept_inventories=(), kept_correspondences=(), kept_results=())
+    else:
+        done = keep_earlier(current, previous, others)
+    require(check_bundle(done), "the round is not complete")
     return done
 
 
@@ -361,24 +529,43 @@ def _source_path(sha256: str) -> str:
     return f"sources/{sha256}"
 
 
-def save_bundle(directory: Path, bundle: RoundBundle) -> DocumentRef:
-    """Write a bundle to a new or empty directory, read it back, and return its reference."""
+class FileList(Protocol):
+    """The list of a saved directory, which is itself the file that names all others."""
+
+    @property
+    def documents(self) -> tuple[DocumentRef, ...]: ...
+    @property
+    def sources(self) -> tuple[str, ...]: ...
+    def to_dict(self) -> dict[str, Any]: ...
+
+
+L = TypeVar("L", bound=FileList)
+
+
+def write_files(directory: Path, name: str, index: FileList, documents: Iterable[_Record],
+                sources: Mapping[str, bytes]) -> None:
+    """Write records and their list ``name`` to a new or empty directory."""
     root = Path(directory)
     if root.is_symlink() or root.exists() and (not root.is_dir() or any(root.iterdir())):
         raise ValueError(f"{root} is not an empty directory")
-    _require(check_bundle(bundle), "the bundle cannot be saved")
-    documents: tuple[_Record, ...] = (
-        bundle.record, bundle.contract, bundle.inventory, bundle.manifest, bundle.claims, *bundle.correspondences,
-        *bundle.propositions, *bundle.results, *bundle.statement_checks, *bundle.kept_inventories,
-        *bundle.kept_correspondences, *bundle.kept_results)
     for sha256, row in {row.ref.sha256: row for row in documents}.items():
         atomic_bytes(root / _document_path(sha256), canonical_json(row.to_dict()))
-    for key, payload in bundle.sources.items():
+    for key, payload in sources.items():
         atomic_bytes(root / _source_path(key), payload)
-    ref = bundle.ref
     # The list is written last, so an interrupted save leaves nothing that can be loaded.
-    atomic_bytes(root / INDEX_NAME, canonical_json(bundle.index.to_dict()))
-    load_bundle(root, ref.sha256)
+    atomic_bytes(root / name, canonical_json(index.to_dict()))
+
+
+def save_bundle(directory: Path, bundle: RoundBundle) -> DocumentRef:
+    """Write a bundle to a new or empty directory, read it back, and return its reference."""
+    require(check_bundle(bundle), "the bundle cannot be saved")
+    write_files(directory, INDEX_NAME, bundle.index, (
+        bundle.record, bundle.contract, bundle.inventory, bundle.manifest, bundle.claims, *bundle.correspondences,
+        *bundle.propositions, *bundle.results, *bundle.statement_checks, *bundle.fact_statements,
+        *bundle.fact_proofs, *bundle.kept_inventories, *bundle.kept_correspondences, *bundle.kept_results,
+        *bundle.description_tests), bundle.sources)
+    ref = bundle.ref
+    load_bundle(directory, ref.sha256)
     return ref
 
 
@@ -403,38 +590,91 @@ def _read(files: Mapping[str, Path], name: str, sha256: str) -> bytes:
     return payload
 
 
-def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
-    """Read a bundle whose reference is already known, refusing it if anything is not as it was saved."""
-    root = Path(directory)
-    files = _files(root)
-    index = BundleIndex.from_mapping(json.loads(_read(files, INDEX_NAME, expected_sha256)))
-    listed = {INDEX_NAME, *(_document_path(row.sha256) for row in index.documents),
-              *(_source_path(key) for key in index.sources)}
-    extra = sorted(files.keys() - listed)
-    if extra:
-        raise ValueError(f"bundle has {len(extra)} files that are not listed, such as {extra[0]}")
-    loaded: dict[DocumentRef, _Record] = {}
+@dataclass(frozen=True, slots=True)
+class SavedFiles(Generic[L]):
+    """A saved directory and its checked list. A record is opened and checked when it is asked for."""
 
-    def one(kind: type[R], ref: DocumentRef) -> R:
-        if ref not in loaded:
-            loaded[ref] = kind.from_mapping(json.loads(_read(files, _document_path(ref.sha256), ref.sha256)))
-        row = loaded[ref]
+    files: Mapping[str, Path]
+    index: L
+    loaded: dict[DocumentRef, _Record] = field(default_factory=dict)
+
+    def one(self, kind: type[R], ref: DocumentRef) -> R:
+        if ref not in self.loaded:
+            self.loaded[ref] = kind.from_mapping(
+                json.loads(_read(self.files, _document_path(ref.sha256), ref.sha256)))
+        row = self.loaded[ref]
         if not isinstance(row, kind) or row.ref != ref:
             raise ValueError(f"bundle record {ref.id} is not what its list says")
         return row
 
-    def many(kind: type[R], refs: tuple[DocumentRef, ...]) -> tuple[R, ...]:
-        return tuple(one(kind, ref) for ref in refs)
+    def many(self, kind: type[R], refs: tuple[DocumentRef, ...]) -> tuple[R, ...]:
+        return tuple(self.one(kind, ref) for ref in refs)
 
+    @property
+    def sources(self) -> dict[str, bytes]:
+        return {key: _read(self.files, _source_path(key), key) for key in self.index.sources}
+
+
+def open_files(directory: Path, name: str, read: Callable[[Mapping[str, Any]], L],
+               expected_sha256: str) -> SavedFiles[L]:
+    """Check the list ``name`` of a saved directory, and that nothing else is in there.
+
+    ``directory`` may also be the path of the list itself, because a setting gives the digest of that file.
+    """
+    directory = Path(directory)
+    files = _files(directory.parent if directory.name == name else directory)
+    index = read(json.loads(_read(files, name, expected_sha256)))
+    listed = {name, *(_document_path(row.sha256) for row in index.documents),
+              *(_source_path(key) for key in index.sources)}
+    extra = sorted(files.keys() - listed)
+    if extra:
+        raise ValueError(f"bundle has {len(extra)} files that are not listed, such as {extra[0]}")
+    return SavedFiles(files, index)
+
+
+def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
+    """Read a bundle whose reference is already known, refusing it if anything is not as it was saved."""
+    saved = open_files(directory, INDEX_NAME, BundleIndex.from_mapping, expected_sha256)
+    index, one, many = saved.index, saved.one, saved.many
     bundle = RoundBundle(
         one(MaintenanceRound, index.record), one(ComponentContract, index.contract),
         one(SnapshotInventory, index.inventory), one(ModelManifest, index.manifest), one(ClaimSet, index.claims),
         many(FunctionCorrespondence, index.correspondences), many(FrozenProposition, index.propositions),
-        many(DeterminationResult, index.results), many(StatementCheck, index.statement_checks), index.history,
+        many(DeterminationResult, index.results), many(StatementCheck, index.statement_checks),
+        many(FactStatement, index.fact_statements), many(FactProof, index.fact_proofs), index.history,
         many(SnapshotInventory, index.kept_inventories),
         many(FunctionCorrespondence, index.kept_correspondences), many(DeterminationResult, index.kept_results),
-        {key: _read(files, _source_path(key), key) for key in index.sources})
+        saved.sources, many(DescriptionTests, index.description_tests))
     if bundle.ref != DocumentRef(index.round_id, expected_sha256):
         raise ValueError("bundle list is not in the form it was saved in")
-    _require(check_bundle(bundle), "the bundle is not consistent")
+    require(check_bundle(bundle), "the bundle is not consistent")
     return bundle
+
+
+@dataclass(frozen=True, slots=True)
+class CorrespondencePart:
+    """What a bundle says about how well each model matches its code, and nothing about any claim.
+
+    ``description_tests`` belong to ``correspondences`` only. Those of a record in ``kept_correspondences``
+    are not saved, so their absence does not mean that no call contradicted a description.
+    """
+
+    round_id: str
+    contract: ComponentContract
+    inventory: SnapshotInventory
+    correspondences: tuple[FunctionCorrespondence, ...]
+    kept_correspondences: tuple[FunctionCorrespondence, ...]
+    description_tests: tuple[DescriptionTests, ...] = ()
+
+
+def load_correspondence_part(directory: Path, expected_sha256: str) -> CorrespondencePart:
+    """Read only the list of a bundle and the records returned here, checking the digest of each.
+
+    Other files may be damaged or absent without this noticing. ``load_bundle`` checks the whole round.
+    """
+    saved = open_files(directory, INDEX_NAME, BundleIndex.from_mapping, expected_sha256)
+    index, many = saved.index, saved.many
+    return CorrespondencePart(
+        index.round_id, saved.one(ComponentContract, index.contract), saved.one(SnapshotInventory, index.inventory),
+        many(FunctionCorrespondence, index.correspondences), many(FunctionCorrespondence, index.kept_correspondences),
+        many(DescriptionTests, index.description_tests))

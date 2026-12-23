@@ -1,0 +1,922 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-net",
+  "title": "Smoke C++ game server: sockets, sender addresses and saving a camera rig",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.close_net_sock:650bdb75dc",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::close_net_sock",
+      "linkage_name": "_ZN12_GLOBAL__N_114close_net_sockEi",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 73,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "socket-number",
+          "statement": "s is not negative.",
+          "lean_expr": "0 ≤ s.toInt",
+          "assumption_ids": [
+            "socket-number"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.format_endpoint:ace8a6c608",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::format_endpoint",
+      "linkage_name": "_ZN12_GLOBAL__N_115format_endpointB5cxx11ERK16sockaddr_storage",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 165,
+      "end_line": 181,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The storage for the returned string is live and aligned.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "endpoint-result"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "addr is a live sockaddr_storage with every byte set, apart from the result.",
+          "lean_expr": "plain(addr, 128) ∧ aligned(addr, 8) ∧ separate(agg_result, 32, addr, 128)",
+          "assumption_ids": [
+            "endpoint-address"
+          ]
+        },
+        {
+          "precondition_id": "address-family",
+          "statement": "The sender's address is an IPv4 address.",
+          "lean_expr": "u16(addr) = 2",
+          "assumption_ids": [
+            "endpoint-family"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "endpoint-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.post_camera_rig:31db1d3584",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::post_camera_rig",
+      "linkage_name": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 194,
+      "end_line": 299,
+      "preconditions": [
+        {
+          "precondition_id": "texts",
+          "statement": "host, port and session_id are live std::string objects.",
+          "lean_expr": "aligned(host, 8) ∧ u64(host + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(host), u64(host + 8) + 1) ∧ aligned(port, 8) ∧ u64(port + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(port), u64(port + 8) + 1) ∧ aligned(session_id, 8) ∧ u64(session_id + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(session_id), u64(session_id + 8) + 1)",
+          "assumption_ids": [
+            "rig-texts"
+          ]
+        },
+        {
+          "precondition_id": "address-text",
+          "statement": "host and port are not empty and contain no zero byte.",
+          "lean_expr": "terminated(ptr(host)) ∧ strlen(ptr(host)) = u64(host + 8) ∧ 1 ≤ u64(host + 8) ∧ terminated(ptr(port)) ∧ strlen(ptr(port)) = u64(port + 8) ∧ 1 ≤ u64(port + 8)",
+          "assumption_ids": [
+            "rig-address-text"
+          ]
+        },
+        {
+          "precondition_id": "address-size",
+          "statement": "host and port are each shorter than 128 KiB.",
+          "lean_expr": "u64(host + 8) < 0x20000 ∧ u64(port + 8) < 0x20000",
+          "assumption_ids": [
+            "rig-address-size"
+          ]
+        },
+        {
+          "precondition_id": "size",
+          "statement": "session_id has fewer than 65535 bytes.",
+          "lean_expr": "u64(session_id + 8) < 65535",
+          "assumption_ids": [
+            "rig-session-size"
+          ]
+        },
+        {
+          "precondition_id": "rig-value",
+          "statement": "rig_body is a live JSON object.",
+          "lean_expr": "readable(rig_body, 136) ∧ aligned(rig_body, 8) ∧ initialized(rig_body, 4) ∧ u32(rig_body) = 1",
+          "assumption_ids": [
+            "rig-value"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "rig-memory"
+          ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "session_id contains no zero byte.",
+          "lean_expr": "terminated(ptr(session_id)) ∧ strlen(ptr(session_id)) = u64(session_id + 8)",
+          "assumption_ids": [
+            "rig-session-decoded"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "filled",
+          "statement": "session_id is not empty.",
+          "lean_expr": "1 ≤ u64(session_id + 8)",
+          "assumption_ids": [
+            "rig-session-filled"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.send_interrupted:8d39e73d4d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::send_interrupted",
+      "linkage_name": "_ZN12_GLOBAL__N_116send_interruptedEv",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 86,
+      "end_line": 87,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.connect_in_progress:8617099216",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::connect_in_progress",
+      "linkage_name": "_ZN12_GLOBAL__N_119connect_in_progressEv",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 83,
+      "end_line": 84,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.ensure_winsock_ready:44411f6b84",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ensure_winsock_ready",
+      "linkage_name": "_ZN12_GLOBAL__N_120ensure_winsock_readyEv",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 89,
+      "end_line": 89,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.set_nonblocking_sock:cbb31419d5",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::set_nonblocking_sock",
+      "linkage_name": "_ZN12_GLOBAL__N_120set_nonblocking_sockEi",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 77,
+      "end_line": 82,
+      "preconditions": [
+        {
+          "precondition_id": "socket-number",
+          "statement": "s is not negative.",
+          "lean_expr": "0 ≤ s.toInt",
+          "assumption_ids": [
+            "socket-number"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.sanitize_http_segment:ed4f97f2de",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::sanitize_http_segment",
+      "linkage_name": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 183,
+      "end_line": 192,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The storage for the returned string is live and aligned.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "segment-result"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "raw is a live std::string apart from the result.",
+          "lean_expr": "aligned(raw, 8) ∧ u64(raw + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw), u64(raw + 8) + 1) ∧ separate(agg_result, 32, raw, 32) ∧ separate(agg_result, 32, ptr(raw), u64(raw + 8) + 1)",
+          "assumption_ids": [
+            "segment-text"
+          ]
+        },
+        {
+          "precondition_id": "size",
+          "statement": "raw has fewer than 65535 bytes.",
+          "lean_expr": "u64(raw + 8) < 65535",
+          "assumption_ids": [
+            "segment-size"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "segment-memory"
+          ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "raw contains no zero byte.",
+          "lean_expr": "terminated(ptr(raw)) ∧ strlen(ptr(raw)) = u64(raw + 8)",
+          "assumption_ids": [
+            "segment-decoded"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "filled",
+          "statement": "raw is not empty.",
+          "lean_expr": "1 ≤ u64(raw + 8)",
+          "assumption_ids": [
+            "segment-filled"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.poll_net:3c44126213",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::poll_net",
+      "linkage_name": "_ZN12_GLOBAL__N_18poll_netEP6pollfdmi",
+      "unit": "gameserver/src/udp_server.cpp",
+      "source_path": "gameserver/src/udp_server.cpp",
+      "start_line": 74,
+      "end_line": 75,
+      "preconditions": [
+        {
+          "precondition_id": "poll-request",
+          "statement": "fds is one live pollfd that asks for POLLIN or POLLOUT on a socket and holds no result yet.",
+          "lean_expr": "writable(fds, 8) ∧ aligned(fds, 4) ∧ initialized(fds, 8) ∧ 0 ≤ i32(fds) ∧ (u16(fds + 4) = 1 ∨ u16(fds + 4) = 4) ∧ u16(fds + 6) = 0",
+          "assumption_ids": [
+            "poll-request"
+          ]
+        },
+        {
+          "precondition_id": "poll-count",
+          "statement": "nfds is 1.",
+          "lean_expr": "nfds.toNat = 1",
+          "assumption_ids": [
+            "poll-count"
+          ]
+        },
+        {
+          "precondition_id": "poll-timeout",
+          "statement": "timeout_ms is 250, 500 or 1500.",
+          "lean_expr": "timeout_ms.toInt = 250 ∨ timeout_ms.toInt = 500 ∨ timeout_ms.toInt = 1500",
+          "assumption_ids": [
+            "poll-timeout"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port, which main receives and passes to handle_datagram. Any host that can reach the port chooses its bytes and its length.",
+      "calls": []
+    },
+    {
+      "interface_id": "service-replies",
+      "description": "The answer of the storage service to a saved camera rig. Whoever runs that service, or can answer in its place, chooses the bytes.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings",
+      "description": "The command line and the environment variables the program is started with, which include the key for session tickets and the address of the storage service. Whoever starts the program chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "socket-number",
+      "kind": "caller_obligation",
+      "statement": "s is not negative. Every caller got it from socket() and compared the result with -1 before this call. Nothing here says that the descriptor is still open.",
+      "guarantor": "caller",
+      "guarantor_detail": "post_camera_rig, run_ping and main",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ s.toInt",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: post_camera_rig, run_ping, main",
+        "socket(2), Linux manual: returns a file descriptor, or -1 on error"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114close_net_sockEi@gameserver/src/udp_server.cpp",
+          "sha256": "80e8f627ac2541a8faa121a34105d3850450a0f46b4ce99bbda1bca5479da003"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_120set_nonblocking_sockEi@gameserver/src/udp_server.cpp",
+          "sha256": "01eb197c42b7cec0e9b4beb783ea62441520e0a589422639434e3d2620679f9b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "f0f3cc825b67d3f066d7470db2c404125283483e93b86c49be35f681b0157a6a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "poll-request",
+      "kind": "caller_obligation",
+      "statement": "fds points to one live pollfd of 8 bytes. It holds a socket that is not negative, asks for POLLIN (1) or POLLOUT (4), and its result field is 0. Every caller declares a zeroed local pollfd directly before the call and sets the first two fields.",
+      "guarantor": "caller",
+      "guarantor_detail": "post_camera_rig, run_ping and main",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(fds, 8) ∧ aligned(fds, 4) ∧ initialized(fds, 8) ∧ 0 ≤ i32(fds) ∧ (u16(fds + 4) = 1 ∨ u16(fds + 4) = 4) ∧ u16(fds + 6) = 0",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: post_camera_rig, run_ping, main, pfd and rfd",
+        "poll(2), Linux manual: struct pollfd, POLLIN, POLLOUT"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18poll_netEP6pollfdmi@gameserver/src/udp_server.cpp",
+          "sha256": "14c66201d736bd2e5d1b88a22904b0dc9f31e4441c20dd7e52972e63a2be3bbc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "poll-count",
+      "kind": "caller_obligation",
+      "statement": "nfds is 1. Every caller passes that constant.",
+      "guarantor": "caller",
+      "guarantor_detail": "post_camera_rig, run_ping and main",
+      "formal_role": "hypothesis",
+      "lean_expr": "nfds.toNat = 1",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: post_camera_rig, run_ping, main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18poll_netEP6pollfdmi@gameserver/src/udp_server.cpp",
+          "sha256": "14c66201d736bd2e5d1b88a22904b0dc9f31e4441c20dd7e52972e63a2be3bbc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "poll-timeout",
+      "kind": "caller_obligation",
+      "statement": "timeout_ms is one of the constants that the callers pass: 250 in main, 500 in post_camera_rig, 1500 in run_ping.",
+      "guarantor": "caller",
+      "guarantor_detail": "post_camera_rig, run_ping and main",
+      "formal_role": "hypothesis",
+      "lean_expr": "timeout_ms.toInt = 250 ∨ timeout_ms.toInt = 500 ∨ timeout_ms.toInt = 1500",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: post_camera_rig, run_ping, main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18poll_netEP6pollfdmi@gameserver/src/udp_server.cpp",
+          "sha256": "14c66201d736bd2e5d1b88a22904b0dc9f31e4441c20dd7e52972e63a2be3bbc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, peer"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115format_endpointB5cxx11ERK16sockaddr_storage@gameserver/src/udp_server.cpp",
+          "sha256": "28a6bb0b93631b5735bc36f80e6413e1185630a264f1ab173b191cf91ab43a61"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-address",
+      "kind": "caller_obligation",
+      "statement": "addr is a live sockaddr_storage whose 128 bytes are all set. main passes a local variable that it creates anew and fills with zeros for each datagram, before recvfrom writes the sender's address into it. It is not the storage of the result.",
+      "guarantor": "caller",
+      "guarantor_detail": "main",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(addr, 128) ∧ aligned(addr, 8) ∧ separate(agg_result, 32, addr, 128)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, peer_addr"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115format_endpointB5cxx11ERK16sockaddr_storage@gameserver/src/udp_server.cpp",
+          "sha256": "28a6bb0b93631b5735bc36f80e6413e1185630a264f1ab173b191cf91ab43a61"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-family",
+      "kind": "environment",
+      "statement": "The address family in addr is AF_INET, which is 2. main creates its socket with that family and reads addr only after recvfrom returned at least one byte. For such a socket Linux stores an IPv4 address of 16 bytes with this family. The sender chooses the address and the port in it, so nothing is said about them.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through recvfrom on an IPv4 socket",
+      "formal_role": "hypothesis",
+      "lean_expr": "u16(addr) = 2",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, socket(AF_INET, SOCK_DGRAM, 0) and recvfrom",
+        "recvfrom(2), Linux manual: src_addr is filled in with the source address of the message",
+        "ip(7), Linux manual: sin_family is always set to AF_INET"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115format_endpointB5cxx11ERK16sockaddr_storage@gameserver/src/udp_server.cpp",
+          "sha256": "28a6bb0b93631b5735bc36f80e6413e1185630a264f1ab173b191cf91ab43a61"
+        }
+      ]
+    },
+    {
+      "assumption_id": "endpoint-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function joins a few strings of at most 53 characters. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 1 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: format_endpoint",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115format_endpointB5cxx11ERK16sockaddr_storage@gameserver/src/udp_server.cpp",
+          "sha256": "28a6bb0b93631b5735bc36f80e6413e1185630a264f1ab173b191cf91ab43a61"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115format_endpointB5cxx11ERK16sockaddr_storage@gameserver/src/udp_server.cpp",
+          "sha256": "f32f4257a12f5e89bf4165a0099e4464645efc6da6257c349f606e302be1ba97"
+        }
+      ]
+    },
+    {
+      "assumption_id": "segment-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: post_camera_rig, path"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "ef1a6f2339b9da8fc3a3971ab16ab1660a1804bb52e155142b288b272655affb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "segment-text",
+      "kind": "caller_obligation",
+      "statement": "raw is a live std::string that does not overlap the storage of the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. post_camera_rig passes its parameter session_id, which on_camera_sync takes from the session it has just looked up. The client can choose its content.",
+      "guarantor": "caller",
+      "guarantor_detail": "post_camera_rig, for the session ID it gets from StudioUdpServer::on_camera_sync",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(raw, 8) ∧ u64(raw + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(raw), u64(raw + 8) + 1) ∧ separate(agg_result, 32, raw, 32) ∧ separate(agg_result, 32, ptr(raw), u64(raw + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: post_camera_rig, StudioUdpServer::on_camera_sync, StudioUdpServer::ensure_session"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "56719e959bdef01dd0c95cf4608560fcc5cdf18f6da93cf23d54b23e7a8943fd"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "ef1a6f2339b9da8fc3a3971ab16ab1660a1804bb52e155142b288b272655affb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "segment-size",
+      "kind": "caller_obligation",
+      "statement": "raw has fewer than 65535 bytes. ensure_session takes the ID from the request, or makes one of at most 25 characters from a counter. A request is the JSON text of one datagram, which the server receives into 65535 bytes. Decoding a JSON string never makes it longer, and a number becomes at most 317 characters.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, through its receive buffer, and StudioUdpServer::ensure_session",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(raw + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, StudioUdpServer::ensure_session, json_string",
+        "third_party/studio_compat/nlohmann/json.hpp: parse"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "fbc20d405cfbe87e1e9c53e1726036a8e0c6976c98fab24a6a18d47b2c9f000e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "segment-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function makes one copy of a session ID that comes from one datagram of at most 65535 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for less than 1 MiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/udp_server.cpp: sanitize_http_segment",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "323f35ca1dd0095be8cfd1fbd89caa9d467c47389b9fb6cdeb25b8f99dfb7c21"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "fbc20d405cfbe87e1e9c53e1726036a8e0c6976c98fab24a6a18d47b2c9f000e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-texts",
+      "kind": "caller_obligation",
+      "statement": "host, port and session_id are live std::string objects. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. on_camera_sync passes two members of the server object, which hold the address of the storage service, and the ID of the session it has just looked up.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_camera_sync",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(host, 8) ∧ u64(host + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(host), u64(host + 8) + 1) ∧ aligned(port, 8) ∧ u64(port + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(port), u64(port + 8) + 1) ∧ aligned(session_id, 8) ∧ u64(session_id + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(session_id), u64(session_id + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync, storage_host_, storage_port_"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "56719e959bdef01dd0c95cf4608560fcc5cdf18f6da93cf23d54b23e7a8943fd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-address-text",
+      "kind": "caller_obligation",
+      "statement": "host and port are not empty and contain no zero byte. main builds both as zero-terminated text from the environment variables STORAGE_HOST and STORAGE_PORT, with \"8090\" for a missing port. The constructor of the server copies them and replaces an empty port by \"8090\", and nothing changes them later. on_camera_sync makes this call only when host is not empty. Nothing here says that they name a host and a port.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, the constructor of StudioUdpServer and StudioUdpServer::on_camera_sync",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(host)) ∧ strlen(ptr(host)) = u64(host + 8) ∧ 1 ≤ u64(host + 8) ∧ terminated(ptr(port)) ∧ strlen(ptr(port)) = u64(port + 8) ∧ 1 ≤ u64(port + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, storage_host and storage_port",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer, StudioUdpServer::on_camera_sync"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "45c0ef078385f5408185fbed420af7c05885010c78456cda371a1cc716634a74"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "b2e512f28e603d12e90964d92f77d550f19c9ce72c5a3596f59579fdec8e9b21"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-address-size",
+      "kind": "environment",
+      "statement": "host and port are each shorter than 128 KiB. Each comes from one environment variable, and Linux refuses to start a program with a longer one, or from a constant of 4 characters.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(host + 8) < 0x20000 ∧ u64(port + 8) < 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, storage_host and storage_port",
+        "execve(2), Linux manual: the limit per string is 32 pages"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "b2e512f28e603d12e90964d92f77d550f19c9ce72c5a3596f59579fdec8e9b21"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-session-size",
+      "kind": "caller_obligation",
+      "statement": "session_id has fewer than 65535 bytes. ensure_session takes the ID from the request, or makes one of at most 25 characters from a counter. A request is the JSON text of one datagram, which the server receives into 65535 bytes. Decoding a JSON string never makes it longer, and a number becomes at most 317 characters.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, through its receive buffer, and StudioUdpServer::ensure_session",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(session_id + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, StudioUdpServer::ensure_session, json_string",
+        "third_party/studio_compat/nlohmann/json.hpp: parse"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "b2e512f28e603d12e90964d92f77d550f19c9ce72c5a3596f59579fdec8e9b21"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-value",
+      "kind": "caller_obligation",
+      "statement": "rig_body is a live JSON object. on_camera_sync passes a local value that it has just built from seven named fields: the session's ID, player, camera values and time. The condition covers the address and the type of the value, because no expression can describe the tree below it.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_camera_sync",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(rig_body, 136) ∧ aligned(rig_body, 8) ∧ initialized(rig_body, 4) ∧ u32(rig_body) = 1",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync, rig_payload",
+        "third_party/studio_compat/nlohmann/json.hpp: value_t::object"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "56719e959bdef01dd0c95cf4608560fcc5cdf18f6da93cf23d54b23e7a8943fd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The texts come from two environment variables, which Linux limits to 128 KiB each, and from datagrams of at most 65535 bytes each. One call copies them a few times and needs a few tens of megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for the few tens of megabytes one call can need",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: post_camera_rig, StudioUdpServer::on_camera_sync",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "f0f3cc825b67d3f066d7470db2c404125283483e93b86c49be35f681b0157a6a"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "b2e512f28e603d12e90964d92f77d550f19c9ce72c5a3596f59579fdec8e9b21"
+        }
+      ]
+    },
+    {
+      "assumption_id": "segment-decoded",
+      "kind": "caller_obligation",
+      "statement": "raw contains no zero byte. It is the ID of a session, which ensure_session takes from a request or makes from a counter. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::ensure_session and on_camera_sync, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(raw)) ∧ strlen(ptr(raw)) = u64(raw + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "fbc20d405cfbe87e1e9c53e1726036a8e0c6976c98fab24a6a18d47b2c9f000e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-session-decoded",
+      "kind": "caller_obligation",
+      "statement": "session_id contains no zero byte. It is the ID of a session, which ensure_session takes from a request or makes from a counter. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::ensure_session and on_camera_sync, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(session_id)) ∧ strlen(ptr(session_id)) = u64(session_id + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "b2e512f28e603d12e90964d92f77d550f19c9ce72c5a3596f59579fdec8e9b21"
+        }
+      ]
+    },
+    {
+      "assumption_id": "segment-filled",
+      "kind": "caller_obligation",
+      "statement": "raw is not empty. on_camera_sync calls ensure_session first, which replaces an empty ID by one that it makes from a counter, and passes the ID of the session it returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_camera_sync, through the order of its calls",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(raw + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_121sanitize_http_segmentERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "fbc20d405cfbe87e1e9c53e1726036a8e0c6976c98fab24a6a18d47b2c9f000e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-session-filled",
+      "kind": "caller_obligation",
+      "statement": "session_id is not empty. on_camera_sync calls ensure_session first, which replaces an empty ID by one that it makes from a counter, and passes the ID of the session it returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_camera_sync, through the order of its calls",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(session_id + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_camera_sync"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115post_camera_rigERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_RKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "b2e512f28e603d12e90964d92f77d550f19c9ce72c5a3596f59579fdec8e9b21"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "receiving datagrams (recvfrom in gameserver/src/udp_server.cpp)",
+      "reason": "The bytes come from anyone who can reach the UDP port, so every byte and every length up to 65535 is possible. Identical calls return different data. No assumption limits what arrives."
+    },
+    {
+      "subject": "the storage service (connect, send and recv in post_camera_rig)",
+      "reason": "Whoever answers at the configured address chooses the status and up to 1023 bytes of the answer, can answer slowly or not at all, and can answer identical requests differently. The name is looked up again for every saved rig. No assumption limits what arrives."
+    },
+    {
+      "subject": "the state of sockets (poll, close and fcntl)",
+      "reason": "Whether a descriptor is open, and what poll reports for it, is known to the operating system only. Identical calls give different results. These three functions also set errno when they fail, which no assumption about them can say yet, so they stay undescribed. Claims that depend on them stay undecided."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "post_camera_rig relies on dump() to return complete, correctly escaped text. dump() needs the whole tree below the value to be intact, and no condition can say that. It stays outside the model."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    },
+    {
+      "subject": "memory limits of the deployed server",
+      "reason": "The deployment files set no memory limit for the game server. If an operator adds one, the assumption that every request for memory succeeds has to be checked again."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [
+        "rig-value",
+        "segment-decoded",
+        "rig-session-decoded"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    }
+  ]
+}

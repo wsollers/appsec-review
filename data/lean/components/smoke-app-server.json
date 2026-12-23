@@ -1,0 +1,857 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-server",
+  "title": "Smoke C++ camera API server: start, login check, photo routes and error replies (app/src/api.cpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.handle:a1af60aa82",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::handle",
+      "linkage_name": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE",
+      "unit": "app/src/api.cpp",
+      "source_path": "app/src/api.cpp",
+      "start_line": 44,
+      "end_line": 71,
+      "preconditions": [
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "photo-request"
+          ]
+        },
+        {
+          "precondition_id": "photo-route",
+          "statement": "The method and the path are those of one of the four photo routes.",
+          "lean_expr": "((u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 84 ∧ (u64(req + 32 + 8) = 11 ∨ u64(req + 32 + 8) = 44 ∨ u64(req + 32 + 8) = 52)) ∨ (u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 11) ∨ (u64(req + 8) = 6 ∧ u32(ptr(req)) = 0x454c4544 ∧ u16(ptr(req) + 4) = 0x4554 ∧ u64(req + 32 + 8) = 44)) ∧ u64(ptr(req + 32)) = 0x6f68702f6970612f ∧ u16(ptr(req + 32) + 8) = 0x6f74 ∧ u8(ptr(req + 32) + 10) = 115",
+          "assumption_ids": [
+            "photo-route"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        },
+        {
+          "precondition_id": "new-response",
+          "statement": "res is as the HTTP server made it.",
+          "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "new-response"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.subject:503a62ebda",
+      "role": "entry",
+      "qualified_name": "(anonymous namespace)::subject",
+      "linkage_name": "_ZN12_GLOBAL__N_17subjectB5cxx11ERKN7httplib7RequestE",
+      "unit": "app/src/api.cpp",
+      "source_path": "app/src/api.cpp",
+      "start_line": 25,
+      "end_line": 42,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from the result, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000 ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000",
+          "assumption_ids": [
+            "login-request"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.timeout:ed625fbcb1",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::timeout",
+      "linkage_name": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE",
+      "unit": "app/src/api.cpp",
+      "source_path": "app/src/api.cpp",
+      "start_line": 19,
+      "end_line": 23,
+      "preconditions": [
+        {
+          "precondition_id": "client-object",
+          "statement": "client is a live httplib::Client.",
+          "lean_expr": "writable(client, 64) ∧ aligned(client, 8)",
+          "assumption_ids": [
+            "client-object"
+          ]
+        },
+        {
+          "precondition_id": "new-client",
+          "statement": "client still has the time limits it was made with.",
+          "lean_expr": "initialized(client + 40, 24) ∧ u64(client + 40) = 2 ∧ u64(client + 48) = 10 ∧ u64(client + 56) = 10",
+          "assumption_ids": [
+            "new-client"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "main.-unnamed-.operator:3eb3e1665b",
+      "role": "entry",
+      "qualified_name": "main::(unnamed)::operator()",
+      "linkage_name": "_ZZ4mainENK3$_0clEv",
+      "unit": "app/src/api.cpp",
+      "source_path": "app/src/api.cpp",
+      "start_line": 84,
+      "end_line": 84,
+      "preconditions": [
+        {
+          "precondition_id": "lambda-object",
+          "statement": "The lambda object is live.",
+          "lean_expr": "readable(this_, 1)",
+          "assumption_ids": [
+            "captureless-object"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "start-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "main.-unnamed-.operator:2b2bdfa329",
+      "role": "entry",
+      "qualified_name": "main::(unnamed)::operator()",
+      "linkage_name": "_ZZ4mainENK3$_1clERKN7httplib7RequestERNS0_8ResponseENSt15__exception_ptr13exception_ptrE",
+      "unit": "app/src/api.cpp",
+      "source_path": "app/src/api.cpp",
+      "start_line": 88,
+      "end_line": 99,
+      "preconditions": [
+        {
+          "precondition_id": "lambda-object",
+          "statement": "The lambda object is live.",
+          "lean_expr": "readable(this_, 1)",
+          "assumption_ids": [
+            "captureless-object"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "The first argument is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(x0, 224) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0 + 32), u64(x0 + 32 + 8) + 1) ∧ u64(x0 + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0 + 112), u64(x0 + 112 + 8) + 1) ∧ separate(res, 88, x0, 224) ∧ separate(res, 88, ptr(x0), u64(x0 + 8) + 1) ∧ separate(res, 88, ptr(x0 + 32), u64(x0 + 32 + 8) + 1) ∧ separate(res, 88, ptr(x0 + 112), u64(x0 + 112 + 8) + 1) ∧ u64(x0 + 8) < 70000 ∧ u64(x0 + 40) < 70000 ∧ u64(x0 + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "failed-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "failed-response"
+          ]
+        },
+        {
+          "precondition_id": "caught-exception",
+          "statement": "error is a live std::exception_ptr that holds an exception, apart from res.",
+          "lean_expr": "writable(error, 8) ∧ aligned(error, 8) ∧ initialized(error, 8) ∧ ptr(error) ≠ null ∧ separate(res, 88, error, 8)",
+          "assumption_ids": [
+            "caught-exception"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.handle.-unnamed-.operator:b58334c0c6",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::handle::(unnamed)::operator()",
+      "linkage_name": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv",
+      "unit": "app/src/api.cpp",
+      "source_path": "app/src/api.cpp",
+      "start_line": 50,
+      "end_line": 64,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one httplib::Result.",
+          "lean_expr": "writable(agg_result, 8) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "reply-result"
+          ]
+        },
+        {
+          "precondition_id": "captured-request",
+          "statement": "The first captured pointer leads to a live httplib::Request apart from the result.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_, 32) ∧ readable(ptr(this_), 224) ∧ aligned(ptr(this_), 8) ∧ u64(ptr(this_) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_)), u64(ptr(this_) + 8) + 1) ∧ u64(ptr(this_) + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_) + 32), u64(ptr(this_) + 32 + 8) + 1) ∧ u64(ptr(this_) + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_) + 112), u64(ptr(this_) + 112 + 8) + 1) ∧ separate(agg_result, 8, ptr(this_), 224) ∧ separate(agg_result, 8, ptr(ptr(this_)), u64(ptr(this_) + 8) + 1) ∧ separate(agg_result, 8, ptr(ptr(this_) + 32), u64(ptr(this_) + 32 + 8) + 1) ∧ separate(agg_result, 8, ptr(ptr(this_) + 112), u64(ptr(this_) + 112 + 8) + 1) ∧ u64(ptr(this_) + 120) ≤ 0x300000 ∧ u64(ptr(this_) + 8) < 70000 ∧ u64(ptr(this_) + 40) < 70000",
+          "assumption_ids": [
+            "captured-request"
+          ]
+        },
+        {
+          "precondition_id": "captured-locals",
+          "statement": "The other captured pointers lead to a live client, path and header map apart from the result.",
+          "lean_expr": "writable(ptr(this_ + 8), 64) ∧ aligned(ptr(this_ + 8), 8) ∧ u64(ptr(this_ + 8) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 8)), u64(ptr(this_ + 8) + 8) + 1) ∧ separate(agg_result, 8, ptr(this_ + 8), 64) ∧ separate(agg_result, 8, ptr(ptr(this_ + 8)), u64(ptr(this_ + 8) + 8) + 1) ∧ aligned(ptr(this_ + 16), 8) ∧ u64(ptr(this_ + 16) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 16)), u64(ptr(this_ + 16) + 8) + 1) ∧ separate(agg_result, 8, ptr(this_ + 16), 32) ∧ separate(agg_result, 8, ptr(ptr(this_ + 16)), u64(ptr(this_ + 16) + 8) + 1) ∧ readable(ptr(this_ + 24), 48) ∧ aligned(ptr(this_ + 24), 8) ∧ separate(agg_result, 8, ptr(this_ + 24), 48)",
+          "assumption_ids": [
+            "captured-locals"
+          ]
+        },
+        {
+          "precondition_id": "photo-route",
+          "statement": "The captured request belongs to a photo route, and the captured path is its path without /api.",
+          "lean_expr": "((u64(ptr(this_) + 8) = 3 ∧ u16(ptr(ptr(this_))) = 0x4547 ∧ u8(ptr(ptr(this_)) + 2) = 84 ∧ (u64(ptr(this_) + 32 + 8) = 11 ∨ u64(ptr(this_) + 32 + 8) = 44 ∨ u64(ptr(this_) + 32 + 8) = 52)) ∨ (u64(ptr(this_) + 8) = 4 ∧ u32(ptr(ptr(this_))) = 0x54534f50 ∧ u64(ptr(this_) + 32 + 8) = 11) ∨ (u64(ptr(this_) + 8) = 6 ∧ u32(ptr(ptr(this_))) = 0x454c4544 ∧ u16(ptr(ptr(this_)) + 4) = 0x4554 ∧ u64(ptr(this_) + 32 + 8) = 44)) ∧ u64(ptr(this_ + 16) + 8) + 4 = u64(ptr(this_) + 32 + 8) ∧ u32(ptr(ptr(this_ + 16))) = 0x6f68702f ∧ u16(ptr(ptr(this_ + 16)) + 4) = 0x6f74 ∧ u8(ptr(ptr(this_ + 16)) + 6) = 115",
+          "assumption_ids": [
+            "forwarded-route"
+          ]
+        },
+        {
+          "precondition_id": "storage-client",
+          "statement": "The captured client is the one for the storage service, and there is one header.",
+          "lean_expr": "u64(ptr(this_ + 8) + 8) = 7 ∧ u32(ptr(ptr(this_ + 8))) = 0x726f7473 ∧ u16(ptr(ptr(this_ + 8)) + 4) = 0x6761 ∧ u8(ptr(ptr(this_ + 8)) + 6) = 101 ∧ initialized(ptr(this_ + 8) + 32, 4) ∧ u32(ptr(this_ + 8) + 32) = 8090 ∧ initialized(ptr(this_ + 8) + 40, 24) ∧ u64(ptr(this_ + 8) + 40) = 2 ∧ u64(ptr(this_ + 8) + 48) = 10 ∧ u64(ptr(this_ + 8) + 56) = 10 ∧ initialized(ptr(this_ + 24) + 40, 8) ∧ u64(ptr(this_ + 24) + 40) = 1",
+          "assumption_ids": [
+            "storage-client"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "main:864f1181cd",
+      "role": "entry",
+      "qualified_name": "main",
+      "linkage_name": "main",
+      "unit": "app/src/api.cpp",
+      "source_path": "app/src/api.cpp",
+      "start_line": 74,
+      "end_line": 109,
+      "preconditions": []
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "https-request",
+      "description": "One request to the server's HTTPS port 8443, which reaches the handlers that main registers. The client chooses its method, path, query, headers and body.",
+      "calls": []
+    },
+    {
+      "interface_id": "service-replies",
+      "description": "The answers of the login service, which subject asks about each access token, and of the storage service, to which the photo routes forward their requests. Whoever runs those services, or can answer in their place, chooses the status and the bytes.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings",
+      "description": "The environment variables CAMERA_TLS_CERT and CAMERA_TLS_KEY, which name the server's certificate and key files. Whoever starts the server chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "text-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, owner",
+        "app/src/game_services.cpp: optional_subject, register_game_routes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17subjectB5cxx11ERKN7httplib7RequestE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17subjectB5cxx11ERKN7httplib7RequestE@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "login-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. handle calls subject directly. The other files call it from route handlers and from helper functions such as optional_subject, through the std::function that main gives to each register function. Each call passes the request that the HTTP server gave to the handler. The client chooses all of it, including how many Authorization headers there are and what they contain. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The route handlers of all files, with the request that the HTTP server gave them",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000 ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, main",
+        "app/src/economy.cpp: register_economy_routes",
+        "app/src/game_services.cpp: optional_subject, register_game_routes",
+        "app/src/matchmaking.cpp: optional_subject, register_matchmaking_routes",
+        "app/src/save_crash.cpp: optional_subject, register_save_crash_routes",
+        "third_party/studio_compat/httplib.h: Request, Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17subjectB5cxx11ERKN7httplib7RequestE@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_17subjectB5cxx11ERKN7httplib7RequestE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "client-object",
+      "kind": "caller_obligation",
+      "statement": "client is a live httplib::Client, 64 bytes in the analysed build. subject and handle are the only callers, and each passes its own local variable, issuer and store.",
+      "guarantor": "caller",
+      "guarantor_detail": "subject and handle, each with a local variable",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(client, 64) ∧ aligned(client, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: subject, handle",
+        "third_party/studio_compat/httplib.h: Client"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE@app/src/api.cpp",
+          "sha256": "0fb73bf26d9d9d8096c992446ff399dc9c1e4cf37f0d761a62ae3241f52c5396"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE@app/src/api.cpp",
+          "sha256": "f46e29fff6d6e9a61b47e2e09c842f8f46447a86def2e7738ff4075d588b39af"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-client",
+      "kind": "caller_obligation",
+      "statement": "client is new and still has the time limits it was made with. In the analysed build these are 2 seconds for connecting and 10 seconds each for reading and writing. subject and handle make their client and call this function next.",
+      "guarantor": "caller",
+      "guarantor_detail": "subject and handle, which make the client just before the call",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(client + 40, 24) ∧ u64(client + 40) = 2 ∧ u64(client + 48) = 10 ∧ u64(client + 56) = 10",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: subject, handle",
+        "third_party/studio_compat/httplib.h: Client"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE@app/src/api.cpp",
+          "sha256": "0fb73bf26d9d9d8096c992446ff399dc9c1e4cf37f0d761a62ae3241f52c5396"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE@app/src/api.cpp",
+          "sha256": "f46e29fff6d6e9a61b47e2e09c842f8f46447a86def2e7738ff4075d588b39af"
+        }
+      ]
+    },
+    {
+      "assumption_id": "photo-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap res. Its method, path and body are live strings. Only Server::handle_connection calls handle, once for each request that matches one of the four photo routes that main registers, and it builds req from what it received. Anyone who can reach port 8443 chooses the path within its pattern, the query, the headers and the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "photo-route",
+      "kind": "caller_obligation",
+      "statement": "The method and the path are those of a photo route. GET comes with a path of 11, 44 or 52 characters, POST with one of 11 and DELETE with one of 44. The path starts with /api/photos. The condition compares these texts in little-endian words of up to 8 bytes. main registers handle for exactly these routes, and the HTTP server calls a handler only when the method is equal and the pattern matches the whole path. The identifier in the longer paths consists of 32 hexadecimal digits, which the client chooses.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which compares the method and matches the path first",
+      "formal_role": "hypothesis",
+      "lean_expr": "((u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 84 ∧ (u64(req + 32 + 8) = 11 ∨ u64(req + 32 + 8) = 44 ∨ u64(req + 32 + 8) = 52)) ∨ (u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 11) ∨ (u64(req + 8) = 6 ∧ u32(ptr(req)) = 0x454c4544 ∧ u16(ptr(req) + 4) = 0x4554 ∧ u64(req + 32 + 8) = 44)) ∧ u64(ptr(req + 32)) = 0x6f68702f6970612f ∧ u16(ptr(req + 32) + 8) = 0x6f74 ∧ u8(ptr(req + 32) + 10) = 115",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main, the four calls that register handle",
+        "third_party/studio_compat/httplib.h: Server::Get, Server::Post, Server::Delete, Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-response",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. The HTTP server creates it for this one request and sets only its status before the call. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, with its local variable res",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-response",
+      "kind": "caller_obligation",
+      "statement": "res is still as the HTTP server made it for this request. In the analysed build it then has the status 200, no headers and an empty body. The server makes one response for each request and calls the handler without changing it again. handle changes it only at its end.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for a response that nothing has written to yet",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(res, 4) ∧ u32(res) = 200 ∧ initialized(res + 48, 8) ∧ u64(res + 48) = 0 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res; Response",
+        "app/src/api.cpp: handle"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "reply-result",
+      "kind": "caller_obligation",
+      "statement": "The returned httplib::Result, one pointer, is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 8) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, reply",
+        "third_party/studio_compat/httplib.h: class Result"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "268f0b17aaf241eaa49e3ca17c5ed01570c0c655a1a8f68fce8d4044401c886a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "captured-request",
+      "kind": "caller_obligation",
+      "statement": "The lambda exchange is live and holds four pointers. The first points to a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. handle creates the lambda, calls it once and is its only caller. It captures the request that the HTTP server gave it. The client chooses the headers and the body, which the analysed build limits to fewer than 70000 bytes and 3 MiB. The containers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle, which creates the lambda and is its only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_, 32) ∧ readable(ptr(this_), 224) ∧ aligned(ptr(this_), 8) ∧ u64(ptr(this_) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_)), u64(ptr(this_) + 8) + 1) ∧ u64(ptr(this_) + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_) + 32), u64(ptr(this_) + 32 + 8) + 1) ∧ u64(ptr(this_) + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_) + 112), u64(ptr(this_) + 112 + 8) + 1) ∧ separate(agg_result, 8, ptr(this_), 224) ∧ separate(agg_result, 8, ptr(ptr(this_)), u64(ptr(this_) + 8) + 1) ∧ separate(agg_result, 8, ptr(ptr(this_) + 32), u64(ptr(this_) + 32 + 8) + 1) ∧ separate(agg_result, 8, ptr(ptr(this_) + 112), u64(ptr(this_) + 112 + 8) + 1) ∧ u64(ptr(this_) + 120) ≤ 0x300000 ∧ u64(ptr(this_) + 8) < 70000 ∧ u64(ptr(this_) + 40) < 70000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, exchange",
+        "third_party/studio_compat/httplib.h: Request, Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "268f0b17aaf241eaa49e3ca17c5ed01570c0c655a1a8f68fce8d4044401c886a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "captured-locals",
+      "kind": "caller_obligation",
+      "statement": "The other three pointers of the lambda lead to the local variables store, path and headers of handle, and none of these overlaps the result. store is a live httplib::Client of 64 bytes that starts with its host name, path a live std::string and headers a live multimap of 48 bytes in the analysed build. All of them outlive the call. The multimap is valid inside as well, which no expression can say. It holds one entry, X-Subject, with the name that subject returned.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle, with its local variables",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(ptr(this_ + 8), 64) ∧ aligned(ptr(this_ + 8), 8) ∧ u64(ptr(this_ + 8) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 8)), u64(ptr(this_ + 8) + 8) + 1) ∧ separate(agg_result, 8, ptr(this_ + 8), 64) ∧ separate(agg_result, 8, ptr(ptr(this_ + 8)), u64(ptr(this_ + 8) + 8) + 1) ∧ aligned(ptr(this_ + 16), 8) ∧ u64(ptr(this_ + 16) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 16)), u64(ptr(this_ + 16) + 8) + 1) ∧ separate(agg_result, 8, ptr(this_ + 16), 32) ∧ separate(agg_result, 8, ptr(ptr(this_ + 16)), u64(ptr(this_ + 16) + 8) + 1) ∧ readable(ptr(this_ + 24), 48) ∧ aligned(ptr(this_ + 24), 8) ∧ separate(agg_result, 8, ptr(this_ + 24), 48)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle",
+        "third_party/studio_compat/httplib.h: Client, Headers"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "268f0b17aaf241eaa49e3ca17c5ed01570c0c655a1a8f68fce8d4044401c886a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "forwarded-route",
+      "kind": "caller_obligation",
+      "statement": "The method and the path of the captured request are those of a photo route: GET with a path of 11, 44 or 52 characters, POST with one of 11 and DELETE with one of 44. The captured path is that path without /api, so it is four characters shorter and starts with /photos. The condition compares these texts in little-endian words of up to 4 bytes. The HTTP server calls handle only for these routes, and handle builds the path from the fifth character of the request path. The client chooses the 32 hexadecimal digits of the identifier.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle, for a request that the HTTP server matched to one of its routes",
+      "formal_role": "hypothesis",
+      "lean_expr": "((u64(ptr(this_) + 8) = 3 ∧ u16(ptr(ptr(this_))) = 0x4547 ∧ u8(ptr(ptr(this_)) + 2) = 84 ∧ (u64(ptr(this_) + 32 + 8) = 11 ∨ u64(ptr(this_) + 32 + 8) = 44 ∨ u64(ptr(this_) + 32 + 8) = 52)) ∨ (u64(ptr(this_) + 8) = 4 ∧ u32(ptr(ptr(this_))) = 0x54534f50 ∧ u64(ptr(this_) + 32 + 8) = 11) ∨ (u64(ptr(this_) + 8) = 6 ∧ u32(ptr(ptr(this_))) = 0x454c4544 ∧ u16(ptr(ptr(this_)) + 4) = 0x4554 ∧ u64(ptr(this_) + 32 + 8) = 44)) ∧ u64(ptr(this_ + 16) + 8) + 4 = u64(ptr(this_) + 32 + 8) ∧ u32(ptr(ptr(this_ + 16))) = 0x6f68702f ∧ u16(ptr(ptr(this_ + 16)) + 4) = 0x6f74 ∧ u8(ptr(ptr(this_ + 16)) + 6) = 115",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, path; main, the four calls that register handle",
+        "third_party/studio_compat/httplib.h: Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "268f0b17aaf241eaa49e3ca17c5ed01570c0c655a1a8f68fce8d4044401c886a"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "storage-client",
+      "kind": "caller_obligation",
+      "statement": "The captured client is for the host storage and port 8090, with 2 seconds for connecting and 10 seconds each for reading and writing. The captured header map holds one entry. The condition uses the object layouts of the analysed build. handle makes both with constants and calls timeout before it calls the lambda.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle, which sets up the client and the headers just before the call",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(ptr(this_ + 8) + 8) = 7 ∧ u32(ptr(ptr(this_ + 8))) = 0x726f7473 ∧ u16(ptr(ptr(this_ + 8)) + 4) = 0x6761 ∧ u8(ptr(ptr(this_ + 8)) + 6) = 101 ∧ initialized(ptr(this_ + 8) + 32, 4) ∧ u32(ptr(this_ + 8) + 32) = 8090 ∧ initialized(ptr(this_ + 8) + 40, 24) ∧ u64(ptr(this_ + 8) + 40) = 2 ∧ u64(ptr(this_ + 8) + 48) = 10 ∧ u64(ptr(this_ + 8) + 56) = 10 ∧ initialized(ptr(this_ + 24) + 40, 8) ∧ u64(ptr(this_ + 24) + 40) = 1",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, headers, store and the timeout call",
+        "third_party/studio_compat/httplib.h: Client, Headers"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "268f0b17aaf241eaa49e3ca17c5ed01570c0c655a1a8f68fce8d4044401c886a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17timeoutERN7httplib6ClientE@app/src/api.cpp",
+          "sha256": "f46e29fff6d6e9a61b47e2e09c842f8f46447a86def2e7738ff4075d588b39af"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN12_GLOBAL__N_16handleERKN7httplib7RequestERNS0_8ResponseEENK3$_0clEv@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "captureless-object",
+      "kind": "caller_obligation",
+      "statement": "The lambda object is live. It captures nothing and occupies one byte. main stores it in a std::function of its local server, which keeps it until main returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "The std::function in the server that main sets up",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main, new_task_queue and set_exception_handler",
+        "third_party/studio_compat/httplib.h: Server"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZZ4mainENK3$_0clEv@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZ4mainENK3$_1clERKN7httplib7RequestERNS0_8ResponseENSt15__exception_ptr13exception_ptrE@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZ4mainENK3$_0clEv@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZ4mainENK3$_1clERKN7httplib7RequestERNS0_8ResponseENSt15__exception_ptr13exception_ptrE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "start-memory",
+      "kind": "environment",
+      "statement": "The request for memory during the call succeeds. The function asks for one object of 16 bytes. Server::listen is its only caller, once and before the server accepts a connection. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for 16 bytes at the start of the server",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main, new_task_queue",
+        "third_party/studio_compat/httplib.h: Server::listen, ThreadPool",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZZ4mainENK3$_0clEv@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZ4mainENK3$_0clEv@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "failed-request",
+      "kind": "caller_obligation",
+      "statement": "The first argument is the live httplib::Request whose handler threw, 224 bytes in the analysed build, and does not overlap res. Its method, path and body are live strings. Server::handle_connection is the only caller. Anyone who can reach port 8443 chooses the path, the query, the headers and the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say. The function does not read the request.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for the request it is answering",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(x0, 224) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0 + 32), u64(x0 + 32 + 8) + 1) ∧ u64(x0 + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0 + 112), u64(x0 + 112 + 8) + 1) ∧ separate(res, 88, x0, 224) ∧ separate(res, 88, ptr(x0), u64(x0 + 8) + 1) ∧ separate(res, 88, ptr(x0 + 32), u64(x0 + 32 + 8) + 1) ∧ separate(res, 88, ptr(x0 + 112), u64(x0 + 112 + 8) + 1) ∧ u64(x0 + 8) < 70000 ∧ u64(x0 + 40) < 70000 ∧ u64(x0 + 120) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_exception_handler"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZZ4mainENK3$_1clERKN7httplib7RequestERNS0_8ResponseENSt15__exception_ptr13exception_ptrE@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZ4mainENK3$_1clERKN7httplib7RequestERNS0_8ResponseENSt15__exception_ptr13exception_ptrE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "failed-response",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. It is the response that the HTTP server gave to the route handler that threw, so its status, headers and body can hold whatever that handler had already written. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, with its local variable res",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZ4mainENK3$_1clERKN7httplib7RequestERNS0_8ResponseENSt15__exception_ptr13exception_ptrE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "caught-exception",
+      "kind": "caller_obligation",
+      "statement": "error is a live std::exception_ptr, one pointer that is not null, and does not overlap res. Server::handle_connection catches whatever a route handler throws and passes the result of std::current_exception, which is not null while an exception is being handled. Nothing is said about the type of the exception or about its text, which can contain data from the client or from another service.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, inside its catch block",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(error, 8) ∧ aligned(error, 8) ∧ initialized(error, 8) ∧ ptr(error) ≠ null ∧ separate(res, 88, error, 8)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, the catch block",
+        "C++17 [propagation]: current_exception refers to the exception that is being handled"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZZ4mainENK3$_1clERKN7httplib7RequestERNS0_8ResponseENSt15__exception_ptr13exception_ptrE@app/src/api.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZ4mainENK3$_1clERKN7httplib7RequestERNS0_8ResponseENSt15__exception_ptr13exception_ptrE@app/src/api.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL, nlohmann-json, TurboJPEG and libzip. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time, and every statement about this component assumes that. The deployed server asks for two worker threads, so two handlers can run at once, and a result says nothing about what they do to each other. The handlers share the environment, the regular expressions that are built on first use and the stream std::cerr."
+    },
+    {
+      "subject": "TLS (CAMERA_TLS_CERT, CAMERA_TLS_KEY and the settings that main makes)",
+      "reason": "The replacement for OpenSSL only records the file names and the settings, and the server of the analysed build sends and receives plain text. The deployed server uses OpenSSL. No model covers the protocol, the certificate or the settings, so nothing here says that a connection is private or who is at its other end."
+    },
+    {
+      "subject": "exceptions that the functions here throw",
+      "reason": "subject, handle and exchange throw camera::Problem on purpose for bad input and for services that do not answer. They rely on the server to catch it and to call the exception handler, which turns it into its status and any other std::exception into status 500. A statement that such a function throws nothing is false by design."
+    },
+    {
+      "subject": "the routes that main registers from other files",
+      "reason": "main calls one register function for each of the other source files with routes, for example register_game_routes. Those functions and their handlers have contracts of their own, such as smoke-app-games, smoke-app and smoke-app-saves."
+    },
+    {
+      "subject": "the login service (http://127.0.0.1:8091/internal/introspect)",
+      "reason": "subject asks it about every access token. It accepts only an answer which says that the token is active, was issued for this server and has not expired, and it returns only the names alice and bob. The answer can differ for identical requests and has no size limit. Nothing here says that the answer is right or that the login service sent it."
+    },
+    {
+      "subject": "the storage service (http://storage:8090)",
+      "reason": "handle sends the user name in the header X-Subject and relies on the storage service to accept that header only from this server and to decide who may read, add or delete a photo. Its status, headers and body are data from another program, can differ for identical requests and have no size limit."
+    },
+    {
+      "subject": "the photo checks (camera::coordinates, camera::photo and camera::collection)",
+      "reason": "exchange relies on them to reject bad coordinates, images and archives and to return JSON values. They have a contract of their own, smoke-app-media."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "subject relies on parse to throw parse_error for malformed text, on at to throw for a missing member, on get to throw for a value of another type and on the comparison to be true only for equal text. The replies rely on dump to return complete, correctly escaped text. The login service chooses the text that subject parses, including how deeply it is nested. Identical calls give identical results."
+    },
+    {
+      "subject": "the system clock (std::time)",
+      "reason": "Whether an access token has expired is only as right as the host's clock. The operator can set it, and it can go backwards. Two identical requests can see different times."
+    },
+    {
+      "subject": "memory while requests are handled",
+      "reason": "No assumption says that memory requests succeed in subject, handle, exchange, the exception handler or main. The answers of the login and storage services have no size limit, and main runs for as long as the server does."
+    },
+    {
+      "subject": "the standard library (std::regex, std::smatch, std::exception_ptr and std::cerr)",
+      "reason": "subject relies on its pattern to accept only a token of 43 letters, digits, underscores and hyphens, and on C++ to set the pattern up once and completely. No expression can state what such an object holds before a call. The exception handler writes one constant line to std::cerr. Identical calls of the regular expressions give identical results."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL, nlohmann-json, TurboJPEG and libzip from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
+      "assumptions": [
+        "login-request",
+        "client-object",
+        "new-client",
+        "photo-request",
+        "handler-response",
+        "new-response",
+        "captured-request",
+        "captured-locals",
+        "storage-client",
+        "failed-request",
+        "failed-response"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    }
+  ]
+}

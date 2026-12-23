@@ -1,0 +1,1070 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-meter",
+  "title": "Smoke C++ edge daemon: the LEVEL and WINDOW commands, a level curve and a window of samples",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.LevelWindow.LevelWindow:66b57f807c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LevelWindow::LevelWindow",
+      "linkage_name": "_ZN12_GLOBAL__N_111LevelWindowC2Ev",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 34,
+      "end_line": 49,
+      "preconditions": [
+        {
+          "precondition_id": "window-variable",
+          "statement": "this points to 272 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 272) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "window-variable"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LevelWindow.clear:8a2fe36df1",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LevelWindow::clear",
+      "linkage_name": "_ZN12_GLOBAL__N_111LevelWindow5clearEv",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 78,
+      "end_line": 82,
+      "preconditions": [
+        {
+          "precondition_id": "window-variable",
+          "statement": "this points to 272 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 272) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "window-variable"
+          ]
+        },
+        {
+          "precondition_id": "window-range",
+          "statement": "The size is between 1 and 64, the start between 0 and 63 and the count between 0 and 64.",
+          "lean_expr": "1 ≤ i32(this_ + 256) ∧ i32(this_ + 256) ≤ 64 ∧ 0 ≤ i32(this_ + 260) ∧ i32(this_ + 260) ≤ 63 ∧ 0 ≤ i32(this_ + 264) ∧ i32(this_ + 264) ≤ 64",
+          "assumption_ids": [
+            "window-range"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LevelWindow.count:06b1d9cf48",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LevelWindow::count",
+      "linkage_name": "_ZNK12_GLOBAL__N_111LevelWindow5countEv",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 39,
+      "end_line": 39,
+      "preconditions": [
+        {
+          "precondition_id": "window-variable",
+          "statement": "this points to 272 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 272) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "window-variable"
+          ]
+        },
+        {
+          "precondition_id": "window-range",
+          "statement": "The size is between 1 and 64, the start between 0 and 63 and the count between 0 and 64.",
+          "lean_expr": "1 ≤ i32(this_ + 256) ∧ i32(this_ + 256) ≤ 64 ∧ 0 ≤ i32(this_ + 260) ∧ i32(this_ + 260) ≤ 63 ∧ 0 ≤ i32(this_ + 264) ∧ i32(this_ + 264) ≤ 64",
+          "assumption_ids": [
+            "window-range"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LevelWindow.drop_oldest:d9d53af67e",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LevelWindow::drop_oldest",
+      "linkage_name": "_ZN12_GLOBAL__N_111LevelWindow11drop_oldestEv",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 52,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "window-variable",
+          "statement": "this points to 272 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 272) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "window-variable"
+          ]
+        },
+        {
+          "precondition_id": "window-range",
+          "statement": "The size is between 1 and 64, the start between 0 and 63 and the count between 0 and 64.",
+          "lean_expr": "1 ≤ i32(this_ + 256) ∧ i32(this_ + 256) ≤ 64 ∧ 0 ≤ i32(this_ + 260) ∧ i32(this_ + 260) ≤ 63 ∧ 0 ≤ i32(this_ + 264) ∧ i32(this_ + 264) ≤ 64",
+          "assumption_ids": [
+            "window-range"
+          ]
+        },
+        {
+          "precondition_id": "window-samples",
+          "statement": "Each number in the ring is between 0 and 33554431.",
+          "lean_expr": "every(i, 64, 0 ≤ i32(this_ + 4 * i) ∧ i32(this_ + 4 * i) ≤ 33554431)",
+          "assumption_ids": [
+            "window-samples"
+          ]
+        },
+        {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+          "assumption_ids": [
+            "window-sum"
+          ]
+        },
+        {
+          "precondition_id": "window-not-empty",
+          "statement": "The window has at least one sample.",
+          "lean_expr": "1 ≤ i32(this_ + 264)",
+          "assumption_ids": [
+            "window-not-empty"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LevelWindow.mean:c392553005",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LevelWindow::mean",
+      "linkage_name": "_ZNK12_GLOBAL__N_111LevelWindow4meanEv",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 40,
+      "end_line": 40,
+      "preconditions": [
+        {
+          "precondition_id": "window-variable",
+          "statement": "this points to 272 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 272) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "window-variable"
+          ]
+        },
+        {
+          "precondition_id": "window-range",
+          "statement": "The size is between 1 and 64, the start between 0 and 63 and the count between 0 and 64.",
+          "lean_expr": "1 ≤ i32(this_ + 256) ∧ i32(this_ + 256) ≤ 64 ∧ 0 ≤ i32(this_ + 260) ∧ i32(this_ + 260) ≤ 63 ∧ 0 ≤ i32(this_ + 264) ∧ i32(this_ + 264) ≤ 64",
+          "assumption_ids": [
+            "window-range"
+          ]
+        },
+        {
+          "precondition_id": "window-samples",
+          "statement": "Each number in the ring is between 0 and 33554431.",
+          "lean_expr": "every(i, 64, 0 ≤ i32(this_ + 4 * i) ∧ i32(this_ + 4 * i) ≤ 33554431)",
+          "assumption_ids": [
+            "window-samples"
+          ]
+        },
+        {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+          "assumption_ids": [
+            "window-sum"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LevelWindow.push:4f403923ed",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LevelWindow::push",
+      "linkage_name": "_ZN12_GLOBAL__N_111LevelWindow4pushEi",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 58,
+      "end_line": 65,
+      "preconditions": [
+        {
+          "precondition_id": "window-variable",
+          "statement": "this points to 272 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 272) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "window-variable"
+          ]
+        },
+        {
+          "precondition_id": "window-range",
+          "statement": "The size is between 1 and 64, the start between 0 and 63 and the count between 0 and 64.",
+          "lean_expr": "1 ≤ i32(this_ + 256) ∧ i32(this_ + 256) ≤ 64 ∧ 0 ≤ i32(this_ + 260) ∧ i32(this_ + 260) ≤ 63 ∧ 0 ≤ i32(this_ + 264) ∧ i32(this_ + 264) ≤ 64",
+          "assumption_ids": [
+            "window-range"
+          ]
+        },
+        {
+          "precondition_id": "window-count",
+          "statement": "The count is at most the size.",
+          "lean_expr": "i32(this_ + 264) ≤ i32(this_ + 256)",
+          "assumption_ids": [
+            "window-count"
+          ]
+        },
+        {
+          "precondition_id": "window-samples",
+          "statement": "Each number in the ring is between 0 and 33554431.",
+          "lean_expr": "every(i, 64, 0 ≤ i32(this_ + 4 * i) ∧ i32(this_ + 4 * i) ≤ 33554431)",
+          "assumption_ids": [
+            "window-samples"
+          ]
+        },
+        {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+          "assumption_ids": [
+            "window-sum"
+          ]
+        },
+        {
+          "precondition_id": "sample-range",
+          "statement": "sample is between 0 and 33554431.",
+          "lean_expr": "0 ≤ sample.toInt ∧ sample.toInt ≤ 33554431",
+          "assumption_ids": [
+            "sample-range"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.LevelWindow.resize:53868c1bd4",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::LevelWindow::resize",
+      "linkage_name": "_ZN12_GLOBAL__N_111LevelWindow6resizeEl",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 67,
+      "end_line": 76,
+      "preconditions": [
+        {
+          "precondition_id": "window-variable",
+          "statement": "this points to 272 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 272) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "window-variable"
+          ]
+        },
+        {
+          "precondition_id": "window-range",
+          "statement": "The size is between 1 and 64, the start between 0 and 63 and the count between 0 and 64.",
+          "lean_expr": "1 ≤ i32(this_ + 256) ∧ i32(this_ + 256) ≤ 64 ∧ 0 ≤ i32(this_ + 260) ∧ i32(this_ + 260) ≤ 63 ∧ 0 ≤ i32(this_ + 264) ∧ i32(this_ + 264) ≤ 64",
+          "assumption_ids": [
+            "window-range"
+          ]
+        },
+        {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+          "assumption_ids": [
+            "window-sum"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.curve_position:d4bbe9534e",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::curve_position",
+      "linkage_name": "_ZN12_GLOBAL__N_114curve_positionEii",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 30,
+      "end_line": 31,
+      "preconditions": [
+        {
+          "precondition_id": "level-range",
+          "statement": "level is between 0 and 1000 and headroom between 0 and 200.",
+          "lean_expr": "0 ≤ level.toInt ∧ level.toInt ≤ 1000 ∧ 0 ≤ headroom.toInt ∧ headroom.toInt ≤ 200",
+          "assumption_ids": [
+            "level-range"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.curve_value:d151c4f3f2",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::curve_value",
+      "linkage_name": "_ZN12_GLOBAL__N_111curve_valueEii",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 23,
+      "end_line": 28,
+      "preconditions": [
+        {
+          "precondition_id": "curve-range",
+          "statement": "step is between 0 and 64 and frac between 0 and 15, and frac is 0 if step is 64.",
+          "lean_expr": "0 ≤ step.toInt ∧ step.toInt ≤ 64 ∧ 0 ≤ frac.toInt ∧ frac.toInt ≤ 15 ∧ (step.toInt = 64 → frac.toInt = 0)",
+          "assumption_ids": [
+            "curve-range"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.push_sample:3ce8b78ef2",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::push_sample",
+      "linkage_name": "_ZN12_GLOBAL__N_111push_sampleEPNS_11LevelWindowEl",
+      "unit": "src/meter.cpp",
+      "source_path": "src/meter.cpp",
+      "start_line": 84,
+      "end_line": 90,
+      "preconditions": [
+        {
+          "precondition_id": "window-variable",
+          "statement": "window points to 272 bytes of live, aligned memory.",
+          "lean_expr": "writable(window, 272) ∧ aligned(window, 4)",
+          "assumption_ids": [
+            "window-variable"
+          ]
+        },
+        {
+          "precondition_id": "window-range",
+          "statement": "The size is between 1 and 64, the start between 0 and 63 and the count between 0 and 64.",
+          "lean_expr": "1 ≤ i32(window + 256) ∧ i32(window + 256) ≤ 64 ∧ 0 ≤ i32(window + 260) ∧ i32(window + 260) ≤ 63 ∧ 0 ≤ i32(window + 264) ∧ i32(window + 264) ≤ 64",
+          "assumption_ids": [
+            "window-range"
+          ]
+        },
+        {
+          "precondition_id": "window-count",
+          "statement": "The count is at most the size.",
+          "lean_expr": "i32(window + 264) ≤ i32(window + 256)",
+          "assumption_ids": [
+            "window-count"
+          ]
+        },
+        {
+          "precondition_id": "window-samples",
+          "statement": "Each number in the ring is between 0 and 33554431.",
+          "lean_expr": "every(i, 64, 0 ≤ i32(window + 4 * i) ∧ i32(window + 4 * i) ≤ 33554431)",
+          "assumption_ids": [
+            "window-samples"
+          ]
+        },
+        {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(window + 4 * i) if (i32(window + 260) ≤ i ∧ i < i32(window + 260) + i32(window + 264)) ∨ i + 64 < i32(window + 260) + i32(window + 264)) = i32(window + 268)",
+          "assumption_ids": [
+            "window-sum"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "read_level:e716a30269",
+      "role": "entry",
+      "qualified_name": "read_level",
+      "linkage_name": "_Z10read_levelPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/meter.cpp",
+      "start_line": 94,
+      "end_line": 106,
+      "preconditions": [
+        {
+          "precondition_id": "level-text",
+          "statement": "spec is a zero-terminated text of at most 1017 bytes, chosen by the client.",
+          "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1017",
+          "assumption_ids": [
+            "level-text"
+          ]
+        },
+        {
+          "precondition_id": "level-answer",
+          "statement": "out is an empty std::string that does not overlap spec.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, spec, strlen(spec) + 1)",
+          "assumption_ids": [
+            "level-answer"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "run_window_script:61ccfa6d3c",
+      "role": "entry",
+      "qualified_name": "run_window_script",
+      "linkage_name": "_Z17run_window_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/meter.cpp",
+      "start_line": 108,
+      "end_line": 127,
+      "preconditions": [
+        {
+          "precondition_id": "window-text",
+          "statement": "script is a zero-terminated text of at most 1016 bytes, chosen by the client.",
+          "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1016",
+          "assumption_ids": [
+            "window-text"
+          ]
+        },
+        {
+          "precondition_id": "window-answer",
+          "statement": "out is an empty std::string that does not overlap script.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+          "assumption_ids": [
+            "window-answer"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "level-range",
+      "kind": "caller_obligation",
+      "statement": "level is between 0 and 1000 and headroom between 0 and 200. read_level takes both from read_bounded_int with these limits, and headroom is 60 if the client sends none.",
+      "guarantor": "caller",
+      "guarantor_detail": "read_level, which checks both numbers",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ level.toInt ∧ level.toInt ≤ 1000 ∧ 0 ≤ headroom.toInt ∧ headroom.toInt ≤ 200",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp read_level: read_bounded_int"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114curve_positionEii@src/meter.cpp",
+          "sha256": "81bfb056cdeddb152c816e69745f979d2a7135c9d4a8dbc0eb9c94f971708fa7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "03d0428e06b86013bce46cac2f5f82f5f395a89e8600aa9c5863890f8fc05572"
+        }
+      ]
+    },
+    {
+      "assumption_id": "curve-range",
+      "kind": "caller_obligation",
+      "statement": "step is between 0 and 64 and frac between 0 and 15, and frac is 0 if step is 64. read_level passes the quotient and the remainder by 16 of a position from curve_position. With a level from 0 to 1000 and a headroom that is not negative, the position is between 0 and 1024.",
+      "guarantor": "caller",
+      "guarantor_detail": "read_level, which divides the position by 16",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ step.toInt ∧ step.toInt ≤ 64 ∧ 0 ≤ frac.toInt ∧ frac.toInt ≤ 15 ∧ (step.toInt = 64 → frac.toInt = 0)",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp read_level: curve_value(position / kFracSteps, position % kFracSteps)",
+        "src/meter.cpp curve_position"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111curve_valueEii@src/meter.cpp",
+          "sha256": "11b26b568c18b119e04a504ec56c22c3e55a9795f444920903f87cf23615c82b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "03d0428e06b86013bce46cac2f5f82f5f395a89e8600aa9c5863890f8fc05572"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114curve_positionEii@src/meter.cpp",
+          "sha256": "88077d3974fb6197c6a3d8e2758bf916ee5cf1bee53448a850700faad9ff2e8a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "window-variable",
+      "kind": "caller_obligation",
+      "statement": "The LevelWindow is 272 bytes of live, aligned memory. The only one is the local variable window of run_window_script, which is constructed before the first call.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_window_script, which owns the variable",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 272) ∧ aligned(this_, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp run_window_script: LevelWindow window"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow11drop_oldestEv@src/meter.cpp",
+          "sha256": "ba8425d1afabdd5a46d21a2f755dc7279387288d7118f8b55a1ae532d6d25c72"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow4pushEi@src/meter.cpp",
+          "sha256": "9d890804b995de26eba220fa1fe915237cf8a973ef71eae72f3e0388cae110a1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow5clearEv@src/meter.cpp",
+          "sha256": "94b84ed24674917826deeb508a92feffaf0ec95bb14461683f0d1d357af4f820"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow6resizeEl@src/meter.cpp",
+          "sha256": "0e4995a85392f41f64a6b8c5808ce3ca509850c8aaad077d64a86b73da5e2f92"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindowC2Ev@src/meter.cpp",
+          "sha256": "cacd479f8aa556ab54cebfc3e712aa5f7582dff9429714dced7ca1daa8201a93"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111push_sampleEPNS_11LevelWindowEl@src/meter.cpp",
+          "sha256": "4129cf9c1d070a0820c00b28e37f6b7bdce62364391b348b78a27b4128f54336"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow4meanEv@src/meter.cpp",
+          "sha256": "2cb1a018e5ab197ab750ec225fdce17286ffb02b906d203138824399ff900ec9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow5countEv@src/meter.cpp",
+          "sha256": "c6eaf5033352f247fa5b86c30894ef414cada9ad49d3e0c8e7ee49d82aafbd12"
+        }
+      ]
+    },
+    {
+      "assumption_id": "window-range",
+      "kind": "data_invariant",
+      "statement": "The size of a LevelWindow is between 1 and 64, its start between 0 and 63, and its count between 0 and 64. The constructor makes an empty window of size 16. push, resize, clear and drop_oldest have to keep this, and count, mean and push_sample write no field themselves. It holds until the object is gone.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LevelWindow, whose fields are private, and push_sample, which calls push",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ i32(this_ + 256) ∧ i32(this_ + 256) ≤ 64 ∧ 0 ≤ i32(this_ + 260) ∧ i32(this_ + 260) ≤ 63 ∧ 0 ≤ i32(this_ + 264) ∧ i32(this_ + 264) ≤ 64",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp class LevelWindow"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow11drop_oldestEv@src/meter.cpp",
+          "sha256": "a5bc49bbed4da0ab9493376d3baebde254f5a33057ec97994d9730d6abff344e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow4pushEi@src/meter.cpp",
+          "sha256": "8551e119c4aa8213e7061c0341778a6cfa0cef86a50d62373cb44330f0199890"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow5clearEv@src/meter.cpp",
+          "sha256": "f9769b161ce53bbc12b7e24f70e32f50df2dcec7762add972da5b20718e5952f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow6resizeEl@src/meter.cpp",
+          "sha256": "eb3e371c8245326c102bff321513dae2863bf6450e2198aad57607d81008a29c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindowC2Ev@src/meter.cpp",
+          "sha256": "ae2081f36658fabb209f526b55bcc76ec9bdd3f1d487cb243ec07231f37ebacc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111push_sampleEPNS_11LevelWindowEl@src/meter.cpp",
+          "sha256": "3ee89e4cd7a5fd76990851854ec1d7e2053578e5b3cfe9a08933e44eae91f8ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow4meanEv@src/meter.cpp",
+          "sha256": "2bf95db36bd9361c57f8e98a8ffdd23bbd6c83ad95843b3cc707120e6e2ce047"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow5countEv@src/meter.cpp",
+          "sha256": "54877fb8e864c0333424d5f52ad12d2f7740cc5dce52880353f64e15ad87c30f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LevelWindow"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LevelWindow.LevelWindow:66b57f807c"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LevelWindow.push:4f403923ed",
+          "anonymous-namespace-.LevelWindow.resize:53868c1bd4",
+          "anonymous-namespace-.LevelWindow.clear:8a2fe36df1",
+          "anonymous-namespace-.LevelWindow.count:06b1d9cf48",
+          "anonymous-namespace-.LevelWindow.mean:c392553005",
+          "anonymous-namespace-.LevelWindow.drop_oldest:d9d53af67e",
+          "anonymous-namespace-.push_sample:3ce8b78ef2"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.push_sample:3ce8b78ef2",
+            "lean_expr": "1 ≤ i32(window + 256) ∧ i32(window + 256) ≤ 64 ∧ 0 ≤ i32(window + 260) ∧ i32(window + 260) ≤ 63 ∧ 0 ≤ i32(window + 264) ∧ i32(window + 264) ≤ 64"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "window-count",
+      "kind": "data_invariant",
+      "statement": "The count of a LevelWindow is at most its size. The constructor makes an empty window of size 16. resize sets the new size first and then drops samples until this holds again, so it does not hold in between. No other function than drop_oldest runs then, and drop_oldest does not need it. It holds until the object is gone.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LevelWindow, whose fields are private, and push_sample, which calls push",
+      "formal_role": "hypothesis",
+      "lean_expr": "i32(this_ + 264) ≤ i32(this_ + 256)",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp class LevelWindow"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow11drop_oldestEv@src/meter.cpp",
+          "sha256": "a5bc49bbed4da0ab9493376d3baebde254f5a33057ec97994d9730d6abff344e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow4pushEi@src/meter.cpp",
+          "sha256": "8551e119c4aa8213e7061c0341778a6cfa0cef86a50d62373cb44330f0199890"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow5clearEv@src/meter.cpp",
+          "sha256": "f9769b161ce53bbc12b7e24f70e32f50df2dcec7762add972da5b20718e5952f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow6resizeEl@src/meter.cpp",
+          "sha256": "eb3e371c8245326c102bff321513dae2863bf6450e2198aad57607d81008a29c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindowC2Ev@src/meter.cpp",
+          "sha256": "ae2081f36658fabb209f526b55bcc76ec9bdd3f1d487cb243ec07231f37ebacc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111push_sampleEPNS_11LevelWindowEl@src/meter.cpp",
+          "sha256": "3ee89e4cd7a5fd76990851854ec1d7e2053578e5b3cfe9a08933e44eae91f8ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow4meanEv@src/meter.cpp",
+          "sha256": "2bf95db36bd9361c57f8e98a8ffdd23bbd6c83ad95843b3cc707120e6e2ce047"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow5countEv@src/meter.cpp",
+          "sha256": "54877fb8e864c0333424d5f52ad12d2f7740cc5dce52880353f64e15ad87c30f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LevelWindow"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LevelWindow.LevelWindow:66b57f807c"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LevelWindow.push:4f403923ed",
+          "anonymous-namespace-.LevelWindow.resize:53868c1bd4",
+          "anonymous-namespace-.LevelWindow.clear:8a2fe36df1",
+          "anonymous-namespace-.LevelWindow.count:06b1d9cf48",
+          "anonymous-namespace-.LevelWindow.mean:c392553005",
+          "anonymous-namespace-.LevelWindow.drop_oldest:d9d53af67e",
+          "anonymous-namespace-.push_sample:3ce8b78ef2"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.push_sample:3ce8b78ef2",
+            "lean_expr": "i32(window + 264) ≤ i32(window + 256)"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "window-samples",
+      "kind": "data_invariant",
+      "statement": "Each of the 64 numbers in the ring of a LevelWindow is between 0 and 33554431. The constructor sets all to 0, and only push writes one, which is the sample it got. It holds until the object is gone.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LevelWindow, whose fields are private, and push_sample, which calls push",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 64, 0 ≤ i32(this_ + 4 * i) ∧ i32(this_ + 4 * i) ≤ 33554431)",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp class LevelWindow"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow11drop_oldestEv@src/meter.cpp",
+          "sha256": "a5bc49bbed4da0ab9493376d3baebde254f5a33057ec97994d9730d6abff344e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow4pushEi@src/meter.cpp",
+          "sha256": "8551e119c4aa8213e7061c0341778a6cfa0cef86a50d62373cb44330f0199890"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow5clearEv@src/meter.cpp",
+          "sha256": "f9769b161ce53bbc12b7e24f70e32f50df2dcec7762add972da5b20718e5952f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow6resizeEl@src/meter.cpp",
+          "sha256": "eb3e371c8245326c102bff321513dae2863bf6450e2198aad57607d81008a29c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindowC2Ev@src/meter.cpp",
+          "sha256": "ae2081f36658fabb209f526b55bcc76ec9bdd3f1d487cb243ec07231f37ebacc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111push_sampleEPNS_11LevelWindowEl@src/meter.cpp",
+          "sha256": "3ee89e4cd7a5fd76990851854ec1d7e2053578e5b3cfe9a08933e44eae91f8ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow4meanEv@src/meter.cpp",
+          "sha256": "2bf95db36bd9361c57f8e98a8ffdd23bbd6c83ad95843b3cc707120e6e2ce047"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow5countEv@src/meter.cpp",
+          "sha256": "54877fb8e864c0333424d5f52ad12d2f7740cc5dce52880353f64e15ad87c30f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LevelWindow"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LevelWindow.LevelWindow:66b57f807c"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LevelWindow.push:4f403923ed",
+          "anonymous-namespace-.LevelWindow.resize:53868c1bd4",
+          "anonymous-namespace-.LevelWindow.clear:8a2fe36df1",
+          "anonymous-namespace-.LevelWindow.count:06b1d9cf48",
+          "anonymous-namespace-.LevelWindow.mean:c392553005",
+          "anonymous-namespace-.LevelWindow.drop_oldest:d9d53af67e",
+          "anonymous-namespace-.push_sample:3ce8b78ef2"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.push_sample:3ce8b78ef2",
+            "lean_expr": "every(i, 64, 0 ≤ i32(window + 4 * i) ∧ i32(window + 4 * i) ≤ 33554431)"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "window-sum",
+      "kind": "data_invariant",
+      "statement": "The sum of a LevelWindow is the sum of the samples in the window. These are count_ numbers of the ring from start_ on, which go on at the beginning after the last one. The constructor and clear make an empty window with the sum 0. push and drop_oldest change the sum and the window one after the other. It holds until the object is gone.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LevelWindow, whose fields are private, and push_sample, which calls push",
+      "formal_role": "hypothesis",
+      "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp class LevelWindow"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow11drop_oldestEv@src/meter.cpp",
+          "sha256": "a5bc49bbed4da0ab9493376d3baebde254f5a33057ec97994d9730d6abff344e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow4pushEi@src/meter.cpp",
+          "sha256": "8551e119c4aa8213e7061c0341778a6cfa0cef86a50d62373cb44330f0199890"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow5clearEv@src/meter.cpp",
+          "sha256": "f9769b161ce53bbc12b7e24f70e32f50df2dcec7762add972da5b20718e5952f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow6resizeEl@src/meter.cpp",
+          "sha256": "eb3e371c8245326c102bff321513dae2863bf6450e2198aad57607d81008a29c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindowC2Ev@src/meter.cpp",
+          "sha256": "ae2081f36658fabb209f526b55bcc76ec9bdd3f1d487cb243ec07231f37ebacc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111push_sampleEPNS_11LevelWindowEl@src/meter.cpp",
+          "sha256": "3ee89e4cd7a5fd76990851854ec1d7e2053578e5b3cfe9a08933e44eae91f8ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow4meanEv@src/meter.cpp",
+          "sha256": "2bf95db36bd9361c57f8e98a8ffdd23bbd6c83ad95843b3cc707120e6e2ce047"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow5countEv@src/meter.cpp",
+          "sha256": "54877fb8e864c0333424d5f52ad12d2f7740cc5dce52880353f64e15ad87c30f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LevelWindow"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LevelWindow.LevelWindow:66b57f807c",
+          "anonymous-namespace-.LevelWindow.clear:8a2fe36df1"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LevelWindow.push:4f403923ed",
+          "anonymous-namespace-.LevelWindow.resize:53868c1bd4",
+          "anonymous-namespace-.LevelWindow.count:06b1d9cf48",
+          "anonymous-namespace-.LevelWindow.mean:c392553005",
+          "anonymous-namespace-.LevelWindow.drop_oldest:d9d53af67e",
+          "anonymous-namespace-.push_sample:3ce8b78ef2"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.push_sample:3ce8b78ef2",
+            "lean_expr": "total(i, 64, i32(window + 4 * i) if (i32(window + 260) ≤ i ∧ i < i32(window + 260) + i32(window + 264)) ∨ i + 64 < i32(window + 260) + i32(window + 264)) = i32(window + 268)"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "window-not-empty",
+      "kind": "caller_obligation",
+      "statement": "The window has at least one sample. push calls drop_oldest only if the count equals the size, which is at least 1, and resize only while the count is above the new size.",
+      "guarantor": "caller",
+      "guarantor_detail": "push and resize, the only callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ i32(this_ + 264)",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp LevelWindow::push and LevelWindow::resize"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow11drop_oldestEv@src/meter.cpp",
+          "sha256": "ba8425d1afabdd5a46d21a2f755dc7279387288d7118f8b55a1ae532d6d25c72"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sample-range",
+      "kind": "caller_obligation",
+      "statement": "sample is between 0 and 33554431. push_sample, the only caller, refuses any other number.",
+      "guarantor": "caller",
+      "guarantor_detail": "push_sample, which checks the number",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ sample.toInt ∧ sample.toInt ≤ 33554431",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp push_sample"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow4pushEi@src/meter.cpp",
+          "sha256": "9d890804b995de26eba220fa1fe915237cf8a973ef71eae72f3e0388cae110a1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "level-text",
+      "kind": "caller_obligation",
+      "statement": "spec is a zero-terminated text of at most 1017 bytes. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word LEVEL and the space after it take 6. handle_studio_request, the only caller, passes the rest of the line without the line end. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, handle_request, which passes part of it, and handle_studio_request, which cuts off the line end and calls the function",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(spec) ∧ strlen(spec) ≤ 1017",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10read_levelPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "level-answer",
+      "kind": "caller_obligation",
+      "statement": "out is an empty std::string that does not overlap spec. handle_studio_request passes a local variable that it has just constructed, and the text lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes its local variable out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, spec, strlen(spec) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp handle_studio_request: std::string out",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z10read_levelPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "window-text",
+      "kind": "caller_obligation",
+      "statement": "script is a zero-terminated text of at most 1016 bytes. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word WINDOW and the space after it take 7. handle_studio_request, the only caller, passes the rest of the line without the line end. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, handle_request, which passes part of it, and handle_studio_request, which cuts off the line end and calls the function",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1016",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17run_window_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "window-answer",
+      "kind": "caller_obligation",
+      "statement": "out is an empty std::string that does not overlap script. handle_studio_request passes a local variable that it has just constructed, and the text lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes its local variable out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp handle_studio_request: std::string out",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z17run_window_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "cpp-library",
+      "analysed": "The C++ library of GCC in the image the program is built in. Its std::string takes 32 bytes: the address of the text, its length, and then the size of a block from new or a text of at most 15 bytes itself.",
+      "deployed": "Not known: nothing in the repository names the C++ library that the daemon is built with. Another one can lay them out in another way.",
+      "assumptions": [
+        "level-answer",
+        "window-answer"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}

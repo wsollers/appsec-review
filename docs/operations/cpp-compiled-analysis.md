@@ -42,6 +42,38 @@ Compiler logs are not heuristically parsed. Normalization accepts only bounded c
 semantics needed by Clang replay, removes output/dependency-generation actions, maps source paths,
 and binds every unit to the case, source snapshot, command hash, compiler image, and source hash.
 
+Normalization also removes options that make a compiler load or run something the build supplied:
+compiler plugins, configuration, specs and response files, `-mllvm`, and replacements for the
+compiler's own programs (`-B`, `-wrapper`). `compiler_options.py` holds the list. Each dropped option
+is recorded once per project, with the number of commands that had it, under
+`dropped_compiler_options` in `cpp-compiled-summary.json`; the project catalog has the same record.
+The record lists at most 50 options and cuts long ones, and `distinct_options` keeps the full count.
+Each normalized command also lists its own under `dropped_options`.
+
+Every other option is handled in one of three ways:
+
+| Option | What happens |
+|---|---|
+| Macros, include paths, forced headers, `-std`, `-x`, `-target`, `-ansi`, `-undef`, `-pthread`, and everything starting with `-f`, `-m` or `-W` | Repeated. This includes options that change what the code means without a macro, such as `-fwrapv`, `-fno-delete-null-pointer-checks`, `-funsigned-char` and `-m32`. |
+| Outputs, messages, debug information, profiling and link options | Not repeated and not recorded, because they do not change what a source file means. |
+| Everything else, such as `-O2`, `-isysroot`, `-nostdinc` and any option the job does not know | Not repeated, and recorded as left out. |
+
+Left-out options are recorded like dropped ones, under `left_out_compiler_options` in the summary and
+the project catalog, and under `left_out_options` in each normalized command. The replay runs without
+optimization, so any level except `-O0` is recorded. It matters because a level sets macros such as
+`__OPTIMIZE__`, which select other code in the system headers; `_FORTIFY_SOURCE`, for example, has no
+effect in the replay. `build_compiler` in each command and `build_compilers` in the summary name the
+compiler the build ran. The replay always uses Clang 18, as C++ when the build ran a C++ compiler or
+the source file has a C++ suffix. The build's compiler version is not known.
+
+An option that can carry macros or include paths (response, configuration and specs files, `-Wp,`
+lists, `-B`, `-isysroot`, `-nostdinc`, `-stdlib`) leaves a gap when it is dropped or left out, because
+the replay may see different code. The gap gives the number of affected commands, the job finishes
+`COMPLETED_WITH_GAPS`, and the compile, AST, IR and Infer coverage is partial. Any other dropped or
+left-out option is not a gap by itself; nearly every build has an optimization level. If a source file
+cannot be replayed without an option, that file gets the usual replay gap. The seeded replays, Infer,
+Clang static analysis, clangd and Joern all use the normalized commands.
+
 Compiles captured from other families (phpize under `buildenv-php`, setuptools under
 `buildenv-python`) keep their absolute system include directories, such as
 `/usr/include/php/20230831/main` and `/usr/include/python3.12`. `tool-native-cpp` installs the same
@@ -181,8 +213,9 @@ accepted-attempt reuse. Checkpointable seeded coverage limitations remain reusab
 disposition map is unchanged.
 
 Use the admitted recovery path for the same frozen application run. Re-executing preparation
-recreates the case root, including its local branch checkpoints; branch reuse therefore depends on
-the prepared case surviving. The [canonical job page](job_cpp_compiled_analysis.md) records these
+recreates the case root and the project's local branch checkpoints; branch reuse therefore depends on
+the prepared case surviving. Checkpoints are kept in the attempt's `checkpoints/<project>/` folder,
+outside the case root that the tool containers can write to. The [canonical job page](job_cpp_compiled_analysis.md) records these
 selective boundaries and the distinction between branch-declared gaps and shard coverage.
 Generic build reuse is decided upstream from source, recipe, dependency, image, probe,
 executor, capture, and handoff identities. An Infer image or adapter change affects Infer

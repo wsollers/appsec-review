@@ -120,7 +120,8 @@ CodeQL `graph` facts, clangd symbols, `debug_symbols`, Clang AST/LLVM IR, `build
 produced-artifact `artifacts` (`job_artifact_indexing`), Ghidra `binary`, DFD, history, and
 non-SAST behavior/PII metadata `tags` (`PiiMetadataRef` carries metadata only)?while excluding
 `job_evidence_collection`, `job_codeql_analysis` SARIF `observations`,
-`job_clang_static_analysis`, `job_cbmc_analysis`, and `job_artifact_security_analysis`.
+`job_clang_static_analysis`, `job_cbmc_analysis`, `job_esbmc_analysis`, and
+`job_artifact_security_analysis`.
 
 Within `scanner_blind = true` cells, `query_observations`, `query_codeql`, the `observations`
 index, and any `asr:tool_observation:` entity or prefix are denied, and

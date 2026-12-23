@@ -23,6 +23,8 @@ ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({
     "job_threat_model_report",
     "job_lean_formalization",
     "job_lean_history",
+    "job_lean_model_generation",
+    "job_lean_correspondence",
 })
 
 
@@ -79,6 +81,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
      ("scanner_correlation", "review_package", "hotspot_context"),
      ("query_observations", "query_precomputed", "coverage")),
     ("cbmc_bounded_analysis", ("job_cbmc_analysis",), "current", ("review_package",),
+     ("find", "search", "coverage")),
+    ("esbmc_bounded_analysis", ("job_esbmc_analysis",), "current", ("review_package",),
      ("find", "search", "coverage")),
     ("clangd_symbols", ("job_cpp_symbol_index",), "current", ("symbol_links",), ("core", "query_precomputed")),
     ("debug_symbols", ("job_debug_symbol_indexing",), "current", (), ("query_debug_symbols", "coverage")),
@@ -162,7 +166,14 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("poc_generation", ("job_poc_generation",), "artifact_only", (), ("coverage",)),
     ("lean_formalization", ("job_lean_formalization",), "artifact_only", (), ("coverage",)),
     ("lean_history", ("job_lean_history",), "artifact_only", (), ("coverage",)),
+    ("lean_model_generation", ("job_lean_model_generation",), "artifact_only", (), ("coverage",)),
+    ("lean_correspondence", ("job_lean_correspondence",), "artifact_only", (), ("coverage",)),
     ("lean_finding_verification", ("job_lean_finding_verification",), "artifact_only", (), ("coverage",)),
+    ("lean_claim_intake", ("job_lean_claim_intake",), "artifact_only", (), ("coverage",)),
+    ("lean_proposition_freeze", ("job_lean_proposition_freeze",), "artifact_only", (), ("coverage",)),
+    ("lean_statement_check", ("job_lean_statement_check",), "artifact_only", (), ("coverage",)),
+    ("lean_determination", ("job_lean_determination",), "artifact_only", (), ("coverage",)),
+    ("lean_round_record", ("job_lean_round_record",), "artifact_only", (), ("coverage",)),
 )
 
 def downstream_consumers(producer: str = "job_inference_security_review") -> tuple[tuple[str, tuple[str, ...]], ...]:

@@ -60,6 +60,7 @@ from appsec_review.jobs.artifacts import (
     SANITIZER_BUILD_SUMMARY,
     VALIDATION_SNAPSHOT,
 )
+from appsec_review.private_index import PRIVATE_JOBS
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest, write_manifest
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord
@@ -115,6 +116,7 @@ _UPSTREAM_REVIEW_JOBS = (
     "job_cpp_symbol_index",
     "job_clang_static_analysis",
     "job_cbmc_analysis",
+    "job_esbmc_analysis",
     "job_cpg_analysis",
     "job_svf_alias_analysis",
     "job_evidence_collection",
@@ -1161,6 +1163,8 @@ def build_job(*, providers: Providers = registry_providers,
         if manifest.get("target_snapshot") != unit.job.source_fingerprint:
             raise ValueError("accepted index snapshot differs from the graph target snapshot")
         job_ids, declarations, consumes = providers()
+        # A reviewer can query what this step writes, so it does not differ when such a job exists.
+        job_ids = tuple(job_id for job_id in job_ids if job_id not in PRIVATE_JOBS)
         registered_jobs = job_ids
         config_sha = getattr(unit.job, "resolved_config_sha256", None)
         resolved_doc = _resolved_document(run_root, config_sha)
@@ -1168,7 +1172,7 @@ def build_job(*, providers: Providers = registry_providers,
             run_root, include_disabled=True, expected_sha256=config_sha).items() if job_id in job_ids}
         resolved_jobs = (resolved_doc.get("jobs") or {})
         disabled = {job_id for job_id, value in resolved_jobs.items()
-                    if not resolved_job_is_enabled(job_id, value)}
+                    if job_id not in PRIVATE_JOBS and not resolved_job_is_enabled(job_id, value)}
         from appsec_review.runtime.registry import builtin_jobs
         jobs_map = builtin_jobs()
         active_steps = _resolved_steps(run_root, expected_sha256=config_sha)
@@ -1177,6 +1181,7 @@ def build_job(*, providers: Providers = registry_providers,
              if name not in jobs_map or jobs_map[name].dispatch is DispatchClass.REVIEW_GRAPH}
             - downstream_jobs()
             - input_matrix.ASYNC_NON_INDEXED_JOBS
+            - PRIVATE_JOBS
         )
         job_ids = tuple(job_id for job_id in job_ids if job_id in active)
         declarations = {job_id: values for job_id, values in declarations.items() if job_id in active}

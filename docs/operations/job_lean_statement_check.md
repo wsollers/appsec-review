@@ -1,0 +1,375 @@
+---
+title: "Checking what each Lean statement says"
+kind: "operations"
+subsystem: "review inference and guidance"
+status: "current"
+jobs: ["job_lean_statement_check"]
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+---
+# Checking what each Lean statement says
+
+## Purpose
+
+A correct proof of the wrong statement could dismiss a real issue. `job_lean_statement_check` asks an
+independent model about each statement that `job_lean_proposition_freeze` published, before anything
+looks for a proof or a counterexample:
+
+- **Each statement:** Does it say that the reported failure cannot happen, at the reported place, for
+  every input the finding covers?
+- **Each assumption the statements rely on:** Does the source support it? An assumption that several
+  findings share is asked about once. This includes assumptions that only the proof of a fact about an
+  object relies on. If functions of several components keep such a fact, each of those components gets
+  its own questions, even when no statement is about it.
+  An overflow in another object, or a write through a dead pointer, is no reason to say that a fact about an
+  object is false, because it is a finding of its own. An overflow from one member into another member of the same
+  object is one. A description of an outside function is false if it leaves out an exception that the function's
+  documentation allows.
+- **The kind of each assumption:** Is this really something the caller or another named party sees to?
+  If it is true only because of what the program stored earlier, it has to be proved as a fact about an
+  object, and the answer is `no`. This is not asked about facts that are already filed that way, about
+  outside functions, or about what the model generator adds itself, such as the thread assumptions.
+- **Each entry function that a failure could start from:** Do the listed conditions rule out every call
+  that the program can never make? A missing limit is a `no`, even when it has nothing to do with the
+  failure. It is asked once for each function. An entry that nothing is known to call
+  is not asked about, and no failure that starts there can confirm a finding.
+- **Each condition that a finding disputes:** Can the input that the finding describes arrive after all? A
+  finding is a false alarm when no caller ever passes what it describes, and a condition of the contract may
+  say so. Then the source has to rule that input out on every path. For a condition about a library, its
+  documentation has to. This is asked once for each statement and condition, about duties of callers, facts
+  about objects and library behavior only.
+
+Each question gets its own model session. The answer is `yes`, `no` or `cannot_tell`, with a reason.
+Only `yes` counts, and the job succeeds whatever the answers are. What each answer is needed for:
+
+| Question | Needed to dismiss a finding | Needed to confirm one |
+| --- | --- | --- |
+| Statement | Yes | Yes |
+| Assumption | Yes | No |
+| Kind of assumption | Yes | No |
+| Input limits | No | Yes, for the entry where the native run started. Not when the whole program was run |
+| Disputed condition | Yes, for every condition that the statement's author marked as disputed | No |
+
+The check of the statement itself accepts that a marked condition leaves out what the finding describes, because
+that is asked separately. It still answers `no` if an unmarked condition or a limit of the author does so, and
+names it. It also answers `no` if a condition assumes that the failure doesn't happen. A condition about something
+that the finding doesn't mention is no reason for a `no` while the reported failure can still happen under it.
+
+When a needed answer is missing or is not `yes`, the finding stays undecided.
+
+The job is off by default. It publishes `NOT_APPLICABLE` when `job_lean_model_generation` published no
+component contract.
+
+## Process
+
+### `check`
+
+One unit, `check.statements`, does all of the work:
+
+1. Read the contracts, inventories, model manifests, statements and claims of this run, and the saved rounds
+   that the settings of [`job_lean_model_generation`](job_lean_model_generation.md#settings) name. Without a
+   claim set nothing can be asked, and one gap says so.
+2. Make the questions of each component and collect the source that each one needs. A question that can't be
+   asked is listed with the reason.
+3. Keep every earlier answer whose content and checker are unchanged.
+4. Ask the other questions in random order, `parallel_questions` at a time, each in its own model session.
+   The request is written before the call, and the response and the answer as soon as they arrive.
+5. Write the round items of each component. A question that several components need is asked once, and its
+   cost counts once.
+6. The output check refuses a question without its answer, request or response, and an answer from any other
+   checker than the configured one.
+
+## Dataflow
+
+```mermaid
+flowchart LR
+  freeze["job_lean_proposition_freeze: statements"] --> job["job_lean_statement_check"]
+  models["job_lean_model_generation: contracts, inventories, manifests"] --> job
+  claims["job_lean_claim_intake: claims"] --> job
+  source["Target source"] --> job
+  saved["Saved earlier rounds: answers"] --> job
+  job <--> model["One model session per question"]
+  job --> answers["Answers, requests and responses"]
+  job --> items["Round items"]
+  answers --> decide["job_lean_determination"]
+```
+
+## Model usage
+
+The model is `models.default`. Each question is one call with a fresh session, and `retry` sets how often a
+failed call is repeated. A call sees its instructions and its own request, and nothing else.
+
+### What the model sees
+
+- the finding's own text and location;
+- the statement in Lean, and a plain-language reading that code generates from its fields;
+- the assumptions;
+- source: the claimed lines, the contract function and the target functions it calls. A question about
+  callers or input limits also shows every known caller and what those call. A question about other
+  threads and signal handlers also shows every function that starts a thread or installs a handler, and
+  what those threads and handlers run. Calls into libraries are recognized by name. A question about a
+  fact shows the functions that the contracts list for it, the other members of those classes, and
+  their callers with what those call. A question about a duty of callers shows what those callers call
+  first. A question about a disputed condition shows the places the finding names, the condition's sources and
+  every known caller. If the build has several compiled versions of the checked function, the request lists
+  each one with its callers and says whether the statement covers it;
+- a list of what was left out because it did not fit. Calls further down are shown a whole step at a
+  time, and the list says how many functions below the last shown step are missing.
+
+Some missing functions are listed by name, because the answer can depend on them:
+
+| List | What is in it | Effect |
+| --- | --- | --- |
+| `NOT SHOWN, BUT THEY MAY CHANGE IT` | For a fact about an object: functions that can get the object, or for which the source doesn't clearly show that they can't | `yes` is ruled out |
+| `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers | `yes` is ruled out |
+| `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
+
+A long list ends in "and N more". In a large program most facts about objects have such a list, so their answer
+is `cannot_tell` and the refutations that rest on them stay undecided. Raising `max_source_characters` shows more.
+
+The request never contains the finding's ID or where it came from, an earlier decision, another tool's
+output, or the reasoning of the model that wrote the statement. The job does not read
+`lean_freeze_round_items` or `lean_proposition_freeze_tool_io`, which hold that reasoning.
+
+### Which model to choose
+
+Choose a different model from the one in `job_lean_proposition_freeze`. The same model is allowed, and
+each record names both.
+
+`claude-sonnet-5.5` and `gemini-4-hydrogen` were compared on seven questions, five of them made up, each
+asked twice. Neither accepted anything wrong. `claude-sonnet-5.5` was right in all 14 answers.
+`gemini-4-hydrogen` was right in 12 and twice refused a correct description of an outside function, mainly
+because its formal text leaves out changes to `errno`. The published descriptions do that on purpose.
+
+In `profiles/copilot-prod-opus-5.6.toml`, `claude-opus-5.6` writes the statements and `claude-sonnet-5.5`
+checks them. Both models come from the same vendor, so they may share blind spots.
+
+## Settings
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Off by default. |
+| `max_source_characters` | Source characters shown with one question. The request lists what did not fit. |
+| `parallel_questions` | Questions asked at the same time. |
+| `models.default` | The checker's model, with its limits. |
+| `retry` | Attempts when a model call fails or its answer cannot be read. |
+
+## Published files
+
+| Artifact | Files |
+| --- | --- |
+| `lean_statement_check` | One file for each answer, including the ones kept from earlier rounds |
+| `lean_statement_check_request` | Exactly what the model was shown for each question asked in this run |
+| `lean_statement_check_response` | The model's reply to each question, with its cost |
+| `lean_statement_check_round_items` | One file for each component: every question, how it ended, and whether its answer was kept |
+
+## Gaps
+
+A question without an answer is a gap. An answer is never one, whatever it says. Each gap names the
+statement, assumption or entry function, and only the findings that need that answer stay undecided.
+`assumption_kind:<name>` is the question about the kind of that assumption. `reported_input:<name>:<hash>` is
+the question about a disputed condition. The hash is missing if the question could not be asked.
+
+| Gap code | Cause | What to do |
+| --- | --- | --- |
+| `producer_reported_gap` with `no answer about` | The call failed, timed out or gave a reply that can't be read, on every attempt. | Read the response file of the question. |
+| `producer_reported_gap` with `could not ask about` | The question can't be put, for example because its finding is not in the claim set, or because nothing is known to call the function whose input a finding disputes. | Read the reason in the round items. |
+| `input_unavailable` | The run has no claim set. | Turn on `job_lean_claim_intake`. |
+
+## Acceptance
+
+Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
+
+- **A. Inputs:** the round items name the claim set, contracts and manifests they are about. They have to be those of
+  this run.
+- **B. Independent comparison:** answer some of the questions yourself from the request alone, before you open the
+  model's answers. Include some that it answered with `yes`, because only those can let a wrong decision
+  through.
+- **C. Gaps:** each gap has to match a question that ended as `failed` or `not_asked` in the round items, and each
+  such question a gap.
+- **D. Baseline:** compare the shares of `yes`, `no` and `cannot_tell`, the number of kept answers and the cost with the
+  previous round. A kept answer must have the same hash as before.
+
+## Resume and invalidation
+
+Resuming the run reuses the finished job and doesn't ask failed questions again. The exception is a job
+that got no answer at all because every call failed or timed out, for example without access to the
+model. Its gaps are retryable, so a resume runs it again once the model can be reached.
+
+An interrupted job starts over and asks its questions again.
+
+From one run to the next, answers are kept through the saved rounds. An earlier answer is kept while the
+checked content and the checker are both unchanged. The checker changes when its model, reasoning
+setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts.
+
+## Checking outside a run
+
+`appsec-review lean check-statement` asks the same questions about files you give it, with the same
+requests, prompt and settings. It can also check test harnesses, which the job does not do. A harness
+file names its `engine`:
+
+| `engine` | What it is | Its answers can support |
+| --- | --- | --- |
+| `cbmc`, `esbmc` | A harness for a bounded checker | Dismissing or confirming |
+| `native` | A test that runs the compiled code, for example with a sanitizer | Confirming only |
+
+```bash
+appsec-review --profile copilot-prod-neon lean check-statement \
+  --contract component-contract.json \
+  --manifest model-manifest.json \
+  --inventory snapshot-inventory.json \
+  --source path/to/target \
+  --claims lean-claim-set.json \
+  --statement frozen-proposition.json \
+  --output new-directory
+```
+
+- `--claims`, `--statement`, `--harness`, `--also` and `--earlier` can be repeated.
+- `--also CONTRACT MANIFEST` adds another component of the same inventory. It is needed when functions of
+  that component keep a fact that a statement relies on. Without it the question about that fact cannot
+  be asked. Statements are checked against the component they name, harnesses against the first one.
+- `--earlier` takes the output of an earlier run and keeps the answers that still hold. An interrupted
+  run can be continued this way.
+- `--requests-only` writes the requests without calling a model.
+- The command writes `lean_statement_check/`, `lean_statement_check_request/`,
+  `lean_statement_check_response/` and `summary.json`. It also prints the summary.
+- It exits with 0 when every question was answered, whatever the answers are. It exits with 1 when a
+  question could not be asked or got no readable answer, or when the input is unusable.
+- It needs the host's image pins, like every command that loads the configuration. In a checkout
+  without them, set `APPSEC_REVIEW_HOST_PINS` to a `host-pins.toml` from this host.
+
+## Limits
+
+The check is one model's judgement and can be wrong. It decides whether a result may be used, and is
+not evidence that a finding is or is not an issue.
+
+<!-- generated:begin job=job_lean_statement_check -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+## Declared job contract
+
+Ask an independent model whether each frozen Lean statement matches its finding and whether the source supports each assumption.
+
+Job: `job_lean_statement_check`. Enabled in the dev recipe: **false**.
+Declarations describe possible work, not successful execution or consumed evidence.
+
+### Steps and tasks
+
+| Step | Task | Workers | Pool | Bound tool or gap | Handler |
+| --- | --- | --- | --- | --- | --- |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L241) |
+
+### Accepted input declarations
+
+| Producer | Dataset | Schema | Channel | Availability | Missing policy |
+| --- | --- | --- | --- | --- | --- |
+| `job_lean_claim_intake` | `lean_claim_set` | `appsec-review/lean-claim-set/1` | current_out | required | reject |
+| `job_lean_proposition_freeze` | `lean_frozen_proposition` | `appsec-review/lean-frozen-proposition/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_component_contract` | `appsec-review/lean-component-contract/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
+
+### Published dataset declarations
+
+| Dataset | Step | Schema | Stage | Indexes | MCP route |
+| --- | --- | --- | --- | --- | --- |
+| `lean_statement_check` | `check` | `appsec-review/lean-statement-check/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_statement_check_request` | `check` | `appsec-review/lean-statement-check-request/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_statement_check_response` | `check` | `appsec-review/statement-check-response/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_statement_check_round_items` | `check` | `appsec-review/lean-statement-check-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+
+Protected and artifact-only routes expose sanitized metadata, not payload access.
+
+### Model and guidance declarations
+
+These are job-level declarations; exact per-task selection is not declared ([T-147](../TODO.md)).
+
+```json
+{
+  "models": {
+    "default": {
+      "max_input_tokens": 128000,
+      "max_output_tokens": 16384,
+      "max_queries": 0,
+      "max_turns": 2,
+      "model": "claude-sonnet-5-5",
+      "provider": "claude-cli",
+      "reasoning": "high",
+      "timeout_seconds": 360
+    }
+  },
+  "retry": {
+    "max_attempts": 3,
+    "retry_on_invalid_output": true,
+    "retry_on_provider_error": true,
+    "retry_on_timeout": true
+  }
+}
+```
+
+- Role: [lean_statement_checker](../generated/guidance.md#roles-lean_statement_checker).
+- Task prompt: `check_lean_statement`.
+- Runtime skill: [lean-statement-check](../generated/guidance.md#runtime_skills-lean-statement-check).
+
+### Test selection
+
+| Tier | Files or selectors |
+| --- | --- |
+| acceptance | None declared |
+| integration | None declared |
+| live | None declared |
+| unit | `tests/unit/job_lean_statement_check/test_answers.py`<br>`tests/unit/job_lean_statement_check/test_command.py`<br>`tests/unit/job_lean_statement_check/test_compiled_versions.py`<br>`tests/unit/job_lean_statement_check/test_contract.py`<br>`tests/unit/job_lean_statement_check/test_job.py`<br>`tests/unit/job_lean_statement_check/test_job_gaps.py`<br>`tests/unit/job_lean_statement_check/test_missing_functions.py`<br>`tests/unit/job_lean_statement_check/test_questions.py`<br>`tests/unit/job_lean_statement_check/test_reported_inputs.py`<br>`tests/unit/job_lean_statement_check/test_shared_facts.py`<br>`tests/unit/job_lean_statement_check/test_signatures.py`<br>`tests/unit/job_lean_statement_check/test_thread_sources.py` |
+
+### Dagster placement
+
+Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **false**.
+
+Declared predecessors: `job_lean_proposition_freeze`.
+
+### Declared dataflow
+
+```mermaid
+flowchart LR
+  job["job_lean_statement_check"]
+  producer0["job_lean_claim_intake"]
+  input0["lean_claim_set"]
+  input_schema0["appsec-review/lean-claim-set/1"]
+  producer0 --> input0 --> job
+  input0 -. schema .-> input_schema0
+  producer1["job_lean_proposition_freeze"]
+  input1["lean_frozen_proposition"]
+  input_schema1["appsec-review/lean-frozen-proposition/1"]
+  producer1 --> input1 --> job
+  input1 -. schema .-> input_schema1
+  producer2["job_lean_model_generation"]
+  input2["lean_component_contract"]
+  input_schema2["appsec-review/lean-component-contract/1"]
+  producer2 --> input2 --> job
+  input2 -. schema .-> input_schema2
+  producer3["job_lean_model_generation"]
+  input3["lean_model_manifest"]
+  input_schema3["appsec-review/lean-model-manifest/1"]
+  producer3 --> input3 --> job
+  input3 -. schema .-> input_schema3
+  producer4["job_lean_model_generation"]
+  input4["lean_snapshot_inventory"]
+  input_schema4["appsec-review/lean-snapshot-inventory/1"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
+  output0["lean_statement_check"]
+  output_schema0["appsec-review/lean-statement-check/1"]
+  job --> output0
+  output0 -. schema .-> output_schema0
+  output1["lean_statement_check_request"]
+  output_schema1["appsec-review/lean-statement-check-request/1"]
+  job --> output1
+  output1 -. schema .-> output_schema1
+  output2["lean_statement_check_response"]
+  output_schema2["appsec-review/statement-check-response/1"]
+  job --> output2
+  output2 -. schema .-> output_schema2
+  output3["lean_statement_check_round_items"]
+  output_schema3["appsec-review/lean-statement-check-round-items/1"]
+  job --> output3
+  output3 -. schema .-> output_schema3
+```
+
+<!-- generated:end -->

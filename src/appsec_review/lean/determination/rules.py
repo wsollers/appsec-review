@@ -5,6 +5,10 @@ location is the operation that would be undefined. Rules about a fault that happ
 example an allocation that is too small, are left out: proving the flagged function safe would not
 answer them. Rules about wraparound are listed as postconditions because unsigned wraparound and
 narrowing are defined behaviour and a proof of no undefined behaviour would dismiss them wrongly.
+
+Rules about a wrong format or a wrong argument name only ``callee_precondition``: the model reports a call that
+breaks the ``format`` clause of a description that way. An endless loop is no fault of the model. A proof of no
+undefined behaviour also shows that every allowed call ends, so it can be dismissed but not confirmed.
 """
 from __future__ import annotations
 
@@ -59,9 +63,10 @@ CWE_HINTS = MappingProxyType({
     **{f"CWE-{number}": (_UB, _LIFETIME) for number in (416, 825)},
     "CWE-415": (_UB, (E.INVALID_FREE,)),
     "CWE-476": (_UB, _NULL),
-    "CWE-457": (_UB, _UNINITIALIZED),
-    "CWE-908": (_UB, _UNINITIALIZED),
+    **{f"CWE-{number}": (_UB, _UNINITIALIZED) for number in (457, 824, 908)},
     "CWE-369": (_UB, (E.DIVISION_BY_ZERO,)),
+    **{f"CWE-{number}": (_UB, (E.CALLEE_PRECONDITION,)) for number in (134, 685, 686, 688)},
+    "CWE-835": (_UB, ()),
     "CWE-190": ((T.NO_UNDEFINED_BEHAVIOR, T.POSTCONDITION), (E.SIGNED_OVERFLOW,)),
     **{f"CWE-{number}": (_POST, ()) for number in (20, 191, 197, 347, 681, 682)},
     **{f"CWE-{number}": (_GUARD, ()) for number in (284, 285, 287, 294, 306, 345, 639, 862, 863)},

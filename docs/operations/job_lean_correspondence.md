@@ -1,0 +1,306 @@
+---
+title: "Comparing Lean models with their native code"
+kind: "operations"
+subsystem: "scanners and evidence collection"
+status: "current"
+jobs: ["job_lean_correspondence"]
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+---
+# Comparing Lean models with their native code
+
+## Purpose
+
+`job_lean_correspondence` measures how far each Lean model from
+[`job_lean_model_generation`](job_lean_model_generation.md) can be trusted. It runs the model and the
+compiled C or C++ function on the same inputs and compares the results. It publishes one record for
+each modeled function. It reads no claims, propositions or results, and decides nothing about a
+finding.
+
+It is off by default and needs `job_lean_model_generation` enabled. It publishes `NOT_APPLICABLE`
+when no component contract is about the target.
+
+## What a record says
+
+| Level | Meaning |
+| --- | --- |
+| `tested` | Every compared input agreed, and the comparison noticed every deliberately wrong model that behaved differently. |
+| `none` | One input disagreed, a wrong model went unnoticed, the function cannot be compared, or the comparison did not finish. `reason` says which. |
+
+This job never reports `bounded` or `proven`. A `tested` record is evidence and not a proof: it covers
+the inputs that were tried. Its lists of unnoticed and never exercised wrong models show how strong
+that evidence is.
+
+`unfinished` is true when the comparison did not run to its end: it failed, the time ran out, or it
+could not start. Such a record says nothing about the function, and the next round compares it again.
+
+### Which build is compared
+
+The native side is an unoptimized test build and never the shipped program. Both sides come from the same
+source and the same compiler arguments, those of the project's own build. If these optimize, `-O0` is added
+after them, for the model and for the native side. The comparison then adds:
+
+- AddressSanitizer and UndefinedBehaviorSanitizer in one build, and MemorySanitizer in a second one.
+- `-D__always_inline__=__unused__`, which gives functions of the C++ library code of their own when the
+  library asks for them to be compiled into their callers only.
+- In the MemorySanitizer build, a changed setting of the C++ library that compiles `std::string` into the
+  program, so that uninitialized reads inside it are seen.
+
+`native_build` in each record holds the compiler, all arguments, the image and the hash of the
+AddressSanitizer binary. A `tested` record therefore says that the model does what the unoptimized code
+does. That an optimized program does the same is the separate assumption `model:front-end-ir`, and this job
+does not test it.
+
+Where C and C++ fix only the sign of a result, or only whether it is zero, as for `memcmp` and `isdigit`,
+the model allows every such value. The model runs with -1, 0 or 1, and the native functions are made to
+return the same.
+
+`float` and `double` values must agree in every bit, and `0.0` differs from `-0.0`. Any two NaNs count as
+equal, because the bits of a NaN that a calculation produces are not fixed.
+
+A structure with unused bytes in a register (`Held n`) is compared byte by byte. A member's byte must have the
+same value on both sides, or have none in the model and be uninitialized in the MemorySanitizer build. The
+other bytes are not compared. Reading the whole structure into the register is no error in the model, so the
+MemorySanitizer build does not check those reads either. It still reports a member without a value where the
+code uses it.
+
+A structure in two registers can have unused bytes too, such as the last four of a pointer and an `int`. The
+model reads each member there, and a member without a value is an error at that read. The MemorySanitizer
+build checks the same bytes at the same read and leaves out only the unused ones.
+
+Some functions cannot be called directly by the comparison: those that take a structure partly in registers
+and partly on the stack, and those that return one in registers of different kinds. They run only as part of a
+function that calls them, and have no record of their own that says `tested`.
+
+Some inputs cannot decide anything. They are counted as inconclusive with the reason, never as agreement:
+
+- The model stops because it does not describe the step, for example the text of a NaN, or a multiply and
+  add whose result depends on whether the processor rounds once or twice.
+- The model reports an uninitialized value in an atomic update or in printed text, or text printed over its
+  own arguments. The sanitizers do not check these.
+
+## Settings
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Off by default. |
+| `total_seconds` | Time for all comparisons of the run, split over the components. The smallest component goes first, and time it does not use passes on to the larger ones. Nothing new starts after it. Preparing a component and comparing a group are not interrupted, so the job can take longer by one of them, which is several minutes on a busy host. |
+| `group_size` | How many functions of one source file are compared together. A smaller group loses less time when a function fails. |
+| `cases` | Inputs for each function. |
+| `seed` | Start value of the input generator. |
+| `controls` | The most wrong models tried for each function. |
+
+Changing `cases`, `seed` or `controls` makes every earlier record out of date. The Lean image and its
+limits come from the settings of `job_lean_model_generation`. The compiled functions that an assumption
+describes instead of a model come from `boundary_functions` in the manifest, so both jobs always use the
+same ones.
+
+### Time and size to expect
+
+On Smoke C++, with the default settings and 2 CPUs, comparing took about 10 to 20 seconds for each
+function and wrote about 80 KiB of transcripts and receipts. The 103 modeled functions of `smoke-core`,
+`smoke-udp` and `smoke-app` took about 30 minutes, well within the default `total_seconds`. While other
+work kept the host busy, a function took 40 to 55 seconds, so allow for that when lowering the limit. A
+round in which nothing changed took 10 seconds for the first two, started no container and wrote no transcript.
+
+## Process
+
+The [job](../../src/appsec_review/jobs/job_lean_correspondence/job.py) decides what to compare and
+publishes the records. The [comparison library](../../src/appsec_review/lean/compare/) makes the inputs,
+runs both sides and judges the results. No AI model is used.
+
+### `compare`
+
+1. Stop with `NOT_APPLICABLE` when `job_lean_model_generation` published no component contract.
+2. For each component, load the contract, the inventory, the manifest and the saved round, and share the
+   remaining time between the components that are left.
+3. Keep every earlier record that still holds (see [Resume and invalidation](#resume-and-invalidation)).
+4. Give `none` with a reason to each function that cannot be compared, for example because it calls code
+   outside the model.
+5. Translate the saved compiler output again and check that the models are the ones the manifest names.
+6. Compare the other functions in groups of one source file, those of the contract first. For each group:
+   1. Generate the inputs, and choose deliberately wrong models.
+   2. Build the native code twice, once for each group of sanitizers, and run every input in both builds.
+   3. Run the model and the wrong models on the same inputs in the Lean container.
+   4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
+7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.
+8. Write one record for each function, the transcripts and the receipts. Check that all of them are there
+   and unchanged.
+
+## Dataflow
+
+```mermaid
+flowchart TD
+  models["job_lean_model_generation: contract, inventory, manifest, saved compiler output"] --> job_lean_correspondence
+  round["Saved round: earlier records"] --> job_lean_correspondence
+  job_lean_correspondence --> holds{"Does the earlier record still hold?"}
+  holds -- yes --> kept["Keep it with the same hash"]
+  holds -- no --> inputs["Generated inputs and wrong models"]
+  inputs --> native["Native code: address and memory sanitizer builds"]
+  inputs --> lean["Lean container: model and wrong models"]
+  native --> judge["Compare results, memory and errors"]
+  lean --> judge
+  judge --> records["lean_function_correspondence: one record per function"]
+  kept --> records
+  judge --> io["lean_correspondence_tool_io: transcripts and receipts"]
+  holds --> items["lean_correspondence_round_items: what happened to each record"]
+```
+
+## Gaps
+
+| Gap | Cause | What to do |
+| --- | --- | --- |
+| `PRODUCER_FAILED` | The comparison of one function failed, also when it was tried alone. | Read the reason and the receipts. The next round tries again. |
+| `TRUNCATED` | Functions were not reached in time. The functions the contract names go first. | Raise `total_seconds`, or run another round. |
+| `PRODUCER_BLOCKED` | No comparison could start for a component, for example because an image is missing or another Lean version made the models. | Fix the cause and rerun the job. |
+| `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
+| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, or a part of the evidence is missing, such as the memory sanitizer build. | Each record says why. |
+| `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read. | Fix the named input. The other components are not affected. |
+
+A disagreement is a result and not a gap. It can be a fault of the model or of the comparison, so the
+reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
+also rest on few inputs when the rest could not be judged: compare `compared` with `inconclusive`.
+
+The job fails only when contracts exist and none of them could be handled.
+
+A resume repeats a finished job that has a retryable gap, and every job after it. So a gap is retryable
+only when no function of any component was compared or kept because no comparison could start, for example
+because an image is missing. When some functions have a result, the gaps of the others are not retryable:
+those functions are tried again in the next round, or when the job is rerun on purpose.
+
+The native code is built in the image the models were made from. That image is named by the saved
+capture and checked by its ID. When image signing is `required`, that image needs a signature too.
+
+## Acceptance
+
+Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
+
+- **A. Inputs:** the contract, inventory and manifest are those of the current `job_lean_model_generation`
+  attempt, and each record names the model hash from that manifest.
+- **B. Independent comparison:** for a few functions, call the native code by hand with inputs from the
+  transcript and compare the results. Include one `tested` function and every kind of disagreement. For a
+  disagreement, read the machine code that ran before blaming either side.
+- **C. Gaps:** every modeled function has exactly one record. Compare the reasons of all `none` records and
+  the gap causes with the expected ones. A `tested` record with few compared inputs or unnoticed wrong
+  models is weak evidence.
+- **D. Baseline:** record the levels of all functions with the commit, the seed and the number of inputs.
+  On the next run, explain every function whose level changed, in either direction.
+
+## Resume and invalidation
+
+`previous_rounds` in the settings of `job_lean_model_generation` names the saved round of each contract.
+A record is kept unchanged, with the same hash, while its function, its model, the contract entries it
+depends on, the Lean toolchain, the compiler, the image and the three comparison settings are the same.
+Anything else is compared again, and the new record has a new identity. A later job then has to decide
+again everything that used the old one.
+
+`correspondence-round-items.json` lists what happened to every record and why. The transcript behind a
+kept record stays with the run that made it.
+
+The saved round holds claim IDs and earlier outcomes for other jobs. This job loads only the contract,
+the inventory and the correspondence records, and does not check the rest of the round.
+
+Within one run, the job is repeated as a whole. A repeated job still keeps the records of the earlier round.
+
+## Published files
+
+| Artifact | Files |
+| --- | --- |
+| `lean_function_correspondence` | `<component>/<hash of the function ID>.json` |
+| `lean_correspondence_round_items` | `<component>/correspondence-round-items.json` |
+| `lean_correspondence_tool_io` | `<component>/transcripts/<transcript hash>.jsonl`, `<component>/receipts/`, and `<component>/notes.json` |
+
+The transcript hash is the one the record names.
+
+<!-- generated:begin job=job_lean_correspondence -->
+<!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
+## Declared job contract
+
+Compare generated Lean models with their native code and keep the records that still hold.
+
+Job: `job_lean_correspondence`. Enabled in the dev recipe: **false**.
+Declarations describe possible work, not successful execution or consumed evidence.
+
+### Steps and tasks
+
+| Step | Task | Workers | Pool | Bound tool or gap | Handler |
+| --- | --- | --- | --- | --- | --- |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L180) |
+
+### Accepted input declarations
+
+| Producer | Dataset | Schema | Channel | Availability | Missing policy |
+| --- | --- | --- | --- | --- | --- |
+| `job_lean_model_generation` | `lean_component_contract` | `appsec-review/lean-component-contract/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
+
+### Published dataset declarations
+
+| Dataset | Step | Schema | Stage | Indexes | MCP route |
+| --- | --- | --- | --- | --- | --- |
+| `lean_correspondence_round_items` | `publish` | `appsec-review/lean-correspondence-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_correspondence_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_function_correspondence` | `publish` | `appsec-review/lean-function-correspondence/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+
+Protected and artifact-only routes expose sanitized metadata, not payload access.
+
+### Model and guidance declarations
+
+No job-level model declaration; absence of a task binding remains [T-147](../TODO.md), not a nonexecution claim.
+
+### Test selection
+
+| Tier | Files or selectors |
+| --- | --- |
+| acceptance | None declared |
+| integration | None declared |
+| live | None declared |
+| unit | `tests/unit/job_lean_correspondence/test_comparing.py`<br>`tests/unit/job_lean_correspondence/test_contract.py`<br>`tests/unit/job_lean_correspondence/test_correspond.py`<br>`tests/unit/job_lean_correspondence/test_job.py` |
+
+### Dagster placement
+
+Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **false**.
+
+Declared predecessors: `job_lean_model_generation`.
+
+### Declared dataflow
+
+```mermaid
+flowchart LR
+  job["job_lean_correspondence"]
+  producer0["job_lean_model_generation"]
+  input0["lean_component_contract"]
+  input_schema0["appsec-review/lean-component-contract/1"]
+  producer0 --> input0 --> job
+  input0 -. schema .-> input_schema0
+  producer1["job_lean_model_generation"]
+  input1["lean_snapshot_inventory"]
+  input_schema1["appsec-review/lean-snapshot-inventory/1"]
+  producer1 --> input1 --> job
+  input1 -. schema .-> input_schema1
+  producer2["job_lean_model_generation"]
+  input2["lean_model_manifest"]
+  input_schema2["appsec-review/lean-model-manifest/1"]
+  producer2 --> input2 --> job
+  input2 -. schema .-> input_schema2
+  producer3["job_lean_model_generation"]
+  input3["lean_model_generation_tool_io"]
+  input_schema3["appsec-review/container-execution/1"]
+  producer3 --> input3 --> job
+  input3 -. schema .-> input_schema3
+  output0["lean_correspondence_round_items"]
+  output_schema0["appsec-review/lean-correspondence-round-items/1"]
+  job --> output0
+  output0 -. schema .-> output_schema0
+  output1["lean_correspondence_tool_io"]
+  output_schema1["appsec-review/container-execution/1"]
+  job --> output1
+  output1 -. schema .-> output_schema1
+  output2["lean_function_correspondence"]
+  output_schema2["appsec-review/lean-function-correspondence/1"]
+  job --> output2
+  output2 -. schema .-> output_schema2
+```
+
+<!-- generated:end -->

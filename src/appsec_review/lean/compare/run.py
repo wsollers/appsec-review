@@ -10,54 +10,122 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import re
 import shutil
 import time
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, Mount
 from appsec_review.lean.extract.capture import Capture, native_request
+from appsec_review.lean.extract.indirect import Table, print_closed
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.library import Key, LeanBuild, Library
+from appsec_review.lean.extract.llir import IRSyntaxError, Layout, Type
+from appsec_review.lean.extract.statics import Storage
 from appsec_review.lean.extract.translate import Refused, Translated
+from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sha256, read_left_file
 
-from .calls import Entry, lean_driver, native_shims
+from . import variables
+from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
-from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome
+from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
+from .pointees import Pointees
 
-RUNTIME = Path(__file__).resolve().parent / "native_runtime.cpp"
+#: A constant or function in the text of a model. Names of other shapes are not compared by address.
+NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
+RUNTIME = ("native_runtime.cpp", "native_case.h")
+CALLS = "native_calls.cpp"
+#: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
+SIGNS = [
+    *("memcmp", "bcmp", "strcmp", "isdigit"),
+    *(f"_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareE{p}" for p in ("RKS4_", "PKc", "mmRKS4_", "mmPKc")),
+]
+#: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
+WRAPPED = {
+    "address": ["malloc", "calloc", *SIGNS, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
+    "memory": ["_Znwm", "_Znam", *SIGNS, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
+}
+#: The standard library asks for some functions to be compiled into their callers only. Without that
+#: request they get code of their own, from the same source, and can be called. ``native_runtime.cpp``
+#: supplies the two that belong to precompiled classes, which get none.
+OWN_CODE = "-D__always_inline__=__unused__"
+#: A header of the standard library, replaced for the memory build. The result compiles std::string into
+#: the unit, where its stores are tracked. The library defines this macro itself, so a flag cannot set it.
+STRINGS = "strings/bits/c++config.h"
+STRINGS_TEXT = """#include_next <bits/c++config.h>
+#undef _GLIBCXX_EXTERN_TEMPLATE
+#define _GLIBCXX_EXTERN_TEMPLATE -1
+"""
 #: Flags of the two native builds. The first two of each are also used to link.
 SANITIZE = {
     "address": [
-        *("-fsanitize=address,undefined", "-fsanitize-coverage=trace-pc-guard,pc-table"),
-        *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer", "-g", "-w"),
+        *("-fsanitize=address,undefined,float-cast-overflow", "-fsanitize-coverage=trace-pc-guard,pc-table"),
+        *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
+        *("-g", "-w", OWN_CODE),
     ],
-    # The macro compiles the standard string templates into the unit, where their stores are tracked.
     "memory": [
         *("-fsanitize=memory", "-fsanitize-coverage=trace-pc-guard,trace-loads"),
-        *("-D_GLIBCXX_EXTERN_TEMPLATE=0", "-fno-omit-frame-pointer", "-g", "-w"),
+        *("-isystem/scratch/strings", "-fno-omit-frame-pointer", "-g", "-w", OWN_CODE),
     ],
 }
 LIBRARIES = ("-lz", "-lcrypto", "-lpthread", "-ldl")
 ALLOCATION_LIMIT_MB = 1
+#: Steps a model may take: loop iterations, and how deep calls nest in a recursive model. Lean keeps a stack
+#: frame for each nested call, and a full stack ends the run of every function in the file.
 FUEL = 1_000_000
+NESTED_FUEL = 5_000
 CASES_PER_COMMAND = 40_000
+_UPDATE = re.compile(r"= (?:atomicrmw|cmpxchg) .*!dbg !(\d+)")
 DEALLOCATORS = {"_ZdlPv": "n", "_ZdlPvm": "n", "_ZdaPv": "a", "_ZdaPvm": "a", "free": "m", "realloc": "m"}
+
+
+def _load_size(layout: Layout, ty: Type | None) -> int | None:
+    try:
+        return layout.size(ty) if ty else None
+    except IRSyntaxError:
+        return None
+
+
+def step_limit(library: Library, key: Key) -> int:
+    return NESTED_FUEL if library.recursive(key) else FUEL
 
 
 @dataclass
 class ControlResult:
     """A deliberately wrong model. ``differs`` is false when no case told it from the real model,
-    which says that the inputs never exercised the rule, or that the change makes no difference."""
+    which says that the inputs never exercised the rule, or that the change makes no difference.
+    ``unseen`` marks one that did behave differently, but only where the native run cannot tell."""
 
     name: str
     detected: bool
     differs: bool
     example: str = ""
+    unseen: bool = False
+
+
+def read_runs(file: Path) -> dict[str, Run]:
+    """Result lines of one run. A last line without its line end was cut short and is no answer."""
+    lines = read_left_file(file).decode().split("\n")[:-1]
+    return dict(parse(x) for x in lines)
+
+
+def binary_digests(folder: Path) -> dict[str, str]:
+    """The digest of each native binary. A build that failed may have left none."""
+    return {name: left_file_sha256(folder / name) for name in SANITIZE if os.path.lexists(folder / name)}
+
+
+def all_answered(who: str, wanted: Sequence[str], got: Mapping[str, Run], detail: str = "") -> None:
+    """A run that stops early says nothing about the cases it did not reach, so its results are not used."""
+    missing = [w for w in wanted if w not in got]
+    if missing:
+        raise RuntimeError(f"{who} answered {len(wanted) - len(missing)} of {len(wanted)} cases. {detail[-1500:]}".strip())
 
 
 @dataclass
@@ -90,6 +158,9 @@ class Comparison:
     #: Command line of the native build that decides agreement, and the digest of each native binary.
     arguments: tuple[str, ...] = ()
     binaries: dict[str, str] = field(default_factory=dict)
+    #: Functions and constants that the inputs refer to and that the published model does not list
+    #: behind its pointers. The compared model lists them too and is otherwise the same.
+    given: tuple[str, ...] = ()
 
     @property
     def agreed(self) -> int:
@@ -144,6 +215,10 @@ class _Plan:
     module: LeanModule
     cases: list[Input]
     variants: list[tuple[str, LeanModule]]
+    #: The library with the functions that these inputs refer to.
+    library: Library
+    #: The function's own module in each variant. ``variants`` holds the closed form of it, if it has one.
+    raws: list[LeanModule] = field(default_factory=list)
 
 
 class Comparer:
@@ -156,6 +231,7 @@ class Comparer:
         self.build, self.work = build, work
         #: Problems that made the evidence weaker without preventing a comparison.
         self.notes: list[str] = []
+        self.pointees = Pointees(library)
 
     # -- preparation
 
@@ -170,45 +246,88 @@ class Comparer:
         if isinstance(t, Refused):
             result.reason = f"not modeled: {t.reasons[0].construct}"
             return result
-        externals = self.library.externals(key)
+        # Those behind a pointer do not count: a case that calls one stays inconclusive.
+        externals = {s for k in self.library.direct(key) for s in self._translated(k).externals}
         if externals:
             result.reason = f"calls {', '.join(sorted(externals)[:3])}, which only an assumption describes"
             return result
         project = self.library.project
         unit = project.units[t.unit]
+        registers = project.registers(t.unit, t.symbol)
         related = []
         for k in self.library.closure(key):
             other = self.library.translated(k)
             if isinstance(other, Translated) and k[0] == t.unit:
                 related.append(other.function)
         try:
-            cases = Generator(unit.module, unit.layout, t.function, related, self.heap(key), seed).generate(count)
-            native_shims([(t.function, unit.layout)])
+            used = variables.variables(project.statics, self.library.state(key))
+            generator = Generator(
+                unit.module, unit.layout, t.function, related, self.heap(key), seed, used, self.pointees, t.unit, registers
+            )
+            cases = generator.generate(count)
+            native_shims([(t.function, unit.layout, registers)])
         except NoGenerator as e:
             result.reason = f"no input generator: {e}"
             return result
-        module = self.library.module(key)
+        names = {x[2:] for c in cases for x in c.names}
+        library, module, table = self.with_given(key, names)
+        if library is not self.library:
+            result.given = tuple(sorted(names - set(self.library.given(key))))
         counted = counting_printer()
         self.library.variant(key, "", counted)
-        variants = []
-        for n, (name, printer) in enumerate(choose(counted, controls)):
+        variants, raws = [], []
+        other = swapped(library, table, names) if table and controls > 0 else None
+        if table and other:
+            variants.append(("a pointer leads to another function", print_closed(library, key, other, suffix="Swapped")))
+        for n, (name, printer) in enumerate(choose(counted, controls - len(variants))):
             m = self.library.variant(key, f"_control{n}", printer)
             text = m.text.replace("import CxxModel\n", "import CxxModel\nimport CxxModel.Wrong\n", 1)
-            variants.append((name, replace(m, text=text)))
-        return _Plan(result, t, module, cases, variants)
+            raws.append(replace(m, text=text))
+            variants.append((name, print_closed(library, key, table, raws[-1]) if table else raws[-1]))
+        return _Plan(result, t, module, cases, variants, library, raws)
+
+    def _translated(self, key: Key) -> Translated:
+        t = self.library.translated(key)
+        assert isinstance(t, Translated)
+        return t
+
+    def with_given(self, key: Key, names: Iterable[str]) -> tuple[Library, LeanModule, Table | None]:
+        """The library, the model of ``key`` and its table once its pointers can also lead to ``names``.
+
+        A model with a longer table than the published one also gets another name, because both can be
+        in use at the same time."""
+        known = set(self.library.given(key))
+        if set(names) <= known or self.library.table(key) is None:
+            return self.library, self.library.entry(key), self.library.table(key)
+        wider = sorted(known | set(names))
+        library = replace(self.library, given=lambda _: wider, tables={}, closed={})
+        table = library.table(key)
+        assert table is not None
+        library.closed[library.canonical(key)] = print_closed(library, key, table, suffix="Compared")
+        return library, library.entry(key), table
 
     # -- the two runs
 
     def native(
-        self, unit: str, plans: Sequence[_Plan], folder: Path, lines: Iterable[str]
+        self, unit: str, plans: Sequence[_Plan], folder: Path, lines: Iterable[str], *, signs: bool = False
     ) -> tuple[dict[str, Run], Coverage]:
+        """Run the cases in both native builds.
+
+        ``signs`` makes functions such as ``memcmp``, whose result C++ leaves open, return what the
+        model picks. Only a comparison may ask for that."""
         project = self.library.project
         captured = self.capture.units[unit]
         extra = self.linked_units(unit, plans)
+        symbols = self.symbols(unit, extra, plans)
+        state = self.variables(plans)
+        hidden = variables.shared_names(project.statics, state, [unit, *extra])
+        local = [s for s in state.values() if variables.file_local(s) and s.name not in hidden]
+        module = project.units[unit].module
         internal = sorted(
             {p.translated.symbol for p in plans if "internal" in p.translated.function.linkage}
+            | {s for name, s in symbols.items() if name[2:] != s}
         )
-        rows = []
+        rows: list[dict[str, Any]] = []
         for n, name in enumerate([unit, *extra]):
             u = self.capture.units[name]
             rows.append(
@@ -217,13 +336,19 @@ class Comparer:
                     "argv": list(u.argv),
                     "cwd": u.cwd,
                     "output": f"unit{n}.o",
-                    "globalize": internal if name == unit else [],
+                    "globalize": sorted({*(internal if name == unit else []), *(s.symbol for s in local if s.unit == name)}),
                 }
             )
         assert captured.ir_path is not None
-        shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
-        (folder / "shims.inc").write_text(shims)
-        shutil.copyfile(RUNTIME, folder / "native_runtime.cpp")
+        layout = project.units[unit].layout
+        shims = native_shims([(t.function, layout, project.registers(unit, t.symbol)) for t in (p.translated for p in plans)])
+        (folder / CALLS).write_text(
+            f"{shims}{native_symbols(symbols)}{variables.native_variables(state, hidden)}"
+            f"const bool lx_signs = {'true' if signs else 'false'};\n")
+        for file in RUNTIME:
+            shutil.copyfile(Path(__file__).resolve().parent / file, folder / file)
+        (folder / STRINGS).parent.mkdir(parents=True, exist_ok=True)
+        (folder / STRINGS).write_text(STRINGS_TEXT)
         (folder / "cases.txt").write_text("\n".join(lines) + "\n")
         result = native_request(
             self.executor,
@@ -233,42 +358,104 @@ class Comparer:
                 "operation": "compare",
                 "units": rows,
                 "sanitize": SANITIZE,
-                "runtime": "native_runtime.cpp",
+                "runtime": [RUNTIME[0], CALLS],
+                "wrapped": WRAPPED,
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,
                 "timeout": 540,
                 "coverage_functions": sorted({p.translated.symbol for p in plans}),
+                "copies": self.copies(plans),
             },
             [Mount(Path(h), t, True) for h, t in self.capture.mounts.items()],
             "4g",
         )
         if "error" in result:
             raise RuntimeError(f"{result['error']}: {result['detail'][-1500:]}")
-        def read(name: str) -> dict[str, Run]:
-            return dict(parse(x) for x in (folder / f"{name}.out").read_text().splitlines())
-
-        runs = read("address")
+        wanted = [f"{n}.{i}" for n, p in enumerate(plans) for i in range(len(p.cases))]
+        runs = read_runs(folder / "address.out")
+        all_answered("the native address build", wanted, runs)
+        runs = {cid: replace(r, symbols=runs["symbols"].symbols) for cid, r in runs.items()}
         if e := result["memory_error"]:
             self.notes.append(f"{unit}: {e['error']}: {e['detail'][-600:]}")
+            nothing = Run("harness", e["error"])
+            runs = {cid: replace(r, memory=nothing) for cid, r in runs.items()}
         else:
-            memory = read("memory")
+            memory = read_runs(folder / "memory.out")
+            all_answered("the native memory build", wanted, memory)
             runs = {cid: replace(r, memory=memory.get(cid)) for cid, r in runs.items()}
+        for name in ("address",) if result["memory_error"] else SANITIZE:
+            if not is_regular(folder / name):
+                raise UnusableFile(f"the native {name} binary is missing or not a regular file")
         return runs, Coverage(result["blocks"], result["paths"], result["taken"])
+
+    def copies(self, plans: Sequence[_Plan]) -> list[tuple[str, str, int, int, int, int]]:
+        """The loads of structures with bytes that need no value: function, file, line, column, size, and a
+        number with a bit for each byte that does.
+
+        A place where the model also has another load of this size is left out, because the native build
+        does not tell the two apart. Its check then stays as it is."""
+        found = set()
+        for key in {k for p in plans for k in p.library.closure(p.result.key)}:
+            t = self.library.translated(key)
+            if not isinstance(t, Translated) or not t.copies:
+                continue
+            unit = self.library.project.units[t.unit]
+            loads = Counter((unit.module.location(i.dbg), _load_size(unit.layout, i.ty))
+                            for b in t.function.blocks for i in b.instrs if i.op == "load")
+            needed: dict[tuple[Any, int], list[int]] = {}
+            for dbg, size, parts in t.copies:
+                bits = sum(1 << at for off, n in parts for at in range(off, off + n))
+                needed.setdefault((unit.module.location(dbg), size), []).append(bits)
+            for (place, size), every in needed.items():
+                if place and len(set(every)) == 1 and loads[place, size] == len(every) and not loads[place, None]:
+                    found.add((t.symbol, *place, size, every[0]))
+        return sorted(found)
+
+    def named(self, plans: Sequence[_Plan]) -> dict[str, tuple[str, str]]:
+        """The constants and functions that the models name, with the unit and symbol of each."""
+        statics = self.library.project.statics
+        texts = [p.library.module(k).text for p in plans for k in p.library.closure(p.result.key)]
+        found = {("f:" if kind == "code" else "g:") + name
+                 for text in (*texts, *(p.module.text for p in plans)) for kind, name in NAMED.findall(text)}
+        found |= {name for p in plans for c in p.cases for name in c.names}
+        return {name: statics.home(name[2:]) for name in sorted(found, key=lambda n: (n[0] != "f", n[2:]))}
+
+    def variables(self, plans: Sequence[_Plan]) -> dict[str, Storage]:
+        out: dict[str, Storage] = {}
+        for p in plans:
+            out |= p.library.state(p.result.key)
+        return out
+
+    def symbols(self, unit: str, extra: Sequence[str], plans: Sequence[_Plan]) -> dict[str, str]:
+        """The linker symbols to look up, by the name in the model.
+
+        A file-local symbol has to be made global for that, so it needs a name no other unit uses."""
+        units = self.library.project.units
+        state = self.variables(plans)
+        out = {}
+        for name, (home, symbol) in self.named(plans).items():
+            if name[2:] in state:
+                continue  # The table of variables has these.
+            if name[2:] == symbol:
+                out[name] = symbol
+            elif home == unit and symbol:
+                if not any(units[u].module.defines_global(symbol) or symbol in units[u].module.defines for u in extra):
+                    out[name] = symbol
+        return out
 
     def linked_units(self, unit: str, plans: Sequence[_Plan]) -> list[str]:
         """Other units whose code the functions reach, including code a contract stands in for."""
-        project = self.library.project
-        out: set[str] = set()
+        out = {home for home, _ in self.named(plans).values() if home}
+        replaced: list[Key] = []
         for p in plans:
-            for k in self.library.closure(p.result.key):
-                t = self.library.translated(k)
-                assert isinstance(t, Translated)
-                for symbol in (*t.contracts, *(c for _, c in t.callees)):
-                    found = project.find(t.unit, symbol)
-                    if found and found[0] != unit:
-                        out.add(found[0])
-        return sorted(out)
+            for k in p.library.closure(p.result.key):
+                t = self._translated(k)
+                out.add(k[0])
+                replaced += [(k[0], symbol) for symbol in (*t.contracts, *t.endings)]
+            table = p.library.table(p.result.key)
+            replaced += table.contracts if table else ()
+        return sorted((out | self.library.project.reached(replaced)) - {unit})
 
     def model(self, plans: Sequence[_Plan], folder: Path) -> tuple[dict[str, Run], dict[str, str]]:
         """Run the models. The second result holds modules that Lean rejected."""
@@ -277,13 +464,15 @@ class Comparer:
         deps: list[str] = []
         lines: list[str] = []
         for n, p in enumerate(plans):
-            closure = [self.library.module(k) for k in self.library.closure(p.result.key)]
-            modules |= {m.name: m.text for m in closure}
+            closure = [p.library.module(k) for k in p.library.closure(p.result.key)]
+            fuel = step_limit(p.library, p.result.key)
+            registers = self.library.project.registers(p.translated.unit, p.translated.symbol)
+            modules |= {m.name: m.text for m in (*closure, *p.raws)}
             deps += [m.name for m in closure]
             for k, m in enumerate([p.module, *(m for _, m in p.variants)]):
                 modules[m.name] = m.text
                 fn = len(entries)
-                entries.append(Entry(p.translated, m))
+                entries.append(Entry(p.translated, m, fuel, p.module if k else None, registers))
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Harness"])
@@ -295,7 +484,7 @@ class Comparer:
             return out, rejected
         deps = [d for d in deps if d not in rejected]
         driver = self.build.folder / "Driver.lean"
-        driver.write_text(lean_driver(kept, [*deps, *(e.module.name for e in kept)], FUEL, ALLOCATION_LIMIT_MB << 20))
+        driver.write_text(lean_driver(kept, [*deps, *(e.module.name for e in kept)], ALLOCATION_LIMIT_MB << 20))
         rows = []
         for ln in lines:
             cid, fn, rest = ln.split(" ", 2)
@@ -313,23 +502,51 @@ class Comparer:
             done = self.build.run(["/bin/bash", "-c", f"{script} ; wait"])
             for part in (0, 1):
                 file = self.build.folder / f"model{part}.txt"
-                text = file.read_text() if file.is_file() else ""
-                out |= dict(parse(x) for x in text.splitlines())
-                if half and not text:
-                    raise RuntimeError(f"the Lean driver failed: {(done.stdout + done.stderr)[-1500:]}")
+                out |= read_runs(file) if os.path.lexists(file) else {}
+            all_answered("the Lean driver", [r.split(" ", 1)[0] for r in chunk], out, f"{done.status}: {done.stdout}{done.stderr}")
         return out, rejected
 
     # -- comparison
 
-    def locate(self, plans: Sequence[_Plan]):
-        project = self.library.project
+    def printed(self, plans: Sequence[_Plan]) -> dict[str, tuple[str, LeanModule]]:
+        """Every module that can blame a site, by the name it uses, with its unit."""
         table: dict[str, tuple[str, LeanModule]] = {}
         for p in plans:
-            for k in self.library.closure(p.result.key):
-                m = self.library.module(k)
-                table[m.name.removeprefix("Model.")] = (self.library.canonical(k)[0], m)
-            for _, m in p.variants:
+            for k in p.library.closure(p.result.key):
+                m = p.library.module(k)
+                table[m.name.removeprefix("Model.")] = (p.library.canonical(k)[0], m)
+            for m in p.raws:
                 table[m.name.removeprefix("Model.")] = (p.translated.unit, m)
+        return table
+
+    def unwatched(self, plans: Sequence[_Plan]):
+        """Tells why the memory build misses an indeterminate value at a site. It does not look at what
+        ``printf`` reads, and takes what an atomic update reads as initialized."""
+        table = self.printed(plans)
+        updates: set[tuple[str, int]] = set()
+        for p in plans:
+            for k in map(p.library.canonical, p.library.closure(p.result.key)):
+                t = p.library.translated(k)
+                assert isinstance(t, Translated)
+                updates |= {(k[0], int(m[1])) for m in map(_UPDATE.search, t.function.lines) if m}
+
+        def why(site: tuple[str, int]) -> str:
+            if site[0] not in table:
+                return ""
+            unit, m = table[site[0]]
+            if site[1] in m.prints:
+                return PRINTING
+            return ATOMIC if (unit, m.sites[site[1]]) in updates else ""
+
+        return why
+
+    def prints(self, plans: Sequence[_Plan]):
+        table = self.printed(plans)
+        return lambda site: site[0] in table and site[1] in table[site[0]][1].prints
+
+    def locate(self, plans: Sequence[_Plan]):
+        project = self.library.project
+        table = self.printed(plans)
 
         def locate(site: tuple[str, int]) -> tuple[str, int] | None:
             if site[0] not in table:
@@ -353,17 +570,17 @@ class Comparer:
         start = time.monotonic()
         model, rejected = self.model(plans, folder)
         lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
-        native, coverage = self.native(unit, plans, folder, lines)
+        native, coverage = self.native(unit, plans, folder, lines, signs=True)
         seconds = (time.monotonic() - start) / len(plans)
-        binaries = {b: hashlib.sha256((folder / b).read_bytes()).hexdigest() for b in SANITIZE if (folder / b).is_file()}
-        locate = self.locate(plans)
+        binaries = binary_digests(folder)
+        locate, blind = self.locate(plans), (self.unwatched(plans), self.prints(plans))
         for n, p in enumerate(plans):
             p.result.seconds, p.result.binaries = seconds, binaries
             p.result.arguments = (*self.capture.units[unit].argv, *SANITIZE["address"])
             if p.module.name in rejected:
                 p.result.reason = f"Lean rejected the model: {rejected[p.module.name][:600]}"
             else:
-                self.score(n, p, native, model, locate, rejected, coverage)
+                self.score(n, p, native, model, locate, blind, rejected, coverage)
             out.append(p.result)
         return out
 
@@ -374,20 +591,27 @@ class Comparer:
         native: Mapping[str, Run],
         model: Mapping[str, Run],
         locate,
+        blind,
         rejected: Mapping[str, str],
         coverage: Coverage,
     ) -> None:
         r = p.result
         missing = Run("harness", "no result line")
         transcript = [{"function": list(r.key), "seed": r.seed, "native": r.binaries}]
-        contracts = self.library.contracts(r.key)
+        if r.given:
+            transcript[0]["given"] = list(r.given)
+        contracts = p.library.replaced(r.key)
+        result = self.library.project.registers(p.translated.unit, p.translated.symbol).result
+        used = frozenset(i for at, size in (result.ranges if result else ()) for i in range(at, at + size))
         differs: set[int] = set()
+        unseen: set[int] = set()
         detected: dict[int, str] = {}
         counted: list[str] = []
         for i, case in enumerate(p.cases):
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
-            context = Case(len(case.buffers), private, contracts, locate)
+            at = variables.places(case)
+            context = Case(len(case.buffers) - len(at), private, contracts, locate, at, *blind, used)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
                 mine = model.get(f"{n}.{i}.{k}", missing)
@@ -416,22 +640,46 @@ class Comparer:
             # Only agreement is evidence, so no other case adds to the coverage.
             if v.result in ("value", "error"):
                 counted.append(f"{n}.{i}")
-            differs |= {k for k in range(1, len(p.variants) + 1) if not same_outcome(here, model.get(f"{n}.{i}.{k}", missing))}
-            if v.result in ("value", "error"):
-                for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
-                    w = verdict(k)
-                    if w.result == "mismatch":
-                        detected[k] = w.why
+            for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
+                shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
+                # Two models can stop at bad pointers on one line and still differ in what follows.
+                apparent = not same_outcome(*shown, locate)
+                other = apparent or not same_outcome(here, model.get(f"{n}.{i}.{k}", missing), locate)
+                if v.result == "failed":
+                    other = False  # The native side did not run, so nothing could tell them apart.
+                w = verdict(k).result if v.result in ("value", "error") else v.result
+                # A model that never ends fails its comparison, so that catches the fault as well.
+                endless = w == "failed" and model.get(f"{n}.{i}.{k}", missing).status == "fuel"
+                if v.result in ("value", "error") and (w == "mismatch" or endless):
+                    detected[k] = verdict(k).why
+                elif other:
+                    (differs if apparent and w != "inconclusive" else unseen).add(k)
         for k, (name, m) in enumerate(p.variants, 1):
             if m.name in rejected:
                 r.controls.append(ControlResult(name, False, True, "Lean rejected the wrong model"))
             else:
-                r.controls.append(ControlResult(name, k in detected, k in differs, detected.get(k, "")))
+                seen = k in detected or k in differs
+                r.controls.append(ControlResult(name, k in detected, seen, detected.get(k, ""), k in unseen and not seen))
         r.covered, r.regions, r.lines_missed = coverage.of(p.translated.symbol, counted)
         summary = describe(r)
         transcript.append({"summary": {k: x for k, x in summary.items() if k not in ("unit", "symbol", "examples")}})
         r.transcript = "".join(json.dumps(x, sort_keys=True, separators=(",", ":")) + "\n" for x in transcript)
         r.transcript_sha256 = hashlib.sha256(r.transcript.encode()).hexdigest()
+
+
+def swapped(library: Library, table: Table, names: Iterable[str]) -> Table | None:
+    """The table with two functions of the same type exchanged, or None if no two can be.
+
+    Functions that the inputs name directly come first, because the cases call them."""
+    direct = set(names)
+    rows = [e for e in table.entries if e.key]
+    rows.sort(key=lambda e: (e.name not in direct, e.name))
+    for n, a in enumerate(rows):
+        for b in rows[n + 1 :]:
+            if a.key != b.key and library.targets[a.name].signature == library.targets[b.name].signature:
+                other = {a.name: b.key, b.name: a.key}
+                return replace(table, entries=tuple(replace(e, key=other.get(e.name, e.key)) for e in table.entries))
+    return None
 
 
 def describe(r: Comparison) -> dict:
@@ -441,6 +689,7 @@ def describe(r: Comparison) -> dict:
         "symbol": r.key[1],
         "tested": r.tested,
         "reason": r.reason,
+        **({"given": list(r.given)} if r.given else {}),
         "cases": r.cases,
         "values": r.values,
         "errors": dict(sorted(r.errors.items())),
@@ -452,6 +701,7 @@ def describe(r: Comparison) -> dict:
         "controls": [len(r.wrong_models), sum(c.detected for c in r.wrong_models)],
         "missed": [c.name for c in r.wrong_models if not c.detected],
         "unexercised": r.unexercised,
+        "unseen": [c.name for c in r.controls if c.unseen],
         "coverage": [r.covered, r.regions],
         "lines_missed": r.lines_missed,
     }

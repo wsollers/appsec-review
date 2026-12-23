@@ -7,10 +7,12 @@ library. The comparison tests replace entries to check that a wrong mapping is c
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import groupby
 
 from .mir import E, Joint, S, T, Ty, free_variables, walk
+from .statics import GlobalData, Storage
 from .translate import Translated, ident
 
 PURE: dict[str, str] = {
@@ -45,21 +47,43 @@ PURE: dict[str, str] = {
     "mulOver": "(BitVec.umulOverflow {0} {1})",
     "addOver": "(BitVec.uaddOverflow {0} {1})",
     "subOver": "(BitVec.usubOverflow {0} {1})",
+    "smulOver": "(BitVec.smulOverflow {0} {1})",
+    "saddOver": "(BitVec.saddOverflow {0} {1})",
+    "ssubOver": "(BitVec.ssubOverflow {0} {1})",
     "zext": "(BitVec.setWidth {w} {0})",
     "sext": "(BitVec.signExtend {w} {0})",
     "trunc": "(BitVec.setWidth {w} {0})",
     "truncb": "(BitVec.getLsbD {0} 0)",
     "b2i": "(b2i {w} {0})",
+    "fadd": "(Fp.add {0} {1})",
+    "fsub": "(Fp.sub {0} {1})",
+    "fmul": "(Fp.mul {0} {1})",
+    "fdiv": "(Fp.div {0} {1})",
+    "fma": "(Fp.fma {0} {1} {2})",
+    "fneg": "(Fp.neg {0})",
+    "fabs": "(Fp.abs {0})",
+    "feq": "(Fp.eq {0} {1})",
+    "flt": "(Fp.lt {0} {1})",
+    "fle": "(Fp.le {0} {1})",
+    "ford": "(Fp.ord {0} {1})",
+    "fclass": "(Fp.isClass {0} {1})",
+    "fcast": "(Fp.cast {w} {0})",
+    "fofS": "(Fp.ofSigned {w} {0})",
+    "fofU": "(Fp.ofUnsigned {w} {0})",
+    "fbits": "(Fp.bits {0})",
+    "address": "(Ptr.loc (.glob {0}) {1})",
+    "function": "(Ptr.loc (.code {0}) 0)",
 }
 
 OPS: dict[str, str] = {
     "ub": "M.ub",
     "ptrRel": "ptrRel",
+    "ext.through": "Ext.through",
 }
 
 REL = {"ult": "(fun i j => decide (i < j))", "ule": "(fun i j => decide (i ≤ j))"}
 REL |= {"ugt": "(fun i j => decide (j < i))", "uge": "(fun i j => decide (j ≤ i))"}
-NO_SITE = {"alloca"}
+NO_SITE = {"alloca", "openAnswer"}
 
 
 @dataclass(frozen=True)
@@ -70,21 +94,39 @@ class Printer:
 
 @dataclass
 class LeanModule:
-    """``sites`` maps each site number to the debug location the statement came from."""
+    """``sites`` maps each site number to the debug location the statement came from, and ``prints``
+    holds the sites of calls of the ``printf`` family."""
 
     name: str
     text: str
     sites: list[int | None]
     needs_fuel: bool
     needs_ext: bool
+    prints: frozenset[int] = frozenset()
+
+
+#: Name and Lean type of a parameter.
+Binder = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class Definitions:
+    """Lean text of one function, and what its last definition takes before the function's own parameters."""
+
+    lines: list[str]
+    fuel: bool
+    ext: bool
+    #: Functions of the same call cycle.
+    peers: list[Binder]
 
 
 def lean_type(ty: Ty) -> str:
     if isinstance(ty, tuple):
         return "(" + " × ".join(lean_type(t) for t in ty) + ")" if ty else "Unit"
-    if ty in ("b", "p", "u", "Z"):
-        return {"b": "Bool", "p": "Ptr", "u": "Unit", "Z": "Int"}[ty]
-    return f"BitVec {ty[1:]}"
+    if ty in ("b", "p", "u", "Z", "F"):
+        return {"b": "Bool", "p": "Ptr", "u": "Unit", "Z": "Int", "F": "List Libc.Fmt"}[ty]
+    kind = {"f": "Fp", "h": "Held"}.get(ty[0], "BitVec")
+    return f"{kind} {ty[1:]}"
 
 
 def argument_type(ty: Ty) -> str:
@@ -92,38 +134,84 @@ def argument_type(ty: Ty) -> str:
     return f"({text})" if " " in text and not text.startswith("(") else text
 
 
+def part_of(ty: str) -> str:
+    """The reading of one part of a structure that a function outside the model returned."""
+    if ty in ("p", "b"):
+        return {"p": "Val.ptr?", "b": "Val.bool?"}[ty]
+    return f"({'Val.fp?' if ty[0] == 'f' else 'Val.int?'} {ty[1:]})"
+
+
 def lean_string(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def block_text(g: GlobalData) -> str:
+    """The contents of a constant: a list of byte values, or parts if some of the bytes hold addresses."""
+    if all(isinstance(x, int) for x in g.data):
+        return f"Block.ofNats {g.align} [{', '.join(str(x) for x in g.data)}]"
+    parts: list[str] = []
+    for stored, run in groupby(g.data, key=lambda x: isinstance(x, tuple)):
+        if not stored:
+            parts.append(f".bytes [{', '.join(str(x) for x in run)}]")
+            continue
+        for x in run:
+            assert isinstance(x, tuple)
+            at, byte = x
+            if byte == 0:
+                parts.append(f".ptr (.loc (.{'code' if at.code else 'glob'} {lean_string(at.name)}) {lean_int(at.offset)})")
+    return f"Block.ofParts {g.align} [{', '.join(parts)}]"
+
+
+def storage_text(s: Storage) -> str:
+    const = ", const := true" if s.constant else ""
+    return f"{{ name := {lean_string(s.name)}, align := {s.align}, size := {s.size}{const} }}"
+
+
+def lean_int(n: int) -> str:
+    return f"({n})" if n < 0 else str(n)
+
+
+#: Module names become file names, and template and lambda names can be longer than a file name may be.
+NAME_LIMIT = 96
+
+
+def _bounded(name: str, full: str) -> str:
+    return name if len(name) <= NAME_LIMIT else f"{name[:NAME_LIMIT]}_{hashlib.sha256(full.encode()).hexdigest()[:8]}"
+
+
 def unit_name(path: str) -> str:
-    return ident(path)
+    return _bounded(ident(path), path)
 
 
 def function_name(short: str, symbol: str) -> str:
     """Stable under adding overloads: every mangled symbol gets a hash of its full name."""
     if short == symbol:
-        return ident(short)
-    return f"{ident(short)}_{hashlib.sha256(symbol.encode()).hexdigest()[:8]}"
+        return _bounded(ident(short), symbol)
+    return f"{ident(short)[:NAME_LIMIT]}_{hashlib.sha256(symbol.encode()).hexdigest()[:8]}"
 
 
-class _FunctionPrinter:
+class FunctionPrinter:
     def __init__(
         self,
         f: Translated,
         module: str,
         name_of: Callable[[tuple[str, str]], LeanModule],
         printer: Printer,
+        tag: str = "",
+        peer: Callable[[tuple[str, str]], Binder | None] = lambda key: None,
     ) -> None:
         self.f, self.module, self.name_of, self.pr = f, module, name_of, printer
-        self.tag = module.removeprefix("Model.")
+        self.tag = tag or module.removeprefix("Model.")
+        self.peer = peer
         self.sites: list[int | None] = []
         self.site_of: dict[int, int] = {}
+        self.prints: set[int] = set()
         self.joints = f.program.joints
         self.names: dict[str, str] = {}
         self.live: dict[str, list[tuple[str, Ty]]] = {}
         self.fuel: dict[str, bool] = {}
         self.ext: dict[str, bool] = {}
+        self.peers: dict[str, list[Binder]] = {}
         self.loops: dict[str, list[str]] = {}
 
     # -- dependencies between blocks
@@ -149,15 +237,18 @@ class _FunctionPrinter:
                 visit(t.term[1])
         return order
 
-    def tree_facts(self, t: T) -> tuple[bool, bool, list[str]]:
+    def tree_facts(self, t: T) -> tuple[bool, bool, list[Binder], list[str]]:
         fuel = ext = False
+        peers: set[Binder] = set()
         loops: list[str] = []
         for x in walk(t):
             stmts = list(x.stmts)
             if x.term[0] in ("tail", "invoke"):
                 stmts.append(x.term[1])
             for s in stmts:
-                if s.op == "call":
+                if s.op == "call" and (peer := self.peer(s.args[0].data)):
+                    peers.add(peer)
+                elif s.op == "call":
                     m = self.name_of(s.args[0].data)
                     fuel |= m.needs_fuel
                     ext |= m.needs_ext
@@ -168,8 +259,9 @@ class _FunctionPrinter:
                 k = x.term[1]
                 fuel |= self.fuel[k] or self.joints[k].loop
                 ext |= self.ext[k]
+                peers.update(self.peers[k])
                 loops += [b for b in self.loops[k] if b not in loops]
-        return fuel, ext, loops
+        return fuel, ext, sorted(peers), loops
 
     def facts(self, label: str, j: Joint) -> None:
         own = {n for n, _ in j.params}
@@ -181,7 +273,7 @@ class _FunctionPrinter:
                     if n not in bound:
                         live.setdefault(n, ty)
         self.live[label] = list(live.items())
-        self.fuel[label], self.ext[label], loops = self.tree_facts(j.body)
+        self.fuel[label], self.ext[label], self.peers[label], loops = self.tree_facts(j.body)
         self.loops[label] = [b for b in loops if b != label]
 
     def bound_in(self, t: T) -> set[str]:
@@ -202,18 +294,24 @@ class _FunctionPrinter:
             if e.ty == "b":
                 return "true" if e.data else "false"
             if e.ty == "Z":
-                return f"({e.data})" if e.data < 0 else str(e.data)
+                return lean_int(e.data)
+            if e.ty[0] == "f":
+                return f"(.bits {e.data:#0{int(e.ty[1:]) // 4 + 2}x}#{e.ty[1:]} : Fp {e.ty[1:]})"
             return f"{e.data if e.data < 65536 else hex(e.data)}#{e.ty[1:]}"
         if op == "null":
             return "Ptr.null"
         if op == "glob":
-            return f"(Ptr.loc (.glob {lean_string(e.data[0])}) {e.data[1]})"
+            return self.pr.pure["address"].format(lean_string(e.data[0]), lean_int(e.data[1]))
+        if op == "code":
+            return self.pr.pure["function"].format(lean_string(e.data))
         if op == "nat":
             return str(e.data)
         if op == "onat":
             return "none" if e.data is None else f"(some {e.data})"
         if op == "raw":
             return str(e.data)
+        if op == "str":
+            return lean_string(e.data)
         if op == "tuple":
             return "(" + ", ".join(self.expr(a) for a in e.args) + ")"
         if op == "proj":
@@ -221,12 +319,20 @@ class _FunctionPrinter:
             return self.expr(e.args[0]) + ".2" * e.data + (".1" if e.data < n - 1 else "")
         if op == "fmts":
             return "[" + ", ".join(self.fmt(a) for a in e.args) + "]"
+        if op == "passed":
+            return "[" + ", ".join(self.format_argument(a) for a in e.args) + "]"
         if op in ("and", "or", "xor") and e.ty == "b":
             op = "b" + op
         if op == "trunc" and e.ty == "b":
             op = "truncb"
-        w = e.ty[1:] if isinstance(e.ty, str) and e.ty[:1] == "i" else ""
+        w = e.ty[1:] if isinstance(e.ty, str) and e.ty[:1] in ("i", "f") else ""
         return self.pr.pure[op].format(*(self.expr(a) for a in e.args), w=w)
+
+    def format_argument(self, a: E) -> str:
+        """An argument behind a format that is only known when the program runs."""
+        if a.op == "pass.ptr":
+            return ".ptr " + " ".join(self.expr(x) for x in a.args)
+        return f".num {self.expr(a)}" if a.ty[0] == "f" else f".int {a.ty[1:]} {self.expr(a)}"
 
     def fmt(self, e: E) -> str:
         k = e.op.removeprefix("fmt.")
@@ -235,6 +341,9 @@ class _FunctionPrinter:
         args = " ".join(self.expr(a) for a in e.args)
         if k in ("str", "strPrec", "chr"):
             return f".{k} {args}"
+        if k == "num":
+            conv, prec, wide, zero = e.data
+            return f".num {args} .{conv} {prec} {wide} {'true' if zero else 'false'}"
         wide, zero = e.data
         z = "true" if zero else "false"
         if k in ("d", "u"):
@@ -247,21 +356,29 @@ class _FunctionPrinter:
         if k is None:
             k = self.site_of[id(s)] = len(self.sites)
             self.sites.append(s.dbg)
+            if s.op in ("Libc.sprintf", "Libc.snprintf", "Libc.formatAt"):
+                self.prints.add(k)
         return f"(site {k})"
 
     def action(self, s: S) -> str:
         """The monadic term of a statement."""
         if s.op == "call":
-            m = self.name_of(s.args[0].data)
+            if s.ty == "u" and self.pr.ops.get("call", "call") != "call":
+                return "pure ()"  # Only in a deliberately wrong model.
             args = [self.expr(a) for a in s.args[1:]]
+            if peer := self.peer(s.args[0].data):
+                return " ".join([peer[0], *args])
+            m = self.name_of(s.args[0].data)
             extra = ["ext"] * m.needs_ext + ["fuel"] * m.needs_fuel
             return " ".join([f"{m.name}.run", *extra, *args])
         if s.op.startswith("ext."):
-            vals = ", ".join(
-                f".ptr {self.expr(a)}" if a.ty == "p" else f".int {1 if a.ty == 'b' else a.ty[1:]} {self.as_bits(a)}"
-                for a in s.args[1:]
-            )
-            w = f" {s.ty[1:]}" if s.op == "ext.int" else ""
+            vals = ", ".join(self.passed(a) for a in s.args[1:])
+            if s.op == "ext.through":
+                call = f"{self.pr.ops[s.op]} ext {argument_type(s.ty)} {self.expr(s.args[0])}"
+                return f"{call} [{vals}] {self.site(s)}"
+            w = f" {s.ty[1:]}" if s.op in ("ext.int", "ext.fp") else ""
+            if s.op == "ext.pair":
+                w = "".join(f" {part_of(t)}" for t in s.ty)
             return f"{s.op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
         if s.op == "ptrRel":
             rel, x, y = s.args
@@ -270,6 +387,12 @@ class _FunctionPrinter:
         tail = [] if s.op in NO_SITE else [self.site(s)]
         return " ".join([op, *(self.expr(a) for a in s.args), *tail])
 
+    def passed(self, e: E) -> str:
+        """An argument of a function outside the model."""
+        if e.ty == "p":
+            return f".ptr {self.expr(e)}"
+        return f".{'fp' if e.ty[0] == 'f' else 'int'} {1 if e.ty == 'b' else e.ty[1:]} {self.as_bits(e)}"
+
     def as_bits(self, e: E) -> str:
         return f"(b2i 1 {self.expr(e)})" if e.ty == "b" else self.expr(e)
 
@@ -277,7 +400,7 @@ class _FunctionPrinter:
 
     def goto(self, label: str, args: list[E]) -> str:
         head = self.names[label]
-        extra = ["ext"] * self.ext[label] + ["fuel"] * self.fuel[label]
+        extra = ["ext"] * self.ext[label] + ["fuel"] * self.fuel[label] + [n for n, _ in self.peers[label]]
         extra += [self.names[b] + "_next" for b in self.loops[label]] + [n for n, _ in self.live[label]]
         if self.joints[label].loop:
             step = " ".join([head, *extra])
@@ -337,7 +460,8 @@ class _FunctionPrinter:
     def binders(self, params: list[tuple[str, Ty]]) -> str:
         return "".join(f" ({n} : {lean_type(t)})" for n, t in params)
 
-    def module_text(self) -> LeanModule:
+    def definitions(self, entry: str) -> Definitions:
+        """The function as the definition ``entry``, after the definitions for its blocks."""
         p = self.f.program
         order = self.analyse()
         used: set[str] = set()
@@ -349,13 +473,14 @@ class _FunctionPrinter:
                 name = f"{base}_{k}"
             used.add(name)
             self.names[label] = name
-        fuel, ext, _ = self.tree_facts(p.entry)
+        fuel, ext, peers, _ = self.tree_facts(p.entry)
         ret = argument_type(p.ret)
         body: list[str] = []
         for label in order:
             j = self.joints[label]
             head = f"def {self.names[label]}"
             head += " (ext : Ext)" * self.ext[label] + " (fuel : Nat)" * self.fuel[label]
+            head += binders(self.peers[label])
             for b in self.loops[label]:
                 head += f" ({self.names[b]}_next : {self.packed(self.joints[b])} → M {ret})"
             head += self.binders(self.live[label])
@@ -369,7 +494,7 @@ class _FunctionPrinter:
                 body.append(f"{head}{self.binders(j.params)} : M {ret} := do")
                 self.tree(j.body, "  ", body)
             body.append("")
-        head = "def run" + " (ext : Ext)" * ext + " (fuel : Nat)" * fuel + self.binders(p.params)
+        head = f"def {entry}" + " (ext : Ext)" * ext + " (fuel : Nat)" * fuel + binders(peers) + self.binders(p.params)
         if p.frame:
             body += [f"{head} : M {ret} :=", "  withFrame do"]
             self.tree(p.entry, "    ", body)
@@ -377,23 +502,45 @@ class _FunctionPrinter:
             body.append(f"{head} : M {ret} := do")
             self.tree(p.entry, "  ", body)
         body.append("")
-        imports = ["CxxModel", *sorted(self.name_of(c).name for c in self.f.callees)]
-        lines = [f"import {i}" for i in imports]
-        lines += [f"/-! Generated from `{self.f.symbol}`. Do not edit. -/", "", "set_option linter.unusedVariables false"]
-        lines += ["set_option maxRecDepth 4096", "", f"namespace {self.module}", "open CxxModel", ""]
+        lines = [f"namespace {self.module}", "open CxxModel", ""]
         lines += [f"@[reducible] def site (i : Nat) : Site := ⟨{lean_string(self.tag)}, i⟩", ""]
-        lines += body
-        lines.append("def globals : List (String × Block) := [")
-        rows = []
-        for g in sorted(self.f.globals.values(), key=lambda g: g.name):
-            data = ", ".join(str(b) for b in g.data)
-            rows.append(f"  ({lean_string(g.name)}, Block.ofNats {g.align} [{data}])")
-        lines += [",\n".join(rows) + "]" if rows else "]", "", f"end {self.module}", ""]
-        return LeanModule(self.module, "\n".join(lines), self.sites, fuel, ext)
+        return Definitions([*lines, *body], fuel, ext, peers)
+
+    def module_text(self) -> LeanModule:
+        own = self.definitions("run")
+        lines = [*header([self.f.symbol], {self.name_of(c).name for c in self.f.callees}), *own.lines]
+        lines += [*constants(self.f.globals.values()), "", *variables(self.f.state.values()), f"end {self.module}", ""]
+        return self.result("\n".join(lines), own.fuel, own.ext)
+
+    def result(self, text: str, fuel: bool, ext: bool) -> LeanModule:
+        return LeanModule(self.module, text, self.sites, fuel, ext, frozenset(self.prints))
 
     def packed(self, j: Joint) -> str:
         tys = [lean_type(t) for _, t in j.params]
         return "Unit" if not tys else tys[0] if len(tys) == 1 else "(" + " × ".join(tys) + ")"
+
+
+def binders(params: Iterable[Binder]) -> str:
+    return "".join(f" ({n} : {t})" for n, t in params)
+
+
+def header(symbols: Iterable[str], imports: Iterable[str]) -> list[str]:
+    lines = [f"import {i}" for i in ("CxxModel", *sorted(imports))]
+    lines += [f"/-! Generated from {', '.join(f'`{s}`' for s in symbols)}. Do not edit. -/", ""]
+    return [*lines, "set_option linter.unusedVariables false", "set_option maxRecDepth 4096", ""]
+
+
+def constants(data: Iterable[GlobalData]) -> list[str]:
+    rows = []
+    for g in sorted(data, key=lambda g: g.name):
+        rows.append(f"  ({lean_string(g.name)}, {block_text(g)})")
+    return ["def globals : List (String × Block) := [", ",\n".join(rows) + "]"]
+
+
+def variables(data: Iterable[Storage]) -> list[str]:
+    """The storage that a caller has to supply, or nothing if the code uses none."""
+    rows = [f"  {storage_text(s)}" for s in sorted(data, key=lambda s: s.name)]
+    return ["def state : List Storage := [", ",\n".join(rows) + "]", ""] if rows else []
 
 
 def print_function(
@@ -402,4 +549,4 @@ def print_function(
     name_of: Callable[[tuple[str, str]], LeanModule],
     printer: Printer | None = None,
 ) -> LeanModule:
-    return _FunctionPrinter(f, module, name_of, printer or Printer()).module_text()
+    return FunctionPrinter(f, module, name_of, printer or Printer()).module_text()

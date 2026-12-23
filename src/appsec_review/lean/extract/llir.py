@@ -7,6 +7,7 @@ The reader never guesses: an instruction it does not understand keeps its opcode
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
@@ -28,6 +29,7 @@ TOKEN = re.compile(
 
 FLOATS = {"half", "bfloat", "float", "double", "fp128", "x86_fp80", "ppc_fp128"}
 INT = re.compile(r"i(\d+)$")
+ORDERINGS = {"unordered", "monotonic", "acquire", "release", "acq_rel", "seq_cst"}
 
 Type = tuple[Any, ...]
 PTR: Type = ("ptr",)
@@ -64,7 +66,7 @@ def unescape(text: str) -> bytes:
 @dataclass(frozen=True)
 class Value:
     """An operand. ``kind`` is one of local, int, null, global, undef, poison, zero, bytes, agg,
-    gep, expr, float, metadata, asm."""
+    gep, ptrtoint, expr, float, metadata, asm."""
 
     kind: str
     ty: Type
@@ -106,6 +108,12 @@ class Function:
     dbg: int | None
     blocks: list[BasicBlock]
     lines: list[str]
+    #: Attributes of the result, such as ``nonnull`` for a reference.
+    ret_attrs: dict[str, Any] = field(default_factory=dict)
+
+
+LINKAGE = {"private", "internal", "external", "extern_weak", "common", "available_externally"}
+LINKAGE |= {"weak", "weak_odr", "linkonce", "linkonce_odr"}
 
 
 @dataclass
@@ -115,8 +123,9 @@ class GlobalVar:
     constant: bool
     init: Value | None
     align: int
-    private: bool
+    linkage: str
     thread_local: bool
+    dbg: int | None = None
 
 
 class Tokens:
@@ -277,6 +286,13 @@ class Tokens:
                 self.expect(",")
                 args = self._typed_list(")")
                 return Value("gep", ty, (src, inbounds, args))
+            if t == "ptrtoint":
+                self.expect("(")
+                address = self.typed()
+                self.expect("to")
+                self.type()
+                self.expect(")")
+                return Value("ptrtoint", ty, address)
             if t == "asm":
                 return Value("asm", ty, self.text)
             if self.peek() == "(" or self.kind() == "word":
@@ -338,6 +354,8 @@ class Tokens:
 
 ARITH = {"add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor"}
 CASTS = {"zext", "sext", "trunc", "ptrtoint", "inttoptr", "bitcast"}
+CASTS |= {"fpext", "fptrunc", "fptosi", "fptoui", "sitofp", "uitofp"}
+FLOAT_ARITH = {"fadd", "fsub", "fmul", "fdiv", "frem"}
 FASTMATH = {"nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc", "fast"}
 
 
@@ -385,7 +403,20 @@ def _fill(ins: Instr, t: Tokens) -> None:
         t.expect("to")
         ins.ty = t.type()
         ins.args = [a]
-    elif op == "icmp":
+    elif op == "fneg":
+        ins.flags = _fastmath(t)
+        a = t.typed()
+        ins.ty = a.ty
+        ins.args = [a]
+    elif op in FLOAT_ARITH:
+        ins.flags = _fastmath(t)
+        ins.ty = t.type()
+        a = t.value(ins.ty)
+        t.expect(",")
+        ins.args = [a, t.value(ins.ty)]
+    elif op in ("icmp", "fcmp"):
+        if op == "fcmp":
+            ins.flags = _fastmath(t)
         ins.info["pred"] = t.next()
         ty = t.type()
         a = t.value(ty)
@@ -415,6 +446,25 @@ def _fill(ins: Instr, t: Tokens) -> None:
         t.expect(",")
         ins.args = [v, t.typed()]
         _align(ins, t)
+    elif op == "atomicrmw":
+        ins.flags = frozenset(w for w in ("volatile",) if t.accept(w))
+        ins.info["operation"] = t.next()
+        p = t.typed()
+        t.expect(",")
+        v = t.typed()
+        ins.ty, ins.args = v.ty, [p, v]
+        _align(ins, t)
+    elif op == "cmpxchg":
+        ins.flags = frozenset(w for w in ("weak", "volatile") if t.accept(w))
+        ins.args = [t.typed()]
+        for _ in range(2):
+            t.expect(",")
+            ins.args.append(t.typed())
+        ins.ty = ("struct", False, (ins.args[1].ty, ("int", 1)))
+        _align(ins, t)
+    elif op == "fence":
+        ins.args = []
+        _align(ins, t)
     elif op == "getelementptr":
         if t.accept("inbounds"):
             ins.flags = frozenset({"inbounds"})
@@ -424,13 +474,15 @@ def _fill(ins: Instr, t: Tokens) -> None:
         while t.accept(","):
             ins.args.append(t.typed())
     elif op in ("call", "invoke"):
-        while t.peek() in FASTMATH or t.peek() in ("fastcc", "coldcc", "ccc"):
+        ins.flags = _fastmath(t)
+        while t.peek() in ("fastcc", "coldcc", "ccc"):
             if t.next() in ("fastcc", "coldcc"):
                 raise IRSyntaxError("non-default calling convention")
         ins.info["ret_attrs"] = t.attributes()
         ty = t.type()
         if ty[0] == "func":
             ins.info["vararg"] = ty[3]
+            ins.info["fixed"] = len(ty[2])
             ty = ty[1]
         ins.ty = ty
         ins.info["callee"] = t.value(PTR)
@@ -445,8 +497,9 @@ def _fill(ins: Instr, t: Tokens) -> None:
             ins.args.append(t.value(aty))
             t.accept(",")
         ins.info["attrs"] = attrs
+        ins.info["words"] = words = []
         while t.kind() == "attr" or (t.kind() == "word" and t.peek() not in ("to", "unwind")):
-            t.next()
+            words.append(t.next())
         if t.peek() == "[":
             raise IRSyntaxError("operand bundle")
         if op == "invoke":
@@ -546,7 +599,19 @@ def _fill(ins: Instr, t: Tokens) -> None:
         ins.args = None
 
 
+def _fastmath(t: Tokens) -> frozenset[str]:
+    flags = set()
+    while t.peek() in FASTMATH:
+        flags.add(t.next())
+    return frozenset(flags)
+
+
 def _align(ins: Instr, t: Tokens) -> None:
+    """The end of a memory access: what other threads may see of it, then its alignment."""
+    if t.accept("syncscope"):
+        t.skip_group()
+    while t.peek() in ORDERINGS:
+        t.next()
     while t.accept(","):
         if t.accept("align"):
             ins.info["align"] = int(t.next())
@@ -631,6 +696,19 @@ class Module:
             name = self.aliases[name]
         return name
 
+    def attribute_words(self, words: Iterable[str]) -> set[str]:
+        """Function attributes, with each ``#N`` group replaced by its members."""
+        out: set[str] = set()
+        for w in words:
+            out |= set(self.attributes.get(int(w[1:]), "").split()) if re.fullmatch(r"#\d+", w) else {w}
+        return out
+
+    def function_attributes(self, name: str) -> set[str]:
+        """What the declaration or definition of a function promises about it."""
+        name = self.resolve(name)
+        header = self.defines[name][0] if name in self.defines else self.declares.get(name, "")
+        return self.attribute_words(re.findall(r"(?<=[) ])#\d+(?=\s|$)", header))
+
     def named_type(self, name: str) -> Type:
         if name not in self._types:
             text = self.types_text.get(name)
@@ -640,25 +718,34 @@ class Module:
     def expand(self, ty: Type) -> Type:
         return self.named_type(ty[1]) if ty[0] == "named" else ty
 
+    def defines_global(self, name: str) -> bool:
+        """Whether this unit has the content of a global variable or constant."""
+        text = self.globals_text.get(name)
+        if text is None:
+            return False
+        words = re.split(r"\b(?:global|constant)\b", text, maxsplit=1)[0].split()
+        return not {"external", "extern_weak"}.intersection(words)
+
     def global_var(self, name: str) -> GlobalVar | None:
         if name in self._globals:
             return self._globals[name]
         text = self.globals_text.get(name)
         if text is None:
             return None
-        text = re.split(r", !dbg !\d+", text)[0]
+        dbg = re.search(r", !dbg !(\d+)", text)
+        text = text[: dbg.start()] if dbg else text
         t = Tokens(text)
-        private = thread = external = False
+        thread = False
+        linkage = "external"
         while t.peek() not in ("global", "constant"):
             w = t.next()
-            private |= w in ("private", "internal")
-            external |= w in ("external", "extern_weak")
+            linkage = w if w in LINKAGE else linkage
             thread |= w == "thread_local"
             if t.peek() == "(":
                 t.skip_group()
         constant = t.next() == "constant"
         ty = t.type()
-        init = None if external else t.value(ty)
+        init = t.value(ty) if self.defines_global(name) else None
         align = 1
         while t.accept(","):
             if t.accept("align"):
@@ -667,18 +754,22 @@ class Module:
                 t.next()
                 if t.peek() == "(":
                     t.skip_group()
-        g = GlobalVar(name, ty, constant, init, align, private, thread)
+        g = GlobalVar(name, ty, constant, init, align, linkage, thread, int(dbg[1]) if dbg else None)
         self._globals[name] = g
         return g
 
-    def function(self, name: str) -> Function | None:
+    def function(self, name: str, *, keep: bool = True) -> Function | None:
+        """The parsed code of a function. ``keep=False`` saves memory when many functions are read only once."""
         name = self.resolve(name)
-        if name not in self._functions:
-            lines = self.defines.get(name)
-            if lines is None:
-                return None
-            self._functions[name] = self._parse_function(name, lines)
-        return self._functions[name]
+        if name in self._functions:
+            return self._functions[name]
+        lines = self.defines.get(name)
+        if lines is None:
+            return None
+        function = self._parse_function(name, lines)
+        if keep:
+            self._functions[name] = function
+        return function
 
     def _parse_function(self, name: str, lines: list[str]) -> Function:
         t = Tokens(lines[0].rstrip("{ "))
@@ -691,7 +782,7 @@ class Module:
             w = t.next()
             if w not in ("dso_local", "hidden", "protected", "dllexport"):
                 linkage = w
-        t.attributes()
+        ret_attrs = t.attributes()
         ret = t.type()
         t.next()
         t.expect("(")
@@ -735,7 +826,7 @@ class Module:
                 line += " " + lines[i].strip()
                 i += 1
             cur.instrs.append(parse_instruction(line))
-        return Function(name, ret, params, vararg, linkage, dbg, blocks, lines)
+        return Function(name, ret, params, vararg, linkage, dbg, blocks, lines, ret_attrs)
 
     # -- debug metadata --------------------------------------------------------
 

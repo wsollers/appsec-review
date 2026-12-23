@@ -1,0 +1,453 @@
+{
+  "schema": "appsec-review/lean-library-descriptions/1",
+  "library_id": "glibc-2.39",
+  "documentation": "https://sourceware.org/glibc/manual/2.39/",
+  "origin": "model",
+  "headers": [
+    {
+      "path": "usr/include/arpa/inet.h",
+      "sha256": "04f7688e9c67129c9324da3315d8b5eb161700a30795340c1582be07d95db133"
+    },
+    {
+      "path": "usr/include/errno.h",
+      "sha256": "4e540151a30b70bb8490f8d7e530972d7e448e7e76a2732c9cc26cb25d56c761"
+    },
+    {
+      "path": "usr/include/fcntl.h",
+      "sha256": "0a8ec5ef69559544b9da26b7d5ebee07f4ee43baa3cc9e9f35f8a33d4f157676"
+    },
+    {
+      "path": "usr/include/netinet/in.h",
+      "sha256": "3f2d0d03227c6f79d3c1543d9aa008c85ef556413cfbad1ad19663b36b6c3589"
+    },
+    {
+      "path": "usr/include/pthread.h",
+      "sha256": "26eb5331384b27347c5d60d466c82e4fbbf91d920383ecddc479b29fd98dc22b"
+    },
+    {
+      "path": "usr/include/stdio.h",
+      "sha256": "b4f6709d12c8493e2a42f740845abe2994deb27fc78fb85fcaa6e27228a87d62"
+    },
+    {
+      "path": "usr/include/stdlib.h",
+      "sha256": "21500d5cb6062df47d6507baef6111cc951ceece4e2df26289a420fcf05ebec4"
+    },
+    {
+      "path": "usr/include/string.h",
+      "sha256": "c64819b091b17d7fcf14a10da129793f2499879eacb1b361610cbec5162fc24b"
+    },
+    {
+      "path": "usr/include/unistd.h",
+      "sha256": "b7c94e0f780fccf2fffd9b2888e698f5519a75be6113e97141b1c5a082433381"
+    },
+    {
+      "path": "usr/include/x86_64-linux-gnu/bits/errno.h",
+      "sha256": "5484af7e4dec9029686f27eb08f5f33208a3e03e66574aee9ab9d377599783db"
+    },
+    {
+      "path": "usr/include/x86_64-linux-gnu/bits/struct_mutex.h",
+      "sha256": "ec8b2058d4ac8e98ebaf6bdcb078000dd4df92b584e2ce6ae79546fb4219cde2"
+    },
+    {
+      "path": "usr/include/x86_64-linux-gnu/bits/struct_stat.h",
+      "sha256": "00b3b33c165454470de0f21b324867ec6e9b43e34f5d503121adf021cad8202e"
+    },
+    {
+      "path": "usr/include/x86_64-linux-gnu/bits/types/struct_FILE.h",
+      "sha256": "79ad5bbe87e2be78d83990f8e28e0b20163e7ee03b733dc7cbea4eed94b8314f"
+    },
+    {
+      "path": "usr/include/x86_64-linux-gnu/sys/socket.h",
+      "sha256": "7d2e4c6165f4c5a21de573b76ee3ee3ae1d649e43236a4136ce47f0967dc1362"
+    },
+    {
+      "path": "usr/include/x86_64-linux-gnu/sys/stat.h",
+      "sha256": "9449fcba5bdec5bfe162da24d67fc3ed57cedb5c8c801f1bb29958e6f550d9b7"
+    },
+    {
+      "path": "usr/include/x86_64-linux-gnu/sys/wait.h",
+      "sha256": "d351f360526c195c0e52158a56bc0af00f959b5f1ffeb457d226a38716676c8f"
+    }
+  ],
+  "terms": {
+    "name": "GNU C Library",
+    "version": "2.39",
+    "types": [],
+    "questions": [],
+    "stand_in": null
+  },
+  "functions": [
+    {
+      "entry_id": "atoi",
+      "symbols": [
+        {
+          "symbol": "atoi",
+          "compiled": "i32 (ptr)"
+        }
+      ],
+      "statement": "For a zero-terminated text of at most 9 characters, atoi returns a number and changes no memory. Nine characters cannot hold a number outside the range of an int. For a longer text the C standard promises nothing when the number does not fit, so such a call is not covered. Nothing is said about which number comes back. Calls with the same text always have the same result, as long as the program does not change its locale.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ strlen(arg1) ≤ 9",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Parsing-of-Integers.html#index-atoi, https://manpages.ubuntu.com/manpages/noble/en/man3/atoi.3.html"
+    },
+    {
+      "entry_id": "close",
+      "symbols": [
+        {
+          "symbol": "close",
+          "compiled": "i32 (i32)"
+        }
+      ],
+      "statement": "close gives up a file number and returns 0 or -1. arg1 can be any number, because a call with one that is not open only returns -1. It changes no memory except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; ensures result.toInt = 0 ∨ result.toInt = -1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Opening-and-Closing-Files.html#index-close, https://manpages.ubuntu.com/manpages/noble/en/man2/close.2.html"
+    },
+    {
+      "entry_id": "errno-location",
+      "symbols": [
+        {
+          "symbol": "__errno_location",
+          "compiled": "ptr ()"
+        }
+      ],
+      "statement": "__errno_location returns the address of the calling thread's errno, an aligned int that is always there and always set. errno belongs to the C library, so the model first sees it when this function returns its address. The formal text allows a different int with a different value on every call. That covers the changes that other library calls make to errno in between, and it is why their descriptions leave errno out of the formal text. This covers code that calls the function again each time it reads errno, as the macro errno does.",
+      "lean_expr": "returns; creates; ensures writable(result, 4) ∧ aligned(result, 4) ∧ plain(result, 4)",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Checking-for-Errors.html#index-errno-1, https://refspecs.linuxbase.org/LSB_5.0.0/LSB-Core-generic/LSB-Core-generic/baselib---errno-location.html"
+    },
+    {
+      "entry_id": "execv",
+      "symbols": [
+        {
+          "symbol": "execv",
+          "compiled": "i32 (ptr, ptr)"
+        }
+      ],
+      "statement": "execv replaces the program of this process with another one. If that works, the call never comes back and nothing of this program runs any more. If not, it returns -1. The path has to be a zero-terminated string. This covers a list of five arguments, which have to be zero-terminated strings, and a null pointer after them. It changes no memory except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns or ends; requires terminated(arg1) ∧ terminated(ptr(arg2)) ∧ terminated(ptr(arg2 + 8)) ∧ terminated(ptr(arg2 + 16)) ∧ terminated(ptr(arg2 + 24)) ∧ terminated(ptr(arg2 + 32)) ∧ ptr(arg2 + 40) = null; ensures result.toInt = -1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Executing-a-File.html#index-execv, https://manpages.ubuntu.com/manpages/noble/en/man3/execv.3.html"
+    },
+    {
+      "entry_id": "fclose",
+      "symbols": [
+        {
+          "symbol": "fclose",
+          "compiled": "i32 (ptr)"
+        }
+      ],
+      "statement": "fclose ends a stream that fopen opened, releases its FILE and returns 0 or EOF, which is -1. The FILE is gone even if it returns EOF. The FILE has to be the start of a heap object. In this version a FILE takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. It changes nothing else that a program uses, except errno. It can write out what the stream still holds, and it can change the links between the other FILE objects, which only the library reads. A stream from popen has to be closed with pclose instead, and the formal text cannot tell the two apart. This covers a stream that uses a buffer of the library, so none after setbuf or setvbuf and none from fmemopen, open_memstream or fopencookie. If the stream still holds output, writing it can end the program, with the signal SIGPIPE if nobody reads from the pipe or socket any more, or with SIGXFSZ if a file would grow beyond the limit set for the process. The formal text allows that end for every call. This covers a program that sets no handler of its own for these signals. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns or ends; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Closing-Streams.html#index-fclose, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h"
+    },
+    {
+      "entry_id": "fopen",
+      "symbols": [
+        {
+          "symbol": "fopen",
+          "compiled": "ptr (ptr, ptr)"
+        }
+      ],
+      "statement": "fopen reads the path and the mode, which have to be zero-terminated strings, and returns null or a new open FILE. It changes no memory that the program can already reach, except errno. The FILE is the start of a heap object, and only fclose may release it. In this version a FILE takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Nothing is said about what the file contains. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Opening-Streams.html#index-fopen, https://github.com/bminor/glibc/blob/glibc-2.39/libio/iofopen.c, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h"
+    },
+    {
+      "entry_id": "fork",
+      "symbols": [
+        {
+          "symbol": "fork",
+          "compiled": "i32 ()"
+        }
+      ],
+      "statement": "fork starts a second process that is a copy of this one, and both go on after the call with their own memory. The result says which one a run of the model follows: 0 for the new process and a positive number for the old one. -1 means that there is no new process. It changes no memory except errno, as long as the program has registered no handlers with pthread_atfork. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; ensures result.toInt ≥ -1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Creating-a-Process.html#index-fork, https://manpages.ubuntu.com/manpages/noble/en/man2/fork.2.html"
+    },
+    {
+      "entry_id": "fread",
+      "symbols": [
+        {
+          "symbol": "fread",
+          "compiled": "i64 (ptr, i64, i64, ptr)"
+        }
+      ],
+      "statement": "fread reads at most arg3 items of arg2 bytes from an open FILE into the buffer, which has to have room for all of them and must not overlap the FILE. It returns how many whole items it read, and those bytes are set. It changes only the buffer, the FILE, memory that belongs to the stream and errno, and the FILE stays open. The first call can also allocate a buffer for the stream. In this version a FILE takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. This covers a stream that uses a buffer of the library, so none after setbuf or setvbuf and none from fmemopen, open_memstream or fopencookie. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg1, arg2.toNat * arg3.toNat; changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ plain(arg1, arg2.toNat * result.toNat) ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Block-Input_002fOutput.html#index-fread, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h"
+    },
+    {
+      "entry_id": "fstat",
+      "symbols": [
+        {
+          "symbol": "fstat",
+          "compiled": "i32 (i32, ptr)"
+        }
+      ],
+      "statement": "fstat describes an open file in a struct stat and returns 0, or it returns -1, for example because arg1 is not an open file. A struct stat takes 144 bytes on x86-64 Linux, and its st_mode is the 4 bytes that start at byte 24. After a 0, st_mode is set and can be any number. After a -1, the struct can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; changes arg2, 144; ensures result.toInt = -1 ∨ (result.toInt = 0 ∧ plain(arg2 + 24, 4))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Reading-Attributes.html#index-fstat, https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/unix/sysv/linux/x86/bits/struct_stat.h"
+    },
+    {
+      "entry_id": "fwrite",
+      "symbols": [
+        {
+          "symbol": "fwrite",
+          "compiled": "i64 (ptr, i64, i64, ptr)"
+        }
+      ],
+      "statement": "fwrite writes arg3 items of arg2 bytes to an open FILE. The items have to be set and must not overlap the FILE. It returns how many whole items it wrote. It changes only the FILE, memory that belongs to the stream and errno, and the FILE stays open. The first call can also allocate a buffer for the stream. In this version a FILE takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. This covers a stream that uses a buffer of the library, so none after setbuf or setvbuf and none from fmemopen, open_memstream or fopencookie. Writing can end the program, with the signal SIGPIPE if nobody reads from the pipe or socket any more, or with SIGXFSZ if a file would grow beyond the limit set for the process. The formal text allows that end for every call. This covers a program that sets no handler of its own for these signals. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns or ends; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ initialized(arg1, arg2.toNat * arg3.toNat) ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Block-Input_002fOutput.html#index-fwrite, https://sourceware.org/glibc/manual/2.39/html_node/Operation-Error-Signals.html#index-SIGPIPE, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h"
+    },
+    {
+      "entry_id": "getenv",
+      "symbols": [
+        {
+          "symbol": "getenv",
+          "compiled": "ptr (ptr)"
+        }
+      ],
+      "statement": "getenv returns null, or a zero-terminated text that belongs to the environment. It changes no memory. The caller passes a zero-terminated name and must not write to the text. A later call to setenv, unsetenv, putenv or clearenv can change or replace it. The text is shorter than 2^47 bytes, because x86-64 Linux gives a process no more addresses than that unless it asks for them. Nothing is said about its content or about whether the variable is set.",
+      "lean_expr": "returns; requires terminated(arg1); ensures result = null ∨ (terminated(result) ∧ strlen(result) < 0x800000000000)",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Environment-Access.html#index-getenv, https://manpages.ubuntu.com/manpages/noble/en/man3/getenv.3.html, https://docs.kernel.org/arch/x86/x86_64/mm.html"
+    },
+    {
+      "entry_id": "inet-ntop",
+      "symbols": [
+        {
+          "symbol": "inet_ntop",
+          "compiled": "ptr (i32, ptr, ptr, i32)"
+        }
+      ],
+      "statement": "For an IPv4 or IPv6 address and an output buffer that is large enough, inet_ntop writes the address as zero-terminated text into the buffer and returns the buffer. It changes no other memory. An IPv4 text has at most 15 characters and needs a buffer of 16 bytes. An IPv6 text has at most 45 and needs 46. Calls with another address family or a smaller buffer are not covered. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires (arg1.toNat = 2 ∧ 16 ≤ arg4.toNat ∧ plain(arg2, 4) ∧ separate(arg2, 4, arg3, arg4.toNat)) ∨ (arg1.toNat = 10 ∧ 46 ≤ arg4.toNat ∧ plain(arg2, 16) ∧ separate(arg2, 16, arg3, arg4.toNat)); changes arg3, arg4.toNat; ensures result = arg3 ∧ terminated(arg3) ∧ strlen(arg3) ≤ 45 ∧ (arg1.toNat = 2 → strlen(arg3) ≤ 15)",
+      "documentation": "https://manpages.ubuntu.com/manpages/noble/en/man3/inet_ntop.3.html"
+    },
+    {
+      "entry_id": "lstat",
+      "symbols": [
+        {
+          "symbol": "lstat",
+          "compiled": "i32 (ptr, ptr)"
+        }
+      ],
+      "statement": "lstat describes the file or the link that the path names in a struct stat and returns 0, or it returns -1. The path has to be a zero-terminated string apart from the struct. A struct stat takes 144 bytes on x86-64 Linux, and its st_mode is the 4 bytes that start at byte 24. After a 0, st_mode is set and can be any number. After a -1, the struct can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ separate(arg1, strlen(arg1) + 1, arg2, 144); changes arg2, 144; ensures result.toInt = -1 ∨ (result.toInt = 0 ∧ plain(arg2 + 24, 4))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Reading-Attributes.html#index-lstat, https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/unix/sysv/linux/x86/bits/struct_stat.h"
+    },
+    {
+      "entry_id": "memchr",
+      "symbols": [
+        {
+          "symbol": "memchr",
+          "compiled": "ptr (ptr, i32, i64)"
+        }
+      ],
+      "statement": "memchr looks for the byte arg2 among the arg3 bytes at arg1, which have to be set. It returns the address of the first one, or null if there is none. It changes no memory. The formal text covers byte values from 0 to 255 and does not say that null means there is none. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires initialized(arg1, arg3.toNat) ∧ arg2.toNat ≤ 255; ensures result = null ∨ (0 ≤ distance(arg1, result) ∧ distance(arg1, result) < arg3.toNat ∧ u8(result) = arg2.toNat)",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Search-Functions.html#index-memchr, https://manpages.ubuntu.com/manpages/noble/en/man3/memchr.3.html"
+    },
+    {
+      "entry_id": "ntohs",
+      "symbols": [
+        {
+          "symbol": "ntohs",
+          "compiled": "i16 (i16)"
+        }
+      ],
+      "statement": "ntohs returns the 16-bit number with its two bytes swapped and changes no memory. The formal text leaves the number open, because no expression can describe swapping bytes. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Byte-Order.html#index-ntohs"
+    },
+    {
+      "entry_id": "open",
+      "symbols": [
+        {
+          "symbol": "open",
+          "compiled": "i32 (ptr, i32, ...)"
+        }
+      ],
+      "statement": "open opens the file that the path names, which has to be a zero-terminated string. It returns a file number, which is 0 or more, or -1 if it did not open anything. It changes no memory except errno. This covers opening for reading with O_CLOEXEC, with or without O_DIRECTORY. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ (arg2.toNat = 0x80000 ∨ arg2.toNat = 0x90000); ensures result.toInt ≥ -1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Opening-and-Closing-Files.html#index-open, https://manpages.ubuntu.com/manpages/noble/en/man2/open.2.html"
+    },
+    {
+      "entry_id": "openat",
+      "symbols": [
+        {
+          "symbol": "openat",
+          "compiled": "i32 (i32, ptr, i32, ...)"
+        }
+      ],
+      "statement": "openat opens the file that the path names, starting in the folder that arg1 stands for. The path has to be a zero-terminated string, and arg1 can be any number. It returns a file number, which is 0 or more, or -1 if it did not open anything. It changes no memory except errno. This covers opening for reading with O_NOFOLLOW and O_CLOEXEC. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires terminated(arg2) ∧ arg3.toNat = 0xA0000; ensures result.toInt ≥ -1",
+      "documentation": "https://manpages.ubuntu.com/manpages/noble/en/man2/open.2.html"
+    },
+    {
+      "entry_id": "pclose",
+      "symbols": [
+        {
+          "symbol": "pclose",
+          "compiled": "i32 (ptr)"
+        }
+      ],
+      "statement": "pclose ends a stream that popen opened, waits for the command, releases the FILE and returns the wait status or -1, so any number is possible. The FILE is gone even if it returns -1. The FILE has to be the start of a heap object. In this version a FILE takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. It changes nothing else that a program uses, except errno. It can change the links between the other FILE objects, which only the library reads. A stream from fopen has to be closed with fclose instead, and the formal text cannot tell the two apart. This covers a stream that uses a buffer of the library, so none after setbuf or setvbuf and none from fmemopen, open_memstream or fopencookie. If the stream still holds output, writing it can end the program, with the signal SIGPIPE if nobody reads from the pipe or socket any more, or with SIGXFSZ if a file would grow beyond the limit set for the process. The formal text allows that end for every call. This covers a program that sets no handler of its own for these signals. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns or ends; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Pipe-to-a-Subprocess.html#index-pclose, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h"
+    },
+    {
+      "entry_id": "popen",
+      "symbols": [
+        {
+          "symbol": "popen",
+          "compiled": "ptr (ptr, ptr)"
+        }
+      ],
+      "statement": "popen runs the command, a zero-terminated string, in /bin/sh as a separate process and returns null or a new open FILE that is connected to it. The mode has to be a zero-terminated string too. It changes no memory that the program can already reach, except errno, and the other process has its own memory. The FILE is the start of a heap object, and only pclose may release it. In this version a FILE takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Nothing is said about what the command does or prints. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Pipe-to-a-Subprocess.html#index-popen, https://github.com/bminor/glibc/blob/glibc-2.39/libio/iopopen.c, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h"
+    },
+    {
+      "entry_id": "printf",
+      "symbols": [
+        {
+          "symbol": "printf",
+          "compiled": "i32 (ptr, ...)"
+        }
+      ],
+      "statement": "printf writes a text to the standard output. The format at arg1, a zero-terminated text, says how the following arguments are printed. It returns how many characters it wrote, or a negative number if that failed. It changes no memory that the program can already reach, except the standard output stream and errno. The first call can also allocate a buffer for the stream. This covers a call whose arguments fit the format and a standard output that uses a buffer of the library, so none after setbuf or setvbuf and none that the program has put in its place. It does not cover a program that changes printf itself, with register_printf_function or its successors. Writing can end the program, with the signal SIGPIPE if nobody reads from the pipe or socket any more, or with SIGXFSZ if a file would grow beyond the limit set for the process. The formal text allows that end for every call. This covers a program that sets no handler of its own for these signals. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns or ends; requires terminated(arg1); format arg1; creates",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Formatted-Output-Functions.html#index-printf, https://sourceware.org/glibc/manual/2.39/html_node/Formatted-Output-Basics.html, https://sourceware.org/glibc/manual/2.39/html_node/Operation-Error-Signals.html#index-SIGPIPE"
+    },
+    {
+      "entry_id": "pthread-mutex-lock",
+      "symbols": [
+        {
+          "symbol": "pthread_mutex_lock",
+          "compiled": "i32 (ptr)"
+        }
+      ],
+      "statement": "pthread_mutex_lock waits until nobody holds the mutex, takes it and returns 0. For a mutex of the default type, whose number at offset 16 is 0, it has no way to fail. It changes only the mutex and leaves the type as it is. Both hold as long as the tunable glibc.elision.enable is not set, which is the default. It never returns if this thread already holds the mutex, and the description covers only a call that returns.",
+      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u32(arg1 + 16) = 0; changes arg1, 40; ensures result.toInt = 0 ∧ u32(arg1 + 16) = 0",
+      "documentation": "https://manpages.ubuntu.com/manpages/noble/en/man3/pthread_mutex_lock.3.html, https://sourceware.org/glibc/manual/2.39/html_node/Elision-Tunables.html, https://github.com/bminor/glibc/blob/glibc-2.39/nptl/pthread_mutex_lock.c, https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/x86/nptl/bits/struct_mutex.h"
+    },
+    {
+      "entry_id": "pthread-mutex-unlock",
+      "symbols": [
+        {
+          "symbol": "pthread_mutex_unlock",
+          "compiled": "i32 (ptr)"
+        }
+      ],
+      "statement": "pthread_mutex_unlock releases a mutex of the default type that this thread holds and returns 0. It changes only the mutex and leaves the type as it is. Both hold as long as the tunable glibc.elision.enable is not set, which is the default. That this thread has to hold the mutex does not appear in the formal text.",
+      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u32(arg1 + 16) = 0; changes arg1, 40; ensures result.toInt = 0 ∧ u32(arg1 + 16) = 0",
+      "documentation": "https://manpages.ubuntu.com/manpages/noble/en/man3/pthread_mutex_lock.3.html, https://sourceware.org/glibc/manual/2.39/html_node/Elision-Tunables.html, https://github.com/bminor/glibc/blob/glibc-2.39/nptl/pthread_mutex_unlock.c, https://github.com/bminor/glibc/blob/glibc-2.39/sysdeps/x86/nptl/bits/struct_mutex.h"
+    },
+    {
+      "entry_id": "putchar",
+      "symbols": [
+        {
+          "symbol": "putchar",
+          "compiled": "i32 (i32)"
+        }
+      ],
+      "statement": "putchar writes one character to the standard output and returns it, or EOF, which is -1. It changes no memory that the program can already reach, except the standard output stream and errno. The first call can also allocate a buffer for the stream. This covers the character codes 0 to 255 and a standard output that uses a buffer of the library, so none after setbuf or setvbuf and none that the program has put in its place. Writing can end the program, with the signal SIGPIPE if nobody reads from the pipe or socket any more, or with SIGXFSZ if a file would grow beyond the limit set for the process. The formal text allows that end for every call. This covers a program that sets no handler of its own for these signals. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns or ends; requires 0 ≤ arg1.toInt ∧ arg1.toInt ≤ 255; creates; ensures result.toInt = arg1.toInt ∨ result.toInt = -1",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Simple-Output.html#index-putchar, https://sourceware.org/glibc/manual/2.39/html_node/Operation-Error-Signals.html#index-SIGPIPE"
+    },
+    {
+      "entry_id": "read",
+      "symbols": [
+        {
+          "symbol": "read",
+          "compiled": "i64 (i32, ptr, i64)"
+        }
+      ],
+      "statement": "read puts at most arg3 bytes from an open file into the buffer, which has to have room for all of them. It returns how many bytes it read, which can be fewer and can be 0, and those bytes are set. If it fails, for example because arg1 is not an open file, it returns -1. The rest of the buffer can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires 0 ≤ arg3.toInt; changes arg2, arg3.toNat; ensures result.toInt = -1 ∨ (0 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt ∧ plain(arg2, result.toNat))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/I_002fO-Primitives.html#index-read, https://manpages.ubuntu.com/manpages/noble/en/man2/read.2.html"
+    },
+    {
+      "entry_id": "realpath",
+      "symbols": [
+        {
+          "symbol": "realpath",
+          "compiled": "ptr (ptr, ptr)"
+        }
+      ],
+      "statement": "realpath looks up a path, a zero-terminated string, and returns null or its second argument. That argument has to be a buffer of 4096 bytes, which is PATH_MAX, apart from the path. If realpath does not return null, the buffer holds an absolute path of at most 4095 bytes that starts with a slash, and a zero after it. If it returns null, the buffer can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ separate(arg1, strlen(arg1) + 1, arg2, 4096); changes arg2, 4096; ensures result = null ∨ (result = arg2 ∧ terminated(arg2) ∧ strlen(arg2) ≤ 4095 ∧ u8(arg2) = 47)",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Symbolic-Links.html#index-realpath, https://manpages.ubuntu.com/manpages/noble/en/man3/realpath.3.html"
+    },
+    {
+      "entry_id": "send",
+      "symbols": [
+        {
+          "symbol": "send",
+          "compiled": "i64 (i32, ptr, i64, i32)"
+        }
+      ],
+      "statement": "send reads arg3 bytes from the buffer, which have to be set, and hands them to the socket. It returns how many it took, or -1. It changes no memory of the program except errno. If the connection is closed, the signal SIGPIPE can end the program, unless the call passes MSG_NOSIGNAL. The formal text allows that end for every call. This covers a program that sets no handler of its own for this signal. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns or ends; requires initialized(arg2, arg3.toNat); ensures result.toInt = -1 ∨ (0 ≤ result.toInt ∧ result.toInt ≤ arg3.toNat)",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Sending-Data.html#index-send, https://sourceware.org/glibc/manual/2.39/html_node/Operation-Error-Signals.html#index-SIGPIPE, https://manpages.ubuntu.com/manpages/noble/en/man2/send.2.html"
+    },
+    {
+      "entry_id": "strcspn",
+      "symbols": [
+        {
+          "symbol": "strcspn",
+          "compiled": "i64 (ptr, ptr)"
+        }
+      ],
+      "statement": "strcspn counts the bytes at the start of a zero-terminated string that do not occur in the second one, which has to be zero-terminated too. The count is at most the length of the string. If the second string is a single character, the byte after the counted ones is that character or the zero byte. It changes no memory. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures result.toNat ≤ strlen(arg1) ∧ (u8(arg2) = 0 ∨ u8(arg2 + 1) ≠ 0 ∨ u8(arg1 + result.toNat) = 0 ∨ u8(arg1 + result.toNat) = u8(arg2))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Search-Functions.html#index-strcspn, https://manpages.ubuntu.com/manpages/noble/en/man3/strcspn.3.html"
+    },
+    {
+      "entry_id": "strncmp",
+      "symbols": [
+        {
+          "symbol": "strncmp",
+          "compiled": "i32 (ptr, ptr, i64)"
+        }
+      ],
+      "statement": "strncmp compares two zero-terminated strings up to their end or up to arg3 bytes, whichever comes first, and changes no memory. It returns 0 exactly when they agree that far. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures ((arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))) → result.toInt = 0) ∧ (result.toInt = 0 → (arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/String_002fArray-Comparison.html#index-strncmp, https://manpages.ubuntu.com/manpages/noble/en/man3/strncmp.3.html"
+    },
+    {
+      "entry_id": "strtol",
+      "symbols": [
+        {
+          "symbol": "__isoc23_strtol",
+          "compiled": "i64 (ptr, ptr, i32)"
+        }
+      ],
+      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. If arg2 is null, it stores nothing. It changes nothing else except errno. This covers calls with base 10 and a second argument that is null or an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result, as long as the program does not change its locale.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Parsing-of-Integers.html#index-strtol, https://manpages.ubuntu.com/manpages/noble/en/man3/strtol.3.html"
+    },
+    {
+      "entry_id": "system",
+      "symbols": [
+        {
+          "symbol": "system",
+          "compiled": "i32 (ptr)"
+        }
+      ],
+      "statement": "system runs the command, a zero-terminated string, in /bin/sh as a separate process, waits for it and returns. That process has its own memory, and the call changes no memory of this one except errno. Nothing is said about what the command does, or about the result. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires terminated(arg1)",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Running-a-Command.html#index-system, https://manpages.ubuntu.com/manpages/noble/en/man3/system.3.html"
+    },
+    {
+      "entry_id": "waitpid",
+      "symbols": [
+        {
+          "symbol": "waitpid",
+          "compiled": "i32 (i32, ptr, i32)"
+        }
+      ],
+      "statement": "waitpid waits until the child process with the number arg1 has ended, stores its wait status in the 4 bytes at arg2 and returns arg1, or it returns -1. The status can be any number. After a -1, the 4 bytes can hold anything. It changes nothing else except errno. This covers waiting for one process without options. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires 0 < arg1.toInt ∧ arg3.toNat = 0; changes arg2, 4; ensures result.toInt = -1 ∨ (result.toInt = arg1.toInt ∧ plain(arg2, 4))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Process-Completion.html#index-waitpid, https://manpages.ubuntu.com/manpages/noble/en/man2/waitpid.2.html"
+    }
+  ]
+}

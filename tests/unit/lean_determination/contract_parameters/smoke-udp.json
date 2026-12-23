@@ -1,0 +1,25 @@
+{
+  "sources": [
+    "gameserver/src/udp_protocol.hpp"
+  ],
+  "parameters": {
+    "studio_udp::hex_encode": "agg_result:Ptr data:Ptr len:64",
+    "studio_udp::write_be32": "p:Ptr v:32",
+    "studio_udp::hmac_sha256": "agg_result:Ptr key:Ptr message:Ptr",
+    "studio_udp::pack_datagram": "agg_result:Ptr opcode:8 sequence:32 payload:Ptr",
+    "studio_udp::unpack_datagram": "data:Ptr len:64 out:Ptr",
+    "studio_udp::base64url_decode": "input:Ptr out:Ptr",
+    "studio_udp::base64url_encode": "agg_result:Ptr input:Ptr",
+    "studio_udp::verify_session_ticket": "token:Ptr hmac_key:Ptr now_epoch_sec:64 out:Ptr",
+    "studio_udp::detail::hex_nibble": "c:8 out:Ptr",
+    "studio_udp::detail::hex_decode_32": "hex:Ptr out:Ptr",
+    "studio_udp::detail::parse_positive_int64": "text:Ptr out:Ptr",
+    "studio_udp::detail::rotr32": "x:32 n:32",
+    "studio_udp::sha256": "agg_result:Ptr data:Ptr len:64",
+    "studio_udp.sha256:a89845ccaf": "agg_result:Ptr input:Ptr",
+    "studio_udp::read_be32": "p:Ptr"
+  },
+  "outside": {
+    "_ZNSt6vectorIhSaIhEE6insertIPKhvEEN9__gnu_cxx17__normal_iteratorIPhS1_EENS6_IS4_S1_EET_SA_": "ptr (ptr, ptr, ptr, ptr)"
+  }
+}

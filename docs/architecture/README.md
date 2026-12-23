@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -27,6 +27,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [Collation pass: facet tags for first-party units before hunting](collation-pass.md) | review inference and guidance | current |
 | [Cross-language CodeQL architecture](cross-language-codeql.md) | code intelligence | historical |
 | [Dataflow-bounded package slices](dataflow-bounded-slices.md) | code intelligence | current |
+| [DDNet UDP stack: components and contracts](ddnet-udp-components.md) | scanners and evidence collection | current |
 | [Build-bound debug-symbol indexing](debug-symbol-indexing.md) | code intelligence | current |
 | [Dependency intelligence enhancement design](dependency-intelligence-enhancement.md) | scanners and evidence collection | current |
 | [Dependency intelligence](dependency-intelligence.md) | scanners and evidence collection | current |
@@ -35,6 +36,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [Target document analysis and finding handoff](document-evidence-analysis.md) | scanners and evidence collection | current |
 | [Dossier data, queries and provenance](dossier-data-inventory.md) | reporting and metrics | historical |
 | [Engineering security signals](engineering-security-signals.md) | scanners and evidence collection | current |
+| [Finding-seeded ESBMC bounded analysis](esbmc-bounded-analysis.md) | code intelligence | current |
 | [Evidence completion and remediation](evidence-completion-and-remediation.md) | review inference and guidance | current |
 | [Evidence sources, dataflow precomputation, and model-facing retrieval](evidence-sources-and-dataflow-retrieval.md) | runtime interchange | historical |
 | [Finding metrics](finding-metrics.md) | reporting and metrics | current |

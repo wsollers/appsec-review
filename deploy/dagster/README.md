@@ -84,6 +84,7 @@ limits are code location 12/14 GiB/3072, PostgreSQL 1/1 GiB/1024, result cache 0
 0.5/1 GiB/512 and daemon 0.5/1 GiB/512 (`APPSEC_REVIEW_MAX_COPILOT_DAEMONS=4` per step subprocess and
 `APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS=10` container-wide). Each container's memory-plus-swap limit
 equals its memory limit.
+`APPSEC_REVIEW_LEAN_CONTAINERS` (default 2) limits the Lean containers that run at once.
 Verify kernel limits and actual process membership, not merely the configuration files.
 
 The unchanged review-action ledger allows 8 CPUs, 10240 MiB, one I/O slot and 512 MiB staging
@@ -138,7 +139,7 @@ version; credentials are never part of the image. Only the code location mounts 
 worker login. Set
 `APPSEC_REVIEW_PROFILE=copilot-dev-astra-6.2`, `copilot-dev-gemini` or `copilot-dev-opus-5.5` for development comparisons,
 or explicitly select `copilot-prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2` or
-`copilot-prod-opus-5.5`, `copilot-prod-opus-5.6`, `copilot-prod-hybrid`, `copilot-prod-neon`, `copilot-prod-neon-hydrogen` or `copilot-prod-neon-no-build` for production (or pass `--no-build` on `review-start` for a one-off source-only run; CBMC bounded model checking is disabled by default?set `APPSEC_REVIEW_CBMC=true` or pass `--cbmc` on `stack-start`/`stack-restart` and `review-start` to include `job_cbmc_analysis`, or `--no-cbmc` on `review-start` to skip it per run); the operator scripts accept the same names with `--profile`.
+`copilot-prod-opus-5.5`, `copilot-prod-opus-5.6`, `copilot-prod-hybrid`, `copilot-prod-neon`, `copilot-prod-neon-hydrogen` or `copilot-prod-neon-no-build` for production (or pass `--no-build` on `review-start` for a one-off source-only run; CBMC bounded model checking is disabled by default?set `APPSEC_REVIEW_CBMC=true` or pass `--cbmc` on `stack-start`/`stack-restart` and `review-start` to include `job_cbmc_analysis`, or `--no-cbmc` on `review-start` to skip it per run; ESBMC is enabled by default and takes the same switches as `--esbmc`, `--no-esbmc` and `APPSEC_REVIEW_ESBMC`); the operator scripts accept the same names with `--profile`.
 `copilot-prod` uses Sonnet 5.5 with an Opus 5.5 `strong` verifier/judge, but inherits the base
 Claude CLI hunt-planner profile. `copilot-dev` also inherits the Claude CLI verifier.
 The all-Copilot catalog guard refuses these mixed-provider configurations. The new comparison

@@ -1,0 +1,261 @@
+"""One real function through the counterexample library: clang, the Lean container and the native build.
+
+The unit tests replace the containers. This checks the parts they cannot: the generated driver compiles
+next to a rendered statement, and the native build reports what the search looks for. ``LeanBuild`` takes
+the lock that limits the Lean containers of the machine.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+import random
+import shutil
+import subprocess
+
+import pytest
+
+from appsec_review.container_runtime.catalog import load_catalog
+from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.lean.compare.run import Comparer
+from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination import stated
+from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.counterexample import (
+    Assumptions,
+    Budget,
+    Entry,
+    Question,
+    allowed_input,
+    evaluate,
+    planned,
+    search,
+    sensitivity,
+    version_evidence,
+)
+from appsec_review.lean.determination.facts import FactStatement
+from appsec_review.lean.determination.model import ModelVariable
+from appsec_review.lean.determination.proposition import Property
+from appsec_review.lean.determination.repair import Attempt, Types
+from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel
+from appsec_review.lean.extract.capture import CompileUnit, capture
+from appsec_review.lean.extract.debuginfo import parameters
+from appsec_review.lean.extract.library import LeanBuild, Library
+from appsec_review.lean.extract.translate import Project, Translated
+from appsec_review.lean.runner import LeanContainerRunner
+from tests.unit.lean_determination.examples import ROOT
+from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
+from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, question
+from tests.unit.lean_determination.test_repair import CONDITIONS, PARAMETERS
+
+ROW = (("row", "const char *", "Ptr"), ("n", "unsigned int", "BitVec 32"))
+NATIVE_IMAGE = "appsec-review/tool-native-cpp"
+FEW = Budget(rounds=1, cases=120, edits=4)
+FRAME = """#include <cstddef>
+#include <string>
+#include <vector>
+enum mode : unsigned { idle = 3, packed = 9 };
+struct frame { char name[64]; char tag[8]; size_t used; mode kind; bool on; frame *next; };
+extern "C" unsigned item(frame *f, const char *text, size_t n, const std::string &s, const std::vector<int> &v, unsigned pick) {
+  return pick + sizeof(frame);
+}
+// The debug information describes a class in full only where a constructor of it is compiled.
+std::vector<int> three() { return std::vector<int>(3); }
+"""
+
+
+def compile_and_model(tmp_path: Path, files: dict[str, str], *units: tuple[str, tuple[str, ...]]) -> Comparer:
+    """The comparer for some source files, compiled with the given arguments."""
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("docker is not on this machine")
+    for image in (LEAN_IMAGE_TAG_DEFAULT, NATIVE_IMAGE):
+        if not subprocess.run([docker, "image", "ls", "-q", image], capture_output=True, check=False).stdout:
+            pytest.skip(f"the image {image} is not on this machine")
+    if not (ROOT / "deploy/dagster/host-pins.toml").is_file():
+        pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
+    source = tmp_path / "target"
+    (source / "src").mkdir(parents=True)
+    for name, text in files.items():
+        (source / name).write_text(text)
+    executor = ContainerExecutor(load_catalog(ROOT), tmp_path)
+    captured = capture(executor, source, [CompileUnit(name, str(source), ("clang-18", *flags, "-c", name))
+                                          for name, flags in units], tmp_path / "capture")
+    project = Project()
+    for name, _ in units:
+        project.add_unit(name, captured.units[name].text())
+    build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
+    return Comparer(Library(project), captured, executor, build, tmp_path / "native")
+
+
+@pytest.fixture
+def item(tmp_path: Path) -> Question:
+    """``item(row, n)``, which reads ``row[n]``, with an out-of-bounds read claimed on that line."""
+    comparer = compile_and_model(tmp_path, {UNIT: SOURCE}, (UNIT, ()))
+    return replace(question(tmp_path / "records"), comparer=comparer)
+
+
+@pytest.fixture
+def items(tmp_path: Path) -> Question:
+    """The same function compiled into two files, in the second of which it reads one byte further on."""
+    text = SOURCE.replace("row[n]", "row[n + STEP]")
+    assert text != SOURCE
+    comparer = compile_and_model(tmp_path, {UNIT: text, SECOND: '#include "row.c"\n'},
+                                 (UNIT, ("-DSTEP=0",)), (SECOND, ("-DSTEP=1",)))
+    return replace(question(tmp_path / "records", other=IR), comparer=comparer)
+
+
+def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB) -> Question:
+    """The question with a rendered statement: ``said`` is true when ``need`` holds.
+
+    ``limit`` is what else the contract says about an input that confirms a finding.
+    """
+    library = asked.comparer.library
+    model = library.translated(asked.key)
+    assert isinstance(model, Translated)
+    held = tuple(ModelVariable(row.name, row.symbol, "unsigned int", row.size, row.constant) for row in model.state.values())
+    scene = Scene.of(need, *([limit] if limit else []), parameters=ROW, result="BitVec 8",
+                     model=library.module(asked.key).name, variables=held)
+    parse = scene.contract.function("parse")
+    assert parse is not None
+    needs = tuple(replace(row, confirms_only=row.lean_expr == limit) for row in parse.preconditions)
+
+    def given(contract: ComponentContract, name: str) -> ComponentContract:
+        return replace(contract, functions=tuple(replace(row, preconditions=needs) if row.function_id == name else row
+                                                 for row in contract.functions))
+
+    contract = given(scene.contract, "parse")
+    statement = replace(scene, contract=contract, manifest=replace(scene.manifest, contract=contract.ref)).statement(said)
+    return replace(asked, proposition=replace(asked.proposition, statement=statement), contract=given(asked.contract, "item"))
+
+
+def about_both(asked: Question, need: str) -> Question:
+    """The same for a statement that covers every compiled version."""
+    first, second = (one.comparer.library.module(one.key).name for one in asked.versions)
+    scene = Scene.of(need, parameters=ROW, result="BitVec 8", model=first).compiled_twice(model_symbol=f"{second}.run")
+    modules = tuple(replace(row, module=second) if row.module == "Model.t.parse_b" else row for row in scene.manifest.modules)
+    statement = replace(scene, manifest=replace(scene.manifest, modules=modules)).statement(NO_UB)
+    assert {first, second} <= set(statement.imports)
+    return replace(asked, proposition=replace(asked.proposition, statement=statement))
+
+
+def test_a_missing_bound_is_confirmed(item: Question) -> None:
+    asked = about(item, "readable(row, n.toNat)", limit="2 < n.toNat")
+    result = search(asked, FEW)
+    example = result.counterexample
+    assert not result.reason and result.as_claimed and example is not None and example.native is not None
+    assert (example.model_error, example.native.level, example.satisfies_preconditions, example.satisfies_limits) == (
+        ModelErrorKind.OUT_OF_BOUNDS_READ, ReproductionLevel.FUNCTION_HARNESS, True, True)
+    assert int(next(value.value for value in example.inputs if value.name == "n"), 16) > 2
+
+    # The statement of a fact has the same form. Here it is false on an allowed input. Which failure
+    # comes first is open: the statement also allows bytes that were never written.
+    fact = FactStatement("fact:sized:item", "sized", FactPart.ESTABLISHED, "item", ("item",), (),
+                         asked.proposition.statement, ("item makes the size right.",), ())
+    given = allowed_input(asked.comparer, asked.key, fact, FEW)
+    assert given.reason is None and given.satisfiability is not None and given.satisfiability.satisfiable
+    assert given.failing is not None and "Read) at src/row.c:2 on an allowed input" in given.failing
+
+
+def test_a_failure_that_needs_another_open_result_is_confirmed(tmp_path: Path) -> None:
+    """The code takes ``memcmp`` to give -1, 0 or 1. The model gives that first, the C library does not."""
+    text = SOURCE.replace("row[n]", "row[__builtin_memcmp(row, row + n, 2) + 1]")
+    assert text != SOURCE
+    comparer = compile_and_model(tmp_path, {UNIT: text}, (UNIT, ()))
+    result = search(about(replace(question(tmp_path / "records"), comparer=comparer), "plain(row, n.toNat + 3)"), FEW)
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and result.as_claimed and example is not None
+    assert any(value.name == "open results" for value in example.inputs)
+
+
+def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
+    """``pick`` says which of the conditions of the unit tests an input has to meet."""
+    comparer = compile_and_model(tmp_path, {"src/row.cpp": FRAME}, ("src/row.cpp", ("-std=c++17",)))
+    key = ("src/row.cpp", "item")
+    needs = [f"pick.toNat = {k} -> ({need})" for k, (need, _) in enumerate(CONDITIONS)]
+    statement = Scene.of(*needs, parameters=(*PARAMETERS, ("pick", "unsigned int", "BitVec 32")), result="BitVec 32",
+                         model=comparer.library.module(key).name).statement(NO_UB)
+    start = Entry("item", key, statement)
+    plan = planned(comparer, start, 600, 1)
+    cases = {f"{n}": case for n, case in enumerate(plan.cases)}
+    answers = evaluate(comparer, start, cases)
+    assert answers.keys() == cases.keys()
+
+    said, unit = stated.read(statement, start.space), comparer.library.project.units[key[0]]
+    rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
+    assert len(said.allowed) == len(needs)
+
+    def met(cid: str) -> bool:
+        state = Attempt(types, rows, said, cases[cid], (), random.Random(1))
+        return all(map(state.value, said.allowed))
+
+    assert [cid for cid in cases if met(cid) != answers[cid].allowed] == []
+    asked = {cid: k for cid, case in cases.items() if (k := case.args[5][1]) < len(needs)}
+    assert set(asked.values()) == set(range(len(needs)))
+    changed, others = ([answers[cid].allowed for cid in asked if int(cid) % 2 == odd] for odd in (1, 0))
+    assert sum(changed) > 0.6 * len(changed) and sum(others) < 0.5 * len(others)
+
+
+def test_padding_that_nobody_writes_is_no_failure(tmp_path: Path) -> None:
+    """No value can be read from the padding before or after the call, so the statement is false there."""
+    text = SOURCE.replace("char item", "struct pair { char one; int two; }; char item").replace("row[n]", "row[n].one").replace(
+        "const char *row", "const struct pair *row")
+    assert text.count("struct pair") == 3
+    asked = replace(question(tmp_path / "records"), comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ())))
+    result = search(about(asked, "plain(row, 1) /\\ n.toNat = 0", said=ensures("u8(row + 1) = old(u8(row + 1))")), FEW)
+    assert not result.reason and result.allowed and not result.disagreements
+    assert not result.failing and "leaves unset" in result.unset
+
+
+def test_a_failure_that_needs_a_variable_is_confirmed(tmp_path: Path) -> None:
+    """The bound is enough while ``skip`` is 0, so the failure needs other contents on both sides."""
+    text = SOURCE.replace("char item", "static unsigned skip; char item").replace("row[n]", "row[n + skip]").replace(
+        "return 0;", "return skip = 0;")
+    assert text.count("skip") == 3
+    asked = replace(question(tmp_path / "records"), comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ())))
+    result = search(about(asked, "plain(row, n.toNat + 1)"), FEW)
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and result.as_claimed and example is not None
+    assert next(v.value for v in example.inputs if v.name == "variables").startswith("skip")
+
+
+def test_a_statement_about_code_with_a_variable_fails_on_a_variant(tmp_path: Path) -> None:
+    """The variable is only written. Reading it can fail, because the statement allows unset bytes in it."""
+    text = SOURCE.replace("char item", "static unsigned last; char item").replace("row[n]", "last = n, row[n]")
+    assert text.count("last = n") == text.count("unsigned last;") == 1
+    asked = about(replace(question(tmp_path / "records"), comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ()))),
+                  "plain(row, n.toNat + 1)")
+    result, seeded = search(asked, FEW), sensitivity(asked, FEW)
+    assert not result.reason and not result.failing and not result.disagreements
+    assert result.assumptions is Assumptions.SATISFIED
+    assert seeded.check is not None, [(a.edit.what, a.result) for a in seeded.attempts]
+
+
+def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None:
+    asked = about(item, "plain(row, n.toNat + 1)")
+    result = search(asked, FEW)
+    assert not result.reason and not result.failing and not result.unanswered and not result.disagreements
+    assert result.assumptions is Assumptions.SATISFIED
+    # An input that the bound rules out still fails. It is recorded, and it confirms nothing.
+    example = result.counterexample
+    assert example is not None and not example.satisfies_preconditions and not result.as_claimed
+
+    seeded = sensitivity(asked, FEW)
+    assert seeded.check is not None, [(a.edit.what, a.result) for a in seeded.attempts]
+
+
+def test_a_failure_in_the_second_compiled_version_is_confirmed(items: Question) -> None:
+    result = search(about_both(items, "plain(row, n.toNat + 1)"), FEW)
+    example = result.counterexample
+    assert result.as_claimed and not result.disagreements and example is not None and example.native is not None
+    assert (example.version, example.native.started_at, example.satisfies_preconditions) == ("other_item", "other_item", True)
+    assert result.satisfiability is not None and result.satisfiability.exercised
+
+
+def test_two_compiled_versions_hold_and_each_fails_on_a_variant(items: Question) -> None:
+    asked = about_both(items, "plain(row, n.toNat + 2)")
+    found, seeded = search(asked, FEW), sensitivity(asked, FEW)
+    assert not found.reason and not found.failing and not found.disagreements
+    assert seeded.check is not None, [(a.version, a.edit.what, a.result) for a in seeded.attempts]
+    (row,) = version_evidence(found, seeded)
+    assert row.satisfiability is not None and row.satisfiability.exercised and row.sensitivity is not None
+    assert row.sensitivity.variant_model_sha256 != seeded.check.variant_model_sha256

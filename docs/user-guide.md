@@ -81,10 +81,10 @@ mechanisms:
 ### Registered Job Inventory and Dispatch Boundaries
 
 The central registry (`src/appsec_review/runtime/registry.py`) and typed configuration
-([`appsec-review.toml`](../appsec-review.toml)) register **54 semantic jobs** across three dispatch
+([`appsec-review.toml`](../appsec-review.toml)) register **60 semantic jobs** across three dispatch
 classes:
 
-- **`review_graph` (52 jobs; 48 enabled in the dev recipe, 4 opt-in):** Projected directly from
+- **`review_graph` (58 jobs; 49 enabled in the dev recipe, 9 opt-in):** Projected directly from
   each job's Python `Artifact` `PRODUCES`/`CONSUMES` declarations and `schedule_after` barriers
   into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`), including
   asynchronous baseline `job_lean_formalization` and forked post-review
@@ -92,8 +92,18 @@ classes:
   and `job_svf_alias_analysis` (SVF pointer-alias sets)—ship with `enabled = false` because
   universal `job_tree_sitter_ast` CFGs and `job_code_graph_index` Alternate CPG synthesis cover the
   default graph; both remain available for opt-in seeded C/C++ runs (and `job_cbmc_analysis` opts
-  in via `--cbmc` or `APPSEC_REVIEW_CBMC=true`). The fourth opt-in is
-  [Lean declaration history](operations/job_lean_history.md).
+  in via `--cbmc` or `APPSEC_REVIEW_CBMC=true`). `job_esbmc_analysis`, the bounded checker for C and
+  modern C++, is on by default; `--no-esbmc` or `APPSEC_REVIEW_ESBMC=false` leaves it out. The other
+  opt-ins are
+  [Lean declaration history](operations/job_lean_history.md),
+  [Lean claim intake](operations/job_lean_claim_intake.md),
+  [Lean model generation](operations/job_lean_model_generation.md),
+  [Lean model comparison](operations/job_lean_correspondence.md),
+  [Lean statement freezing](operations/job_lean_proposition_freeze.md),
+  [Lean statement checking](operations/job_lean_statement_check.md),
+  [Lean determination](operations/job_lean_determination.md),
+  [saving Lean rounds](operations/job_lean_round_record.md) and the
+  [Lean coverage index](operations/job_lean_coverage_indexing.md).
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
   iterations on behalf of project build discovery rather than as a standalone top-level review node.
 - **`maintenance` (1 job):** `job_third_party_data_sync` refreshes offline NVD, CISA KEV, OSV,
@@ -154,7 +164,8 @@ flowchart TB
     aidx --> cql["job_codeql_analysis (9 languages + 4x parallel graph export)"]
     sym --> cql
     ts --> cql
-    cql --> cbmc["job_cbmc_analysis (seeded bounded model checking)"]
+    cql --> cbmc["job_cbmc_analysis (opt-in; seeded bounded model checking, C and C++98)"]
+    cql --> esbmc["job_esbmc_analysis (seeded bounded model checking, C and modern C++)"]
     ev --> dep["job_dependency_intelligence (SPDX 2.3, split #define Native SBOM, Reachability)"]
     cpp --> dep
   end
@@ -170,6 +181,7 @@ flowchart TB
     tm --> tmr["job_threat_model_report (async STRIDE + DFD PDF/HTML)"]
     tm --> rdi["job_review_data_indexing (RetrievalCore + validation_snapshot)"]
     cbmc --> rdi
+    esbmc --> rdi
     san --> rdi
     rdi --> pkg["job_review_package_assembly"]
     pkg --> doc["job_document_issue_analysis (spec/doc drift)"]
@@ -184,6 +196,14 @@ flowchart TB
   subgraph S6["Stage 6: Forked Lean Verification, Non-Executing PoC, Validated Remediation, Gate & Deliverables"]
     isr --> leanv["job_lean_finding_verification (forked lean_obligation_writer + tool-lean witnesses & SOURCE_PROPERTY_PROVEN / MODEL_PROVEN)"]
     leanf --> leanv
+    isr -. "Findings" .-> intake["job_lean_claim_intake (opt-in)"]
+    supplied["Vulnerability lists and SARIF files"] --> intake
+    intake --> claimset["lean-claim-set.json (claims, no verdicts)"]
+    claimset --> statements["job_lean_proposition_freeze (opt-in; statements, no proof search)"]
+    statements --> stmtcheck["job_lean_statement_check (opt-in; does each statement match its finding?)"]
+    stmtcheck --> determine["job_lean_determination (opt-in; refuted, confirmed or undecided, with reasons)"]
+    determine --> roundrec["job_lean_round_record (opt-in; saves the round for a later run)"]
+    determine --> leanindex["job_lean_coverage_indexing (opt-in; what Lean covers, for you and the report jobs only)"]
     isr --> poc["job_poc_generation (9-lang AST/policy-checked unit test + compile_check=true replay + slim reproducer)"]
     leanv --> poc
     isr --> remp["job_remediation_planning (4x parallel WireCodec-canonicalized exact byte-offset patches)"]
@@ -276,7 +296,7 @@ verification and deterministic adjudication contract:
   |                                                                                               |
   |  [Cohort 2: Lane A (lead_review)]              [Cohort 3: Lane B (hunt_review)]               |
   |  Corroborated SAST, CodeQL, CSA, Infer,        hunt_planner + 19 specialist personas hunting  |
-  |  CBMC, SCA reachability, CI + med/low          threat boundaries, OWASP gaps, doc drift &     |
+  |  ESBMC/CBMC, SCA reachability, CI + med/low    threat boundaries, OWASP gaps, doc drift &     |
   |  exploration reserve -> red_team_analyst       SAST-silent code (M* peelf rows + binary skill)|
   |                  |                                              |                             |
   |                  +----------------------+-----------------------+                             |
@@ -350,6 +370,32 @@ verification and deterministic adjudication contract:
   to bind declaration IDs to baseline laws, modules and explicit dependencies. Keep each reviewed
   digest as `previous_sha256` for the next submission. Read `lean-history.json` for `current`,
   `stale`, `missing` or `unknown` metadata. This opt-in comparison does not replay proofs.
+- **Supplying findings for Lean to decide:** Use the
+  [list format and settings](operations/job_lean_claim_intake.md) to give a run a vulnerability list
+  or SARIF file. This opt-in job collects claims and follows earlier ones to changed code. It doesn't
+  decide them.
+- **Modeling a component for Lean:** [Model generation](operations/job_lean_model_generation.md) is opt-in.
+  It turns the C and C++ functions named in a component contract into Lean models, and lists their
+  assumptions, the functions it could not model, and what changed since an earlier round.
+- **Stating what each finding claims:** [Statement freezing](operations/job_lean_proposition_freeze.md) is
+  opt-in. It gives each claim one Lean statement that compiles, or a reason why it has none. It fixes
+  the statement before anything searches for a proof or a counterexample.
+- **Checking what each statement says:** The [statement check](operations/job_lean_statement_check.md) is
+  opt-in. A separate model answers whether each statement matches its finding, and whether the source
+  supports each assumption. `appsec-review lean check-statement` asks the same questions outside a run.
+- **Deciding each finding:** [Lean determination](operations/job_lean_determination.md) is opt-in. It
+  searches for a failing input and then for a proof, and gives each claim one result with its reason,
+  time and model use. Use it for measurement only while some models still disagree with their code.
+- **Reading the decisions:** Open `lean-decisions.html` beside the final report. It has
+  [every finding with its decision](operations/job_final_report_publication.md#lean-decisions), what each
+  decision rests on and why the others are undecided.
+- **Continuing after the code changed:** The [round record](operations/job_lean_round_record.md) is opt-in. It
+  saves every claim with its result and evidence, and writes the settings with which a later run continues
+  from there. That run keeps only what still holds.
+- **Seeing what Lean covers:** The [Lean coverage index](operations/job_lean_coverage_indexing.md) is opt-in.
+  After a run, ask `query_lean_coverage` which functions have a model and why others have none, which
+  assumptions and decisions a finding rests on, and what the shipped programs really contain. Jobs that
+  review findings or write Lean statements and proofs cannot read it.
 - **Baseline Lean 4 Formalization & Forked Finding Verification (`job_lean_formalization`, `job_lean_finding_verification`):**
   When a target contains a `formalization/` Lake study, `job_lean_formalization` runs asynchronously
   off the indexing critical path, verifying `check-sources.sh` SHA-256 source-excerpt digests in
@@ -398,8 +444,8 @@ verification and deterministic adjudication contract:
 
 ### Container Image Catalog Overview
 
-[`containers/catalog.toml`](../containers/catalog.toml) declares **68 entries** (**51 enabled runtime
-images** across `base` (`4`), `buildenv` (`11`), and `tool` (`36`, including manual `tool-lean`),
+[`containers/catalog.toml`](../containers/catalog.toml) declares **69 entries** (**52 enabled runtime
+images** across `base` (`4`), `buildenv` (`11`), and `tool` (`37`, including manual `tool-lean` and `tool-esbmc`),
 plus **17 non-enabled migration and deferral entries** across `replacement` (`8`), `redesign` (`4`),
 `build-asset` (`1`, `audit-doc-convert` deferred), and `retired` (`4`)), built networkless
 (`--network none`) after hash-pinned asset verification via `containers/build.py`:
@@ -408,7 +454,7 @@ plus **17 non-enabled migration and deferral entries** across `replacement` (`8`
 | --- | --- | --- |
 | `base` | 4 | `base-ubuntu`, `base-python`, `base-php`, `base-jre` — pinned shared OS and language runtime bases |
 | `buildenv` | 11 | `buildenv-native-toolchain`, `audit-buildenv-cpp`, `audit-buildenv-msvc`, `audit-buildenv-rust-wasm`, `audit-buildenv-dotnet`, `audit-buildenv-go`, `audit-buildenv-java`, `audit-buildenv-php`, `audit-buildenv-python`, `audit-buildenv-typescript`, `audit-buildenv-android` — isolated hermetic build & compiler-capture environments |
-| `tool` | 36 | Security scanners, compilers/AST extractors, `tool-lean` (Lean 4.37.1 + `lean4checker` + Mathlib `.olean` cache) and `tool-cbmc` formal verifiers, decompilers, `tool-exe-viewer` (`peelf_viewer` v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
+| `tool` | 37 | Security scanners, compilers/AST extractors, `tool-lean` (Lean 4.37.1 + `lean4checker` + Mathlib `.olean` cache), `tool-esbmc` and `tool-cbmc` formal verifiers, decompilers, `tool-exe-viewer` (`peelf_viewer` v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
 | Out-of-catalog CodeQL | Local | Built via `containers/tools/codeql/build-source-image.sh` on Linux/WSL from hash-verified GitHub CodeQL CLI, extractors, coding-standard packs, and custom graph-export queries |
 
 ### Analyzer and Producer Capability Reference
@@ -423,7 +469,8 @@ plus **17 non-enabled migration and deferral entries** across `replacement` (`8`
 | **Clang Static Analyzer & Tidy** | `tool-clang-static-analysis` | `job_clang_static_analysis` | Enabled | Path-sensitive Clang Static Analyzer + `clang-tidy` bugprone/security/CERT diagnostics (`clang_static_observations`) |
 | **C/C++ Symbol Index** | `tool-clangd-indexer` | `job_cpp_symbol_index` | Enabled | Build-accurate `clangd` definitions, references, call hierarchy, and macro/type relations (`clangd_symbols`) |
 | **Lean 4 Formalization & Finding Verification** | `tool-lean` (`manual = true`: Lean 4.37.1, `lean4checker`, Mathlib `.olean` cache) | `job_lean_formalization`, `job_lean_finding_verification` | Enabled (`NOT_APPLICABLE` when no `formalization/`; 3-layer `COMPLETED_WITH_GAPS` barrier) | Pure-Python `check-sources.sh` SHA-256 excerpt verification, `coverage.md` scope/fidelity map (`lean_formalization_coverage`), sealed `.olean` `lean_build_cache`, `COUNTEREXAMPLE_CHECKED` witnesses (`lean_finding_witnesses`), and `SOURCE_PROPERTY_PROVEN` vs `MODEL_PROVEN` verdicts (`lean_finding_results`) |
-| **Bounded Model Checking** | `tool-cbmc` | `job_cbmc_analysis` | **Disabled** (opt-in: `--cbmc`, `APPSEC_REVIEW_CBMC=true`, or TOML `enabled = true`) | Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (`cbmc_results`) |
+| **Bounded Model Checking (C, modern C++)** | `tool-esbmc` (`manual = true`: ESBMC 8.9) | `job_esbmc_analysis` | Enabled (a recorded gap when the image is not on the host; switch: `--no-esbmc`, `APPSEC_REVIEW_ESBMC=false`) | Finding-seeded checks of single C and C++ functions: counterexample candidates, bounded passes with bounds, branches reached, stubs and known false-pass conditions (`esbmc_results`, `esbmc_coverage`) |
+| **Bounded Model Checking (C, C++98)** | `tool-cbmc` | `job_cbmc_analysis` | **Disabled** (opt-in: `--cbmc`, `APPSEC_REVIEW_CBMC=true`, or TOML `enabled = true`) | Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (`cbmc_results`) |
 | **Sanitizer Build Readiness** | `buildenv-native-toolchain` / `audit-buildenv-cpp` | `job_sanitizer_build` | Enabled | Isolated `ASan`/`UBSan` native rebuild verification and ELF instrumentation inventory (`sanitizer_build_index`; never executes binaries) |
 | **Debug Symbol Indexing** | Build image LLVM readers / `tool-native-cpp` | `job_debug_symbol_indexing` | Enabled | Build-bound DWARF and native PDB symbol/address/inlining tables (`normalized_symbols`) |
 | **Headless Binary Dissection & Flow Graphs** | `tool-exe-viewer` (`peelf_viewer` v1.1.0) | `job_post_build_security_assessment`, `job_detailed_finding_report` | Enabled | Offline `--clr`, `--rtti`, `--trace-to` (`peelf_trace/1`), and `--dissect` (`peelf_dissection/1`) first-party `BINARY_FUNCTION` indexing (`build_security`), `PackageView` `M*` rows, `PocBrief` `compiled_functions`, remediation `compiled_binary_facts`, Club `module_binary_dissection`, `binary-evidence` skill routing, and `3b`/`3c` binary call-fanout/CFG diagrams |
@@ -440,7 +487,7 @@ plus **17 non-enabled migration and deferral entries** across `replacement` (`8`
 
 | Language / Target Family | Isolated Build & Capture | Source SAST & Linters | CodeQL Pack | AST / CFG / Graph | Deep Compiled / Formal / Binary | PoC & Patch Validation |
 | --- | --- | --- | --- | --- | --- | --- |
-| **C / C++ (Linux)** | `job_project_build` + `job_language_build` + `job_sanitizer_build` (`compile_commands` capture + bounded derived images) | Semgrep, OpenGrep, SEI CERT, Cppcheck | `cpp` + CERT + graph export | Tree-sitter AST/CFG, `clangd`, Clang AST, LLVM IR, Alternate CPG (+ opt-in SVF/Joern) | Clang Static Analyzer, `clang-tidy`, Infer, opt-in CBMC (`--cbmc`), DWARF, Blint, `cve-bin-tool`, Native SBOM | Clang AST policy + optional `-fsyntax-only` / object replay; `native_syntax` patch check |
+| **C / C++ (Linux)** | `job_project_build` + `job_language_build` + `job_sanitizer_build` (`compile_commands` capture + bounded derived images) | Semgrep, OpenGrep, SEI CERT, Cppcheck | `cpp` + CERT + graph export | Tree-sitter AST/CFG, `clangd`, Clang AST, LLVM IR, Alternate CPG (+ opt-in SVF/Joern) | Clang Static Analyzer, `clang-tidy`, Infer, ESBMC, opt-in CBMC (`--cbmc`), DWARF, Blint, `cve-bin-tool`, Native SBOM | Clang AST policy + optional `-fsyntax-only` / object replay; `native_syntax` patch check |
 | **C / C++ (Windows MSVC)** | Opt-in separately commissioned Windows MSVC worker ([guide](operations/windows-msvc-build.md)) | Semgrep, OpenGrep, SEI CERT, Cppcheck | `cpp` (when captured) | Tree-sitter AST/CFG, Alternate CPG | Native PDB symbol indexing (`--compiler-target msvc`), PE Blint | Static/lexical checks (unless Linux Clang unit applies) |
 | **Java / Kotlin (JVM)** | Gradle & Maven (`jvm_build_actions` + bytecode artifacts) | Semgrep, OpenGrep, SEI CERT, PMD, SpotBugs, MobSFScan | `java` + graph export | Tree-sitter AST/CFG, Alternate CPG | Archive/JAR indexing, SCA call reachability | Lexical policy + blinded semantic review |
 | **Python** | Isolated `python` buildenv + wheel/venv capture | Semgrep, OpenGrep | `python` + graph export | Tree-sitter AST/CFG, Alternate CPG | Python `ast` syntax check + SCA reachability | Python AST parser check + blinded semantic review |
@@ -688,6 +735,9 @@ scripts/review-start.sh --profile copilot-carbon-prod --target appsec-multi-vuln
 # Optional: enable CBMC bounded model checking in the stack graph (--cbmc), or skip it per run (--no-cbmc):
 scripts/stack-restart.sh --profile copilot-prod-hybrid --cbmc
 scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln --cbmc
+
+# ESBMC bounded model checking is on by default; leave it out of one run:
+scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln --no-esbmc
 ```
 
 *(Switching between Claude and Copilot provider families requires `scripts/stack-restart.sh --profile <new-profile>`.)*

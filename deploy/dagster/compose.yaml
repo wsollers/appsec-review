@@ -16,6 +16,8 @@ x-dagster-environment: &dagster-environment
   APPSEC_REVIEW_PROFILE: ${APPSEC_REVIEW_PROFILE:-dev}
   # Optional CBMC bounded model checking override (true/false); empty uses profile/base TOML (false by default).
   APPSEC_REVIEW_CBMC: ${APPSEC_REVIEW_CBMC:-}
+  # Optional ESBMC bounded model checking override (true/false); empty uses profile/base TOML (true by default).
+  APPSEC_REVIEW_ESBMC: ${APPSEC_REVIEW_ESBMC:-}
   # The implementation-release manifest the code-location start measures from the mounted checkout
   # (docs/architecture/deployment-image-and-source-mount.md); every service reads this one copy.
   APPSEC_REVIEW_RELEASE_MANIFEST: /var/dagster/release/implementation-release.json
@@ -30,6 +32,8 @@ x-dagster-environment: &dagster-environment
   APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES: ${APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES:-}
   APPSEC_REVIEW_MAX_COPILOT_DAEMONS: ${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-10}
   APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS: ${APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS:-10}
+  # How many Lean containers may run at once.
+  APPSEC_REVIEW_LEAN_CONTAINERS: ${APPSEC_REVIEW_LEAN_CONTAINERS:-2}
 
 x-dagster-service: &dagster-service
   # The exact image ID that lifecycle.py start/reload verified on this host against the trusted keys;

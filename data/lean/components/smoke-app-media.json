@@ -1,0 +1,783 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-media",
+  "title": "Smoke C++ photos, ZIP collections, coordinates and the error type (app/src/media.cpp, app/src/media.hpp, app/src/collection.cpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "camera.collection:c218f2d078",
+      "role": "entry",
+      "qualified_name": "camera::collection",
+      "linkage_name": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+      "source_path": "app/src/collection.cpp",
+      "start_line": 11,
+      "end_line": 62,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "input-bytes",
+          "statement": "bytes is a live std::string of at most 3 MiB, apart from the result.",
+          "lean_expr": "aligned(bytes, 8) ∧ u64(bytes + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(bytes), u64(bytes + 8) + 1) ∧ separate(agg_result, 136, bytes, 32) ∧ separate(agg_result, 136, ptr(bytes), u64(bytes + 8) + 1) ∧ u64(bytes + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "archive-bytes"
+          ]
+        },
+        {
+          "precondition_id": "location",
+          "statement": "gps is a live JSON value apart from the result, and it is null or an array.",
+          "lean_expr": "readable(gps, 136) ∧ aligned(gps, 8) ∧ initialized(gps, 4) ∧ separate(agg_result, 136, gps, 136) ∧ (u32(gps) = 0 ∨ u32(gps) = 2)",
+          "assumption_ids": [
+            "location-value"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "picture-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.coordinates:f25bd70173",
+      "role": "entry",
+      "qualified_name": "camera::coordinates",
+      "linkage_name": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+      "source_path": "app/src/media.cpp",
+      "start_line": 27,
+      "end_line": 30,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "input-texts",
+          "statement": "latitude and longitude are live std::string objects apart from the result.",
+          "lean_expr": "aligned(latitude, 8) ∧ u64(latitude + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(latitude), u64(latitude + 8) + 1) ∧ aligned(longitude, 8) ∧ u64(longitude + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(longitude), u64(longitude + 8) + 1) ∧ separate(agg_result, 136, latitude, 32) ∧ separate(agg_result, 136, ptr(latitude), u64(latitude + 8) + 1) ∧ separate(agg_result, 136, longitude, 32) ∧ separate(agg_result, 136, ptr(longitude), u64(longitude + 8) + 1)",
+          "assumption_ids": [
+            "coordinate-texts"
+          ]
+        },
+        {
+          "precondition_id": "input-size",
+          "statement": "latitude and longitude hold fewer than 70000 bytes each.",
+          "lean_expr": "u64(latitude + 8) < 70000 ∧ u64(longitude + 8) < 70000",
+          "assumption_ids": [
+            "coordinate-text-size"
+          ]
+        },
+        {
+          "precondition_id": "both-or-none",
+          "statement": "When latitude is empty, longitude is empty too.",
+          "lean_expr": "u64(latitude + 8) = 0 → u64(longitude + 8) = 0",
+          "assumption_ids": [
+            "coordinate-pair"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "coordinate-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.-anonymous-namespace-.coordinate:58c5bd62b9",
+      "role": "internal",
+      "qualified_name": "camera::(anonymous namespace)::coordinate",
+      "linkage_name": "_ZN6camera12_GLOBAL__N_110coordinateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEd",
+      "unit": "app/src/media.cpp",
+      "source_path": "app/src/media.cpp",
+      "start_line": 11,
+      "end_line": 17,
+      "preconditions": [
+        {
+          "precondition_id": "input-text",
+          "statement": "s is a live std::string of fewer than 70000 bytes.",
+          "lean_expr": "aligned(s, 8) ∧ u64(s + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(s), u64(s + 8) + 1) ∧ u64(s + 8) < 70000",
+          "assumption_ids": [
+            "one-coordinate"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "coordinate-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.-anonymous-namespace-.base64:eaee23801f",
+      "role": "internal",
+      "qualified_name": "camera::(anonymous namespace)::base64",
+      "linkage_name": "_ZN6camera12_GLOBAL__N_16base64B5cxx11EPKhm",
+      "unit": "app/src/media.cpp",
+      "source_path": "app/src/media.cpp",
+      "start_line": 19,
+      "end_line": 24,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "input-bytes",
+          "statement": "bytes has between 1 byte and 2 MiB of initialized content, apart from the result.",
+          "lean_expr": "plain(bytes, size.toNat) ∧ 1 ≤ size.toNat ∧ size.toNat ≤ 0x200000 ∧ separate(agg_result, 32, bytes, size.toNat)",
+          "assumption_ids": [
+            "encoded-bytes"
+          ]
+        },
+        {
+          "precondition_id": "jpeg-start",
+          "statement": "bytes starts like a JPEG file.",
+          "lean_expr": "4 ≤ size.toNat ∧ u8(bytes) = 255 ∧ u8(bytes + 1) = 216",
+          "assumption_ids": [
+            "jpeg-start"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "picture-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.photo:ff1076a5d4",
+      "role": "entry",
+      "qualified_name": "camera::photo",
+      "linkage_name": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+      "source_path": "app/src/media.cpp",
+      "start_line": 32,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "input-bytes",
+          "statement": "bytes is a live std::string apart from the result.",
+          "lean_expr": "aligned(bytes, 8) ∧ u64(bytes + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(bytes), u64(bytes + 8) + 1) ∧ separate(agg_result, 136, bytes, 32) ∧ separate(agg_result, 136, ptr(bytes), u64(bytes + 8) + 1)",
+          "assumption_ids": [
+            "photo-bytes"
+          ]
+        },
+        {
+          "precondition_id": "location",
+          "statement": "gps is a live JSON value apart from the result, and it is null or an array.",
+          "lean_expr": "readable(gps, 136) ∧ aligned(gps, 8) ∧ initialized(gps, 4) ∧ separate(agg_result, 136, gps, 136) ∧ (u32(gps) = 0 ∨ u32(gps) = 2)",
+          "assumption_ids": [
+            "location-value"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "picture-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.Problem.Problem:05e79ee4d1",
+      "role": "entry",
+      "qualified_name": "camera::Problem::Problem",
+      "linkage_name": "_ZN6camera7ProblemC2EiPKc",
+      "source_path": "app/src/media.hpp",
+      "start_line": 16,
+      "end_line": 16,
+      "preconditions": [
+        {
+          "precondition_id": "storage-and-message",
+          "statement": "this_ has 24 writable bytes, and message is a zero-terminated text apart from them.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8) ∧ terminated(message) ∧ separate(this_, 24, message, strlen(message) + 1)",
+          "assumption_ids": [
+            "problem-inputs"
+          ]
+        },
+        {
+          "precondition_id": "status-range",
+          "statement": "s is an HTTP status from 400 to 503.",
+          "lean_expr": "400 ≤ s.toInt ∧ s.toInt ≤ 503",
+          "assumption_ids": [
+            "problem-status"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "https-request",
+      "description": "One request to the server's HTTPS port 8443, which reaches the handlers that main registers. The client chooses its method, path, query, headers and body. A photo, a ZIP archive and the two coordinate headers arrive this way.",
+      "calls": []
+    },
+    {
+      "interface_id": "preview-image",
+      "description": "The answer of the HTTP server from which the rig capture handler fetches a preview. The client names that server in the header X-Preview-Url, so the client or whoever runs that server chooses every byte of the picture.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "json-result",
+      "kind": "caller_obligation",
+      "statement": "The returned JSON value of 136 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.hpp: coordinates, photo, collection",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "2d170b158468eb0ddf8f93e7ea1975e8bbdd5ca0ed7ea01ce499dd887c38b85c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "d1df336a6d186dc02ca428457c8ae873061af7c8ceecdaecb6be3c84e81b0f83"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "1cdeb6241427b0f374804179e9b7ad2613c3a555dfb5a34ac3d7413b4a60b64d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "text-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.cpp: photo, the base64 calls"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera12_GLOBAL__N_16base64B5cxx11EPKhm@app/src/media.cpp",
+          "sha256": "ea1207692ae0605420e123c85321422fced7ba5f22a1dafe1a3638a1e37de22d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "coordinate-texts",
+      "kind": "caller_obligation",
+      "statement": "latitude and longitude are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The photo handler and the rig capture handler pass the headers X-Latitude and X-Longitude, which are empty when the request does not have them. The client chooses their content. The test program passes constants.",
+      "guarantor": "caller",
+      "guarantor_detail": "The photo handler, the rig capture handler and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(latitude, 8) ∧ u64(latitude + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(latitude), u64(latitude + 8) + 1) ∧ aligned(longitude, 8) ∧ u64(longitude + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(longitude), u64(longitude + 8) + 1) ∧ separate(agg_result, 136, latitude, 32) ∧ separate(agg_result, 136, ptr(latitude), u64(latitude + 8) + 1) ∧ separate(agg_result, 136, longitude, 32) ∧ separate(agg_result, 136, ptr(longitude), u64(longitude + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, the coordinates call",
+        "app/src/game_services.cpp: register_game_routes, the coordinates call",
+        "app/src/media_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "d1df336a6d186dc02ca428457c8ae873061af7c8ceecdaecb6be3c84e81b0f83"
+        }
+      ]
+    },
+    {
+      "assumption_id": "coordinate-text-size",
+      "kind": "caller_obligation",
+      "statement": "latitude and longitude hold fewer than 70000 bytes each. Both are header values of one request, and the HTTP server of the analysed build stops reading headers before 70000 bytes. The test program passes constants of a few bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "The two route handlers, with headers that Server::handle_connection read, and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(latitude + 8) < 70000 ∧ u64(longitude + 8) < 70000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: handle",
+        "app/src/game_services.cpp: register_game_routes",
+        "app/src/media_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "coordinate-pair",
+      "kind": "caller_obligation",
+      "statement": "When latitude is empty, longitude is empty too. Both handlers reject a request that has only one of the two headers or an empty value in one of them. The test program passes an empty longitude once, but never an empty latitude alone.",
+      "guarantor": "caller",
+      "guarantor_detail": "The photo handler, the rig capture handler and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(latitude + 8) = 0 → u64(longitude + 8) = 0",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, the check for a coordinate pair",
+        "app/src/game_services.cpp: register_game_routes, the check for a coordinate pair",
+        "app/src/media_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "d1df336a6d186dc02ca428457c8ae873061af7c8ceecdaecb6be3c84e81b0f83"
+        }
+      ]
+    },
+    {
+      "assumption_id": "one-coordinate",
+      "kind": "caller_obligation",
+      "statement": "s is a live std::string of fewer than 70000 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only coordinates calls coordinate, once with latitude and the limit 90 and once with longitude and the limit 180. The text can be empty and can have any content.",
+      "guarantor": "caller",
+      "guarantor_detail": "coordinates, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(s, 8) ∧ u64(s + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(s), u64(s + 8) + 1) ∧ u64(s + 8) < 70000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.cpp: coordinates",
+        "third_party/studio_compat/httplib.h: Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera12_GLOBAL__N_110coordinateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEd@app/src/media.cpp",
+          "sha256": "bbf0f21c4a5c0e4e2a50c155f1b69064892d0c1bf8c130382d6b62edfa65be54"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "photo-bytes",
+      "kind": "caller_obligation",
+      "statement": "bytes is a live std::string that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The photo handler passes the body of the request, collection one member of the client's archive, and the rig capture handler either the body or a picture it fetched from a server that the client named. That picture has no size limit before photo checks it. The content can be anything in every case. The test program passes constants and pictures it made itself.",
+      "guarantor": "caller",
+      "guarantor_detail": "The photo handler, the rig capture handler, collection and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(bytes, 8) ∧ u64(bytes + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(bytes), u64(bytes + 8) + 1) ∧ separate(agg_result, 136, bytes, 32) ∧ separate(agg_result, 136, ptr(bytes), u64(bytes + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, the photo call",
+        "app/src/game_services.cpp: register_game_routes, image_bytes",
+        "app/src/collection.cpp: collection, member",
+        "app/src/media_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "1cdeb6241427b0f374804179e9b7ad2613c3a555dfb5a34ac3d7413b4a60b64d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "archive-bytes",
+      "kind": "caller_obligation",
+      "statement": "bytes is a live std::string of at most 3 MiB that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only the photo handler calls collection, with the body of the request. main sets 3 MiB as the largest body, and the HTTP server answers a larger one with status 413 before it calls a handler. The client chooses every byte.",
+      "guarantor": "caller",
+      "guarantor_detail": "The photo handler, the only caller, with a body that Server::handle_connection accepted",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(bytes, 8) ∧ u64(bytes + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(bytes), u64(bytes + 8) + 1) ∧ separate(agg_result, 136, bytes, 32) ∧ separate(agg_result, 136, ptr(bytes), u64(bytes + 8) + 1) ∧ u64(bytes + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: handle, the collection call, and main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "third_party/studio_compat/httplib.h: Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "2d170b158468eb0ddf8f93e7ea1975e8bbdd5ca0ed7ea01ce499dd887c38b85c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "location-value",
+      "kind": "caller_obligation",
+      "statement": "gps is a live JSON value of 136 bytes that does not overlap the result, and it is null or an array. The first four bytes hold its type in the analysed build, where 0 is null and 2 is an array. Both handlers pass the result of coordinates, which is null or an array of two numbers. collection passes its own gps on unchanged. The test program passes null or a result of coordinates. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The photo handler, the rig capture handler, collection and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(gps, 136) ∧ aligned(gps, 8) ∧ initialized(gps, 4) ∧ separate(agg_result, 136, gps, 136) ∧ (u32(gps) = 0 ∨ u32(gps) = 2)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.cpp: coordinates",
+        "app/src/api.cpp: handle, gps",
+        "app/src/game_services.cpp: register_game_routes, gps",
+        "app/src/collection.cpp: collection",
+        "app/src/media_test.cpp: main",
+        "third_party/studio_compat/nlohmann/json.hpp: value_t"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "2d170b158468eb0ddf8f93e7ea1975e8bbdd5ca0ed7ea01ce499dd887c38b85c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "1cdeb6241427b0f374804179e9b7ad2613c3a555dfb5a34ac3d7413b4a60b64d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "encoded-bytes",
+      "kind": "caller_obligation",
+      "statement": "bytes points to size initialized bytes, at least one and at most 2 MiB, that do not overlap the result. Only photo calls base64. It first passes its own input, which it has limited to 1 MiB and which is not empty, because reading the JPEG header has succeeded. It then passes the picture that tjCompress2 wrote, which it has limited to 2 MiB and which is not empty after a successful call.",
+      "guarantor": "caller",
+      "guarantor_detail": "photo, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(bytes, size.toNat) ∧ 1 ≤ size.toNat ∧ size.toNat ≤ 0x200000 ∧ separate(agg_result, 32, bytes, size.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.cpp: photo, the base64 calls and the checks before them",
+        "app/src/media.hpp: photo_limit",
+        "third_party/studio_compat/turbojpeg.h: tjDecompressHeader3, parse_jpeg, tjCompress2"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera12_GLOBAL__N_16base64B5cxx11EPKhm@app/src/media.cpp",
+          "sha256": "ea1207692ae0605420e123c85321422fced7ba5f22a1dafe1a3638a1e37de22d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "jpeg-start",
+      "kind": "caller_obligation",
+      "statement": "bytes starts with FF D8, the first two bytes of every JPEG file, and has at least 4 bytes. photo encodes its input only after tjDecompressHeader3 has read its header, and then the picture that tjCompress2 made.",
+      "guarantor": "caller",
+      "guarantor_detail": "photo, which reads the JPEG header first",
+      "formal_role": "hypothesis",
+      "lean_expr": "4 ≤ size.toNat ∧ u8(bytes) = 255 ∧ u8(bytes + 1) = 216",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.cpp: photo, the tjDecompressHeader3 and tjCompress2 calls",
+        "third_party/studio_compat/turbojpeg.h: parse_jpeg, tjCompress2"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera12_GLOBAL__N_16base64B5cxx11EPKhm@app/src/media.cpp",
+          "sha256": "ea1207692ae0605420e123c85321422fced7ba5f22a1dafe1a3638a1e37de22d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "problem-inputs",
+      "kind": "caller_obligation",
+      "statement": "this_ is new, live storage of 24 bytes, and message is a zero-terminated text that does not overlap it. Every caller is a throw expression, for which the C++ runtime provides the storage. The message is a constant or the text of a local std::string that holds an error message of the storage service, so it can have any length and content.",
+      "guarantor": "caller",
+      "guarantor_detail": "Every throw expression in app/src that makes a camera::Problem",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8) ∧ terminated(message) ∧ separate(this_, 24, message, strlen(message) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.hpp: Problem",
+        "app/src/media.cpp: the throw expressions",
+        "app/src/game_services.cpp: relay_reply",
+        "app/src/economy.cpp: relay_economy_reply",
+        "app/src/matchmaking.cpp: relay_reply",
+        "app/src/save_crash.cpp: relay_reply"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera7ProblemC2EiPKc",
+          "sha256": "0019c820f770abcaeffb7c69a541eeb7da7fe29b43e53c65efd31b00c34df2d7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera7ProblemC2EiPKc",
+          "sha256": "f8ef22ecc199dbb6db0255e1e54359d4aa475c882d6ebe3b36d3bb2d01dfdb04"
+        }
+      ]
+    },
+    {
+      "assumption_id": "problem-status",
+      "kind": "caller_obligation",
+      "statement": "s is an HTTP status from 400 to 503. Every throw expression passes a constant in this range, except those that pass on the status of the storage service, and these do so only for 400, 409, 413 and 422.",
+      "guarantor": "caller",
+      "guarantor_detail": "Every throw expression in app/src that makes a camera::Problem",
+      "formal_role": "hypothesis",
+      "lean_expr": "400 ≤ s.toInt ∧ s.toInt ≤ 503",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: the throw expressions",
+        "app/src/media.cpp: the throw expressions",
+        "app/src/collection.cpp: the throw expressions",
+        "app/src/game_services.cpp: relay_reply",
+        "app/src/economy.cpp: relay_economy_reply",
+        "app/src/matchmaking.cpp: relay_reply",
+        "app/src/save_crash.cpp: relay_reply"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera7ProblemC2EiPKc",
+          "sha256": "0019c820f770abcaeffb7c69a541eeb7da7fe29b43e53c65efd31b00c34df2d7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "coordinate-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The input is one or two header values, and the HTTP server of the analysed build stops reading headers before 70000 bytes. The two functions match such a text against a short regular expression and build one JSON array of two numbers, so one call needs a few megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for the few megabytes one call can need",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.cpp: coordinate, coordinates",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera12_GLOBAL__N_110coordinateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEd@app/src/media.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera12_GLOBAL__N_110coordinateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEd@app/src/media.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "picture-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. photo rejects an input above 1 MiB, a picture of more than 4 million pixels and an encoded result above 2 MiB before it uses them further. collection accepts four members with at most 2 MiB in total from an archive of at most 3 MiB. base64 makes one text of less than 3 MiB. The JSON values hold a few copies of these texts, and no JSON text is parsed. A picture that the rig capture handler fetched can be larger, and then photo only makes the exception. One call therefore needs fewer than 200 megabytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for the at most 200 megabytes one request can need",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.cpp: photo, base64",
+        "app/src/collection.cpp: collection",
+        "app/src/media.hpp: photo_limit, archive_limit, pixel_limit",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "third_party/studio_compat/turbojpeg.h",
+        "third_party/studio_compat/zip.h",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera12_GLOBAL__N_16base64B5cxx11EPKhm@app/src/media.cpp",
+          "sha256": "c664b17a64efa4025d9dde51cbff55a09bc51e8fce89538af39b2dd759d6e521"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera12_GLOBAL__N_16base64B5cxx11EPKhm@app/src/media.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL, nlohmann-json, libturbojpeg and libzip. app/Dockerfile builds the server that is deployed with the real Debian packages, GCC and the Release setting. A statement about code that includes library code holds only for the analysed build. This also covers every object size, the numbers of the JSON types and every request limit above."
+    },
+    {
+      "subject": "the JPEG decoder and encoder (libturbojpeg)",
+      "reason": "photo relies on the library to read no more than the given number of input bytes, to report the real dimensions and to write no more than width times height times three bytes of pixels. The stand-in checks the structure of a JPEG file but decodes no picture, so no result about the analysed build says how the real decoder handles hostile pictures."
+    },
+    {
+      "subject": "the archive reader (libzip and zlib)",
+      "reason": "collection relies on the library to report the real number, names, sizes and types of the members and to return at most the requested number of bytes. The client chooses the archive. The stand-in reads the archive itself and unpacks with zlib, and the real library makes other checks."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two calls can run at once. They share only the regular expressions that are set up on first use."
+    },
+    {
+      "subject": "the exception handler of the server (app/src/api.cpp)",
+      "reason": "The functions here throw camera::Problem on purpose for bad input. They rely on the server to catch it and on the handler that main registers to turn it into its status, and any other std::exception into status 500. A statement that such a function throws nothing is false by design."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "The results rely on the library to store numbers and texts unchanged and to build an object from pairs and an array from single values. No expression can say that a JSON value is valid inside. Identical calls give identical results."
+    },
+    {
+      "subject": "the standard library (std::regex, std::stod and std::abs)",
+      "reason": "The checks of coordinates and file names rely on std::regex_match to match the whole text. The conversion to a number relies on the C locale, which the server never changes. Identical calls give identical results."
+    },
+    {
+      "subject": "objects that are set up on first use",
+      "reason": "coordinate and collection each keep a regular expression in a static local and rely on C++ to set it up once and completely. No expression can state what such an object holds before a call."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The copy constructor and destructor of camera::Problem have no source text here and are not in scope. The C++ runtime calls them for an exception."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL, nlohmann-json, TurboJPEG and libzip from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
+      "assumptions": [
+        "coordinate-text-size",
+        "location-value",
+        "coordinate-memory"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}

@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -38,6 +38,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [CodeQL images](../../containers/tools/codeql/README.md) | images and deployment | current |
 | [cppcheck tool image](../../containers/tools/cppcheck/README.md) | images and deployment | current |
 | [cve-bin-tool tool image](../../containers/tools/cve-bin-tool/README.md) | images and deployment | current |
+| [Reusable ESBMC tooling image](../../containers/tools/esbmc/README.md) | images and deployment | current |
 | [exe-viewer tool image](../../containers/tools/exe-viewer/README.md) | images and deployment | current |
 | [tool-ghidra: pinned Ghidra headless decompilation closure](../../containers/tools/ghidra/README.md) | images and deployment | current |
 | [git tool image](../../containers/tools/git/README.md) | images and deployment | current |
@@ -112,6 +113,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [detailed_finding_report](job_detailed_finding_report.md) | reporting and metrics | current |
 | [document_issue_analysis](job_document_issue_analysis.md) | review inference and guidance | current |
 | [dossier_publication](job_dossier_publication.md) | reporting and metrics | current |
+| [ESBMC bounded analysis](job_esbmc_analysis.md) | code intelligence | current |
 | [evidence_collection](job_evidence_collection.md) | scanners and evidence collection | current |
 | [final_publication_gate](job_final_publication_gate.md) | reporting and metrics | current |
 | [final_report_publication](job_final_report_publication.md) | reporting and metrics | current |
@@ -119,9 +121,17 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [Independent Review Club](job_independent_review_club.md) | review inference and guidance | current |
 | [inference_security_review](job_inference_security_review.md) | review inference and guidance | current |
 | [language_build](job_language_build.md) | target acquisition and build | current |
+| [Collecting findings for Lean to decide](job_lean_claim_intake.md) | scanners and evidence collection | current |
+| [Comparing Lean models with their native code](job_lean_correspondence.md) | scanners and evidence collection | current |
+| [Indexing what Lean covers](job_lean_coverage_indexing.md) | scanners and evidence collection | current |
+| [Deciding findings with Lean](job_lean_determination.md) | review inference and guidance | current |
 | [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
 | [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |
 | [Tracking external assumptions and Lean declaration history](job_lean_history.md) | scanners and evidence collection | current |
+| [Generating Lean models from compiled C and C++](job_lean_model_generation.md) | scanners and evidence collection | current |
+| [Freezing a Lean statement for each finding](job_lean_proposition_freeze.md) | review inference and guidance | current |
+| [Saving a finished round of Lean decisions](job_lean_round_record.md) | scanners and evidence collection | current |
+| [Checking what each Lean statement says](job_lean_statement_check.md) | review inference and guidance | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |
 | [openvex_export](job_openvex_export.md) | reporting and metrics | current |
 | [owasp_control_assessment](job_owasp_control_assessment.md) | review inference and guidance | current |

@@ -1,0 +1,35 @@
+{
+  "sources": [
+    "gameserver/src/rail_track.hpp"
+  ],
+  "parameters": {
+    "studio_udp::RailPlayer::hold": "this_:Ptr",
+    "studio_udp::RailPlayer::load": "this_:Ptr track:Ptr",
+    "studio_udp::RailPlayer::play": "this_:Ptr",
+    "studio_udp::RailPlayer::stop": "this_:Ptr",
+    "studio_udp::RailPlayer::clear": "this_:Ptr",
+    "studio_udp::RailPlayer::resume": "this_:Ptr",
+    "studio_udp::RailPlayer::advance": "this_:Ptr step_ms:64",
+    "studio_udp::RailPlayer::RailPlayer": "this_:Ptr",
+    "studio_udp::RailPlayer::~RailPlayer": "this_:Ptr",
+    "studio_udp::rail_blend": "from_:64 to:64 into_ms:64 span_ms:64",
+    "studio_udp::rail_position": "agg_result:Ptr track:Ptr at_ms:64",
+    "studio_udp::order_rail_keys": "agg_result:Ptr keys:Ptr",
+    "studio_udp::rail_segment_at": "track:Ptr at_ms:64",
+    "studio_udp::build_rail_track": "keys:Ptr track:Ptr",
+    "studio_udp::RailKey::RailKey": "this_:Ptr",
+    "studio_udp.RailTrack.RailTrack:faca4e6cf5": "this_:Ptr x0:Ptr",
+    "studio_udp.RailTrack.RailTrack:f431d5f081": "this_:Ptr",
+    "studio_udp::RailTrack::~RailTrack": "this_:Ptr",
+    "studio_udp::RailTrack::operator=": "this_:Ptr x0:Ptr",
+    "studio_udp::RailPlayer::position_ms": "this_:Ptr",
+    "studio_udp::RailPlayer::sample": "this_:Ptr at_ms:64 out:Ptr",
+    "studio_udp::RailPlayer::playing": "this_:Ptr",
+    "studio_udp::RailPlayer::key_count": "this_:Ptr",
+    "studio_udp::RailTrack::end_ms": "this_:Ptr",
+    "studio_udp::RailTrack::start_ms": "this_:Ptr",
+    "studio_udp.order_rail_keys.-unnamed-.operator:9aa02fdbfb": "this_:Ptr a:Ptr b:Ptr",
+    "studio_udp.order_rail_keys.-unnamed-.operator:c38e6a4cda": "this_:Ptr a:Ptr b:Ptr"
+  },
+  "outside": {}
+}

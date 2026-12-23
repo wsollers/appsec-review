@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: []
-last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 # Model guidance registry
@@ -834,6 +834,36 @@ Jobs: `job_lean_finding_verification`.
 }
 ```
 
+## roles lean_proof_writer
+
+Jobs: `job_lean_determination`.
+
+```json
+{
+  "responsibility": "Write a Lean proof of one fixed statement about a generated model for the proof checkers to examine, or say what is missing for one, without judging whether the program has a defect."
+}
+```
+
+## roles lean_statement_author
+
+Jobs: `job_lean_proposition_freeze`.
+
+```json
+{
+  "responsibility": "Choose the modeled function, statement template and expressions that say exactly what one finding denies, or report that no template can, without judging whether the finding is real."
+}
+```
+
+## roles lean_statement_checker
+
+Jobs: `job_lean_statement_check`.
+
+```json
+{
+  "responsibility": "Answer whether one frozen Lean statement, harness, assumption or list of input limits matches its finding and the supplied source, without deciding whether the finding is a defect."
+}
+```
+
 ## roles native_dependency_resolver
 
 Jobs: `job_dependency_intelligence`.
@@ -1489,6 +1519,45 @@ Jobs: `job_lean_finding_verification`.
     "job_lean_finding_verification"
   ],
   "path": "pipeline/skills/lean-finding-verification/SKILL.md"
+}
+```
+
+## runtime_skills lean-proof-search
+
+Jobs: `job_lean_determination`.
+
+```json
+{
+  "jobs": [
+    "job_lean_determination"
+  ],
+  "path": "pipeline/skills/lean-proof-search/SKILL.md"
+}
+```
+
+## runtime_skills lean-statement-check
+
+Jobs: `job_lean_statement_check`.
+
+```json
+{
+  "jobs": [
+    "job_lean_statement_check"
+  ],
+  "path": "pipeline/skills/lean-statement-check/SKILL.md"
+}
+```
+
+## runtime_skills lean-statement-choice
+
+Jobs: `job_lean_proposition_freeze`.
+
+```json
+{
+  "jobs": [
+    "job_lean_proposition_freeze"
+  ],
+  "path": "pipeline/skills/lean-statement-choice/SKILL.md"
 }
 ```
 

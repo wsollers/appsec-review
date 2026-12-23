@@ -90,6 +90,30 @@
     },
     "cost": {
       "$ref": "#/$defs/cost"
+    },
+    "boundary_functions": {
+      "type": "array",
+      "description": "Compiled functions that an assumption describes instead of a model. Absent when there are none.",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/boundary_function"
+      }
+    },
+    "linked_libraries": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/linked_library"
+      },
+      "description": "Library files of the build image that have the outside functions. A function that is in none of them is one whose library is unknown."
+    },
+    "uncaught_exceptions": {
+      "type": "array",
+      "description": "For each program of the contract, whether an exception that leaves a function ends it at once. Absent when the contract lists no program.",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/program_exceptions"
+      }
     }
   },
   "$defs": {
@@ -191,6 +215,7 @@
             "assumption",
             "model",
             "function_closure",
+            "claimed_code",
             "direct_callers",
             "transitive_callers",
             "program",
@@ -202,6 +227,10 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
+            "caller_coverage",
+            "uncaught_exceptions",
+            "shared_facts",
             "checker",
             "settings"
           ]
@@ -296,7 +325,7 @@
     },
     "external_assumption": {
       "type": "object",
-      "description": "Something relied on that the component does not establish. describes pins the code the statement is about; a change there needs a new check.",
+      "description": "Something relied on that the statement does not establish. describes pins the code the statement is about; a change there needs a new check. keepers is given exactly for a data_invariant.",
       "additionalProperties": false,
       "required": [
         "assumption_id",
@@ -391,6 +420,59 @@
           "items": {
             "$ref": "#/$defs/dependency"
           }
+        },
+        "keepers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/fact_keepers"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "library": {
+          "anyOf": [
+            {
+              "type": "object",
+              "description": "The entry of a library's descriptions that this was copied from.",
+              "additionalProperties": false,
+              "required": [
+                "library_id",
+                "entry_id",
+                "sha256",
+                "compiled"
+              ],
+              "properties": {
+                "library_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+                },
+                "entry_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "compiled": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "^[^()\\s][^()]* \\([^()]*\\)$",
+                  "description": "The type a generated assumption gives after \"compiled as\", with ... for variable arguments."
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ends_by_exception": {
+          "type": "boolean",
+          "description": "The description leaves out calls that throw, because an exception that nothing catches ends the program."
         }
       }
     },
@@ -507,6 +589,373 @@
         }
       }
     },
+    "boundary_body": {
+      "type": "object",
+      "description": "One compiled version of a function: its key in the snapshot inventory, the file it was written in, and what its code shows about leaving it. outside is null when the file is part of the target, whoever wrote it.",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "source_path",
+        "outside",
+        "never_returns",
+        "reasons",
+        "exceptions"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "outside": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/outside_source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "never_returns": {
+          "type": "boolean",
+          "description": "True only if every way through the code stops at a call that ends the program."
+        },
+        "reasons": {
+          "type": "array",
+          "description": "Each way through the code that is not known to end the program. Empty exactly when never_returns is true.",
+          "maxItems": 10000,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/return_reason"
+          }
+        },
+        "exceptions": {
+          "type": "array",
+          "description": "The calls through which an exception could leave. An empty list does not prove that it cannot throw.",
+          "maxItems": 10000,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/exception_exit"
+          }
+        }
+      }
+    },
+    "return_reason": {
+      "type": "object",
+      "description": "returns and runs_off_end say that the function can return. The other kinds only say that it is not known to end the program.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "detail",
+        "source_path",
+        "line"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "returns",
+            "runs_off_end",
+            "endless_loop",
+            "throws",
+            "jumps",
+            "unknown"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "exception_exit": {
+      "type": "object",
+      "description": "The called function, or the words that describe a call without a name.",
+      "additionalProperties": false,
+      "required": [
+        "callee",
+        "source_path",
+        "line"
+      ],
+      "properties": {
+        "callee": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "unchecked_limit": {
+      "type": "object",
+      "description": "source_path and line are both null when the build has no line for the place. address goes from a pointer to a member of what it points to, and reads and writes nothing.",
+      "additionalProperties": false,
+      "required": [
+        "source_path",
+        "line",
+        "column",
+        "access",
+        "called_from"
+      ],
+      "properties": {
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "access": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "library_call",
+            "outside_call",
+            "address"
+          ]
+        },
+        "called_from": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The call in the function that leads to the place. Null when the function itself does it.",
+          "additionalProperties": false,
+          "properties": {
+            "source_path": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+            },
+            "line": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            }
+          },
+          "required": [
+            "source_path",
+            "line"
+          ]
+        }
+      }
+    },
+    "boundary_function": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "symbol",
+        "unit",
+        "source",
+        "assumption_ids",
+        "bodies",
+        "never_returns",
+        "said_to_end",
+        "contradicted"
+      ],
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Set only for a function that is not exported: the file that can call it. Models and assumptions then name it symbol@unit. Nothing can take its place when the native code is linked, so a comparison cannot run the model's assumption in place of its code.",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "source": {
+          "enum": [
+            "contract",
+            "setting"
+          ]
+        },
+        "assumption_ids": {
+          "type": "array",
+          "description": "Every assumption about what the function does, in the contract or generated. Empty only when the setting names a function that no model calls.",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "bodies": {
+          "type": "array",
+          "description": "The code that the assumptions replace.",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/boundary_body"
+          }
+        },
+        "never_returns": {
+          "type": "boolean",
+          "description": "True only if it is true for every body."
+        },
+        "said_to_end": {
+          "type": "array",
+          "description": "Those of assumption_ids that include that the function never returns, because the code declares it so or the models stop at its calls.",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "contradicted": {
+          "type": "boolean",
+          "description": "True if said_to_end is not empty and the code of a body can return. Nothing may rest on these assumptions then."
+        }
+      }
+    },
+    "register_member": {
+      "type": "object",
+      "description": "A member that can be read on its own. offset counts bytes from the start of the register. variant marks a part of a union, which need not have a value because another part may be in use.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source_type",
+        "offset",
+        "size",
+        "variant"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "source_type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "variant": {
+          "type": "boolean"
+        }
+      }
+    },
+    "register_layout": {
+      "type": "object",
+      "description": "parameter is null for the result. size counts bytes. Bytes that no member uses have no value.",
+      "additionalProperties": false,
+      "required": [
+        "parameter",
+        "size",
+        "members"
+      ],
+      "properties": {
+        "parameter": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "members": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/register_member"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
     "model_function": {
       "type": "object",
       "description": "A modeled function has a symbol, digest and result type. A function that is not modeled has a reason and detail instead. A modeled function may call only modeled functions.",
@@ -518,6 +967,7 @@
         "compiler_generated",
         "status",
         "parameters",
+        "variables",
         "callees",
         "assumption_ids",
         "possible_errors",
@@ -624,6 +1074,13 @@
           "maxLength": 2000,
           "pattern": "\\S"
         },
+        "variables": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/variable"
+          }
+        },
         "callees": {
           "type": "array",
           "maxItems": 1024,
@@ -704,6 +1161,369 @@
           "items": {
             "$ref": "#/$defs/dependency"
           }
+        },
+        "unchecked_limits": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "Places in the function and everything it calls where the model reports an error only when an access leaves the whole object, so one that ends in the next member counts as fine. Empty when no such place was found. Absent or null when nobody looked, and for a function that is not modeled.",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/unchecked_limit"
+          }
+        },
+        "registers": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "One entry for each parameter and for the result whose Lean type is Held n, a structure that travels in a register although no member uses some of its bytes. Absent when there is none.",
+          "minItems": 1,
+          "maxItems": 257,
+          "items": {
+            "$ref": "#/$defs/register_layout"
+          }
+        }
+      }
+    },
+    "fact_keepers": {
+      "type": "object",
+      "description": "The functions that make a fact about an object true, leave it true, or end it. classes are the classes whose members can reach the object.",
+      "additionalProperties": false,
+      "required": [
+        "classes",
+        "established_by",
+        "kept_by",
+        "ended_by",
+        "wordings"
+      ],
+      "properties": {
+        "classes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "established_by": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "kept_by": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "ended_by": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "wordings": {
+          "type": "array",
+          "maxItems": 1024,
+          "description": "The same fact about the same object, for each function whose parameters name the object differently.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "function_id",
+              "lean_expr"
+            ],
+            "properties": {
+              "function_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+              },
+              "lean_expr": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
+              },
+              "object": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*$",
+                "description": "What lean_expr calls the object, for a function that does not receive it. Set together with apart_by."
+              },
+              "apart_by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+                "description": "The caller_obligation that says the function's own memory is not part of the object."
+              }
+            }
+          }
+        },
+        "contracts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The other contracts whose functions keep the same fact. Each states it with the same ID, words, expression and classes."
+        },
+        "starts_by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+          "description": "The caller_obligation that says who outside every contract creates the object with the fact already true."
+        }
+      }
+    },
+    "package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "purl"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "purl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "linked_library": {
+      "type": "object",
+      "description": "The one library file in the build image that exports these outside functions. package is the installed package that owns it, or null.",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "sha256",
+        "symbols"
+      ],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "package": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/package"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "symbols": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 65536,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+          },
+          "uniqueItems": true,
+          "description": "The outside functions that the build takes from it."
+        }
+      }
+    },
+    "uncaught_reason": {
+      "type": "object",
+      "description": "handler: a function above catches exceptions there. ends_late: the program ends at a function that lets no exception out, but destructors run first. unknown_caller: the address of a function is used, or library code can call it. The other kinds say that the program's code is not known well enough, or that it sets a function that runs first.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "detail",
+        "source_path",
+        "line"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "handler",
+            "ends_late",
+            "unknown_caller",
+            "not_called",
+            "unread",
+            "callers_not_checked",
+            "terminate_handler"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "uncaught_exception": {
+      "type": "object",
+      "description": "The answer for one function: a function of the manifest, or one that assumptions describe instead of a model. Exactly one of function_id and assumption_ids names it.",
+      "additionalProperties": false,
+      "required": [
+        "function_id",
+        "assumption_ids",
+        "ends_at_once",
+        "reasons"
+      ],
+      "properties": {
+        "function_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "assumption_ids": {
+          "type": "array",
+          "description": "Every assumption about the function. Only its calls in functions of the manifest count.",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "ends_at_once": {
+          "type": "boolean",
+          "description": "True only if every exception that leaves the function ends the program before a destructor or any other code runs. It does not say whether the function throws."
+        },
+        "reasons": {
+          "type": "array",
+          "description": "Empty exactly if ends_at_once is true. Otherwise the nearest reasons, not always all of them.",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/uncaught_reason"
+          }
+        }
+      }
+    },
+    "program_exceptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "program_id",
+        "main_path",
+        "functions"
+      ],
+      "properties": {
+        "program_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "main_path": {
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "type": "string"
+        },
+        "functions": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/uncaught_exception"
+          }
+        }
+      }
+    },
+    "variable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "qualified_name",
+        "source_type",
+        "size",
+        "constant"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "qualified_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "source_type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "constant": {
+          "type": "boolean"
         }
       }
     }

@@ -1,0 +1,18 @@
+{
+  "sources": [
+    "app/src/collection.cpp",
+    "app/src/media.cpp",
+    "app/src/media.hpp"
+  ],
+  "parameters": {
+    "camera::collection": "agg_result:Ptr bytes:Ptr gps:Ptr",
+    "camera::coordinates": "agg_result:Ptr latitude:Ptr longitude:Ptr",
+    "camera::(anonymous namespace)::coordinate": "s:Ptr",
+    "camera::(anonymous namespace)::base64": "agg_result:Ptr bytes:Ptr size:64",
+    "camera::photo": "agg_result:Ptr bytes:Ptr gps:Ptr",
+    "camera::Problem::Problem": "this_:Ptr s:32 message:Ptr"
+  },
+  "outside": {
+    "_ZNSt13runtime_errorC2EPKc": "void (ptr, ptr)"
+  }
+}
