@@ -666,3 +666,22 @@ def test_model_may_have_its_definition_deeper_in_its_module() -> None:
     assert "import Model.t.parse\n" in closed and "Model.t.parse.run" not in closed
     with pytest.raises(NotRendered, match="names Model.t.parser.run, which is in none of its modules"):
         Scene.of(*NEEDS, model_symbol="Model.t.parser.run").statement(NO_UB)
+
+
+WEIGHED = (*COPY, ("weight", "double", "Fp 64"))
+
+
+def test_a_number_that_the_function_receives_can_have_every_value() -> None:
+    scene = Scene.of(*NEEDS, parameters=WEIGHED, result="Fp 64")
+    source = scene.statement(ensures("finite(result)")).source
+    assert "(weight : CxxModel.Fp 64)" in source and "(result' : CxxModel.Fp 64)" in source
+    row = claim(Target())
+    assert any(line.startswith("- Input weight: any value of type double (Fp 64 in the model), also an infinity or a NaN.")
+               for line in scene.reading(row, scene.frozen(row)).lines)
+    assert scene.question(NO_UB).ways_out == Scene.of(*NEEDS).question(NO_UB).ways_out
+
+
+@pytest.mark.parametrize(("needs", "asked"), [(("finite(weight)",), NO_UB), ((), ensures("¬nan(weight)"))])
+def test_no_condition_names_a_number_that_the_function_receives(needs: tuple[str, ...], asked: Property) -> None:
+    with pytest.raises(NotRendered, match="weight is a floating-point number, and no condition can name one"):
+        Scene.of(*NEEDS, *needs, parameters=WEIGHED).statement(asked)

@@ -9,7 +9,8 @@ Values
   ``flag``                    a ``Bool`` parameter is a condition.
   ``trunc(x)`` / ``finite(x)`` / ``nan(x)``  a ``double`` without its fraction / whether it is a finite number / whether
                               it is a NaN. An infinite x is neither. No other arithmetic or order of doubles can be
-                              written. ``x = y`` compares their bits.
+                              written. ``x = y`` compares their bits. A ``double`` that the function of a statement
+                              receives has no name: the statement is about every value of it, also a NaN.
   ``result``                  the returned value, read the same way. A pair is ``result.1``, ``result.2``.
   ``x.pos.y.toNat``           a member of a structure that is passed in a register, or of ``result`` if one is returned
                               there. An element of an array is ``x.arr[3].toNat``. The names are the ones the model's
@@ -681,6 +682,7 @@ class Scope:
     ``variables`` are the names for ``variable(...)``. None takes any name, and the caller has to check them.
     ``functions`` are the names for ``is_function(...)``.
     ``registers`` has the members of each parameter, and of the result, that is a structure in a register.
+    ``unnamed`` are parameters that only the error for them knows.
     Each of ``words`` reads what follows ``word(``, up to and with the closing bracket.
     """
 
@@ -690,6 +692,7 @@ class Scope:
     variables: tuple[str, ...] | None = ()
     functions: tuple[str, ...] = ()
     registers: tuple[RegisterLayout, ...] = ()
+    unnamed: tuple[str, ...] = ()
 
     @property
     def after(self) -> bool:
@@ -1156,6 +1159,9 @@ class Parser:
             raise ExpressionError("the function returns two values; write result.1 or result.2")
         if name == "variable" and name not in self.types:
             raise ExpressionError("variable needs the name of the variable in brackets, as in variable(retries)")
+        if name in self.scope.unnamed:
+            raise ExpressionError(f"{name} is a floating-point number, and no condition can name one that the function "
+                                  "receives. The statement covers every value of it")
         if name not in self.types:
             raise ExpressionError(f"{name} is not a parameter; the parameters are {', '.join(self.types) or 'none'}")
         if held_size(self.types[name]) is not None:

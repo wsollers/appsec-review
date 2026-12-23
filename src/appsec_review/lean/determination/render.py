@@ -163,7 +163,8 @@ _NUMBER = (r"(?:[\w:]+ \()?(?:u?int(?:8|16|32|64)_t|size_t|(?:(?:un)?signed |lon
 _INPUT_ONLY = re.compile(
     rf"const {_NUMBER}(?:\[\d*\])* [*&](?: const)?|const {TEXT_TYPE}(?:_view)?(?:<[^*&]*>)? &"
     rf"|(?:const )?{TEXT_TYPE}_view(?:<[^*&]*>)? \(bytes \d+ to \d+\)")
-_NUMBERS = re.compile(r"Unit|Bool|BitVec \d+|\((?:Bool|BitVec \d+) × (?:Bool|BitVec \d+)\)")
+_SCALAR = r"(?:Bool|BitVec \d+|Fp \d+)"
+_NUMBERS = re.compile(rf"Unit|{_SCALAR}|\({_SCALAR} × {_SCALAR}\)")
 
 
 class _NoStop(NotRendered):
@@ -517,8 +518,6 @@ def _signature(function: ModelFunction,
                 raise ExpressionError(f"it does not say which members {name or 'the result'} has in its register")
         if any(len(kinds) != 1 for name, kinds in plain if name is not None):
             raise ExpressionError("a parameter has no single value")
-        if any(DOUBLE in kinds for _, kinds in plain):
-            raise ExpressionError(f"values of type CxxModel.{DOUBLE} are not supported")
     except ExpressionError as error:
         raise broken(f"cannot be used: {error}") from error
     result = str(function.result_type).replace("CxxModel.", "").strip()
@@ -895,7 +894,7 @@ def _definitions(question: Question, name: str, named: bool = False) -> tuple[st
 
 
 def _ptr(kind: str) -> str:
-    return re.sub(r"\bHeld\b", "CxxModel.Held", re.sub(r"\bPtr\b", POINTER, kind))
+    return re.sub(r"\b(Held|Fp)\b", r"CxxModel.\1", re.sub(r"\bPtr\b", POINTER, kind))
 
 
 def _lean_type(kind: str) -> str:
@@ -1163,7 +1162,8 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
     if proposition.mapping.derived_failure is not None:
         yield f"The finding names no failure. This one was chosen for it: {proposition.mapping.derived_failure}"
     for (name, kind), row in zip(question.parameters, question.inputs):
-        yield f"Input {name}: any value of type {row.source_type} ({kind} in the model), unless restricted below."
+        yield f"Input {name}: any value of type {row.source_type} ({kind} in the model), " + (
+            "also an infinity or a NaN. No condition below can restrict it." if kind == DOUBLE else "unless restricted below.")
     for layout in function.registers:
         who = "The result" if layout.parameter is None else f"Input {layout.parameter}"
         members = _and(f"{called(row, layout)} ({row.source_type}, {row.size} byte{'s' * (row.size != 1)}"

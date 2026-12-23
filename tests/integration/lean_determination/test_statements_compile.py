@@ -62,6 +62,12 @@ def Model.t.granted.run (token want : Ptr) : M Bool := do
   let b ← loadInt 4 want 1 (site 1)
   pure (a == b)
 """, "[]"),
+    # Checks that one number fits into an int, and returns the other.
+    "narrow": ("""
+def Model.t.narrow.run (x y : Fp 64) : M (Fp 64) := do
+  let _ ← fpToSigned 32 x (site 0)
+  pure y
+""", "[]"),
     # The parameter has the name of a definition in the rendered file.
     "grab": ("""
 def Model.t.grab.run (Allowed : BitVec 64) : M (Ptr × Bool) := do
@@ -234,6 +240,7 @@ def row(start: int, more: int) -> str:
     return " ∧ ".join(f"u8(r + 20 * i + {column}) ≤ {column * more} + i" for column in range(start, start + 10))
 
 
+NARROW = Scene.of(parameters=(("x", "double", "Fp 64"), ("y", "double", "Fp 64")), result="Fp 64", model="Model.t.narrow")
 STATEMENTS = {
     "SAFE": Scene.of(*NEEDS, model="Model.t.checked").statement(NO_UB),
     "FAULTY": Scene.of(parameters=COPY, model="Model.t.unchecked").statement(NO_UB),
@@ -261,6 +268,8 @@ STATEMENTS = {
     "MOVED": reader("writable(r, 16)", "aligned(r, 8)", f"plain(ptr(r), {LEFT})", f"{LEFT} > 0").statement(
         ensures(f"distance(old(ptr(r)), ptr(r)) = 1 ∧ {LEFT} = old({LEFT}) - 1")),
     "NOTNEG": reader(f"¬({LEFT} < 0)").statement(NO_UB),
+    "NARROW": NARROW.statement(NO_UB),
+    "FINITE": NARROW.statement(ensures("finite(result)")),
     "NEW": Scene.of(parameters=(("Allowed", "size_t", "BitVec 64"),), result="(Ptr × Bool)", model="Model.t.grab").statement(
         ensures("result.1 = null ∨ created(result.1)")),
     "LACKS": reader("lacks(r, 0x25)").statement(NO_UB),
@@ -688,6 +697,20 @@ example : ¬ BOTH.statement := by
   intro ⟨_, h⟩
   obtain ⟨f, h⟩ := h (mem [bytes [1, 2, 3, 4]]) (P 0) 4#64 (P 0 1) 4#64 (by decide)
   exact absurd h (by simp only [BOTH.Version1.Holds, BOTH.Version1.outcome]; decide)
+
+-- A number that the function receives can be anything, also a NaN of either kind and an infinity.
+def one : Fp 64 := .bits 0x3FF0000000000000#64
+def infinite : Fp 64 := .bits 0x7FF0000000000000#64
+example (x y : Fp 64) : NARROW.Allowed (mem []) x y := by simp only [NARROW.Allowed]; decide
+example : NARROW.Holds 0 (mem []) one infinite := by decide +kernel
+example : ¬ NARROW.Holds 0 (mem []) infinite one := by decide +kernel
+example : ¬ NARROW.Holds 0 (mem []) (.bits 0x7FF8000000000001#64) one := by decide +kernel
+example : ¬ NARROW.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (mem []) .nan one (by decide)
+  exact absurd h (by simp only [NARROW.Holds, NARROW.outcome]; decide)
+example : FINITE.Holds 0 (mem []) one one := by decide +kernel
+example : ¬ FINITE.Holds 0 (mem []) one infinite := by decide +kernel
 
 -- Only the version with a place to stop accepts a stop.
 example : MIXED.Version0.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
