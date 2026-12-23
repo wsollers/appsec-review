@@ -13,6 +13,7 @@ from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import (
     BoundaryBody, BoundaryFunction, ModelManifest, ReturnReason, check_manifest,
 )
+from appsec_review.lean.determination.outside import Signature
 from appsec_review.lean.determination.vocabulary import BoundarySource, ReturnKind
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program, with_boundary
 from appsec_review.lean.extract.inventory import Origins, Program
@@ -41,8 +42,9 @@ class Code:
     def built(self, contract: ComponentContract, program: Program, blocking: Any = None) -> ModelManifest:
         chain = Toolchain(fakes.LEAN, fakes.LEAN, fakes.IMAGE)
         origins = Origins(program.capture.source_root, {"/": fakes.IMAGE})
-        return build_manifest(program, self.graph, contract, chain, origins, "manifest:packets",
-                              blocking=blocking).manifest
+        self.package = build_manifest(program, self.graph, contract, chain, origins, "manifest:packets",
+                                      blocking=blocking)
+        return self.package.manifest
 
     def blocked(self, *described: str) -> dict[str, list[str]]:
         contract = self.contract(*described)
@@ -128,10 +130,12 @@ def test_a_manifest_without_boundary_functions_does_not_mention_them(tmp_path: P
     assert "boundary_functions" not in code.manifest(code.contract("puts")).to_dict()
 
 
-@pytest.mark.parametrize("described", [LONG, "low/0123456789"], ids=["hashed", "typed"])
-def test_the_id_of_the_generated_assumption_is_the_one_that_counts(tmp_path: Path, described: str) -> None:
+@pytest.mark.parametrize("described, start", [(LONG, ""), (f"{LONG}@a.c", "local "), ("low/0123456789", "")],
+                         ids=["hashed", "hashed-local", "typed"])
+def test_the_id_of_the_generated_assumption_is_the_one_that_counts(tmp_path: Path, described: str, start: str) -> None:
     symbol = described.split("/")[0]
-    code = Code(tmp_path, {"a.c": f"{symbol} and 1\nnext call {symbol}\n"}, ("next",))
+    name = symbol.split("@")[0]
+    code = Code(tmp_path, {"a.c": f"{start}{name} and 1\nnext call {name}\n"}, ("next",))
     generated = {row.assumption_id for row in code.manifest(code.contract(), extra=(symbol,)).generated_assumptions}
     own, = {row for row in generated if row.startswith("external:")}
     name = described.replace(symbol, own.removeprefix("external:"))
@@ -139,12 +143,14 @@ def test_the_id_of_the_generated_assumption_is_the_one_that_counts(tmp_path: Pat
     assert modeled(code.manifest(code.contract(name))) == {"next": True}
 
 
-@pytest.mark.parametrize("described, extra", [("low", ()), ("near", ()), ("puts", ("low",)), ("puts", ("near",))],
-                         ids=["contract", "contract-alias", "setting", "setting-alias"])
+@pytest.mark.parametrize("described, extra", [
+    ("low", ()), ("near", ()), ("puts", ("low",)), ("puts", ("near",)), ("deep@a.c", ()), ("puts", ("deep@a.c",)),
+], ids=["contract", "contract-alias", "setting", "setting-alias", "contract-local", "setting-local"])
 def test_an_assumption_never_replaces_a_function_of_the_contract(
         tmp_path: Path, described: str, extra: tuple[str, ...]) -> None:
-    code = Code(tmp_path, {"a.c": "low and 1\nnear alias low\nnext call near\n"}, ("low", "next"))
-    with pytest.raises(ManifestError, match=r"low:\S* is a function of the contract"):
+    code = Code(tmp_path, {"a.c": "low and 1\nnear alias low\nlocal deep and 1\nnext call near deep\n"},
+                ("low", "deep", "next"))
+    with pytest.raises(ManifestError, match=r"(low|deep):\S* is a function of the contract"):
         code.manifest(code.contract(described), extra)
 
 
@@ -157,6 +163,44 @@ def test_a_function_only_its_own_file_can_call_is_not_the_one_described(tmp_path
     assert "external:low" in rows["far"].assumption_ids and "external:low" not in rows["next"].assumption_ids
 
 
+def test_functions_of_one_name_that_only_their_own_files_can_call_stay_apart(tmp_path: Path) -> None:
+    code = Code(tmp_path, {"a.c": "local low asm\nnext call low\n", "b.c": "local low and 2\nfar call low\n"},
+                ("next", "far"))
+    contract = code.contract("low@a.c")
+    manifest = code.manifest(contract)
+    rows, (row,) = {item.linkage_name: item for item in manifest.functions}, manifest.boundary_functions
+
+    assert modeled(manifest) == {"next": True, "far": True, "low": True} and rows["low"].unit == "b.c"
+    assert "external:low@a.c" in rows["next"].assumption_ids and rows["far"].callees == (rows["low"].function_id,)
+    assert row == BoundaryFunction.of("low", BoundarySource.CONTRACT, ("external:low@a.c",),
+                                      (body("low@a.c", "a.c", 1),), (), "a.c")
+    assert row.key == "low@a.c" and check_manifest(manifest, contract) == () and closed(manifest) == manifest
+    texts = code.package.modules
+    assert '"low@a.c"' in texts["Model.a_c.next"] and '"low' not in texts["Model.b_c.far"]
+    said, = (item.statement for item in manifest.generated_assumptions if item.assumption_id == "external:low@a.c")
+    assert Signature.read(said).symbol == "low@a.c"
+
+
+def test_copies_of_one_inline_function_are_left_out_together(tmp_path: Path) -> None:
+    head = "local image head and 3\n"
+    code = Code(tmp_path, {"a.c": f"{head}next call head\n", "b.c": f"{head}far call head\n"}, ("next", "far"))
+    manifest = code.manifest(code.contract("head@a.c"))
+
+    assert modeled(manifest) == {"next": True, "far": True}
+    assert all("external:head@a.c" in row.assumption_ids for row in manifest.functions)
+    assert manifest.boundary_functions[0].bodies == (body("head@a.c", "usr/include/lib.h", 1, fakes.IMAGE),)
+
+
+def test_a_function_only_its_own_file_can_call_can_end_the_program(tmp_path: Path) -> None:
+    code = Code(tmp_path, {"a.c": "local never stop ir call void @abort() ; unreachable\n"
+                                  "next ir %r = call i32 @stop(i32 %x) noreturn ; unreachable\n"}, ("next",))
+    contract = code.contract("stop@a.c")
+    row, = code.manifest(contract).boundary_functions
+
+    assert (row.said_to_end, row.never_returns, row.contradicted) == (("external:stop@a.c",), True, False)
+    assert check_manifest(code.manifest(contract), contract) == ()
+
+
 def test_reading_the_code_without_the_contracts_boundary_is_refused(tmp_path: Path) -> None:
     code = Code(tmp_path, {"a.c": "low and 1\nnext call low\n"}, ("next",))
     with pytest.raises(ManifestError, match="they are modeled: low"):
@@ -165,7 +209,7 @@ def test_reading_the_code_without_the_contracts_boundary_is_refused(tmp_path: Pa
 
 def test_an_unknown_boundary_function_is_refused(tmp_path: Path) -> None:
     code = Code(tmp_path, {"a.c": "low and 1\nlocal deep and 1\nnext call low deep\n"}, ("next",))
-    with pytest.raises(ManifestError, match="no such functions that other files can call: deep, lwo"):
+    with pytest.raises(ManifestError, match="no such functions: deep, lwo. .* ends with @ and the file"):
         code.manifest(code.contract(), extra=("lwo", "deep"))
 
 
@@ -185,9 +229,10 @@ def test_the_program_with_a_boundary_leaves_the_first_one_as_it_was(tmp_path: Pa
      {"next": ["unzip"], "mine": ["unzip"]}),
     ("unzip asm\nhash asm\nnext call unzip hash\n", ("next",), {"next": ["hash", "unzip"]}),
     ("unzip asm\nmine asm\nnext call unzip mine\n", ("next", "mine"), {}),
-    ("local unzip asm\nnext call unzip\n", ("next",), {}),
+    ("local unzip asm\nnext call unzip\n", ("next",), {"next": ["unzip@a.c"]}),
+    ("local unzip asm\nnext call unzip\n", ("next", "unzip"), {}),
     ("low and 1\nnext call low\n", ("next",), {}),
-], ids=["first-outside", "through-local", "through-contract", "two", "own-reason", "only-local", "modeled"])
+], ids=["first-outside", "through-local", "through-contract", "two", "own-reason", "only-local", "own-local", "modeled"])
 def test_the_first_function_outside_the_contract_is_named(
         tmp_path: Path, text: str, entries: tuple[str, ...], expected: dict[str, list[str]]) -> None:
     assert Code(tmp_path, {"a.c": text}, entries).blocked() == expected

@@ -24,7 +24,7 @@ from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.lean import validate_lean_document
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.expressions import FACTS, Sort
+from appsec_review.lean.determination.expressions import EVERY, FACTS, Sort
 from appsec_review.lean.determination.identity import Agent, Cost
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import Property, used_assumptions
@@ -95,7 +95,7 @@ def memory_facts() -> list[dict[str, Any]]:
         names = [next(letters[sort]) for sort in fact.takes]
         rows.append({"write": f"{name}({', '.join(names)})", "gives": fact.gives.value, "means": fact.means,
                      **({"only_after_the_call": True} if fact.after_only else {})})
-    return rows
+    return [*rows, {"write": "every(i, n, C)", "gives": Sort.CONDITION.value, "means": EVERY}]
 
 
 def describe_question(claim: Claim, component: Component, functions: Iterable[str],

@@ -28,7 +28,7 @@ from appsec_review.lean.determination.run_record import (
 )
 from appsec_review.lean.determination.tracing import follow_claim
 
-from .examples import PATH, ROOT, Target, claim, confirmed, freeze, removed, sha
+from .examples import PATH, ROOT, Target, claim, confirmed, freeze, refuted, removed, sha, shared
 from .runs import DONE, Decided, Run, after, make_run, no_contract
 
 ONE = Target()
@@ -156,6 +156,16 @@ def test_an_unfinished_job_makes_the_run_incomplete(state: JobState) -> None:
 def test_a_tool_failure_in_a_result_makes_the_run_incomplete() -> None:
     run = make_run(ONE, (FIRST,), (Decided(ONE, (open_question(ONE, FIRST, V.UndecidedReason.TOOL_FAILURE),)),))
     assert run.problems() == () and not run.saved.record.complete
+
+
+def test_what_a_result_takes_from_another_contract_is_in_that_contracts_round() -> None:
+    target = shared()
+    row, other = claim(target), claim(target, claim_id="V-2")
+    statement = freeze(target, row)
+    run = make_run(target, (row, other), (Decided(target, (refuted(target, row, statement),), (statement,)),
+                                          Decided(target.beside[0], (open_question(target.beside[0], other),))))
+    missing = [text for text in run.problems() if "which contract buffers did not record" in text]
+    assert missing and all(text.startswith("packet: result ") for text in missing)
 
 
 def test_each_cost_is_counted_once() -> None:

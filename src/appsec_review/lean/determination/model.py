@@ -272,10 +272,13 @@ class BoundaryFunction:
     none only when the setting names a function that no model calls. ``bodies`` shows whose code they
     replace. ``said_to_end`` are those of the assumptions that include that it never returns, because
     the code declares it so or the models stop at its calls. ``contradicted`` says that a compiled
-    version can return all the same, so nothing may rest on them.
+    version can return all the same, so nothing may rest on them. ``unit`` is set only for a
+    function that is not exported: only code of that unit can call it, and nothing can take its place when
+    the native code is linked.
     """
 
     symbol: str
+    unit: str | None
     source: BoundarySource
     assumption_ids: tuple[str, ...]
     bodies: tuple[BoundaryBody, ...]
@@ -285,15 +288,16 @@ class BoundaryFunction:
 
     @classmethod
     def of(cls, symbol: str, source: BoundarySource, assumption_ids: tuple[str, ...],
-           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = ()) -> BoundaryFunction:
+           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = (),
+           unit: str | None = None) -> BoundaryFunction:
         """With the answers that follow from the compiled versions."""
-        return cls(symbol, source, assumption_ids, bodies, bool(bodies) and all(row.never_returns for row in bodies),
+        return cls(symbol, unit, source, assumption_ids, bodies, bool(bodies) and all(row.never_returns for row in bodies),
                    said_to_end, bool(said_to_end) and any(row.can_return for row in bodies))
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> BoundaryFunction:
         read = Fields(raw, where)
-        result = cls(read.symbol("symbol"), read.enum("source", BoundarySource),
+        result = cls(read.symbol("symbol"), read.optional("unit", read.path), read.enum("source", BoundarySource),
                      read.scalars("assumption_ids", "identifier"),
                      read.items("bodies", BoundaryBody.from_mapping, minimum=1), read.boolean("never_returns"),
                      read.scalars("said_to_end", "identifier"), read.boolean("contradicted"))
@@ -301,9 +305,15 @@ class BoundaryFunction:
         unique_by(result.bodies, lambda row: row.key, f"{where}.bodies")
         if not set(result.said_to_end) <= set(result.assumption_ids):
             raise read.fail("said_to_end", "names an assumption that is not one of assumption_ids")
-        if result != cls.of(result.symbol, result.source, result.assumption_ids, result.bodies, result.said_to_end):
+        if result != cls.of(result.symbol, result.source, result.assumption_ids, result.bodies, result.said_to_end,
+                            result.unit):
             raise read.fail("never_returns", "or contradicted does not follow from the bodies")
         return result
+
+    @property
+    def key(self) -> str:
+        """The name that the models and the assumptions use."""
+        return symbol_key(self.symbol, self.unit)
 
     @property
     def in_target(self) -> bool:
@@ -356,7 +366,7 @@ class ModelManifest(Document):
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
-        unique_by(result.boundary_functions, lambda row: row.symbol, "manifest.boundary_functions")
+        unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         for row in result.functions:
             for callee in row.callees:
                 if callee not in functions:
@@ -422,9 +432,10 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
         elif scoped.unit is None and versions > 1:
             problems.append(f"contract function {scoped.function_id} has {versions} compiled versions, "
                             "so its unit has to be named")
-    boundary = {row.symbol for row in manifest.boundary_functions}
+    boundary = {row.key for row in manifest.boundary_functions}
     problems.extend(f"contract function {row.function_id} is left to an assumption instead of a model"
-                    for row in contract.functions if row.linkage_name in boundary)
+                    for row in contract.functions if row.linkage_name in boundary
+                    or (found := manifest.function(row.function_id)) is not None and found.key in boundary)
     unused = {row.assumption_id for row in manifest.generated_assumptions} - {
         item for row in manifest.functions for item in row.assumption_ids}
     problems.extend(f"no function names the generated assumption {item}" for item in sorted(unused))
@@ -432,10 +443,10 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
     ending = {row.assumption_id for row in manifest.generated_assumptions if ends_program(row.statement)}
-    problems.extend(f"boundary function {row.symbol} does not list that {item} says it ends the program"
+    problems.extend(f"boundary function {row.key} does not list that {item} says it ends the program"
                     for row in manifest.boundary_functions
                     for item in row.assumption_ids if item in ending.difference(row.said_to_end))
-    problems.extend(f"boundary function {row.symbol} names unknown assumption {item}"
+    problems.extend(f"boundary function {row.key} names unknown assumption {item}"
                     for row in manifest.boundary_functions for item in row.assumption_ids if item not in known)
     return tuple(problems)
 

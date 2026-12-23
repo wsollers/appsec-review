@@ -675,6 +675,7 @@
       "additionalProperties": false,
       "required": [
         "symbol",
+        "unit",
         "source",
         "assumption_ids",
         "bodies",
@@ -687,6 +688,16 @@
           "type": "string",
           "maxLength": 4096,
           "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Set only for a function that is not exported: the file that can call it. Models and assumptions then name it symbol@unit. Nothing can take its place when the native code is linked, so a comparison cannot run the model's assumption in place of its code.",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
         },
         "source": {
           "enum": [

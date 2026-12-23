@@ -39,6 +39,16 @@ A function that cannot be translated stays in the manifest with its reason and d
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
 `fuel`. The manifest lists the parameters of each model.
 
+`fuel` is a limit that the shipped program does not have. It bounds how often a loop repeats and how
+deep functions that call themselves, directly or through each other, may nest. A model that reaches
+the limit ends with `outOfFuel`, which is neither a return nor an error of the program, so a limit that
+is too low never proves a statement. Functions that call each other in a circle share one Lean module.
+If one of them cannot be translated, none of them has a model.
+
+The model has no stack, so it never says that nested calls fit in the stack of the shipped program.
+Every model that can reach such a function rests on the assumption `model:nested-calls:<function>`,
+which says exactly that. A finding about running out of stack cannot be refuted with a model.
+
 ## Compiled functions without a model
 
 Some library functions cannot be translated, and then neither can the functions that call them. The
@@ -66,11 +76,19 @@ Every decision that rests on such an assumption has to carry a label that says s
   which is part of the target and so belongs in this contract or in another one. `blocked_by` in
   `summary.json` lists the same functions with their `bodies`.
 - A function without a compiled body never stops a model. The job writes an assumption about it.
-- A function that only its own file can call is never left out. A name that the build does not define has
-  no body to leave out. It stays an ordinary outside function.
+- A name that the build does not define has no body to leave out. It stays an ordinary outside function.
 
-A long linker name is shortened in the ID. To get that ID, name the function in the `boundary_functions`
-setting once and copy the ID from its row in the manifest.
+Several files can each have their own function of one name if it is not exported, such as a `static`
+function or a member of a class in an anonymous namespace. The assumption about such a function has the
+form `external:<linker name>@<file>`, and only calls to that file's function rest on it. An inline
+function from a header has the first file that uses it, for all of them. The row in `boundary_functions`
+then has the file in `unit`, which is null for exported functions. Nothing can take the place of a function
+with a `unit` when the native code is linked. `job_lean_correspondence` does not need that today: it does
+not compare a model that rests on an outside function.
+
+A long name is shortened in the ID. To get the ID of a function, take `assumption_id` from its entry in
+`blocked_by`, or name the function in the `boundary_functions` setting once and copy the ID from its row
+in the manifest.
 
 ### Functions that are said to end the program
 
@@ -226,7 +244,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L414) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L415) |
 
 ### Accepted input declarations
 
