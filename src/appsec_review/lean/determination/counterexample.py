@@ -352,6 +352,15 @@ def read_answers(lines: Iterable[str]) -> dict[str, Answer]:
     return {cid: replace(a, relaxed=again.get(cid)) for cid, a in out.items()}
 
 
+def input_of(cid: str) -> str:
+    """The case that a run belongs to. Runs that differ in open results have a ``?`` after its name."""
+    return cid.partition("?")[0]
+
+
+def inputs_of(ids: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(input_of(cid) for cid in ids))
+
+
 class NotRun(Exception):
     """The statement could not be evaluated. ``stage`` says which step failed."""
 
@@ -542,7 +551,10 @@ class SearchResult:
     normal return and for each situation of the statement that was seen. ``entry_notes`` says why a
     failure of an internal function was not replayed from an entry function. ``disagreements`` lists
     allowed inputs on which the native build did something else than the model. Any of them casts doubt
-    on a proof about the model. ``files`` are the logs and binaries whose digests the result records.
+    on a proof about the model. ``unmatched`` lists the allowed inputs whose result depends on a value
+    that the language leaves open and on which the native build did something else than every tried run.
+    The model may be wrong there, or the native code settled the value in a way that was not tried.
+    ``files`` are the logs and binaries whose digests the result records.
 
     When the statement covers several compiled versions, ``versions`` has a result for each other one
     that was tried. ``satisfiability`` and ``exercised`` are then about the statement's own function,
@@ -560,6 +572,7 @@ class SearchResult:
     failing: int = 0
     unanswered: Mapping[str, int] = field(default_factory=dict)
     disagreements: tuple[str, ...] = ()
+    unmatched: tuple[str, ...] = ()
     entry_notes: tuple[str, ...] = ()
     reason: str = ""
     files: tuple[Path, ...] = ()
@@ -568,7 +581,11 @@ class SearchResult:
 
 @dataclass
 class _Asked:
-    """Cases of one function, with what a statement says about them in the model."""
+    """Cases of one function, with what a statement says about them in the model.
+
+    A case has more than one answer when the language leaves a result open, such as the value of a
+    ``memcmp`` that is not zero, and the run depends on it. The statement is about each of them.
+    """
 
     comparer: Comparer
     start: Entry
@@ -591,6 +608,12 @@ class _Asked:
     def allowed(self) -> dict[str, Answer]:
         return {cid: a for cid, a in self.answers.items() if a.allowed}
 
+    def case(self, cid: str) -> Input:
+        return self.cases[input_of(cid)]
+
+    def size(self, cid: str) -> int:
+        return len(self.case(cid).line("", 0))
+
     def seen(self) -> dict[str, str | None]:
         """The first allowed input for a normal return and for each situation of the statement."""
         count = max((len(a.occurs) for a in self.answers.values()), default=0)
@@ -606,7 +629,7 @@ class _Asked:
 
     def values(self, cid: str, prefix: str = "") -> tuple[NamedValue, ...]:
         """The arguments by name, and the whole case in the form the drivers read."""
-        case, project = self.cases[cid], self.comparer.library.project
+        case, project = self.case(cid), self.comparer.library.project
         translated = self.comparer.library.translated(self.start.key)
         assert isinstance(translated, Translated)
         unit = project.units[translated.unit]
@@ -617,12 +640,15 @@ class _Asked:
             value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
                 f"byte {y} of buffer {x}, which has {len(case.buffers[x].data)} bytes")
             out.append(NamedValue(f"{prefix}{name}"[:200], value))
+        if pick := cid.partition("?")[2]:
+            each = "the number of earlier picks" if pick == "n" else pick
+            out.append(NamedValue(f"{prefix}open results", f"Mem.pick returns {each}, and 0 gives another run"))
         line = case.line("case", 0)
         return (*out, NamedValue(f"{prefix}case", line)) if len(line) <= 65536 else tuple(out)
 
     def row(self, cid: str) -> dict[str, object]:
         a = self.answers[cid]
-        return {"case": self.cases[cid].line(cid, 0), "allowed": a.allowed, "within_limits": a.within,
+        return {"case": self.case(cid).line(cid, 0), "allowed": a.allowed, "within_limits": a.within,
                 "holds": a.holds, "occurs": list(a.occurs), "model": _plain(a.run),
                 "relaxed": a.relaxed and _plain(a.relaxed)}
 
@@ -659,16 +685,22 @@ class _Runs(_Asked):
         return {**super().row(cid), "native_case": self.numbers.get(cid), "native": native and _plain(native),
                 "native_memory": native and native.memory and _plain(native.memory)}
 
-    def replay(self, ids: Iterable[str], folder: Path) -> None:
-        """Run cases natively. The build has to answer every case of the plan it is given."""
-        self.numbers = {cid: f"0.{i}" for i, cid in enumerate(ids)}
-        if not self.numbers:
+    def replay(self, ids: Iterable[str], folder: Path, most: int | None = None) -> None:
+        """Run the inputs of some runs natively, only the first ``most`` if given.
+
+        The build has to answer every case of the plan it is given. It settles open results as its
+        library does, so all runs of an input are compared with the same native run.
+        """
+        ids = list(ids)
+        numbers = {cid: f"0.{i}" for i, cid in enumerate(inputs_of(ids)[:most])}
+        self.numbers = {cid: numbers[input_of(cid)] for cid in ids if input_of(cid) in numbers}
+        if not numbers:
             return
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         self.folder = folder
-        plan = replace(self.plan, cases=[self.cases[cid] for cid in self.numbers])
-        lines = [self.cases[cid].line(number, 0) for cid, number in self.numbers.items()]
+        plan = replace(self.plan, cases=[self.cases[cid] for cid in numbers])
+        lines = [self.cases[cid].line(number, 0) for cid, number in numbers.items()]
         try:
             runs = self.comparer.native(self.start.key[0], [plan], folder, lines)[0]
         except RuntimeError as e:
@@ -676,7 +708,7 @@ class _Runs(_Asked):
         self.native = {cid: runs[number] for cid, number in self.numbers.items()}
 
     def context(self, cid: str) -> Case:
-        case = self.cases[cid]
+        case = self.case(cid)
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
         return Case(len(case.buffers), private, self.comparer.library.replaced(self.start.key), self.locate,
                     self.comparer.unwatched([self.plan]))
@@ -694,6 +726,27 @@ class _Runs(_Asked):
         answer = self.answers[cid]
         return examine(answer.run, answer.relaxed, self.native.get(cid, Run("harness", "no result line")),
                        self.context(cid), self.question.claimed, self.use)
+
+    def differences(self) -> tuple[list[str], list[str]]:
+        """The inputs on which the native run differs from the only run of the model, and from each of several.
+
+        An input is in neither list if one of its runs has no answer or could not be compared.
+        """
+        disagreements, unmatched = [], []
+        runs: dict[str, list[str]] = {}
+        for cid in self.answers:
+            runs.setdefault(input_of(cid), []).append(cid)
+        for given, tried in runs.items():
+            whys = {cid: judge(self.native[cid], self.answers[cid].run, self.answers[cid].relaxed, self.context(cid))
+                    for cid in tried if cid in self.native}
+            if len(whys) < len(tried) or any(v.result not in ("mismatch", "failed") for v in whys.values()):
+                continue
+            if len(tried) == 1:
+                disagreements.append(f"case {given}: {whys[given].why}")
+            else:
+                each = "; ".join(f"{cid}: {v.why}" for cid, v in whys.items())
+                unmatched.append(f"case {given}: native matches none of {len(tried)} tried runs ({each})")
+        return disagreements, unmatched
 
     def looks_claimed(self, answer: Answer) -> bool:
         """The model alone suggests the claimed failure. This picks inputs and decides nothing."""
@@ -789,7 +842,8 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         sum(r.cases for r in tried.values()), sum(r.allowed for r in tried.values()),
         sum(r.failing for r in tried.values()),
         dict(sum((Counter(r.unanswered) for r in tried.values()), Counter())),
-        tuple(f"{name}: {row}" for name, r in tried.items() for row in r.disagreements), best.entry_notes,
+        tuple(f"{name}: {row}" for name, r in tried.items() for row in r.disagreements),
+        tuple(f"{name}: {row}" for name, r in tried.items() for row in r.unmatched), best.entry_notes,
         "" if best.as_claimed else "; ".join(f"{name}: {r.reason}" for name, r in tried.items() if r.reason),
         tuple(file for r in tried.values() for file in r.files),
         {name: r for name, r in tried.items() if r is not own})
@@ -826,7 +880,7 @@ def allowed_input(comparer: Comparer, key: Key, statement: FactStatement,
     allowed, seen = asked.allowed, asked.seen()
     chosen = next((cid for cid in (*seen.values(), *allowed) if cid), None)
     broken = min((cid for cid, a in allowed.items() if a.broken),
-                 key=lambda cid: len(asked.cases[cid].line("", 0)), default=None)
+                 key=asked.size, default=None)
     return FactInputs(
         SatisfiabilityCheck(frozen, bool(allowed), bool(allowed) and None not in seen.values(),
                             asked.values(chosen) if chosen else (), _digest(log)),
@@ -890,18 +944,14 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
         example = _outside(runs, log_sha256)
     elif as_claimed and question.level(question.start) is ReproductionLevel.FUNCTION_HARNESS:
         example, notes, more = _from_entry(question, budget, example, work / "entry")
-    disagreements = []
-    for cid in answered:
-        a = runs.answers[cid]
-        verdict = judge(runs.native.get(cid, Run("harness", "no result line")), a.run, a.relaxed, runs.context(cid))
-        if verdict.result in ("mismatch", "failed"):
-            disagreements.append(f"case {cid}: {verdict.why}")
+    disagreements, unmatched = runs.differences()
     return SearchResult(
         example, as_claimed, SatisfiabilityCheck(frozen, bool(allowed), assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
         {name: runs.values(cid) for name, cid in seen.items() if cid}, assumptions,
-        len(runs.answers), len(allowed), len(failures),
-        dict(Counter(a.run.status for a in allowed.values() if a.run.status not in ANSWERED)),
-        tuple(disagreements), notes, "", (log, *runs.files, *more))
+        len(inputs_of(runs.answers)), len(inputs_of(allowed)), len(inputs_of(failures)),
+        dict(Counter(status for _, status in {(input_of(cid), a.run.status) for cid, a in allowed.items()}
+                     if status not in ANSWERED)),
+        tuple(disagreements), tuple(unmatched), notes, "", (log, *runs.files, *more))
 
 
 def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tuple[Counterexample | None, bool]:
@@ -917,7 +967,7 @@ def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tupl
                                  version=question.version, satisfies_limits=runs.answers[cid].within)
         matches = counterexample_matches(question.claim, question.proposition, example)
         rows.append(((not (failure.reproduced and matches), not failure.reproduced, not matches,
-                      runs.answers[cid].within is False, len(runs.cases[cid].line("", 0)), cid), example))
+                      runs.answers[cid].within is False, runs.size(cid), cid), example))
     if not rows:
         return None, False
     rank, example = min(rows, key=lambda row: row[0])
@@ -949,8 +999,8 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
                 likely = [cid for cid, a in runs.answers.items() if a.allowed and runs.looks_claimed(a)]
                 if any(runs.answers[cid].within is not False for cid in likely):
                     break
-            likely.sort(key=lambda cid: (runs.answers[cid].within is False, len(runs.cases[cid].line("", 0)), cid))
-            runs.replay(islice(likely, VARIANT_RUNS), work / str(n))
+            likely.sort(key=lambda cid: (runs.answers[cid].within is False, runs.size(cid), cid))
+            runs.replay(likely, work / str(n), VARIANT_RUNS)
         except NotRun as e:
             notes.append(f"{entry.function_id}: {e}"[:2000])
             continue
@@ -968,7 +1018,7 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
                 if within is not False:
                     return found, (), (log, *runs.files)
                 beyond, broke_limits = beyond or (found, (log, *runs.files)), True
-        tried = sum(a.allowed for a in runs.answers.values())
+        tried = len(inputs_of(runs.allowed))
         notes.append(f"{entry.function_id}: only inputs that break the contract's limits led to the same failure"
                      if broke_limits else
                      f"{entry.function_id}: none of {tried} allowed inputs led to the same failure")
@@ -980,7 +1030,7 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
 def _outside(runs: _Runs, log_sha256: str) -> Counterexample | None:
     """An input the contract rules out that fails as claimed. It shows what the assumptions carry."""
     question = runs.question
-    for cid, a in sorted(runs.answers.items(), key=lambda row: (len(runs.cases[row[0]].line("", 0)), row[0])):
+    for cid, a in sorted(runs.answers.items(), key=lambda row: (runs.size(row[0]), row[0])):
         if a.allowed or not a.broken or a.run.site is None:
             continue
         kinds, here = MODEL_KINDS[a.run.kind], runs.locate(a.run.site)
@@ -1421,14 +1471,14 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
         return Attempt(edit, e.stage, e.detail, version), None
     broken = [cid for cid, a in runs.answers.items() if a.allowed and a.broken]
     likely = sorted((cid for cid in broken if runs.looks_claimed(runs.answers[cid])),
-                    key=lambda cid: (len(runs.cases[cid].line("", 0)), cid))
+                    key=lambda cid: (runs.size(cid), cid))
     if not likely:
         kinds = Counter(runs.answers[cid].run.kind or "property" for cid in broken)
         ended = any(a.allowed and a.run.status in ANSWERED for a in runs.answers.values())
         result = "fails elsewhere" if broken else "statement holds" if ended else "no answer from Lean"
         return Attempt(edit, result, ", ".join(sorted(kinds)), version), None
     try:
-        runs.replay(islice(likely, VARIANT_RUNS), folder / "native")
+        runs.replay(likely, folder / "native", VARIANT_RUNS)
     except NotRun as e:
         return Attempt(edit, e.stage, e.detail, version), None
     log = folder / "variant.jsonl"

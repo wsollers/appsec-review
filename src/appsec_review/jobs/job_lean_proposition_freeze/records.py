@@ -18,11 +18,6 @@ ROUND_ITEMS_SCHEMA = "appsec-review/lean-freeze-round-items/1"
 _LIMIT = 200_000
 
 
-def printable(text: str, limit: int = 4000) -> str:
-    """Tool or model text as a record may hold it: bounded, not empty and without control characters."""
-    return "".join(ch if ch.isprintable() or ch in "\n\t" else "?" for ch in text).strip()[:limit] or "no message"
-
-
 class TryResult(StrEnum):
     """How one model call ended. ``refused`` means that the choice was not allowed.
 
