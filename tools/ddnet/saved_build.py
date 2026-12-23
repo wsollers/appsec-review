@@ -3,7 +3,8 @@
 The generator reads the LLVM IR of every unit, because callers can be anywhere: about 500 MB of text, of which
 the description of one component needs the bodies of a few units. The first use of a capture therefore reads
 each unit once and saves next to it what the generator asks about all of them: names, types, globals, digests of
-the bodies and the places in the source. Later uses load only that and read a unit when something looks into it.
+the bodies and the places in the source. Later uses load only that. They read a function from its position in the
+file, and a whole unit only for its debug information.
 
 What is saved belongs to one capture, one version of the generator and one version of this file. Anything else
 is measured again.
@@ -39,6 +40,9 @@ from appsec_review.lean.extract.translate import Project, Unit
 #: Units whose whole text is kept at the same time. The UDP code and what it calls have about 30.
 KEPT = 40
 
+#: Functions whose lines are kept at the same time.
+KEPT_LINES = 500
+
 #: Memory functions that change what their first argument points to, and only that.
 FILLS = re.compile(r"llvm\.mem(cpy|set|move)|_Z8mem_(zero|copy|move)Pv")
 
@@ -47,12 +51,30 @@ CLASS = re.compile(r'!DICompositeType\(.*?\bname: "([^"]*)",.*\bsize: \d+,.*\bel
 IDENTIFIER = re.compile(r'\bidentifier: "([^"]*)"')
 
 
-@lru_cache(maxsize=KEPT)
-def whole(path: Path, sha256: str) -> Module:
+def captured(path: Path, sha256: str) -> bytes:
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != sha256:
         raise SystemExit(f"{path} is not the file that was captured")
-    return Module(data.decode())
+    return data
+
+
+@lru_cache(maxsize=None)
+def check(path: Path, sha256: str) -> None:
+    """Compare a file with the capture before the first time that a part of it is read."""
+    captured(path, sha256)
+
+
+@lru_cache(maxsize=KEPT)
+def whole(path: Path, sha256: str) -> Module:
+    return Module(captured(path, sha256).decode())
+
+
+@lru_cache(maxsize=KEPT_LINES)
+def part(path: Path, sha256: str, start: int, size: int) -> list[str]:
+    check(path, sha256)
+    with path.open("rb") as file:
+        file.seek(start)
+        return file.read(size).decode().split("\n")
 
 
 def text_of(unit: CapturedUnit) -> Module:
@@ -61,14 +83,18 @@ def text_of(unit: CapturedUnit) -> Module:
 
 
 class Lines(Sequence[str]):
-    """The lines of one function. The first is known, the others are read when needed."""
+    """The lines of one function. The first is known, the others are read when needed.
 
-    def __init__(self, unit: CapturedUnit, name: str, head: str) -> None:
-        self.unit, self.name, self.head = unit, name, head
+    ``start`` and ``size`` say in bytes where they are in the file.
+    """
+
+    def __init__(self, unit: CapturedUnit, head: str, start: int, size: int) -> None:
+        self.unit, self.head, self.start, self.size = unit, head, start, size
 
     @property
     def lines(self) -> list[str]:
-        return text_of(self.unit).defines[self.name]
+        assert self.unit.ir_path is not None and self.unit.ir_sha256 is not None
+        return part(self.unit.ir_path, self.unit.ir_sha256, self.start, self.size)
 
     def __bool__(self) -> bool:
         return True
@@ -95,7 +121,7 @@ class SavedModule(Module):
             setattr(self, name, {sys.intern(key): sys.intern(value) for key, value in row[name].items()})
         self.attributes = {int(key): value for key, value in row["attributes"].items()}
         self.internal_aliases, self.module_asm = set(row["internal_aliases"]), row["module_asm"]
-        self.defines = {sys.intern(name): Lines(unit, name, head) for name, head in row["defines"].items()}
+        self.defines = {sys.intern(name): Lines(unit, *lines) for name, lines in row["defines"].items()}
 
     @property
     def meta(self) -> dict[int, str]:
@@ -106,10 +132,20 @@ class SavedModule(Module):
         assert not value
 
     @staticmethod
-    def row(module: Module) -> dict[str, Any]:
+    def row(module: Module, text: str) -> dict[str, Any]:
+        defines, end = {}, 0
+        # `defines` has the functions in the order of the file.
+        for name, lines in module.defines.items():
+            body = "\n".join(lines)
+            start = text.index(body, end)
+            end = start + len(body)
+            defines[name] = lines[0], start, len(body)
+        if not text.isascii():
+            defines = {name: (head, len(text[:start].encode()), len(text[start:start + size].encode()))
+                       for name, (head, start, size) in defines.items()}
         return {**{name: getattr(module, name) for name in SavedModule.LIGHT},
                 "attributes": module.attributes, "internal_aliases": sorted(module.internal_aliases), "module_asm": module.module_asm,
-                "defines": {name: lines[0] for name, lines in module.defines.items()}}
+                "defines": defines}
 
 
 class SavedPlaces(Places):
@@ -268,10 +304,11 @@ def measure(capture: Capture) -> Iterator[tuple[str, dict[str, Any]]]:
     """What is saved of each unit. It reads one unit at a time."""
     saved, rows, seen = {}, {}, set[tuple[Any, ...]]()
     for path, unit in sorted(capture.units.items()):
-        module = Module(unit.text())
+        text = unit.text()
+        module = Module(text)
         places = Places(module)
         known: dict[int | None, frozenset[str]] = {}
-        rows[path] = {"module": SavedModule.row(module), "classes": new_classes(module, seen),
+        rows[path] = {"module": SavedModule.row(module, text), "classes": new_classes(module, seen),
                       "places": {name: astuple(places.of(name)) for name in module.defines},
                       "touched": {name: [*map(sorted, touched(module, name, known))] for name in module.defines}}
         saved[path] = SavedUnit(SavedModule(unit, rows[path]["module"]), {}, ())
