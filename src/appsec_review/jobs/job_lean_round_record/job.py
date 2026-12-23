@@ -32,7 +32,7 @@ PRODUCES = (LEAN_RUN_RECORD, LEAN_ROUND_BUNDLE, LEAN_MAINTENANCE_ROUND, LEAN_NEX
 TOPOLOGY = {"publish": ("round_record",)}
 UNIT_ID = "publish.round_record"
 ROOT = Path(__file__).resolve().parents[4]
-_BY_TOOL = (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK)
+_NOT_WORKED_THROUGH = (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK, UndecidedReason.NOT_REACHED)
 
 
 def _validate_input(context: JobContext, _result: Mapping[str, Any] | None) -> None:
@@ -63,7 +63,7 @@ def _gaps(run: SavedRun, unanswered: int) -> list[dict[str, Any]]:
               for row in record.jobs if not row.finished]
     if unanswered:
         found.append(_gap(GapCode.PRODUCER_REPORTED_GAP, f"{unanswered} claims are undecided because a tool failed or "
-                          "stopped, not because of what the code does", "claims"))
+                          "the time ran out, not because of what the code does", "claims"))
     return found
 
 
@@ -98,7 +98,7 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
         record, saved.sha256, _located(context, context.output_dir(LEAN_RUN_RECORD)),
         _located(context, context.output_dir(LEAN_ROUND_BUNDLE))))
     results = [item for part in (*made.rounds, made.run.uncovered) for item in part.results]
-    unanswered = sum(row.undecided_reason in _BY_TOOL for row in results)
+    unanswered = sum(row.undecided_reason in _NOT_WORKED_THROUGH for row in results)
     gaps = _gaps(made.run, unanswered)
     if record.complete == bool(gaps):
         raise ValueError("the run record and the gaps of this job disagree about whether the run is complete")

@@ -5,6 +5,7 @@
 //     -fno-discard-value-names limits.cpp -o limits.ll
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 struct Row { int id; char name[8]; char tail[4]; int last; };
@@ -149,6 +150,96 @@ void wrong_base_cast(Derived *d, size_t n) {
 void wrong_base_cast_passed(Derived *d, size_t n) { clear_any(static_cast<Base *>(d), n); }
 void wrong_union(Either *u, size_t n) {
     memset(&u->small, 0, n); // unchecked
+}
+
+// -- the same, where the pointer is not a variable: only the function called, or other uses of the type,
+// -- show what it points to
+
+struct Cursor { Derived *at; Derived *operator->() const { return at; } };
+struct Any { void *to; };
+struct Bytes { char *to; };
+struct Shared { char tag[8]; };
+struct Diamond : virtual Shared { char secret[8]; };
+struct Cleared : Inner { Cleared() : Inner() {} int next; };
+static Derived made() { return Derived(); }
+static Derived *same(Derived *d) { return d; }
+static Cursor cursor(Derived *d) { return Cursor{d}; }
+extern "C" Derived *fetched();
+
+void wrong_temporary(char *to, size_t n) {
+    memcpy(to, static_cast<const Base *>(&static_cast<const Derived &>(Derived())), n); // unchecked
+}
+void wrong_temporary_result(char *to, size_t n) {
+    memcpy(to, static_cast<const Base *>(&static_cast<const Derived &>(made())), n); // unchecked
+}
+void wrong_temporary_passed(size_t n) {
+    clear_any(const_cast<Base *>(static_cast<const Base *>(&static_cast<const Derived &>(Derived()))), n);
+}
+void wrong_called(Derived *d, size_t n) {
+    memset(static_cast<Base *>(same(d)), 0, n); // unchecked
+}
+void wrong_called_passed(Derived *d, size_t n) { clear_any(static_cast<Base *>(same(d)), n); }
+void wrong_called_operator(Cursor c, size_t n) {
+    memset(static_cast<Base *>(c.operator->()), 0, n); // unchecked
+}
+void wrong_called_member(Derived *d, size_t n) {
+    memset(static_cast<Base *>(cursor(d).at), 0, n); // unchecked
+}
+void wrong_called_outside(size_t n) {
+    memset(static_cast<Base *>(fetched()), 0, n); // unchecked
+}
+void wrong_untyped_memory(Derived *d, size_t n) {
+    Any a;
+    a.to = static_cast<Base *>(d);
+    memset(a.to, 0, n); // unchecked
+}
+void wrong_byte_memory(Derived *d, size_t n) {
+    Bytes b;
+    b.to = reinterpret_cast<char *>(static_cast<Base *>(d));
+    memset(b.to, 0, n); // unchecked
+}
+void right_temporary(char *to) {
+    memcpy(to, static_cast<const Base *>(&static_cast<const Derived &>(Derived())), sizeof(Base));
+}
+void right_temporary_result(char *to) {
+    memcpy(to, static_cast<const Base *>(&static_cast<const Derived &>(made())), sizeof(Base));
+}
+void right_called(Derived *d) { memset(static_cast<Base *>(same(d)), 0, sizeof(Base)); }
+void right_called_operator(Cursor c) { memset(static_cast<Base *>(c.operator->()), 0, sizeof(Base)); }
+void right_called_member(Derived *d) { memset(static_cast<Base *>(cursor(d).at), 0, sizeof(Base)); }
+void right_called_field(Derived *d) { cursor(d)->level = made().level; }
+
+// -- steps in bytes, which are also how the compiler goes to a base class
+
+void wrong_byte_index(Derived *d, size_t i) {
+    reinterpret_cast<char *>(static_cast<Base *>(d))[i] = 0; // unchecked
+}
+void wrong_byte_offset(Derived *d) {
+    reinterpret_cast<char *>(static_cast<Base *>(d))[sizeof(Base)] = 0; // unchecked
+}
+void wrong_byte_index_called(size_t i) {
+    reinterpret_cast<char *>(static_cast<Base *>(fetched()))[i] = 0; // unchecked
+}
+void wrong_int_index_called(size_t i) {
+    reinterpret_cast<int *>(static_cast<Base *>(fetched()))[i] = 0; // unchecked
+}
+void wrong_byte_step_then_length(Derived *d, size_t n) {
+    memset(reinterpret_cast<char *>(static_cast<Base *>(d)) + 2, 0, n); // unchecked
+}
+void wrong_virtual_base(Diamond *d, size_t n) {
+    memset(static_cast<Shared *>(d), 0, n); // unchecked
+}
+void right_virtual_base(Diamond *d) { static_cast<Shared *>(d)->tag[3] = 1; }
+void right_byte_index(Packet *p, size_t i) { reinterpret_cast<char *>(p)[i] = 0; }
+void right_allocated(size_t n) {
+    char *p = static_cast<char *>(malloc(n));
+    memset(p, 0, n);
+    p[n - 1] = 1;
+}
+void right_cleared_base() { Cleared c; }
+void right_library_result() {
+    const char *s = getenv("HOME");
+    if (s != nullptr && strlen(s) > 1 && s[1] == '/') puts(s);
 }
 
 // -- a type without a definition here: a base class or first member of it would leave no trace

@@ -4293,7 +4293,8 @@ workers = 1
 [jobs.job_lean_determination.settings]
 enabled = false
 workers = 2
-max_proof_tries = 16
+tries_per_function = 8
+proof_seconds = 7200
 rounds = 3
 cases = 300
 seed = 1

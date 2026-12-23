@@ -95,6 +95,7 @@ from appsec_review.lean.determination.result import (
     EarlierDecision,
     NativeReproduction,
     ProofEvidence,
+    ProofPart,
     RunUse,
     SatisfiabilityCheck,
     SensitivityCheck,
@@ -211,6 +212,8 @@ class Target:
     beside: tuple[Target, ...] = ()
     limits: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
+    #: The lemma library that is current, and that every proof used.
+    library: str | None = None
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -306,8 +309,8 @@ class Target:
                            Coverage("branches", 9, 10, ("line 12",)), 3, 3, (), (), sha("transcript")),
             None, None, correspondence_dependencies(row.function_id, bare), Cost(container_ms=50)))
             for row in manifest.functions if row.modeled and row.function_id not in records}
-        return replace(bare, correspondences=records, facts=index_facts(self.fact_proofs, self.checker),
-                       others={row.component: row.state for row in self.beside})
+        return replace(bare, correspondences=records, others={row.component: row.state for row in self.beside},
+                       facts=index_facts(self.fact_proofs, self.checker, self.library), proof_library_sha256=self.library)
 
     @cached_property
     def fact_statements(self) -> tuple[FactStatement, ...]:
@@ -320,7 +323,8 @@ class Target:
         return tuple(closed(FactProof(
             row.ref, row.fact, row.function_id,
             SatisfiabilityCheck(row.ref.sha256, True, False, (NamedValue("n", "4"),), sha("satisfiable")),
-            ProofEvidence(row.ref.sha256, "Proof.fact", sha("fact source"), True, True, (), self.checker, sha("fact log")),
+            ProofEvidence(row.ref.sha256, "Proof.fact", (ProofPart("Proof", sha("fact source")),), self.library,
+                          True, True, (), self.checker, sha("fact log")),
             "Proved.", False, sha("settings"), Cost(wall_ms=30))) for row in self.fact_statements) if self.proved else ()
 
     def checks(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
@@ -499,8 +503,8 @@ def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state
     return replace(_decided(
         target, row, proposition, V.Outcome.REFUTED, state,
         satisfiability=SatisfiabilityCheck(frozen, True, True, (NamedValue("n", "4"),), sha("satisfiable")),
-        proof=ProofEvidence(frozen, "Proof.V1.holds", sha("proof source"), True, True, ("propext",), target.checker,
-                            sha(f"proof log {target.name}")),
+        proof=ProofEvidence(frozen, "Proof.V1.holds", (ProofPart("Proof", sha("proof source")),), target.library,
+                            True, True, ("propext",), target.checker, sha(f"proof log {target.name}")),
         sensitivity=SensitivityCheck(proposition.statement_sha256, V.VariantKind.SEEDED_FAULT, None,
                                      "The length check is removed.", sha("variant model"), True,
                                      V.ModelErrorKind.OUT_OF_BOUNDS_READ, native(), sha("sensitivity"))), **changes)
@@ -554,8 +558,8 @@ def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[Froz
     items = (*(RoundItem.for_decision(row) for row in results), *ended)
     before = previous.inventory if previous else None
     record = closed(MaintenanceRound(
-        f"round-{target.name}" + f"-{target.component}" * (whole is not None), "demo", before.snapshot if before else None, target.snapshot,
-        state.contract.ref,
+        f"round-{target.name}" + f"-{target.component}" * (whole is not None), "demo",
+        before.snapshot if before else None, target.snapshot, state.contract.ref,
         before.ref if before else None, target.graph.inventory.ref, previous.claims.ref if previous else None,
         listed.ref, 0, (), items, count_items(items), total_cost(items), RefutationCount.of(results),
         moves=moves))

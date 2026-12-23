@@ -65,17 +65,16 @@ other component uses them.
 | | Component | Files | Functions | With a model | Contract |
 |---|---|---|---|---|---|
 | 1 | `codec`: variable-length integers, packer and unpacker | `compression`, `packer` | 23 | 23 | [published](../../data/lean/components/ddnet-udp-codec-20.2.1.json) |
-| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 34 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
-| 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 17 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
+| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 46 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
+| 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 18 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
 | 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 58 | 49 | [published](../../data/lean/components/ddnet-udp-snapshot-20.2.1.json) |
-| 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 79 | 47 | not yet (T2c) |
-| 6 | `server`: the server socket and its connections | `network_server` | 41 | 24 | not yet (T2c) |
-| 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 37 | 27 | not yet (T1e) |
-| 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 20 | not yet (T2b) |
+| 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 79 | 54 | [published](../../data/lean/components/ddnet-udp-connection-20.2.1.json) |
+| 6 | `server`: the server socket and its connections | `network_server` | 41 | 29 | not yet (T2c) |
+| 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 37 | 31 | not yet (T1e) |
+| 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 20 | [published](../../data/lean/components/ddnet-udp-console-20.2.1.json) |
 | 9 | `client-buffers`: the copies of the ring buffer template that the client's console, chat and graphs use | part of `ringbuffer.h` | 43 | 26 | not yet |
 
-The counts were measured with the model generator of commit `fffab6859`. `udp-functions-20.2.1.json` has the
-current value for each function. The
+The counts are those of `udp-functions-20.2.1.json`, which lists every function. The
 [work plan](../plans/lean-vulnerability-determination.md) lists the work items named in the last column.
 
 ## How they depend on each other
@@ -159,10 +158,10 @@ starts at an entry or at the whole program.
 | `packet` | Datagrams, demo and ghost files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CPacketChunkUnpacker`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress`. Received data that is sent on passes through the sending functions, `CNetChunkHeader::Pack` and `CNetBase::Compress` |
 | `message-id` | Message numbers from datagrams; UUIDs from datagrams, map and demo files and the score database | `UnpackMessageId`, `CUuidManager::LookupUuid`, `ParseUuid` |
 | `snapshot` | Demo files, snapshots and acknowledged ticks from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotDelta::CreateDelta`, `CSnapshotStorage::Get`, `CSnapshotStorage::PurgeUntil` |
-| `connection` | Unpacked packets | `CNetConnection::Feed` |
+| `connection` | Unpacked packets, and received data that is kept for later or sent on | `CNetConnection::Feed`. Kept or forwarded data passes through `QueueChunk`, `Flush`, `Update`, `Disconnect` and `ResumeConnection` |
 | `server` | Datagrams | `CNetServer::Recv` |
 | `client` | Datagrams | `CNetClient::Recv` |
-| `console` | TCP data | `CNetConsole::Recv` |
+| `console` | TCP data | `CNetConsole::Update`, `CNetConsole::Recv`, `CNetConsole::Send` |
 
 Nothing is assumed about the values of these bytes. A published contract holds the exact list of entries.
 

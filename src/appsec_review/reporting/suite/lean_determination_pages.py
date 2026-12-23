@@ -210,7 +210,7 @@ def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     for row in record.without_round:
         yield ("No saved round for contract ", Code(row.contract.id), f": {row.explanation}")
     counts = Counter(row.result.undecided_reason for row in decisions.findings)
-    for reason in (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK):
+    for reason in (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK, UndecidedReason.NOT_REACHED):
         if counts[reason]:
             yield (many(counts[reason], "finding"), " undecided for the reason ",
                    Link(reason_text(reason).label, f"#{_reason_anchor(reason)}"), ".")
@@ -542,8 +542,10 @@ _LEVELS = {
 def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
     result, lines = row.result, list[Line]()
     if result.proof:
-        lines.append(("Theorem ", Code(result.proof.theorem), ", ",
-                      places.source(row.contract_id, result.proof.proof_source_sha256, "proof source"),
+        parts = result.proof.modules
+        sources = (places.source(row.contract_id, part.sha256, "proof source" if len(parts) == 1
+                                 else f"proof module {part.module}") for part in parts)
+        lines.append(("Theorem ", Code(result.proof.theorem), *(span for source in sources for span in (", ", source)),
                       ", axioms: ", *codes(result.proof.axioms), "."))
     if result.correspondence:
         weakest = min(result.correspondence, key=lambda item: item.level.rank)

@@ -283,6 +283,36 @@ class ReproductionLevel(StrEnum):
     PROGRAM = "program"
 
 
+class FailureClass(StrEnum):
+    """What goes wrong, as a finding's text says it. Asked for when neither its rule nor its CWE says so.
+
+    ``failures.py`` says what each one means and which statements would notice it.
+    """
+
+    # A statement can cover these.
+    OUT_OF_BOUNDS = "out_of_bounds"
+    NULL_POINTER = "null_pointer"
+    RELEASED_MEMORY = "released_memory"
+    UNSET_DATA = "unset_data"
+    UNDEFINED_OPERATION = "undefined_operation"
+    INVALID_CALL = "invalid_call"
+    ENDLESS_LOOP = "endless_loop"
+    PROGRAM_STOPS = "program_stops"
+    WRONG_VALUE = "wrong_value"
+    CHECK_BYPASSED = "check_bypassed"
+    OVER_LIMIT = "over_limit"
+    # No statement covers these.
+    RESOURCE_NOT_RELEASED = "resource_not_released"
+    CONCURRENCY = "concurrency"
+    EXHAUSTION = "exhaustion"
+    INJECTION = "injection"
+    ACCESS_POLICY = "access_policy"
+    WEAK_PROTECTION = "weak_protection"
+    DISCLOSURE = "disclosure"
+    SEVERAL_CALLS = "several_calls"
+    OTHER = "other"
+
+
 class Outcome(StrEnum):
     """``code_removed`` says only that the named code is gone, never that the issue was not real."""
 
@@ -310,6 +340,7 @@ class UndecidedReason(StrEnum):
     SNAPSHOT_MISMATCH = "snapshot_mismatch"
     CODE_NOT_TRACEABLE = "code_not_traceable"
     FUNCTION_NOT_IN_SCOPE = "function_not_in_scope"
+    NO_ANSWERING_CONTRACT = "no_answering_contract"
     FUNCTION_NOT_MODELED = "function_not_modeled"
     PROPERTY_NOT_EXPRESSIBLE = "property_not_expressible"
     STOP_NOT_ACCEPTED = "stop_not_accepted"
@@ -318,6 +349,8 @@ class UndecidedReason(StrEnum):
     RELEASE_NOT_MODELED = "release_not_modeled"
     CONCURRENCY_NOT_MODELED = "concurrency_not_modeled"
     COST_NOT_MODELED = "cost_not_modeled"
+    FAILURE_NOT_COVERED = "failure_not_covered"
+    FAILURE_CLASS_NOT_CONFIRMED = "failure_class_not_confirmed"
     MEMBER_BOUNDS_NOT_CHECKED = "member_bounds_not_checked"
     DISPUTED_ASSUMPTION = "disputed_assumption"
     INPUT_NOT_RULED_OUT = "input_not_ruled_out"
@@ -326,6 +359,7 @@ class UndecidedReason(StrEnum):
     CORRESPONDENCE_DISAGREES = "correspondence_disagrees"
     NO_PROOF_OR_COUNTEREXAMPLE = "no_proof_or_counterexample"
     RESOURCE_LIMIT = "resource_limit"
+    NOT_REACHED = "not_reached"
     STATEMENT_NOT_BOUND = "statement_not_bound"
     STATEMENT_NOT_ACCEPTED = "statement_not_accepted"
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"

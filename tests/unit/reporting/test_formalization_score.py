@@ -1259,11 +1259,13 @@ def test_a_list_that_is_not_published_yet_is_read_from_the_private_folder(files:
     registry = json.loads((files / "root/data/lean/evaluation/registry.json").read_text(encoding="utf-8"))
     seen = {"date": "2026-01-01", "who": "One session", "saw": "read the list."}
     registry["rounds"][0]["runs"] = [{"run_id": "run-0", "no_result": "It was started without its contracts."}]
-    registry["exposures"] = [{"list_id": registry["rounds"][0]["list_id"], **seen}, {"list_id": "another", **seen}]
+    registry["exposures"] = [{"list_id": registry["rounds"][0]["list_id"], **seen}, {"list_id": "another", **seen},
+                             {**seen, "list_id": "all", "who": "Another session"}]
     write(files / "root/data/lean/evaluation/registry.json", registry)
     assert run(files, outside) == 0
     text = (outside / "score.md").read_text(encoding="utf-8")
     assert text.count("One session read the list.") == 1 and "L-r0, run-0: It was started without" in text
+    assert "- all lists, 2026-01-01: Another session read the list." in text
     write(files / "private/r0.json", {"findings": []})
     with pytest.raises(ValueError, match="not the registered one"):
         run(files, outside)

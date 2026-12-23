@@ -21,10 +21,11 @@ from appsec_review.jobs.job_lean_proposition_freeze.author import describe_quest
 from appsec_review.jobs.job_lean_proposition_freeze.freeze import candidate_functions
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component
 from appsec_review.jobs.job_lean_proposition_freeze.source import Shown
+from appsec_review.lean.determination.answering import choose_contracts
 from appsec_review.lean.determination.claims import Alert, Claim
 from appsec_review.lean.determination.identity import DocumentRef, NamedValue, SourceLocation
 from appsec_review.lean.determination.render import NotRendered, describe
-from appsec_review.lean.determination.vocabulary import AssumptionKind, ClaimSourceKind, FormalRole
+from appsec_review.lean.determination.vocabulary import AssumptionKind, ClaimSourceKind, FailureClass, FormalRole
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, PATH, claim, lead, sha
 
 from .run import NOTHING_FITS, Bench, Lean, Model, Outcome, answer, said
@@ -88,7 +89,8 @@ def test_a_reason_names_the_claimed_code(repository: Bench, settings: dict[str, 
     target = replace(repository.target(), **settings)
     reported = claim(target, locations=(SourceLocation(PATH, line),))
     with pytest.raises(NotRendered, match=text) as raised:
-        candidate_functions(reported, Component(target.contract, target.manifest, target.graph, target.modules))
+        candidate_functions(reported, Component(target.contract, target.manifest, target.graph, target.modules),
+                            choose_contracts([target.contract], None))
     assert raised.value.reason == reason
 
 
@@ -277,13 +279,85 @@ def test_a_wrong_accepted_exception_that_no_word_gives_away_is_left_to_the_state
 
 
 def test_a_claim_that_names_no_failure_keeps_the_first_one_that_was_stated(repository: Bench) -> None:
-    target, kinds = repository.target(), {"error_kinds": ["out_of_bounds_read"]}
+    target, kinds = repository.target(), {**READS, "failure_classes": ["out_of_bounds"]}
     model = Model([answer(), ensures("result.toNat = foo", claimed_failure="parse reads past the end", **kinds),
                    answer(claimed_failure="parse returns too much", **kinds)])
     outcome = repository.freeze(target, [lead(target)], model)
     assert [row.result for row in outcome.row().tries] == ["bad_answer", "refused", "frozen"]
-    assert model.asked[2].summary["fixed"] == {"claimed_failure": "parse reads past the end"}
+    assert model.asked[2].summary["fixed"] == {"claimed_failure": "parse reads past the end",
+                                               "failure_classes": ["out_of_bounds"]}
     assert outcome.frozen["V-1"].mapping.derived_failure == "parse reads past the end"
+
+
+UNNAMED: dict[str, Any] = {"cwe": None, "hint": None, "statement": "parse reads past the end of a short packet."}
+READS: dict[str, Any] = {"error_kinds": ["out_of_bounds_read"]}
+
+
+def named(*classes: str, **changes: Any) -> dict[str, Any]:
+    return answer(failure_classes=list(classes), **{**READS, **changes})
+
+
+def test_a_finding_without_a_known_rule_is_stated_for_the_failures_that_the_author_names(repository: Bench) -> None:
+    target, model = repository.target(), Model([named("out_of_bounds")])
+    outcome = repository.freeze(target, [claim(target, **UNNAMED)], model)
+    assert [row.result for row in outcome.row().tries] == ["frozen"]
+    asked = model.asked[0].summary["failure_classes"]
+    assert {row["failure_class"] for row in asked["choose_from"]} == set(FailureClass)
+    assert asked["how_to_name"] and all(row["means"] for row in asked["choose_from"])
+
+
+@pytest.mark.parametrize("given, result, reason, said", [
+    (named("resource_not_released"), "refused", "release_not_modeled", "resource_not_released"),
+    (named("out_of_bounds", "resource_not_released"), "refused", "release_not_modeled", "resource_not_released"),
+    ({**NOTHING_FITS, "failure_classes": ["resource_not_released"]}, "no_property", "release_not_modeled",
+     "resource_not_released"),
+    (named("injection"), "refused", "failure_not_covered", "injection"),
+    (named(), "refused", "no_claimed_failure", "no failure"),
+    ({**NOTHING_FITS, "failure_classes": []}, "no_property", "no_claimed_failure", "no failure"),
+], ids=["leak", "one-of-two", "leak-no-property", "injection", "none", "none-no-property"])
+def test_a_finding_whose_failures_no_statement_covers_ends_without_another_try(
+        repository: Bench, given: dict[str, Any], result: str, reason: str, said: str) -> None:
+    target, model, lean = repository.target(), Model([given]), Lean()
+    outcome = repository.freeze(target, [claim(target, **UNNAMED)], model, lean)
+    row = outcome.row()
+    assert ([item.result for item in row.tries], row.undecided_reason) == ([result], reason)
+    assert said in outcome.unfrozen["V-1"].explanation and outcome.frozen == {}
+    assert len(model.asked) == 1
+
+
+@pytest.mark.parametrize("changes, wrong", [
+    (UNNAMED, answer(**READS)),
+    (UNNAMED, named("bad_luck")),
+    (UNNAMED, NOTHING_FITS),
+    ({}, answer(failure_classes=["out_of_bounds"])),
+], ids=["missing", "unknown", "no-property", "not-asked"])
+def test_the_failures_have_to_be_named_exactly_when_the_task_asks(
+        repository: Bench, changes: dict[str, Any], wrong: dict[str, Any]) -> None:
+    target = repository.target()
+    model = Model([wrong, named("out_of_bounds") if changes else answer()])
+    outcome = repository.freeze(target, [claim(target, **changes)], model)
+    assert [row.result for row in outcome.row().tries] == ["bad_answer", "frozen"]
+    assert ("failure_classes" in model.asked[0].summary) == bool(changes)
+
+
+@pytest.mark.parametrize("first, results", [
+    (named("out_of_bounds", "resource_not_released", assumptions=[]), ["bad_answer", "refused"]),
+    (named("resource_not_released", "bad_luck"), ["bad_answer", "refused"]),
+], ids=["unanswered-assumption", "unknown-class"])
+def test_a_later_answer_cannot_drop_a_failure(repository: Bench, first: dict[str, Any], results: list[str]) -> None:
+    target, model = repository.target(), Model([first, named("out_of_bounds")])
+    outcome = repository.freeze(target, [claim(target, **UNNAMED)], model)
+    row = outcome.row()
+    assert ([item.result for item in row.tries], row.undecided_reason) == (results, "release_not_modeled")
+
+
+def test_a_statement_that_does_not_cover_a_named_failure_can_be_chosen_again(repository: Bench) -> None:
+    target = repository.target()
+    model = Model([ensures("result.toNat \u2264 n.toNat", failure_classes=["out_of_bounds"]), named()])
+    outcome = repository.freeze(target, [claim(target, **UNNAMED)], model)
+    assert [row.result for row in outcome.row().tries] == ["refused", "frozen"]
+    assert model.asked[1].summary["fixed"]["failure_classes"] == ["out_of_bounds"]
+    assert "out_of_bounds" in model.asked[1].summary["rejected_answers"][0]["why"]
 
 
 def test_the_author_sees_the_finding_and_nothing_that_suggests_an_outcome(repository: Bench) -> None:
@@ -365,6 +439,6 @@ def test_the_examples_in_the_guidance_are_valid_answers() -> None:
     schema = json.loads((ROOT / "docs/schemas/lean/lean-statement-choice.schema.json").read_text("utf-8"))
     guidance = (ROOT / "pipeline/skills/lean-statement-choice/SKILL.md").read_text("utf-8")
     examples = re.findall(r"```json\n(.*?)\n```", guidance, re.S)
-    assert len(examples) == 3
+    assert len(examples) == 4
     for text in examples:
         Draft202012Validator(schema).validate(json.loads(text))
