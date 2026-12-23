@@ -2,7 +2,8 @@
 //
 // The generated file "native_calls.cpp" supplies `lx_functions`, `lx_symbols` and `lx_variables`. judge.py
 // reads the result lines. Nothing here is instrumented for coverage, so the guard table holds target code
-// only. Nothing here uses a standard template either: the linker would take this file's copy of one the target does not define.
+// only. Nothing here uses a standard template either: the linker would take this file's copy of one the
+// target does not define.
 //
 // It is built twice. The address build finds bad accesses and reports the resulting memory. The
 // memory build only answers whether the function loads an indeterminate value, and where.
