@@ -44,7 +44,8 @@ The job has one step, `publish.decisions`.
    compiles the lemmas of that job again and offers them to its own proofs.
 3. **Search for a failing input:** Lean runs the model on many inputs. A failure confirms the claim
    only if the native build fails too, and the input limits of the entry function have a `yes` from the
-   [statement check](job_lean_statement_check.md).
+   [statement check](job_lean_statement_check.md). An exception confirms it only if it is shown to end at
+   least one program.
 4. **Proof search:** This runs only when nothing rules out a refutation in advance. A rejected
    assumption, an untested model or a caller that was not checked would rule it out. A model writes a
    Lean proof in [small pieces](#how-a-proof-is-made), and the proof checker examines it.

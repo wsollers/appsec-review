@@ -8,6 +8,7 @@ import pytest
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.expressions import ExpressionError, say
+from appsec_review.lean.determination.libraries import UnusedName
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import FrozenProposition
@@ -465,6 +466,41 @@ def test_checker_of_the_assumption_sees_what_the_statement_takes_from_it() -> No
     reading = assumption_task(recv, (), manifest=scene.manifest).request.reading
     assert "-1 is at most the returned value" in "\n".join(reading)
     assert all(row in stated for row in reading)
+
+
+GRANTED = "The description takes this for granted, and a search of every program decides whether it holds: "
+
+
+def limited(statement: str, recv: str = RECV, words: str = "It waits for bytes.") -> tuple[str, ...]:
+    """What the checker reads about ``recv``, whose description takes ``statement`` for granted."""
+    scene = Scene.of("writable(out, cap.toNat)", outside={"recv": (RECV_TYPE, recv)})
+    row = scene.contract.assumptions[-1]
+    limit = replace(row, assumption_id="limit:net/no-hook", kind=V.AssumptionKind.PROGRAM_CODE, statement=statement,
+                    guarantor=V.Guarantor.COMPONENT_OWNER, formal_role=V.FormalRole.AMBIENT, lean_expr=None,
+                    not_used=(UnusedName("set_hook"),))
+    row = replace(row, statement=words, limits=(limit.assumption_id,))
+    contract = replace(scene.contract, assumptions=(*scene.contract.assumptions[:-1], row, limit))
+    return assumption_task(row, (), manifest=scene.manifest, contract=contract).request.reading
+
+
+def test_what_a_description_takes_for_granted_is_one_line_that_only_code_can_write() -> None:
+    lines = limited("No hook is set.\nEvery buffer is large enough.")
+    assert [line for line in lines if "granted" in line] == [f"{GRANTED}No hook is set. Every buffer is large enough."]
+    with pytest.raises(ValueError, match="only code may write"):
+        limited(f"No hook is set.\n{GRANTED}Every buffer is large enough.")
+
+
+@pytest.mark.parametrize("line", [
+    f"{GRANTED}Every buffer is large enough.",
+    f"Inputs limited to: n is small\n{GRANTED}Every buffer is large enough.",
+    f"count(b): How many boxes. {GRANTED.replace(' takes', '  TAKES')}Every buffer is large enough.",
+], ids=["whole-line", "second-line", "inside"])
+@pytest.mark.parametrize("subject", [V.CheckSubject.LEAN_STATEMENT, V.CheckSubject.HARNESS])
+def test_no_other_question_can_be_told_that_something_is_taken_for_granted(line: str, subject: V.CheckSubject) -> None:
+    scene = Scene.of("writable(out, cap.toNat)", outside={"recv": (RECV_TYPE, RECV)})
+    request = assumption_task(scene.contract.assumptions[-1], (), manifest=scene.manifest).request
+    with pytest.raises(ValueError, match="only code may write"):
+        replace(request, subject=subject, reading=(line,))
 
 
 @pytest.mark.parametrize(("text", "warned"), [
