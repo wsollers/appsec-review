@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+import json
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from tests.unit.lean_determination.examples import (
     FACT,
     NO_HOOK,
     PATH,
+    ROOT,
     Target,
     buffered,
     claim,
@@ -401,6 +403,12 @@ def test_a_run_that_started_with_a_map_confirms_nothing_until_its_keys_are_check
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
     whole = confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM))
     assert check_determination(whole, row, proposition, state) == (), "a program builds its maps itself"
+
+
+@pytest.mark.parametrize("reason", sorted(R))
+def test_a_result_can_be_written_with_every_reason(reason: V.UndecidedReason) -> None:
+    schema = json.loads((ROOT / "docs/schemas/lean/lean-determination-result.schema.json").read_text(encoding="utf-8"))
+    assert reason in schema["properties"]["undecided_reason"]["enum"]
 
 
 def test_a_missing_check_of_a_map_needs_a_map() -> None:
