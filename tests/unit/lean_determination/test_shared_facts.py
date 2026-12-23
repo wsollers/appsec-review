@@ -1,6 +1,7 @@
 """Facts whose first step or whose other functions lie outside the contract that uses them."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import Any
 
@@ -34,6 +35,7 @@ from tests.unit.lean_determination.examples import (
     part_checks,
     refuted,
     shared,
+    throwing,
 )
 
 UNPROVED = V.UndecidedReason.INTERNAL_FACT_NOT_PROVED
@@ -90,6 +92,15 @@ def test_a_fact_that_two_contracts_keep_needs_both(target: Target, text: str) ->
     found = obstacles(target)
     assert any(reason is UNPROVED and text in problem for reason, _, problem in found)
     assert {subject for _, subject, _ in found} == {"buffer-count"}
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_an_exception_that_the_other_contract_leaves_out_has_to_end_the_program_too(ends: bool) -> None:
+    buffers = throwing(("server", ends), caller="buffer_add")
+    found = obstacles(shared(buffers={**buffers, "facts": (*shared().beside[0].facts, *buffers["facts"])}))
+    assert [(reason, subject) for reason, subject, _ in found] == ([] if ends else [(UNPROVED, "buffer-count")])
+    assert all("contract buffers, whose functions keep buffer-count: external:recv leaves out exceptions" in text
+               for _, _, text in found)
 
 
 def test_a_call_from_a_function_of_another_contract_has_to_be_covered_there() -> None:
@@ -174,16 +185,43 @@ def test_an_object_that_a_caller_makes_starts_with_what_the_caller_promises() ->
     assert f"True from the start: {start.statement}" in asked.request.reading
 
 
-def test_a_function_that_never_receives_the_object_leaves_the_fact_unproved_for_now() -> None:
-    apart = ExternalAssumption(
+def unreceived(name: str = "object", fact: str | None = None, apart: str | None = None) -> Target:
+    """``buffer_add`` keeps the fact about an object that it does not receive."""
+    condition = ExternalAssumption(
         "apart", V.AssumptionKind.CALLER_OBLIGATION, "The output is not part of a buffer.", V.Guarantor.CALLER, "serve",
-        V.FormalRole.HYPOTHESIS, "ptr(object) ≠ ptr(p)", V.AuthorKind.HUMAN, (), ())
-    wording = FactWording("buffer_add", "u32(object) ≤ 4", "object", "apart")
+        V.FormalRole.HYPOTHESIS, apart or f"separate({name}, 4, p, 64)", V.AuthorKind.HUMAN, (), ())
+    wording = FactWording("buffer_add", fact or f"u32({name}) ≤ 4", name, "apart")
     target = buffered(keepers={"wordings": (wording,)})
-    target = replace(target, facts=(*target.facts, apart))
+    return replace(target, facts=(*target.facts, condition))
+
+
+def test_fact_about_an_object_that_a_function_does_not_receive_is_asked_about_every_pointer() -> None:
+    target = unreceived()
+    needs = {row.function_id: row for row in fact_needs(
+        ("buffer-count",), target.contract, target.manifest, target.graph)}
+    assert {row.problem for row in needs.values()} == {None}
+    found = needs["buffer_add"].statement
+    assert found is not None and found.assumption_ids == tuple(sorted({"apart", "buffer-count", *found.assumption_ids}))
+    source, reading = found.statement.source, "\n".join(found.reading)
+    assert re.search(r"def statement : Prop :=\n  ∀ \(mem' : \S+\).* \(object : \S+Ptr\), Allowed mem' .*object →", source)
+    run = re.search(r"def outcome .*:=\n  (.*)", source)
+    assert run is not None and "object" not in run[1]
+    assert "Input object" not in reading and "object stands for every address there may be" in reading
+    others = [row.statement for name, row in needs.items() if name != "buffer_add"]
+    assert all(row is not None and "stands for every address" not in "\n".join(row.reading) for row in others)
+
+
+@pytest.mark.parametrize("changes, words", [
+    ({"name": "p"}, "cannot be called p, because that name already has a meaning"),
+    ({"name": "null", "fact": "u32(p) ≤ 4", "apart": "u32(p) ≤ 4"}, "cannot be called null"),
+    ({"fact": "u32(p) ≤ 4"}, "the fact: it says nothing about object"),
+    ({"apart": "u32(p) ≤ 9"}, "apart: it says nothing about object"),
+], ids=["parameter", "keyword", "other-object", "apart-from-nothing"])
+def test_unclear_object_that_a_function_does_not_receive_leaves_the_fact_unproved(
+        changes: dict[str, str], words: str) -> None:
+    target = unreceived(**changes)
     problems = {row.function_id: row.problem for row in fact_needs(
         ("buffer-count",), target.contract, target.manifest, target.graph)}
-    assert problems["buffer_new"] is None and problems["parse"] is None
-    assert "does not receive the object" in str(problems["buffer_add"])
+    assert words in str(problems["buffer_add"]) and problems["buffer_new"] is None
     row, proposition, state = case(target)
     assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()

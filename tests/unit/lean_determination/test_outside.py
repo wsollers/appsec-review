@@ -7,6 +7,8 @@ import re
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.expressions import ExpressionError
+from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered, fact_question
 from appsec_review.lean.determination.result import DeterminationResult
@@ -22,6 +24,11 @@ RECV = ("returns; changes arg2, arg3.toNat; ensures -1 ≤ result.toInt ∧ resu
 
 def calling(text: str | None, compiled: str = RECV_TYPE, symbol: str = "recv") -> Scene:
     return Scene.of("writable(out, cap.toNat)", outside={symbol: (compiled, text)})
+
+
+def described(symbol: str, text: str, compiled: str = "i32 (ptr, ptr, ptr, i32, ptr)", more: str = "") -> Outside:
+    signature = Signature.read(f"{symbol}, compiled as {compiled}, is not modeled.{more}")
+    return Outside.read(f"external:{symbol}", signature, ("parse",), text)
 
 
 def why(scene: Scene) -> NotRendered:
@@ -92,6 +99,66 @@ def test_range_that_may_change_under_a_condition_has_to_be_writable_only_then() 
     assert "It may change the 8 bytes at arg2 (only if arg2 is different from null when it is called), to anything" in text
 
 
+def test_printf_is_covered_only_if_the_arguments_fit_the_format() -> None:
+    scene = calling("returns; format arg3; changes arg1, arg2.toNat; changes arg5, 4 if arg4.toInt > 0",
+                    "i32 (ptr, i64, ptr, i32, ptr, i1)", "snprintf")
+    covered = definition(scene.statement(NO_UB).source, "Covered0")
+    assert ("(format' mem' arg3 [.int 32 arg4, .ptr arg5, .int 1 (CxxModel.b2i 1 arg6)] "
+            "[(arg1, (BitVec.toNat arg2 : Int)), (arg5, if ((BitVec.toInt arg4) > (0 : Int)) then (4 : Int) else 0)] "
+            "= true)") in covered
+
+
+FIXED = " It takes {} fixed arguments and then a variable number of others."
+
+
+@pytest.mark.parametrize(("symbol", "at", "more", "printed"), [
+    ("snprintf", 3, "", "[.int 32 arg4, .ptr arg5]"),
+    ("printf", 1, "", "[.ptr arg2, .ptr arg3, .int 32 arg4, .ptr arg5]"),
+    ("snprintf", 2, "", "arg2 is not arg3, which is where snprintf takes its format"),
+    ("_Z4notePKcS0_z", 2, "", "[.ptr arg3, .int 32 arg4, .ptr arg5]"),
+    ("_Z4notePKcS0_iz", 1, FIXED.format(4), "[.ptr arg5]"),
+    ("trace", 2, FIXED.format(5), "[]"),
+    ("trace", 3, FIXED.format(2), "arg3 is not one of the arguments that every call has"),
+], ids=["known", "first", "wrong-place", "mangled", "fixed-between", "none-left", "not-fixed"])
+def test_arguments_that_a_format_prints_come_after_the_fixed_ones(symbol: str, at: int, more: str, printed: str) -> None:
+    try:
+        covered = described(symbol, f"returns; format arg{at}", more=more).definitions(0)[0]
+    except ExpressionError as refused:
+        covered = str(refused)
+    assert (f"format' mem' arg{at} {printed} [] = true" if printed.startswith("[") else printed) in covered
+
+
+@pytest.mark.parametrize(("symbol", "text", "refusal"), [
+    ("_Z4notePKcS0_z", "returns; requires terminated(arg2)", "Add the clause 'format P'"),
+    ("printf", "returns", "Add the clause 'format P'"),
+    ("printf", "returns; requires lacks(arg1, 0x25)", None),
+    ("printf", "returns; requires terminated(arg2) ∨ lacks(arg1, 0x25)", "Add the clause 'format P'"),
+    ("fprintf", "returns; requires lacks(arg1, 0x25)", "Add the clause 'format P'"),
+    ("open", "returns; requires terminated(arg1)", None),
+    ("vsnprintf", "returns; requires terminated(arg3)", "no clause can describe vsnprintf"),
+    ("__isoc23_sscanf", "returns; requires terminated(arg1) ∧ terminated(arg2)", "no clause can describe __isoc23_sscanf"),
+    ("_Z5notevPKcP13__va_list_tag", "returns; requires terminated(arg1)", "no clause can describe"),
+], ids=["mangled", "nothing-said", "no-conversions", "only-maybe", "lacks-elsewhere", "open", "va-list", "scanf", "own-va-list"])
+def test_format_that_may_not_fit_is_never_passed_over(symbol: str, text: str, refusal: str | None) -> None:
+    if refusal is None:
+        assert described(symbol, text).covered is not None
+    else:
+        with pytest.raises(ExpressionError, match=re.escape(refusal)):
+            described(symbol, text)
+        assert why(calling(text, "i32 (ptr, ptr, ptr, i32, ptr)", symbol)).reason is R.PROPERTY_NOT_EXPRESSIBLE
+
+
+def test_reading_says_what_a_format_requires() -> None:
+    row, scene = claim(Target()), calling("returns; format arg3; changes arg1, arg2.toNat", "i32 (ptr, i64, ptr, i32, ptr)",
+                                          "snprintf")
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    for part in ("the text at arg3 is a printf format that fits arg4 and arg5, and nothing it reads is in the arg2 (unsigned) "
+                 "bytes at arg1", "In the exact notation: format(arg3) ∧ writable(arg1, arg2.toNat)",
+                 "format(p): the bytes from p up to the first zero byte are a format",
+                 "if the format can be any text, there are calls that do not fit"):
+        assert part in text
+
+
 def test_long_conditions_about_a_call_are_decided_part_by_part() -> None:
     needs = " ∧ ".join(f"i32(arg2 + {4 * number}) ≤ 0" for number in range(25))
     clauses = "returns; requires {0}; ensures {0}".format
@@ -146,7 +213,11 @@ def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
     ("returns; releases arg2; releases arg2", "releases is given twice; two pointers could name the same object"),
     ("returns or throws or ends", "has to start with 'returns' or 'returns or throws' or 'returns or ends'"),
     ("ends", "has to start with 'returns'"),
-    ("returns or ends; releases arg2", "releases: the program may end before the call releases anything"),
+    ("returns; format", "'format' is not a clause"),
+    ("returns; format arg3.toNat", "format: 'arg3.toNat' is a number, not a pointer"),
+    ("returns; format arg2 + 1", "format: arg2 + 1 is not one of the arguments that every call has"),
+    ("returns; format arg2; format arg2", "format is given twice; a call has one format"),
+    ("returns; requires format(arg2)", "requires: "),
     ("returns; requires n.toNat > 0", "requires: "),
     ("returns; requires result.toInt > 0", "requires: "),
 ], ids=lambda row: re.sub(r"\W+", "-", row)[:40])
@@ -164,7 +235,7 @@ def test_function_that_no_assumption_describes_is_named() -> None:
     assert "external:clock" not in refusal.explanation
 
 
-@pytest.mark.parametrize("compiled", ["i32 (ptr, ...)", "void (ptr, i128)", "double (double)", "{ ptr, i64 } (i32)"])
+@pytest.mark.parametrize("compiled", ["i32 (ptr, ...)", "void (ptr, i128)", "double (double)", "{ ptr, i64, i8 } (i32)", "{ double, i64 } (i32)"])
 def test_value_without_a_meaning_in_the_language_is_refused(compiled: str) -> None:
     refusal = why(calling("returns", compiled))
     assert refusal.reason is R.PROPERTY_NOT_EXPRESSIBLE and f"recv is compiled as {compiled}" in refusal.explanation
@@ -225,6 +296,18 @@ def test_program_may_only_end_in_a_call_that_is_said_to_end_it() -> None:
     assert "by' = \"assert_failed\"" in both and "by' = \"execv\"" in both
     with pytest.raises(NotRendered, match="may_abort: nothing that .* can reach ends the program"):
         calling("returns or throws").statement(MAY_STOP)
+
+
+def test_call_that_ends_the_program_has_not_released_the_object() -> None:
+    scene = calling("returns or ends; releases arg2; creates; changes arg2, 4")
+    source = scene.statement(MAY_STOP).source
+    ends = {line.split("=>")[0].split()[1]: line for line in source.splitlines() if line.startswith(("  | .ok ", "  | .aborted "))
+            and "with calls" in line}
+    assert "{ (grown' (released' (taken' mem' after' arg2 (4 : Int)) arg2) after') with" in ends[".ok"]
+    assert "{ (grown' (taken' mem' after' arg2 (4 : Int)) after') with" in ends[".aborted"]
+    row = claim(Target())
+    text = "\n".join(scene.reading(row, scene.frozen(row, MAY_STOP)).lines)
+    assert "releases, if it returns, the heap object that starts at arg2, and no other." in text
 
 
 def test_fact_about_an_object_need_not_hold_after_a_call_that_ended_the_program() -> None:
@@ -343,6 +426,7 @@ def test_reading_warns_about_an_answer_that_never_varies(text: str, warned: bool
     ("CWE-787", "returns", False),
     ("CWE-908", "returns; requires plain(arg2, arg3.toNat)", True),
     ("CWE-908", "returns; requires lacks(arg2, 0x25)", True),
+    ("CWE-125", "returns; format arg2", True),
     ("CWE-415", "returns; releases arg2", True),
     ("CWE-416", "returns; releases arg2", True),
     ("CWE-416", "returns; requires from_malloc(arg2)", True),

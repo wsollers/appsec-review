@@ -45,6 +45,7 @@ from appsec_review.lean.determination.vocabulary import (
     ItemKind,
     Outcome,
     ReproductionLevel,
+    StandingAssumption,
     UndecidedReason,
 )
 from appsec_review.reporting.formalization_attempts import (
@@ -115,7 +116,8 @@ class Answer:
     out the very input the finding describes. ``described`` names the functions the project wrote whose behavior a
     refutation takes from a description instead of their code. ``stops_only`` names those of them where it
     only uses that the function never returns, and a check of the compiled code says the same.
-    ``third_party`` names the libraries it takes the behavior of a function from. ``modelled`` says that the
+    ``third_party`` names the libraries it takes the behavior of a function from. ``object_facts`` says that it
+    rests on a fact about an object, which leaves aside writes from memory errors elsewhere. ``modelled`` says that the
     finding got a Lean statement, or that a tool could compile the code its harness needs.
     """
 
@@ -138,6 +140,7 @@ class Answer:
     described: tuple[str, ...] = ()
     stops_only: tuple[str, ...] = ()
     third_party: tuple[str, ...] = ()
+    object_facts: bool = False
     cost: Cost = Cost()
 
     @classmethod
@@ -161,6 +164,7 @@ class Answer:
             judged_threads=raw.get("judged_threads", False),
             callers_rule_out_input=raw.get("callers_rule_out_input", False), described=tuple(raw.get("described", ())),
             stops_only=tuple(raw.get("stops_only", ())), third_party=tuple(raw.get("third_party", ())),
+            object_facts=raw.get("object_facts", False),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if extra := sorted(set(result.stops_only) - set(result.described)):
             raise ValueError(f"stops_only names {extra[0]}, which is not in described")
@@ -346,7 +350,8 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     models leave out a body that is not known, the function counts as described, so doubt cannot help the pipeline.
     A described function only stops the program if its compiled code confirms that it never returns and the
     assumption states nothing else for the proof. The result lists the conditions that leave out the reported
-    input; of these, only a judged one about callers makes them rule out the input.
+    input; of these, only a judged one about callers makes them rule out the input. The result also says that it
+    relies on a fact about an object, here or in another contract, and one that hides this cannot be read.
     """
     if result.outcome is not Outcome.REFUTED or not isinstance(part, RoundBundle):
         return {}
@@ -401,7 +406,8 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
                         sort(functions[key], item, (item.assumption_id, key) in stops)
     return {"judged_callers": callers, "judged_threads": threads, "callers_rule_out_input": never_arrives,
             "described": tuple(sorted(described)),
-            "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries))}
+            "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries)),
+            "object_facts": StandingAssumption.NO_EARLIER_MEMORY_ERROR in result.standing_assumptions}
 
 
 def _library_name(item: ExternalAssumption) -> str:
@@ -564,10 +570,14 @@ def _without_round(list_id: str, list_sha256: str, output: Path) -> tuple[dict[s
     unfinished = {job_id for (job_id, _), row in last.items() if not row.ended}
     if ROUND_JOB not in {job_id for job_id, _ in last}:
         unfinished.add(ROUND_JOB)
+    said = [run / "jobs" / job_id / instance / row.attempt_id / "gaps.jsonl" for (job_id, instance), row in last.items()
+            if job_id == ROUND_JOB]
     return {
         "run_id": run.name, "attempt": None, "follows": None, "finished": not unfinished,
         "unfinished_jobs": sorted(unfinished), "contracts_without_round": [], "claims_stopped_by_a_tool": 0, "gaps": {},
         "attempts": [asdict(row) for row in attempts], "ran_again": [],
+        "nothing_saved": [json.loads(line)["reason"] for path in said if path.is_file()
+                          for line in path.read_text(encoding="utf-8").splitlines()],
     }, tuple(row.claim_id for row in claims.claims if row.source_id == list_id)
 
 

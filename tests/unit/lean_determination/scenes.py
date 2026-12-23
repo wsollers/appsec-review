@@ -9,8 +9,10 @@ from typing import Any, cast
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, Precondition
+from appsec_review.lean.determination.describing import expand, pin_descriptions
 from appsec_review.lean.determination.identity import Dependency, symbol_key
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph
+from appsec_review.lean.determination.libraries import LibraryDescriptions, LibraryUse
 from appsec_review.lean.determination.mapping import Choice, freeze
 from appsec_review.lean.determination.model import LeanModule, ModelManifest, ModelParameter
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
@@ -92,6 +94,13 @@ class Scene:
                            functions=tuple(replace(row, **changes) if row.function_id == "parse" else row
                                            for row in manifest.functions))
         return cls(contract, manifest, graph)
+
+    def using(self, *described: tuple[LibraryDescriptions, LibraryUse]) -> Scene:
+        """The same records if the contract uses these libraries, as the model generation job leaves it."""
+        uses = tuple(replace(use, terms=None) for _, use in described)
+        contract = pin_descriptions(expand(replace(self.contract, libraries=uses), {
+            library.library_id: library for library, _ in described}), self.manifest)
+        return replace(self, contract=contract, manifest=replace(self.manifest, contract=contract.ref))
 
     def ending(self, *symbols: str, function_id: str = "parse") -> Scene:
         """The same records if the function can call these, each of which never returns."""

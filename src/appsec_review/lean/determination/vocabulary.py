@@ -79,6 +79,21 @@ class RemainingEffect(StrEnum):
     MAY_ABORT = "may_abort"
 
 
+class StandingAssumption(StrEnum):
+    """What code adds to everything that relies on a proof of a certain kind. No author states it and nobody checks it.
+
+    It blocks nothing, but whoever reads the decision has to see it.
+    """
+
+    NO_EARLIER_MEMORY_ERROR = "no_earlier_memory_error"
+
+    @property
+    def text(self) -> str:
+        return ("No memory error happened earlier in the same run of the program. A write that leaves another object, "
+                "or goes through a dead pointer, could change an object whose functions all keep the fact about it. "
+                "Such an error is a finding of its own.")
+
+
 class CheckAnswer(StrEnum):
     """Only ``yes`` lets a decision stand."""
 
@@ -300,6 +315,10 @@ class UndecidedReason(StrEnum):
     STOP_NOT_ACCEPTED = "stop_not_accepted"
     UNSET_DATA_NOT_COVERED = "unset_data_not_covered"
     STACK_USE_NOT_MODELED = "stack_use_not_modeled"
+    RELEASE_NOT_MODELED = "release_not_modeled"
+    CONCURRENCY_NOT_MODELED = "concurrency_not_modeled"
+    COST_NOT_MODELED = "cost_not_modeled"
+    MEMBER_BOUNDS_NOT_CHECKED = "member_bounds_not_checked"
     DISPUTED_ASSUMPTION = "disputed_assumption"
     INPUT_NOT_RULED_OUT = "input_not_ruled_out"
     ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"
@@ -310,6 +329,7 @@ class UndecidedReason(StrEnum):
     STATEMENT_NOT_BOUND = "statement_not_bound"
     STATEMENT_NOT_ACCEPTED = "statement_not_accepted"
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
+    ASSUMPTION_UNCONFIRMED = "assumption_unconfirmed"
     OBJECT_STATE_ASSUMED = "object_state_assumed"
     INTERNAL_FACT_NOT_PROVED = "internal_fact_not_proved"
     CALLERS_NOT_COVERED = "callers_not_covered"
@@ -348,6 +368,7 @@ class DependencyKind(StrEnum):
     STATEMENT_CHECK = "statement_check"
     FACT_PROOF = "fact_proof"
     CALLER_COVERAGE = "caller_coverage"
+    UNCAUGHT_EXCEPTIONS = "uncaught_exceptions"
     SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
     SETTINGS = "settings"

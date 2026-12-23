@@ -14,10 +14,12 @@ import subprocess
 import pytest
 
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination.component import FactWording, Precondition
 from appsec_review.lean.determination.proposition import LeanStatement, Property
+from appsec_review.lean.determination.render import fact_question, render_statement
 from appsec_review.lean.extract.library import LeanBuild
 from appsec_review.lean.runner import LeanContainerRunner
-from tests.unit.lean_determination.examples import ROOT
+from tests.unit.lean_determination.examples import FACT, ROOT
 from tests.unit.lean_determination.scenes import COPY, NO_UB, SCALE, Scene, T, ensures
 
 NEEDS = ("plain(p, n.toNat)", "writable(out, cap.toNat)", "separate(p, n.toNat, out, cap.toNat)")
@@ -146,6 +148,19 @@ def reader(*needs: str) -> Scene:
     return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model="Model.t.next")
 
 
+def unseen(apart: str) -> LeanStatement:
+    """``asserts`` keeps a fact about an object that it does not receive."""
+    assert FACT.keepers is not None
+    keepers = replace(FACT.keepers, established_by=(), kept_by=("parse",),
+                      wordings=(FactWording("parse", "u32(object) ≤ 4", "object", "apart"),))
+    function = ASSERTS.manifest.function("parse")
+    assert function is not None
+    given = tuple(Precondition(name, name, text, (name,)) for name, text in (
+        ("fact", "u32(object) ≤ 4"), ("apart", apart)))
+    return render_statement(fact_question(
+        replace(FACT, keepers=keepers), function, ASSERTS.contract, ASSERTS.manifest, given))
+
+
 def long(start: int) -> str:
     """A condition about as long as one may be."""
     return " ∧ ".join(f"i32(p + {4 * number}) ≤ {number}" for number in range(start, start + 27))
@@ -188,6 +203,9 @@ STATEMENTS = {
     "LACKS": reader("lacks(r, 0x25)").statement(NO_UB),
     "HAS": reader("¬lacks(r, 0x25)").statement(NO_UB),
     "LACKSHIGH": reader("lacks(r, 255)").statement(NO_UB),
+    "SAME": Scene.of("same(p, out, 8)", model="Model.t.unchecked").statement(NO_UB),
+    "DIFFER": Scene.of("¬same(p, out, 8)", model="Model.t.unchecked").statement(NO_UB),
+    "KEPT": reader().statement(ensures("unchanged(r, 8)")),
     "OWNED": Scene.of("from_heap(p)", model="Model.t.checked").statement(NO_UB),
     "BACK": reader(f"{LEFT} = -2").statement(NO_UB),
     "TABLE": reader("every(i, 3, i < u8(r) → u8(r + 1 + 2 * i) < 9)").statement(NO_UB),
@@ -198,6 +216,14 @@ STATEMENTS = {
                    f"¬every(i, 4, {row(5, 0)})").statement(NO_UB),
     "GRID": reader("every(i, 3, every(j, 2, u8(r + 2 * i + j) = i + j))").statement(NO_UB),
     "HUGE": reader("every(i, 128, every(j, 16, u8(r + 16 * i + j) = 1))").statement(NO_UB),
+    "SUMIF": reader("total(i, 3, u8(r + 1 + 2 * i) if i < u8(r)) ≤ 300").statement(NO_UB),
+    "SUMSUM": reader("every(i, 2, total(j, 3, i8(r + 3 * i + j)) = i - 1)",
+                     "total(i, 2, total(j, 3, u8(r + 3 * i + j) if i ≤ j)) < 600").statement(NO_UB),
+    "SUMMANY": reader("total(i, 256, u8(r + i)) ≤ 256").statement(NO_UB),
+    "SUMLONG": reader(f"every(i, 4, {row(0, 1)})", f"every(i, 4, {row(10, 1)})", f"every(i, 4, {row(5, 0)})",
+                      "total(i, 4, u8(r + 20 * i) if u8(r + 20 * i + 1) = 0 ∧ i > 0) = 1").statement(NO_UB),
+    "SUMMED": Scene.of(*NEEDS, model="Model.t.checked").statement(
+        ensures("result.toInt ≥ 0 → total(i, 2, u8(out + i) if i < result.toNat) = old(total(i, 2, u8(p + 2 + i)))")),
     "ENDSNOT": ASSERTS.statement(NO_UB),
     "ENDS": ASSERTS.statement(STOPS),
     "ENDSTOO": ASSERTS.statement(replace(STOPS, may_throw=True)),
@@ -213,6 +239,8 @@ STATEMENTS = {
     "PARTLY": HOLLOW.statement(ensures("result.toInt = 0 → initialized(out, 4)")),
     "BOTH": Scene.of(*NEEDS, model="Model.t.checked").compiled_twice(
         needs=(), model_symbol="Model.t.unchecked.run").statement(NO_UB),
+    "UNSEEN": unseen("separate(object, 4, out, 1)"),
+    "TOUCHED": unseen("object ≠ out"),
     "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
@@ -325,6 +353,19 @@ example : ¬ LACKS.Allowed (mem [bytes [0]]) .null := by decide
 example : LACKSHIGH.Allowed (mem [bytes [127, 0]]) (P 0) := by decide
 example : ¬ LACKSHIGH.Allowed (mem [bytes [255, 0]]) (P 0) := by decide
 
+-- The bits of a NaN that the program computed are open, so it neither equals other bytes nor differs from them.
+def open8 : Block := { kind := .malloc, data := ((List.range 8).map (Byte.nan 8 ·)).toArray }
+def zeros : Block := bytes (List.replicate 8 0)
+example : ∀ m ∈ [mem [open8, open8], mem [open8, zeros], mem [zeros, open8]],
+    ¬ SAME.Allowed m (P 0) 0#64 (P 1) 0#64 ∧ ¬ DIFFER.Allowed m (P 0) 0#64 (P 1) 0#64 := by decide
+example : SAME.Allowed (mem [zeros, zeros]) (P 0) 0#64 (P 1) 0#64 := by decide
+example : DIFFER.Allowed (mem [zeros, bytes [0, 0, 0, 0, 0, 0, 0, 1]]) (P 0) 0#64 (P 1) 0#64 := by decide
+def KEPT.verdict (a b : Block) : Bool × Bool := (compared' (mem [a]) (mem [b]) (P 0) 8, unchanged' (mem [a]) (mem [b]) (P 0) 8)
+example : KEPT.verdict open8 open8 = (true, true) := by decide
+example : KEPT.verdict zeros zeros = (true, true) := by decide
+example : KEPT.verdict zeros (bytes [1, 0, 0, 0, 0, 0, 0, 0]) = (true, false) := by decide
+example : (KEPT.verdict open8 zeros).1 = false ∧ (KEPT.verdict zeros open8).1 = false := by decide
+
 -- An object is new if the memory before the call does not have it.
 example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1) = true := by decide
 example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1 1) = false := by decide
@@ -361,6 +402,27 @@ example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2]]) (P 0) := by decide
 example (m : Mem) (r : Ptr) (h : HUGE.Allowed m r) :
     ((HUGE.number' m (HUGE.moved' (HUGE.moved' r (16 * (127 : Nat))) (15 : Nat)) 1).getD 0 : Int) = 1 :=
   h.2.2.2 127 (by decide) 15 (by decide)
+
+-- A sum is exact, counts only what its condition selects, and needs only those numbers.
+example : SUMIF.Allowed (mem [bytes [2, 150, 0, 150, 0]]) (P 0) := by decide
+example : ¬ SUMIF.Allowed (mem [bytes [2, 150, 0, 151, 0]]) (P 0) := by decide
+example : ¬ SUMIF.Allowed (mem [bytes [3, 1, 0, 1, 0]]) (P 0) := by decide
+example : SUMIF.Allowed (mem [bytes [3, 100, 9, 100, 9, 100]]) (P 0) := by decide
+example : ¬ SUMIF.Allowed (mem [bytes [3, 255, 0, 255, 0, 255]]) (P 0) := by decide
+example : SUMIF.Allowed (mem [bytes [0]]) (P 0) := by decide
+example : ¬ SUMIF.Allowed (mem [bytes []]) (P 0) := by decide
+example : SUMSUM.Allowed (mem [bytes [255, 0, 0, 127, 128, 1]]) (P 0) := by decide
+example : ¬ SUMSUM.Allowed (mem [bytes [255, 0, 0, 127, 128, 2]]) (P 0) := by decide
+example : ¬ SUMSUM.Allowed (mem [bytes [255, 0, 0, 127, 128]]) (P 0) := by decide
+example : ¬ SUMSUM.Allowed (mem [bytes [200, 200, 111, 2, 255, 255]]) (P 0) := by decide
+example : SUMLONG.Allowed (mem [bytes (List.replicate 60 0 ++ [1] ++ List.replicate 19 0)]) (P 0) := by decide
+example : ¬ SUMLONG.Allowed (mem [bytes (List.replicate 60 0 ++ [1, 1] ++ List.replicate 18 0)]) (P 0) := by decide
+example : SUMMED.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+example (m : Mem) (r : Ptr) (h : SUMIF.Allowed m r) (one : (SUMIF.number' m r 1).getD 0 = 1) :
+    ((SUMIF.number' m (SUMIF.moved' (SUMIF.moved' r 1) 0) 1).getD 0 : Int) ≤ 300 := by
+  simpa [SUMIF.total', one] using h.2.2.2
+example (m : Mem) (r : Ptr) (h : SUMMANY.Allowed m r) :
+    SUMMANY.total' 256 (fun i => ((SUMMANY.number' m (SUMMANY.moved' r i) 1).getD 0 : Int)) ≤ 256 := h.2.2.2
 
 -- Its negation needs one index, and each of them can be the one that matters.
 example : ANY.Holds 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
@@ -443,6 +505,22 @@ example : ¬ BOTH.statement := by
 example : MIXED.Version0.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
 example : MIXED.Version0.situations = 1 ∧ MIXED.Version1.situations = 0 := ⟨rfl, rfl⟩
 example : MIXED.Version1.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+
+-- A fact about an object that no argument leads to. It is asked about every pointer for which it held before.
+def beside : Mem := mem [bytes [7, 7, 7, 7, 7, 7, 7], bytes [1, 0, 0, 0, 0]]
+example : UNSEEN.Allowed beside (P 0) 1#64 (P 1 4) 1#64 (P 1) := by decide
+example : UNSEEN.Holds 0 beside (P 0) 1#64 (P 1 4) 1#64 (P 1) := by decide
+example : UNSEEN.Holds 0 beside (P 0) 0#64 (P 1 4) 1#64 (P 1) := by decide
+example : UNSEEN.Holds 0 beside (P 0) 7#64 (P 1 4) 1#64 (P 1) := by decide
+example : ¬ UNSEEN.Allowed beside (P 0) 1#64 (P 1 4) 1#64 (P 0) := by decide
+example : ¬ UNSEEN.Allowed beside (P 0) 1#64 (P 1 4) 1#64 (P 2) := by decide
+example : ¬ UNSEEN.Allowed beside (P 0) 1#64 (P 1 1) 1#64 (P 1) := by decide
+
+-- A condition that lets the function write into the object leaves the fact false.
+example : ¬ TOUCHED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h beside (P 0) 1#64 (P 1 1) 1#64 (P 1) (by decide)
+  exact absurd h (by simp only [TOUCHED.Holds, TOUCHED.outcome]; decide)
 """
 
 

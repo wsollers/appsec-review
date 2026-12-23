@@ -25,6 +25,7 @@ from appsec_review.lean.determination.inventory import CallGraph, FunctionFinger
 from appsec_review.lean.determination.libraries import outside_id, without_type
 from appsec_review.lean.determination.model import (
     BoundaryFunction,
+    CallPlace,
     CompiledBody,
     LeanModule,
     LinkedLibrary,
@@ -35,6 +36,7 @@ from appsec_review.lean.determination.model import (
     ModelVariable,
     ProgramExceptions,
     TranslationUnit,
+    UncheckedLimit,
 )
 from appsec_review.lean.determination.outside import ends_program
 from appsec_review.lean.determination.vocabulary import (
@@ -46,6 +48,7 @@ from appsec_review.lean.determination.vocabulary import (
     FunctionModelStatus,
     FunctionRole,
     Guarantor,
+    LimitAccess,
     ModelGeneration,
     NotModeledReason,
     RepresentationKind,
@@ -57,6 +60,7 @@ from .debuginfo import parameter_types, variable_text
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
+from .limits import Limits
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
 from .statics import Storage
@@ -65,6 +69,7 @@ from .translate import Reason, Refused, Translated, _Translator, exported
 
 #: The shared format lists at most this many modules, assumptions and callees.
 LIMIT = 1024
+PLACE_LIMIT = 10_000
 DETAIL_LIMIT = 2000
 ADVICE_LIMIT = 1000
 
@@ -109,15 +114,20 @@ def function_id(row: FunctionFingerprint) -> str:
 def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
-    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "recursion", "ssa", "statics", "translate")
+    names = (
+        *("atomics", "capture", "contracts", "floats", "formats", "leanprint", "library"),
+        *("llir", "mir", "recursion", "ssa", "statics", "translate"),
+    )
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
 
 
 @cache
 def _member_rule() -> Dependency:
     """The code that decides how far a pointer to a member may reach, so other edits don't reopen the question."""
-    parts = (_Translator.gep, _Translator.member_limit, _Translator.offsets)
-    return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", digest(*map(inspect.getsource, parts)))
+    parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.offsets)
+    files = (Path(__file__).with_name(f"{name}.py").read_text("utf-8") for name in ("limits", "pointees"))
+    text = digest(*map(inspect.getsource, parts), *files)
+    return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", text)
 
 
 def support_tool() -> Tool:
@@ -227,10 +237,13 @@ def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
         _assumption(
             "model:member-bounds",
             AssumptionKind.MODEL_ABSTRACTION,
-            "An access that leaves one member of an object but stays inside the same allocation is reported only "
-            "when the compiled access names the member's array.",
+            "An access that leaves a member, an element or a base class of an object but stays inside the same "
+            "allocation is an error in the model only where the code names that part right at the access. All other "
+            "accesses that may do so are listed with the function as unchecked limits. A pointer that the function "
+            "receives, reads from memory it did not write or gets from a function outside the model is bounded only by "
+            "the memory that the contract describes.",
             Guarantor.TRANSLATOR,
-            "A pointer to a member that was stored or passed on is bounded by its whole allocation.",
+            "The list comes from the compiled code and its debug information, and covers everything the function calls.",
             [_member_rule()],
         ),
     ]
@@ -247,6 +260,22 @@ def _zero_length() -> ExternalAssumption:
         "A block copy, fill or comparison of zero bytes with an invalid pointer that is not null is harmless.",
         Guarantor.TOOLCHAIN,
         "The compiled code defines this case and the model follows it. The C and C++ standards leave it undefined.",
+        [Dependency(DependencyKind.SUPPORT_LIBRARY, support.name, support.sha256)],
+    )
+
+
+FLOAT_ENVIRONMENT = "model:float-environment"
+
+
+def _float_environment() -> ExternalAssumption:
+    support = support_tool()
+    return _assumption(
+        FLOAT_ENVIRONMENT,
+        AssumptionKind.ENVIRONMENT,
+        "The thread keeps the processor's default floating-point settings: results are rounded to the nearest value, "
+        "ties go to the even one, and very small (subnormal) numbers are not replaced by zero.",
+        Guarantor.COMPONENT_OWNER,
+        "The compiled code uses whatever is set. fesetround, or a library built with -ffast-math, can change it.",
         [Dependency(DependencyKind.SUPPORT_LIBRARY, support.name, support.sha256)],
     )
 
@@ -577,6 +606,7 @@ class _Builder:
         self.outside = _Outside(self.program, self.graph, self.chain, self.origins)
         self.assumptions = {a.assumption_id: a for a in base_assumptions(self.chain)}
         self.base = tuple(self.assumptions)
+        self.limits = Limits(self.library)
 
     def ids(self, keys: Iterable[str], scoped: Mapping[str, str]) -> dict[str, str]:
         given = {key: name for name, key in scoped.items()}
@@ -643,6 +673,8 @@ class _Builder:
                 used.add(self.note(self.outside.unread(t.unit, s, self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key))))
         if contracts.BLOCK.intersection(t.contracts):
             used.add(self.note(_zero_length()))
+        if t.rounds:
+            used.add(self.note(_float_environment()))
         if nested := self.library.recursive(self.program.by_key[key]):
             code = self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key)
             names = sorted({self.called(k) for k in nested})
@@ -696,8 +728,27 @@ class _Builder:
             model_digest(self.library, definition, self.support.sha256),
             self.parameters(t, module.needs_ext, module.needs_fuel, bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(t), callees, names,
-            error_kinds(errors), None, None, self.depends(key, names),
+            error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition),
         )  # fmt: skip
+
+    def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
+        """The accesses past a part of an object that the model does not report, with the calls that lead there."""
+        rows: dict[tuple[str, int, int, str, str, int], UncheckedLimit] = {}
+        for place in self.limits.places(key):
+            path, line, column = self.position(place.function, place.dbg) or (None, None, None)
+            access = LimitAccess(place.access)
+            # Compiled code that no line stands for has line 0.
+            where = (path, line, column or None) if path and line else (None, None, None)
+            for ref in place.called_from or (None,):
+                at = self.position(key, ref)
+                call = CallPlace(*(at[:2] if at and at[1] else (None, None))) if place.called_from else None
+                order = (where[0] or "", where[1] or 0, where[2] or 0, access.value)
+                rows[*order, call.source_path or "" if call else "", (call.line or 0) + 1 if call else 0] = UncheckedLimit(
+                    *where, access, call
+                )
+        if len(rows) > PLACE_LIMIT:
+            rows = {(*key[:4], "", 0): row for key, row in rows.items()}
+        return tuple(row for _, row in sorted(rows.items(), key=lambda item: item[0]))[:PLACE_LIMIT]
 
     def not_modeled(self, t: Translated | Refused, key: Key, advice: str) -> tuple[NotModeledReason, str] | None:
         if isinstance(t, Refused):
@@ -761,13 +812,13 @@ class _Builder:
 
     def sites(self, key: str) -> tuple[tuple[str, int, int] | None, ...]:
         definition = self.program.canonical(self.program.by_key[key])
-        module = self.program.digests[definition[0]].m
-        out: list[tuple[str, int, int] | None] = []
-        for ref in self.library.module(definition).sites:
-            found = module.location(ref) if ref is not None else None
-            path = self.origins.locate(posixpath.normpath(found[0]))[0] if found and found[0] else None
-            out.append((path, found[1], found[2]) if found and path else None)
-        return tuple(out)
+        return tuple(self.position(definition, ref) for ref in self.library.module(definition).sites)
+
+    def position(self, key: Key, ref: int | None) -> tuple[str, int, int] | None:
+        """The source position that the debug information of a function's unit gives under ``ref``."""
+        found = self.program.digests[key[0]].m.location(ref) if ref is not None else None
+        path = self.origins.locate(posixpath.normpath(found[0]))[0] if found and found[0] else None
+        return (path, found[1], found[2]) if found and path else None
 
 
 def build_manifest(

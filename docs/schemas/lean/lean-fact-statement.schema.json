@@ -81,6 +81,18 @@
       "items": {
         "$ref": "#/$defs/dependency"
       }
+    },
+    "standing_assumptions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "no_earlier_memory_error"
+        ]
+      },
+      "description": "In every statement whose proof relies on a fact about an object. no_earlier_memory_error: no write that leaves another object, or goes through a dead pointer, happened earlier in the same run of the program."
     }
   },
   "$defs": {
@@ -121,6 +133,32 @@
           "minLength": 1,
           "maxLength": 200000,
           "pattern": "\\S"
+        },
+        "modules": {
+          "type": "array",
+          "maxItems": 64,
+          "description": "Modules printed by code that the statement needs besides the model and its support library.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "source"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200000,
+                "pattern": "\\S"
+              }
+            }
+          }
         }
       }
     },
@@ -156,6 +194,7 @@
             "statement_check",
             "fact_proof",
             "caller_coverage",
+            "uncaught_exceptions",
             "shared_facts",
             "checker",
             "settings"

@@ -931,87 +931,6 @@
           "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
         }
       ]
-    },
-    {
-      "assumption_id": "external:__isoc23_strtol",
-      "kind": "library_behavior",
-      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. If arg2 is null, it stores nothing. It changes nothing else except errno, which neither this contract's functions nor those of src/script.cpp read. This covers calls with base 10 and a second argument that is null or an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0))",
-      "origin": "model",
-      "source_refs": [
-        "src/script.cpp next_script_op: strtol",
-        "src/protocol.cpp run_notice_script"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "__isoc23_strtol",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:strcspn",
-      "kind": "library_behavior",
-      "statement": "strcspn counts the bytes at the start of a zero-terminated string that do not occur in the second one, which has to be zero-terminated too. The count is at most the length of the string. If the second string is a single character, the byte after the counted ones is that character or the zero byte. It changes no memory. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures result.toNat ≤ strlen(arg1) ∧ (u8(arg2) = 0 ∨ u8(arg2 + 1) ≠ 0 ∨ u8(arg1 + result.toNat) = 0 ∨ u8(arg1 + result.toNat) = u8(arg2))",
-      "origin": "model",
-      "source_refs": [
-        "src/script.cpp next_script_op: strcspn"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "strcspn",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:memchr",
-      "kind": "library_behavior",
-      "statement": "memchr looks for the byte arg2 among the arg3 bytes at arg1, which have to be set. It returns the address of the first one, or null if there is none. It changes no memory. The formal text covers byte values from 0 to 255 and does not say that null means there is none. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires initialized(arg1, arg3.toNat) ∧ arg2.toNat ≤ 255; ensures result = null ∨ (0 ≤ distance(arg1, result) ∧ distance(arg1, result) < arg3.toNat ∧ u8(result) = arg2.toNat)",
-      "origin": "model",
-      "source_refs": [
-        "src/script.cpp next_script_op: std::string_view::find"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "memchr",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZSt24__throw_out_of_range_fmtPKcz",
-      "kind": "library_behavior",
-      "statement": "std::__throw_out_of_range_fmt always throws a std::out_of_range, or a std::bad_alloc if memory has run out, and never returns. No clause can say that a call never returns, so the formal text allows both. The call takes a format text, the name of the function that failed and two numbers. std::string_view::substr makes it only if the position is behind the end.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C++ library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns or throws; requires terminated(arg1) ∧ terminated(arg2); creates",
-      "origin": "model",
-      "source_refs": [
-        "src/script.cpp next_script_op: std::string_view::substr"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZSt24__throw_out_of_range_fmtPKcz",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -1049,6 +968,18 @@
       "main_path": "src/main.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
     }
   ]
 }

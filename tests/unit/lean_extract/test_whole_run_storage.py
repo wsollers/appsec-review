@@ -137,16 +137,20 @@ def test_a_function_that_may_be_absent_is_refused() -> None:
         ("i64 ptrtoint (ptr @g to i64)", "constant that contains an address"),
         ("x86_fp80 0xK3FFF8000000000000000", "floating point"),
         ("<2 x i32> <i32 1, i32 2>", "compiled form that could not be read"),
-        ("double 0x7FF8000000000000", "floating point"),
     ],
-    ids=["number-of-address", "long-double", "vector", "nan"],
+    ids=["number-of-address", "long-double", "vector"],
 )
 def test_contents_without_an_exact_form_are_refused(contents: str, construct: str) -> None:
     text = f"@k = dso_local constant {contents}, align 16\ndeclare void @g()\n" + read("k")
     assert [c for c, _ in refusals(project(text), "f")] == [construct]
 
 
-def test_a_format_with_a_byte_that_is_not_text_is_refused() -> None:
+def test_a_stored_nan_keeps_its_exact_bits() -> None:
+    text = "@k = dso_local constant double 0x7FF8000000000001, align 8\n" + read("k")
+    assert block_text(translated(project(text)).globals["k"]) == "Block.ofNats 8 [1, 0, 0, 0, 0, 0, 248, 127]"
+
+
+def test_a_format_with_a_byte_that_is_not_text_is_read_when_it_is_used() -> None:
     text = """
 @fmt = private constant { [1 x i8], [1 x i8], [1 x i8] } { [1 x i8] c"a", [1 x i8] undef, [1 x i8] zeroinitializer }, align 1
 define dso_local i32 @f(ptr noundef %p) {
@@ -155,7 +159,8 @@ define dso_local i32 @f(ptr noundef %p) {
 }
 declare i32 @snprintf(ptr, i64, ptr, ...)
 """
-    assert refusals(project(text), "f") == [("format string that is not a constant", "")]
+    p = project(text)
+    assert "Libc.formatAt" in text_of(translated(p), p)
 
 
 @pytest.mark.parametrize(("operand", "answer"), [("%n", "let r : Bool ← openAnswer"), ("3", "pure true")], ids=["value", "literal"])

@@ -68,3 +68,49 @@ declare i32 @_setjmp(ptr noundef) #0
 attributes #0 = { nounwind returns_twice }
 """
     assert refusals(project(text), "f") == [("call that can return twice", "_setjmp")]
+
+
+PLAIN = """
+define dso_local void @f() #0 {
+  call void @SYMBOL(i32 noundef 1) #1
+  unreachable
+}
+declare void @SYMBOL(i32 noundef) #1
+attributes #0 = { mustprogress WORDS }
+attributes #1 = { noreturn }
+"""
+
+
+@pytest.mark.parametrize(
+    ("symbol", "words", "ends"),
+    [
+        ("_exit", "", True),
+        ("quick_exit", "", True),
+        # Nothing says that these cannot throw. The caller's own promise does.
+        ("exit", "", False),
+        ("fail", "", False),
+        ("fail", "nounwind", True),
+    ],
+)
+def test_a_function_that_may_throw_is_not_an_end_of_the_program(symbol: str, words: str, ends: bool) -> None:
+    result = project(PLAIN.replace("SYMBOL", symbol).replace("WORDS", words)).translate("0.cpp", "f")
+    assert isinstance(result, Translated)
+    named = result.endings if ends else result.externals
+    assert dict(named) == {symbol: ("void (i32)",)}
+    assert not (result.externals if ends else result.endings)
+
+
+def test_each_form_of_a_call_is_named() -> None:
+    """An assumption covers one way to call a function. Other argument types need another one."""
+    text = """
+define dso_local i32 @f(i32 noundef %n, ptr noundef %p) {
+  %a = call i32 @log(i32 noundef %n)
+  %b = call i32 @log(i32 noundef %a)
+  %c = call i32 @log(ptr noundef %p)
+  ret i32 %c
+}
+declare i32 @log(...)
+"""
+    result = project(text).translate("0.cpp", "f")
+    assert isinstance(result, Translated)
+    assert dict(result.externals) == {"log": ("i32 (i32)", "i32 (ptr)")}

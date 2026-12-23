@@ -11,11 +11,13 @@ from appsec_review.jobs.engineering_contracts import (
     FINAL_REPORT_HANDOFF_SCHEMA, FINAL_REPORT_SCHEMA,
 )
 from appsec_review.jobs.artifacts import (
-    FINAL_REPORT_PUBLICATIONS, FINAL_REPORT_SARIF, FINAL_REPORT_SARIF_ACCOUNTING, PUBLICATION_GATE_DECISIONS,
+    FINAL_REPORT_LEAN_COVERAGE, FINAL_REPORT_PUBLICATIONS, FINAL_REPORT_SARIF, FINAL_REPORT_SARIF_ACCOUNTING,
+    LEAN_COVERAGE_INDEX, LEAN_COVERAGE_MANIFEST, PUBLICATION_GATE_DECISIONS,
 )
 from appsec_review.jobs.job_final_report_publication import JOB_ID, build_job
 from appsec_review.jobs.job_final_report_publication.job import CONSUMES, PRODUCES, TOPOLOGY, _validate
 from appsec_review.jobs.job_final_report_publication.settings import FinalReportSettings
+from appsec_review.jobs.lean_decisions import PAGE_INPUTS
 from appsec_review.orchestration.topology import describe_wave1, wave1_dependencies
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess, validate_job_artifacts
 from appsec_review.runtime.registry import builtin_registry
@@ -97,9 +99,13 @@ def test_contract_datasets_registry_topology_and_input_validator_parity() -> Non
     assert job.schema_identity == FINAL_REPORT_HANDOFF_SCHEMA
     assert job.produces == PRODUCES == (
         FINAL_REPORT_PUBLICATIONS, FINAL_REPORT_SARIF, FINAL_REPORT_SARIF_ACCOUNTING,
+        FINAL_REPORT_LEAN_COVERAGE,
     )
-    assert job.consumes == CONSUMES == (PUBLICATION_GATE_DECISIONS,)
-    assert job.upstream_jobs == ("job_final_publication_gate",)
+    assert job.consumes == CONSUMES == (
+        PUBLICATION_GATE_DECISIONS, *PAGE_INPUTS, LEAN_COVERAGE_INDEX, LEAN_COVERAGE_MANIFEST)
+    assert LEAN_COVERAGE_INDEX.optional and LEAN_COVERAGE_MANIFEST.optional and FINAL_REPORT_LEAN_COVERAGE.optional
+    assert job.upstream_jobs == ("job_final_publication_gate", "job_lean_round_record", "job_lean_claim_intake",
+                                 "job_dependency_intelligence", "job_lean_coverage_indexing")
     assert job.schedule_after == ("job_final_publication_gate",)
     assert job.dispatch == DispatchClass.REVIEW_GRAPH
     assert job.target_access == TargetAccess.ACCEPTED_EVIDENCE

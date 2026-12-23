@@ -38,6 +38,11 @@ def without_type(assumption_id: str) -> str:
     return re.sub(r"/[0-9a-f]{10}$", "", assumption_id)
 
 
+def may_end(lean_expr: str | None) -> bool:
+    """Whether the description of a call says that the program may end there instead of a return."""
+    return (lean_expr or "").partition(";")[0].split() == ["returns", "or", "ends"]
+
+
 def _word(read: Fields, name: str) -> str:
     value = read.lean_name(name)
     if "." in value or len(value) > 100:
@@ -148,6 +153,8 @@ class LibraryFunction:
             read.text("lean_expr"), read.text("documentation"),
             read.optional("ends_by_exception", read.boolean) or False)
         read.done()
+        if result.ends_by_exception and not may_end(result.lean_expr):
+            raise read.fail("ends_by_exception", "needs an expression that starts with returns or ends")
         return result
 
 
