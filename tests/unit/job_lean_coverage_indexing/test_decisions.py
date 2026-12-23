@@ -1,4 +1,4 @@
-"""What the index says about decisions, over what the determination job itself publishes."""
+"""What the index says about decisions, over what the jobs that prove facts and decide claims publish."""
 from __future__ import annotations
 
 from collections.abc import Iterable
@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from appsec_review.jobs import artifacts as A
-from appsec_review.jobs.job_lean_determination import PRODUCES
+from appsec_review.jobs import job_lean_determination, job_lean_fact_proof
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.runtime import Artifact
@@ -16,13 +16,15 @@ from tests.unit.lean_determination.examples import Target
 
 from .run import File, Outcome, run
 
+PRODUCES = (*job_lean_fact_proof.PRODUCES, *job_lean_determination.PRODUCES)
+
 
 def published(done: Ran, without: Iterable[Artifact] = ()) -> list[File]:
     """The files of every job up to the determination job."""
     files = [(artifact, name, (row if isinstance(row, str) else json.dumps(row)).encode())
              for artifact, documents in done.given.files.items() for name, row in documents.items()]
     for artifact in PRODUCES:
-        folder = done.context.output_dir(artifact)
+        folder = done.folder(artifact)
         files += [(artifact, path.relative_to(folder).as_posix(), path.read_bytes())
                   for path in sorted(folder.rglob("*")) if path.is_file()]
     return [row for row in files if row[0] not in set(without)]

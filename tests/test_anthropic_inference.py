@@ -79,6 +79,29 @@ def test_anthropic_parse_failure_retains_bounded_raw_response(monkeypatch) -> No
     assert raised.value.rejected_output == "not json"
 
 
+def test_anthropic_reply_stopped_at_the_output_limit_is_rejected_even_if_it_parses(monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-key")
+    value = {"schema": PROPOSAL_SCHEMA, "component_proposals": [], "build_recipes": []}
+    reply = {"content": [{"type": "text", "text": json.dumps(value) + "\n\nOn reflection, corrected:\n"}],
+             "usage": {"input_tokens": 12, "output_tokens": 8000}}
+    request = ModelRequest(
+        schema=PROPOSAL_SCHEMA, persona="devops", role="build engineer", guidance="bounded",
+        summary={"build_units": []}, allowed_scanners=(), allowed_build_systems=(),
+        allowed_components=(), allowed_paths=(), allowed_build_units=(), provider="anthropic-api",
+        model="claude-haiku-4-5-20251001", reasoning="medium", max_input_tokens=32000,
+        max_output_tokens=8000,
+    )
+    monkeypatch.setattr("appsec_review.inference.anthropic_api.urlopen",
+                        lambda *_args, **_kwargs: Response({**reply, "stop_reason": "end_turn"}))
+    assert send(request, timeout_seconds=30).proposal == value
+    monkeypatch.setattr("appsec_review.inference.anthropic_api.urlopen",
+                        lambda *_args, **_kwargs: Response({**reply, "stop_reason": "max_tokens"}))
+    with pytest.raises(ModelOutputError) as raised:
+        send(request, timeout_seconds=30)
+    assert raised.value.failure_class == "truncated_output" and raised.value.stop_reason == "max_tokens"
+    assert raised.value.usage == {"input_tokens": 12, "output_tokens": 8000, "cache_tokens": None}
+
+
 def test_anthropic_normalizes_only_unambiguous_missing_plan_schema(monkeypatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-key")
     value = {"component_proposals": [], "build_recipes": []}

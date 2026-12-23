@@ -20,6 +20,7 @@ from pathlib import Path
 
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction, ExternalAssumption
 from appsec_review.lean.determination.dependencies import model_dependencies
+from appsec_review.lean.determination.frame import in_library
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource, SnapshotRef, Tool, symbol_key
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.libraries import outside_id, without_type
@@ -39,6 +40,7 @@ from appsec_review.lean.determination.model import (
     RegisterMember,
     TranslationUnit,
     UncheckedLimit,
+    VariableStart,
 )
 from appsec_review.lean.determination.outside import ends_program
 from appsec_review.lean.determination.vocabulary import (
@@ -58,7 +60,7 @@ from appsec_review.lean.determination.vocabulary import (
 
 from . import contracts
 from .capture import CAPTURE_FLAGS
-from .debuginfo import parameter_types, source_type, variable_text
+from .debuginfo import declared_const, parameter_types, source_type, variable_text
 from .indirect import Table
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
@@ -66,9 +68,11 @@ from .library import Key, Library, support_digest
 from .limits import Limits
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
+from .starts import variable_starts
 from .statics import Storage
 from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
+from .writing import Writing
 
 #: The shared format lists at most this many modules, assumptions and callees.
 LIMIT = 1024
@@ -94,6 +98,7 @@ class Toolchain:
 class ModelPackage:
     """A manifest, the Lean text of its modules and the source position of each model step.
 
+    ``starts`` are the modules with the start contents of variables, which no model needs.
     ``sites`` maps a function ID to ``(path, line, column)`` for each step number, or None for a
     step the compiler added. Positions are kept apart from the Lean text so that moving a function
     changes neither the model nor its digest.
@@ -101,6 +106,7 @@ class ModelPackage:
 
     manifest: ModelManifest
     modules: dict[str, str]
+    starts: dict[str, str]
     sites: dict[str, tuple[tuple[str, int, int] | None, ...]]
 
     def source_map(self) -> str:
@@ -118,7 +124,8 @@ def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
     names = (
-        *("atomics", "capture", "contracts", "floats", "formats", "held", "indirect", "leanprint", "library"),
+        *("atomics", "capture", "contracts", "exceptions", "floats", "formats", "held", "indirect", "leanprint"),
+        "library",
         *("llir", "mir", "recursion", "ssa", "statics", "translate"),
     )
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
@@ -633,18 +640,24 @@ class _Builder:
             )
         return item.assumption_id
 
-    def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str]) -> tuple[BoundaryFunction, ...]:
-        """The functions left to assumptions. ``used`` are the generated assumptions that the manifest has."""
+    def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str],
+                 variables: Iterable[ModelVariable]) -> tuple[BoundaryFunction, ...]:
+        """The functions left to assumptions. ``used`` and ``variables`` are what the models of the manifest have."""
         about = self.about(used)
         bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
+        mutable = {row.name: row for row in variables if not row.constant}
+        shared = [name for name, row in mutable.items() if in_library(row) or outside_id("storage", name) in about]
+        writing = Writing(self.program, mutable, shared, self.called)
         rows = []
         for name, source in sources.items():
             ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(outside_id(kind, name), ())))
             never, first = code.declared(bodies[name]), bodies[name][0]
             ending = (x for x in ids if never or x in self.assumptions and ends_program(self.assumptions[x].statement))
             symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
-            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit))
+            changed = writing.changed(bodies[name])
+            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit,
+                                            changed.names, changed.reason))
         return tuple(rows)
 
     def linked(self, libraries: Iterable[LinkedLibrary], used: Iterable[str]) -> tuple[LinkedLibrary, ...]:
@@ -713,12 +726,19 @@ class _Builder:
         )  # fmt: skip
 
     def variables(self, key: Key) -> tuple[ModelVariable, ...]:
-        rows = []
-        for _, s in sorted(self.library.state(key).items()):
-            module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
-            name, text = variable_text(module, s.symbol, scope)
-            rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant))
-        return tuple(rows)
+        return tuple(self.variable(s) for _, s in sorted(self.library.state(key).items()))
+
+    def variable(self, s: Storage) -> ModelVariable:
+        module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
+        name, text = variable_text(module, s.symbol, scope)
+        guard = s.symbol.startswith("_ZGV")  # made by the compiler, without debug information
+        return ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant,
+                             False if guard else declared_const(module, s.symbol))
+
+    def starts(self, code: Exceptions, rows: Iterable[ModelFunction]) -> tuple[tuple[VariableStart, ...], dict[str, str]]:
+        names = {variable.name for row in rows for variable in row.variables if not variable.constant}
+        return variable_starts(code, self.program.project.statics, names,
+                               lambda s: not s.defined or in_library(self.variable(s)), self.called)
 
     def row(self, key: str, ids: Mapping[str, str]) -> ModelFunction:
         place = self.graph.rows[key]
@@ -905,6 +925,8 @@ def build_manifest(
         program.digests[units[0]].m.header.get("triple", "unknown"),
         tuple(TranslationUnit(u, (*captured[u].argv, *CAPTURE_FLAGS), str(captured[u].ir_sha256)) for u in units),
     )
+    exceptions = exceptions or Exceptions(program, graph, origins)
+    starts, start_modules = make.starts(exceptions, rows)
     manifest = ModelManifest(
         manifest_id=manifest_id,
         snapshot=graph.inventory.snapshot,
@@ -923,8 +945,10 @@ def build_manifest(
         functions=tuple(sorted(rows, key=lambda row: row.function_id)),
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
-        boundary_functions=make.boundary(boundary, used),
+        boundary_functions=make.boundary(boundary, used, (variable for row in rows for variable in row.variables)),
         linked_libraries=make.linked(libraries, used),
-        uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
+        uncaught_exceptions=make.uncaught(exceptions, rows, used),
+        variable_starts=starts,
     )
-    return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})
+    return ModelPackage(manifest, dict(sorted(modules.items())), start_modules,
+                        {ids[key]: make.sites(key) for key in sorted(modeled)})

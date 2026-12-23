@@ -4284,6 +4284,21 @@ retry_on_invalid_output = true
 workers = 1
 [jobs.job_lean_proposition_freeze.steps.publish.tasks.statements]
 
+# Searches with the settings and the model of job_lean_determination.
+[jobs.job_lean_fact_proof]
+name = "lean_fact_proof"
+description = "Prove what the code keeps true about its objects, once for all the claims that rest on it."
+workers = 1
+
+[jobs.job_lean_fact_proof.settings]
+enabled = false
+workers = 2
+total_seconds = 14400
+
+[jobs.job_lean_fact_proof.steps.publish]
+workers = 1
+[jobs.job_lean_fact_proof.steps.publish.tasks.facts]
+
 # Lean image, limits and earlier rounds are settings of job_lean_model_generation.
 [jobs.job_lean_determination]
 name = "lean_determination"

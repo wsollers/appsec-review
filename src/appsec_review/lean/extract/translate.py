@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from . import atomics, contracts, floats, formats
+from . import atomics, contracts, exceptions, floats, formats
 from .held import Held, Registers, registers
 from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
@@ -31,7 +31,7 @@ RESERVED = {
     *"namespace nomatch notation obtain of open opaque or partial postfix prefix private protected".split(),
     *"return section set_option show sorry structure suffices syntax termination_by then theorem this".split(),
     *"try unless unsafe universe using variable where while with catch finally true false not pure".split(),
-    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc StdString StdTree Zlib BitVec Int Nat".split(),
+    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc Exn StdString StdTree Zlib BitVec Int Nat".split(),
     *"addS subS mulS addU subU mulU udivC uremC sdivC sremC sdivExact shlC lshrC ashrC b2i Val".split(),
     *"loadInt storeInt loadPtr storePtr ptrAdd ptrIndex ptrField ptrAddRaw checkIndex checkRef".split(),
     *"Type Sort Prop Unit Bool List String Option Except break continue repeat assert matches nofun local".split(),
@@ -83,6 +83,12 @@ class Translated:
     unread: set[str] = field(default_factory=set)
     #: Constants that the function can reach, also through addresses in other constants.
     globals: dict[str, GlobalData] = field(default_factory=dict)
+    #: Classes of the program that it, or anything it calls, throws.
+    thrown: dict[str, exceptions.Thrown] = field(default_factory=dict)
+    #: The destructors that its handlers can run, by address.
+    releases: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: Rules that need the classes of arriving exceptions.
+    handling: list[str] = field(default_factory=list)
     #: The types of the functions it calls through pointers, and the functions whose address it takes.
     through: set[str] = field(default_factory=set)
     code: set[str] = field(default_factory=set)
@@ -300,7 +306,6 @@ JUMPS = {
 GUARDS = ("_ZGV", "__tls_guard")
 #: POSIX and C functions that end the program at once. They cannot throw, but glibc does not say so.
 EXITS = {"_exit", "_Exit", "quick_exit"}
-STD_TYPEINFO = re.compile(r"_ZTISt(\d+)(\w+)$")
 
 
 def is_reference(attrs: dict[str, Any]) -> bool:
@@ -1000,12 +1005,8 @@ class _Translator:
                 s.ty = "u"
             return ("invoke", s, ins.info["normal"], ins.info["unwind"])
         elif op == "landingpad":
-            for k, v in ins.info["clauses"]:
-                if k == "filter":
-                    raise Refuse("exception specification")
-                if k == "catch" and v.kind != "null":
-                    raise Refuse("typed exception handler", detail=str(v.data))
-            self.env[ins.name or ""] = E("tuple", ("p", "i32"), (var(exn or "exn", "p"), const(0, "i32")))
+            which = exceptions.selector(self, ins, exn or "exn")
+            self.env[ins.name or ""] = E("tuple", ("p", "i32"), (var(exn or "exn", "p"), which))
         elif op == "resume":
             return ("throw", mk("proj", "p", self.val(a[0]), data=0))
         elif op == "br":
@@ -1116,11 +1117,13 @@ class _Translator:
         if name.startswith("llvm."):
             return self.intrinsic(name, ins)
         if name == "__cxa_throw":
-            ti = ins.args[1]
-            m = STD_TYPEINFO.match(str(ti.data))
-            ty = f"std::{m.group(2)}" if m and len(m.group(2)) == int(m.group(1)) else str(ti.data)
+            ty = raw(f'"{exceptions.thrown_type(str(ins.args[1].data))}"')
             self.uses_contract(name)
-            return S("Libc.cxaThrow", None, "never", (self.val(ins.args[0]), raw(f'"{ty}"')), ins.dbg)
+            thrown = exceptions.describe(self.p, self.u.name, str(ins.args[1].data), ins.args[2])
+            exceptions.merge(self.out.thrown, [thrown] if thrown else [])
+            return S("Exn.raise", None, "never", (self.val(ins.args[0]), ty, self.val(ins.args[2])), ins.dbg)
+        if name == exceptions.RETHROW:
+            exceptions.check_rethrow(self.fn)
         if name in JUMPS:
             raise Refuse("jump out of the function", detail=name)
         if "returns_twice" in self.words(name, ins):
@@ -1128,8 +1131,6 @@ class _Translator:
         c = self.p.rule(self.u.name, name)
         if c is not None:
             return self.contract(name, c, ins)
-        if name in ("__cxa_begin_catch", "__cxa_end_catch", "__cxa_rethrow"):
-            raise Refuse("exception handler")
         args: list[E] = []
         target = self.p.find(self.u.name, name)
         outside = self.p.outside_name(self.u.name, name)
@@ -1160,6 +1161,7 @@ class _Translator:
                 self.out.callees.append(target)
             if sub is not None:
                 self.out.globals.update(sub.globals)
+                exceptions.merge(self.out.thrown, sub.thrown.values())
                 self.out.state.update(sub.state)
             return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
         if isinstance(ret, tuple) and len(ret) != 2:
@@ -1319,6 +1321,12 @@ class _Translator:
             return None
         if name.startswith(("llvm.expect.", "llvm.threadlocal.address.")):
             self.define(ins, self.val(a[0]))
+            return None
+        if name.startswith("llvm.eh.typeid.for"):
+            number = exceptions.type_ids(self.fn).get(str(a[0].data))
+            if number is None:
+                raise Refuse("exception type without a handler", detail=str(a[0].data))
+            self.define(ins, const(number, "i32"))
             return None
         if name.startswith("llvm.is.constant."):
             # An optimizer may know a value that this code does not show, so only a literal has a fixed answer.

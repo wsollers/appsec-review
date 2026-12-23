@@ -257,6 +257,93 @@ def handed (k : Ptr → M α) : Outcome α :=
 #guard says "useAfterScope" (handed fun r => loadInt 4 r 4 at')
 """
 
+#: Throwing, handling and rethrowing, as the C++ runtime does it. The exception is block 1, its text block 2.
+STRINGS = """
+def letters (n : Nat) : List Byte := List.replicate n (.val 65#8)
+/-- A text of `n` letters in block 0, and room for another string in block 1. -/
+def two (n : Nat) (size : Nat := n) : Mem := withString (letters n) [List.replicate 32 .undef] size
+def textOf (k : M Ptr) (m : Mem) : Option (List Byte) := answer ((do contents (← k) at') m)
+
+-- A text can be appended to itself, also when it moves to new storage.
+#guard textOf (appendStr (P 0) (P 0) at') (two 4) == some (letters 8)
+#guard textOf (appendStr (P 0) (P 0) at') (two 12) == some (letters 24)
+-- A longer text needs new storage in the string it is assigned to.
+#guard textOf (do ctorFill (P 1) 20 66#8 at'; assign (P 0) (P 1) at') (two 4) == some (List.replicate 20 (.val 66#8))
+#guard textOf (do ctorCopy (P 1) (P 0) at'; pure (P 1)) (two 15) == some (letters 15)
+-- An impossible length is refused before anything is read.
+#guard says "std::length_error" (ctorCopy (P 1) (P 0) at' (two 4 (2 ^ 63)))
+#guard says "std::length_error" ((do ctorFill (P 1) 1 66#8 at'; assign (P 1) (P 0) at' : M Ptr) (two 4 (2 ^ 63)))
+#guard says "std::length_error" ((do ctorFill (P 1) 1 66#8 at'; appendStr (P 1) (P 0) at' : M Ptr) (two 4 (2 ^ 63)))
+-- A string built from itself loses its first bytes to the new capacity, which is stored where they were.
+#guard textOf (do ctorCopy (P 0) (P 0) at'; pure (P 0)) (two 15 16) ==
+  some ((BitVec.ofNat 8 16 :: List.replicate 7 0#8 ++ List.replicate 7 65#8 ++ [0#8]).map .val)
+"""
+
+EXCEPTIONS = """
+def raisingOf (what : Ptr) (dtor : String) : M Unit := do
+  let p ← cxaAllocate 16 at'
+  Exn.runtimeError p what none at'
+  Exn.raise p "std::runtime_error" (.loc (.code dtor) 0) at'
+def raising : M Unit := raisingOf (P 0) "_ZNSt13runtime_errorD1Ev"
+def handle (body : M Unit) (f : Ptr → M Unit) : M Unit :=
+  M.invoke body (fun _ => pure ()) fun p => do f (← Exn.beginCatch p at')
+def again (body : M Unit) : M Unit :=
+  handle body fun _ => M.invoke (Exn.rethrow (α := Unit) at') (fun _ => pure ()) fun p => do Exn.endCatch at'; M.throwPtr p
+def swallow (body : M Unit) : M Unit := handle body fun _ => Exn.endCatch at'
+def after (r : Outcome Unit) : List Bool × Nat := match r with
+  | .ok _ m | .threw _ m => (m.dyn.toList.map (·.live), m.caught.length)
+  | _ => ([], 99)
+def hi : Mem := mem [text [104, 105, 0]]
+
+#guard says "std::runtime_error" (raising hi) && after (raising hi) == ([true, true, true], 0)
+-- The last handler destroys the exception and its text. A rethrown one lives on, and no handler is active.
+#guard says "ok" (swallow raising hi) && after (swallow raising hi) == ([true, false, false], 0)
+#guard says "std::runtime_error" (again raising hi) && after (again raising hi) == ([true, true, true], 0)
+#guard after (swallow (again (again raising)) hi) == ([true, false, false], 0)
+-- A handler inside a handler ends first.
+#guard after (handle raising (fun _ => do swallow raising; Exn.endCatch at') hi) == ([true, false, false, false, false], 0)
+#guard after (handle raising (fun _ => swallow raising) hi) == ([true, true, true, false, false], 1)
+-- Without a handler in the model, a caller may have one.
+#guard says "stuck" (Exn.rethrow (α := Unit) at' hi) && says "stuck" (Exn.endCatch at' (fun _ => none) hi)
+#guard says "stuck" (Exn.beginCatch (P 0) at' hi)
+-- A destructor without a rule is not skipped. A text is read to its end.
+#guard says "stuck" (swallow (raisingOf (P 0) "_ZN1AD1Ev") hi)
+#guard says "oobRead" (raisingOf (P 0) "" (mem [text [65]]))
+#guard says "libPrecondition" (raisingOf .null "" hi) && says "std::logic_error" (raisingOf .null "" { hi with strict := false })
+-- Unless the function knows a model of it, which then runs before the exception is gone.
+def own : Exn.Release
+  | "_ZN1AD1Ev" => some fun p => storeInt 8 p 7#64 8 at'
+  | _ => none
+#guard match handle (raisingOf (P 0) "_ZN1AD1Ev") (fun _ => Exn.endCatch at' own) hi with
+  | .ok _ m => (m.dyn[1]?.map fun b => (b.live, b.data[0]?)) == some (false, some (.val 7))
+  | _ => false
+
+-- The first handler that fits takes the exception: one for its own class, for a base, or for everything.
+def known : Exn.Classes := [("_ZTI4Last", ["_ZTI4Next", "std::exception"]), ("_ZTIi", [])]
+def choice (ty : String) (cleanup := false) : Outcome (BitVec 32) :=
+  let handlers := [(some "_ZTI4Next", 1), (some "std::logic_error", 2), (some "std::exception", 3)]
+  (do Exn.select (← cxaAllocateAs ty) handlers cleanup known at') {}
+where cxaAllocateAs (ty : String) : M Ptr := do
+  let p ← cxaAllocate 8 at'
+  fun m => match Exn.raise (α := Unit) p ty .null at' m with
+    | .threw p m => .ok p m
+    | _ => .outOfFuel
+def takes (n : BitVec 32) : Outcome (BitVec 32) → Bool
+  | .ok k _ => k == n
+  | _ => false
+#guard takes 1 (choice "_ZTI4Last") && takes 1 (choice "_ZTI4Next") && takes 3 (choice "std::bad_alloc")
+#guard takes 2 (choice "std::out_of_range") && takes 2 (choice "std::logic_error") && takes 3 (choice "std::exception")
+-- With no such handler the frame is cleaned up or left. An unknown class is neither.
+#guard takes 0 (choice "_ZTIi" true) && says "_ZTIi" (choice "_ZTIi")
+#guard says "stuck" (choice "_ZTI5Other") && says "stuck" (choice "_ZTI5Other" true)
+-- The object of a library exception appears when a handler can read it. Its message is not described.
+def looked (at_ : Int) (n : Nat) : Outcome Unit :=
+  M.invoke (throwStd "std::length_error" at' : M Unit) (fun _ => pure ()) (fun p => do
+    let _ ← Exn.select p [(some "std::exception", 1)] false [] at'
+    let _ ← loadPtr (← ptrAdd p at_ at') n at') {}
+#guard says "ok" (looked 0 8) && says "ok" (looked 8 8) && says "oobRead" (looked 16 8)
+"""
+
 
 @pytest.mark.time_budget(900, reason="compiles the Lean support library")
 def test_rules_report_every_check_and_leave_the_rest_open(tmp_path: Path) -> None:
@@ -269,5 +356,5 @@ def test_rules_report_every_check_and_leave_the_rest_open(tmp_path: Path) -> Non
         pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
     checks = [f"-- {name}\n#guard {test}\n" for table in (STRICT, RELAXED) for name, test in table.items()]
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
-    build.add({"Rules": SETUP + "".join(checks) + OPEN})
+    build.add({"Rules": SETUP + "".join(checks) + OPEN + STRINGS + EXCEPTIONS})
     assert build.compile(["Rules"]) == {}

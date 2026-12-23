@@ -121,11 +121,6 @@ def contents (o : Ptr) (s : Site) : M (List Byte) := do
   let p ← data o s
   readBytes p n.toNat 1 s
 
-def appendStr (t o : Ptr) (s : Site) : M Ptr := do
-  let bs ← contents o s
-  appendBytes t bs s
-  pure t
-
 def appendCstr (t src : Ptr) (lim : Option Nat) (s : Site) : M Ptr := do
   let r ← cstring src lim s
   appendBytes t (r.map .val) s
@@ -171,6 +166,12 @@ def appendN (t src : Ptr) (n : BitVec 64) (lim : Option Nat) (s : Site) : M Ptr 
   requiring (readable src n.toNat lim s) (do
     replaceWith t (← size t s).toNat 0 n.toNat (given src n.toNat s) s
     pure t) s
+
+def appendStr (t o : Ptr) (s : Site) : M Ptr := do
+  let n ← size o s
+  let p ← data o s
+  replaceWith t (← size t s).toNat 0 n.toNat (given p n.toNat s) s
+  pure t
 
 def appendFill (t : Ptr) (n : BitVec 64) (c : BitVec 8) (s : Site) : M Ptr := do
   replaceWith t (← size t s).toNat 0 n.toNat (fun _ => filled n.toNat c) s
@@ -242,7 +243,9 @@ def toText (t : Ptr) (n : BitVec 64) (fs : List Fmt) (s : Site) : M Unit := do
 
 def ctorCopy (t o : Ptr) (s : Site) : M Unit := do
   bindInline t s
-  construct t (← contents o s) s
+  let p ← data o s
+  let n ← size o s
+  constructWith t n.toNat (readBytes p n.toNat 1 s) s
 
 /-- For a null pointer libstdc++ throws; the standard does not allow one. -/
 def ctorCstr (t src : Ptr) (lim : Option Nat) (s : Site) : M Unit := do
@@ -275,17 +278,23 @@ def ctorMove (t o : Ptr) (s : Site) : M Unit := do
   storeInt 8 (← ptrAdd t 8 s) n 8 s
   init o s
 
-/-- Replace the contents, reusing the current storage when it is large enough. -/
-def assignBytes (t : Ptr) (bs : List Byte) (s : Site) : M Unit := do
+/-- Replace the contents with the `n` bytes that `src` reads once there is room for them. The current
+storage is kept when it is large enough. -/
+def assignWith (t : Ptr) (n : Nat) (src : M (List Byte)) (s : Site) : M Unit := do
   let cap ← capacity t s
-  if bs.length > cap then grow t bs.length 0 s
+  if n > cap then grow t n 0 s
   let p ← data t s
-  writeBytes p 1 bs s
-  setSize t bs.length s
+  writeBytes p 1 (← if n == 0 then pure [] else src) s
+  setSize t n s
+
+def assignBytes (t : Ptr) (bs : List Byte) (s : Site) : M Unit := assignWith t bs.length (pure bs) s
 
 def assign (t o : Ptr) (s : Site) : M Ptr := do
   if t == o then pure t
-  else assignBytes t (← contents o s) s; pure t
+  else
+    let n := (← size o s).toNat
+    assignWith t n (do readBytes (← data o s) n 1 s) s
+    pure t
 
 def assignCstr (t src : Ptr) (lim : Option Nat) (s : Site) : M Ptr := do
   assignBytes t ((← cstring src lim s).map .val) s; pure t

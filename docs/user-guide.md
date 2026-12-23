@@ -101,6 +101,7 @@ classes:
   [Lean model comparison](operations/job_lean_correspondence.md),
   [Lean statement freezing](operations/job_lean_proposition_freeze.md),
   [Lean statement checking](operations/job_lean_statement_check.md),
+  [Lean proofs of facts about objects](operations/job_lean_fact_proof.md),
   [Lean determination](operations/job_lean_determination.md),
   [saving Lean rounds](operations/job_lean_round_record.md) and the
   [Lean coverage index](operations/job_lean_coverage_indexing.md).
@@ -201,7 +202,8 @@ flowchart TB
     intake --> claimset["lean-claim-set.json (claims, no verdicts)"]
     claimset --> statements["job_lean_proposition_freeze (opt-in; statements, no proof search)"]
     statements --> stmtcheck["job_lean_statement_check (opt-in; does each statement match its finding?)"]
-    stmtcheck --> determine["job_lean_determination (opt-in; refuted, confirmed or undecided, with reasons)"]
+    stmtcheck --> factproof["job_lean_fact_proof (opt-in; what the code keeps true about its objects)"]
+    factproof --> determine["job_lean_determination (opt-in; refuted, confirmed or undecided, with reasons)"]
     determine --> roundrec["job_lean_round_record (opt-in; saves the round for a later run)"]
     determine --> leanindex["job_lean_coverage_indexing (opt-in; what Lean covers, for you and the report jobs only)"]
     isr --> poc["job_poc_generation (9-lang AST/policy-checked unit test + compile_check=true replay + slim reproducer)"]
@@ -383,6 +385,9 @@ verification and deterministic adjudication contract:
 - **Checking what each statement says:** The [statement check](operations/job_lean_statement_check.md) is
   opt-in. A separate model answers whether each statement matches its finding, and whether the source
   supports each assumption. `appsec-review lean check-statement` asks the same questions outside a run.
+- **Proving what the code keeps true:** [Facts about objects](operations/job_lean_fact_proof.md) is opt-in.
+  Some findings can only be decided if the code never breaks a rule about an object. This job proves those
+  rules once. It can take many hours, and its proofs stay when the next job is repeated.
 - **Deciding each finding:** [Lean determination](operations/job_lean_determination.md) is opt-in. It
   searches for a failing input and then for a proof, and gives each claim one result with its reason,
   time and model use. Use it for measurement only while some models still disagree with their code.
@@ -444,8 +449,8 @@ verification and deterministic adjudication contract:
 
 ### Container Image Catalog Overview
 
-[`containers/catalog.toml`](../containers/catalog.toml) declares **69 entries** (**52 enabled runtime
-images** across `base` (`4`), `buildenv` (`11`), and `tool` (`37`, including manual `tool-lean` and `tool-esbmc`),
+[`containers/catalog.toml`](../containers/catalog.toml) declares **70 entries** (**53 enabled runtime
+images** across `base` (`4`), `buildenv` (`11`), and `tool` (`38`, including manual `tool-lean`, `tool-esbmc` and `tool-klee`),
 plus **17 non-enabled migration and deferral entries** across `replacement` (`8`), `redesign` (`4`),
 `build-asset` (`1`, `audit-doc-convert` deferred), and `retired` (`4`)), built networkless
 (`--network none`) after hash-pinned asset verification via `containers/build.py`:
@@ -454,7 +459,7 @@ plus **17 non-enabled migration and deferral entries** across `replacement` (`8`
 | --- | --- | --- |
 | `base` | 4 | `base-ubuntu`, `base-python`, `base-php`, `base-jre` — pinned shared OS and language runtime bases |
 | `buildenv` | 11 | `buildenv-native-toolchain`, `audit-buildenv-cpp`, `audit-buildenv-msvc`, `audit-buildenv-rust-wasm`, `audit-buildenv-dotnet`, `audit-buildenv-go`, `audit-buildenv-java`, `audit-buildenv-php`, `audit-buildenv-python`, `audit-buildenv-typescript`, `audit-buildenv-android` — isolated hermetic build & compiler-capture environments |
-| `tool` | 37 | Security scanners, compilers/AST extractors, `tool-lean` (Lean 4.37.1 + `lean4checker` + Mathlib `.olean` cache), `tool-esbmc` and `tool-cbmc` formal verifiers, decompilers, `tool-exe-viewer` (`peelf_viewer` v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
+| `tool` | 38 | Security scanners, compilers/AST extractors, `tool-lean` (Lean 4.37.1 + `lean4checker` + Mathlib `.olean` cache), `tool-esbmc` and `tool-cbmc` formal verifiers, `tool-klee` (KLEE 3.3 symbolic execution; no job uses it yet), decompilers, `tool-exe-viewer` (`peelf_viewer` v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
 | Out-of-catalog CodeQL | Local | Built via `containers/tools/codeql/build-source-image.sh` on Linux/WSL from hash-verified GitHub CodeQL CLI, extractors, coding-standard packs, and custom graph-export queries |
 
 ### Analyzer and Producer Capability Reference

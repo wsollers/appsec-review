@@ -45,7 +45,7 @@ def decide(root: Path, inputs: Given, writer: Writer | None = None, **settings: 
 
 def proved(done: Ran) -> set[tuple[str, str]]:
     names = {row.ref: row.function_id for row in done.fact_proofs}
-    return {(row.contract_id, names[row.proof]) for row in done.items.facts}
+    return {(row.contract_id, names[row.proof]) for row in done.facts}
 
 
 def test_a_refutation_rests_on_the_proofs_of_both_contracts(tmp_path: Path) -> None:
@@ -85,5 +85,5 @@ def test_a_later_run_proves_again_only_what_changed_in_either_contract(
     done = decide(tmp_path, given(edited(before.given.target, changed)), name="run-2", **before.as_run())
     assert done.decided == {"V-1": REFUTED} and proved(done) == proved(before)
     names = {row.ref: row.function_id for row in done.fact_proofs}
-    assert {names[row.proof] for row in done.items.facts if row.item.disposition is not Disposition.REUSED} == again
+    assert {names[row.proof] for row in done.facts if row.item.disposition is not Disposition.REUSED} == again
     assert done.results["V-1"].basis is DecisionBasis.RECHECKED

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from appsec_review.jobs.artifacts import LEAN_ROUND_BUNDLE, LEAN_RUN_RECORD
-from appsec_review.jobs.job_lean_determination import PRODUCES
+from appsec_review.jobs import job_lean_determination, job_lean_fact_proof
 from appsec_review.jobs.job_lean_round_record.records import round_folder
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.identity import DocumentRef
@@ -58,7 +58,8 @@ def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, **sett
         done.append(ran)
         return {artifact: {path.relative_to(folder).as_posix(): path.read_bytes()
                            for path in sorted(folder.rglob("*")) if path.is_file()}
-                for artifact in PRODUCES for folder in [ran.context.output_dir(artifact)]}
+                for artifact in (*job_lean_fact_proof.PRODUCES, *job_lean_determination.PRODUCES)
+                for folder in [ran.folder(artifact)]}
 
     saved = record(root, Upstream(given.target, given.claims, given.places, propositions=given.statements,
                                   unfrozen=given.settled, checker=checker().agent, real=files), previous)
@@ -99,7 +100,7 @@ def test_the_proofs_of_two_contracts_are_kept_and_counted_once(tmp_path: Path) -
         assert ran.decided == {"V-1": REFUTED} and saved.run.record.complete
         assert {name: len(part.fact_proofs) for name, part in saved.parts.items() if name} == {"buffers": 3, "packet": 1}
         items = [row for part in saved.rounds for row in part.record.items if row.kind is ItemKind.FACT]
-        assert [row.cost for row in items] == [row.item.cost for row in sorted(ran.items.facts, key=lambda row: row.contract_id)]
+        assert [row.cost for row in items] == [row.item.cost for row in sorted(ran.facts, key=lambda row: row.contract_id)]
         assert saved.run.record.cost.model_calls == len(ran.writer.requests) + len(ran.given.statements)
     assert [row.disposition for row in items].count(Disposition.REUSED) == 3
 

@@ -47,6 +47,7 @@ from . import stated
 from .acceptance import counterexample_matches
 from .claims import Claim
 from .component import ComponentContract
+from .expressions import ERRNO, ERRNO_STORAGE
 from .facts import FactStatement
 from .identity import NamedValue, SourceLocation, lines_sha256
 from .library_module import OBJECTS
@@ -198,10 +199,9 @@ def in_target(file: str, line: int) -> Place | None:
 
 def target_place(report: Mapping) -> Place | None:
     """The innermost target line of a report. Frames in system headers belong to their caller."""
-    if report.get("file"):
-        return in_target(report["file"], int(report["line"]))
-    places = (in_target(file, line) for _, file, line in report.get("frames", ()))
-    return next((p for p in places if p), None)
+    lines = [(report["file"], int(report["line"]))] if report.get("file") else []
+    lines += [(file, line) for _, file, line in report.get("frames", ())]
+    return next((place for file, line in lines if (place := in_target(file, line))), None)
 
 
 #: Addresses that differ from run to run. Small ones say something, such as an offset from null.
@@ -320,7 +320,7 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
     ``imports`` are the model's modules by name. A variable they use holds what the case says, and
-    zeros if the case does not have it.
+    zeros if the case does not have it. ``errno`` starts as zero.
     ``limited`` says that the statement's file also defines ``Limits``.
     """
     names, args = [], []
@@ -336,6 +336,8 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
     modules = sorted(set(imports))
     zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
+    if f'"{ERRNO}"' in statement.source:
+        zeroed.append(f"({ERRNO_STORAGE} : List Storage).map Storage.zeroed")
     on = " ".join(["mem", *args])
     return "\n".join([
         "import Counterexample", *(f"import {m}" for m in sorted({*modules, statement.module})), "",

@@ -118,3 +118,9 @@ def test_a_call_on_a_null_object_is_the_null_argument_of_the_model(call: str) ->
     line = Case(1, frozenset(), frozenset(), lambda site: ("/target/a.c", 3))
     model = parse("1.0.0 ub nonnullArg fail 0")[1]
     assert judge(native(f"{call} call on null pointer of type 'T'", None), model, None, line).result == "error"
+
+
+@pytest.mark.parametrize(("last", "result"), [("00", "error"), ("01", "mismatch")])
+def test_a_copy_that_ends_within_a_pointer_has_no_target_to_compare(last: str, result: str) -> None:
+    model = parse(f"1.0.0 aborted fail R 0 b 4 1 01pp{last}02 1 2 544 ] R 2 b 1 1 00 ]")[1]
+    assert judge(native(state="R 0 b 4 1 01200002 ]"), model, None, CASE).result == result

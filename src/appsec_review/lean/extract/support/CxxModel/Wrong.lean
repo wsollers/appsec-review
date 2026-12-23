@@ -87,6 +87,29 @@ def atoiPositive (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 32) := do
   let r ← Libc.atoi p lim s
   pure (if r.slt 0#32 then -r else r)
 
+/-- Handlers that do not catch, do not end, or throw another exception. -/
+def passedOver (p : Ptr) (_ : Site) : M Ptr := M.throwPtr p
+def neverEnds (_ : Site) (_ : Exn.Release := fun _ => none) : M Unit := pure ()
+def rethrowOther (s : Site) : M α := Libc.throwStd "std::exception" s
+
+def raiseOther (p : Ptr) (_ : String) (release : Ptr) (s : Site) : M α :=
+  Exn.raise p "std::exception" release s
+
+/-- Handlers that take no exception, any exception, or only one of exactly their type. -/
+def takesNone (p : Ptr) (_ : List (Option String × Nat)) (cleanup : Bool) (own : Exn.Classes) (s : Site) :
+    M (BitVec 32) := Exn.select p [] cleanup own s
+def takesAny (p : Ptr) (handlers : List (Option String × Nat)) (cleanup : Bool) (own : Exn.Classes) (s : Site) :
+    M (BitVec 32) := Exn.select p (handlers.map fun h => (none, h.2)) cleanup own s
+def takesExact (p : Ptr) (handlers : List (Option String × Nat)) (cleanup : Bool) (own : Exn.Classes) (s : Site) :
+    M (BitVec 32) := do
+  let m ← M.getMem
+  let ty := match p with
+    | .loc b _ => match m.block? b with
+      | some { kind := .exn ty, .. } => ty
+      | _ => ""
+    | .null => ""
+  Exn.select p (handlers.filter fun h => h.1 == some ty || h.1 == none) cleanup own s
+
 /-- The neighbour of a number that is nearer to zero, which a rounding mistake would give. -/
 def towardZero : Fp w → Fp w
   | .bits b => if Fp.mag b = 0 ∨ Fp.infMag w ≤ Fp.mag b then .bits b else .bits (b - 1)

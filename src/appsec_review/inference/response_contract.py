@@ -1096,6 +1096,23 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # The kinds of failure that the text of one finding reports
+    if schema == "appsec-review/failure-classes-answer/1":
+        expected_format = {
+            "required": ["schema", "reason", "failure_classes"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "reason": "<what goes wrong according to the text, and which class each of those is>",
+                "failure_classes": ["<failure_class>"],
+            },
+        }
+        invariants = (
+            "Exact closed top-level keys `{schema, reason, failure_classes}`, with `reason` a non-empty string of at most 4000 characters.",
+            "`failure_classes` holds only names from `choose_from`, each at most once. It is an empty list if the text reports no failure at all.",
+        )
+        return ResponseContract(schema, None, role, expected_format, {}, invariants).to_dict()
+
     # 14. The statement that answers one finding; application code renders the Lean text
     if schema == "appsec-review/lean-statement-choice/1":
         enums = _load_schema_enums("lean/lean-statement-choice.schema.json")
@@ -1141,6 +1158,7 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
             "`template` MUST be one of the supplied `templates` and `function_id` one of the supplied `functions`.",
             "`claimed_failure` MUST be text when `claimed_failure_needed` is true and `fixed` does not already give it, and `null` when `claimed_failure_needed` is false.",
             "`error_kinds` MUST be empty when the supplied `error_kinds` are `fixed_by_the_rule`, and for every template except `no_undefined_behavior`.",
+            "When the task has `failure_classes`, both variants MUST also have the key `failure_classes`: a list with every `failure_class` that the finding reports, or an empty list if its text reports no failure at all. Those in `fixed` stay, and others may be added. When the task does not have it, leave the key out.",
             "`assumptions` MUST answer every ID in `answer_for` of the chosen function exactly once. Beyond those it only names supplied assumptions whose `excludes_finding` is true.",
             "Values listed in `fixed` MUST NOT change.",
         )

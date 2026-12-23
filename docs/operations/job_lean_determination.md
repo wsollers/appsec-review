@@ -23,8 +23,9 @@ A missing or failed proof never counts as evidence of a bug, and a search that f
 never counts as evidence of safety. The rules for each outcome are in
 `src/appsec_review/lean/determination/acceptance.py`. No step waits for a person.
 
-The job is off by default. It publishes `NOT_APPLICABLE` when `job_lean_model_generation` published no
-component contract.
+The job is off by default. Turn it on together with [`job_lean_fact_proof`](job_lean_fact_proof.md), which
+proves the facts about objects that some claims rest on. It publishes `NOT_APPLICABLE` when
+`job_lean_model_generation` published no component contract.
 
 > **Not ready for real decisions.** Some models still disagree with their compiled code
 > ([model comparison](job_lean_correspondence.md)). Until that is solved, use results for measurement
@@ -38,8 +39,9 @@ The job has one step, `publish.decisions`.
 
 1. **Earlier rounds:** A decision stays when nothing it rests on has changed. If only the model or the
    checker changed, the old proof or failing input is tried again. Otherwise the claim starts over.
-2. **Facts about objects:** Statements such as "a buffer never counts more than four packets" are
-   proved once, for all contracts, before the first claim that rests on them.
+2. **Facts about objects:** Statements such as "a buffer never counts more than four packets" come from
+   [`job_lean_fact_proof`](job_lean_fact_proof.md), with their proofs. This job proves none itself. It
+   compiles the lemmas of that job again and offers them to its own proofs.
 3. **Search for a failing input:** Lean runs the model on many inputs. A failure confirms the claim
    only if the native build fails too, and the input limits of the entry function have a `yes` from the
    [statement check](job_lean_statement_check.md).
@@ -100,8 +102,8 @@ flowchart LR
   compared["job_lean_correspondence<br/>model compared with compiled code"] --> job
   frozen["job_lean_proposition_freeze<br/>statements"] --> job
   checked["job_lean_statement_check<br/>answers about statements"] --> job
-  job --> facts["Facts about objects<br/>proved once"]
-  facts --> search["Search for a failing input<br/>Lean and native build"]
+  facts["job_lean_fact_proof<br/>facts about objects, lemmas"] --> job
+  job --> search["Search for a failing input<br/>Lean and native build"]
   search --> proof["Proof search<br/>model writes, proof checker examines"]
   proof --> results["One result for each claim"]
 ```
@@ -113,8 +115,9 @@ own session, which is never the statement checker's. The model's word counts for
 proof checker accepts a proof.
 
 The model sees the Lean statement and its plain-language reading, the Lean model, the support library,
-the checker's errors, and an earlier proof of the same statement if there is one. While it works on a called function, it sees that function and
-what the caller needs, but not the statement or the claim. It is never shown:
+the checker's errors, and an earlier proof of the same statement if there is one. While it works on a
+called function, it sees that function and what the caller needs, but not the statement or the claim. It is
+never shown:
 
 - where the claim came from, its label or its earlier decisions;
 - results of scanners, reviewers or other checkers;
@@ -133,11 +136,12 @@ stated, the claim stays undecided and the result says what was missing.
 | `proof_seconds` | Time for one statement, with all the lemmas it needs. No new answer is asked for after it. |
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
-| `total_seconds` | When this time is over, claims and facts that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. See [How long it takes](#how-long-it-takes). |
+| `total_seconds` | When this time is over, claims that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. The profiles for real runs give each of the two jobs 12 hours. See [How long it takes](#how-long-it-takes). |
 | `models.default` | The model that writes proofs, with its limits. |
 | `retry` | Attempts when a model call fails or its answer cannot be read. |
 
-Earlier rounds, the Lean image and its limits come from the settings of
+[`job_lean_fact_proof`](job_lean_fact_proof.md) searches with the same model, tries and limits. Earlier
+rounds, the Lean image and its limits come from the settings of
 [`job_lean_model_generation`](job_lean_model_generation.md).
 
 ## Published files
@@ -145,22 +149,23 @@ Earlier rounds, the Lean image and its limits come from the settings of
 | Artifact | Files |
 | --- | --- |
 | `lean_determination_result` | One file for each claim |
-| `lean_fact_statement`, `lean_fact_proof` | Each needed fact about an object, and the record of its proof or of why there is none |
-| `lean_proof_source` | The Lean text of every proof that a result or a fact names, one file for each module |
-| `lean_determination_round_items` | One file for the run: every claim and fact with its steps, time and model use |
+| `lean_proof_source` | The Lean text of every proof that a result names, one file for each module |
+| `lean_determination_round_items` | One file for the run: every claim with its steps, time and model use |
 | `lean_determination_tool_io` | Model requests and answers, every compiled group of lemmas, checker and native output, container receipts. Protected |
 
 ## Reading time and cost
 
-`lean-determination-round-items.json` has a row for each claim and each fact:
+`lean-determination-round-items.json` has a row for each claim. The rows about facts are in
+`lean-fact-round-items.json` of [`job_lean_fact_proof`](job_lean_fact_proof.md), with the same kind of
+`steps`, `cost` and `lean`.
 
 - `route` says how the claim got its result, for example `kept`, `rechecked`, `searched` or `stopped`.
 - `obstacles` lists what ruled out a refutation.
 - `steps` lists each search and proof attempt with its result. A proof step has one entry in `tries`
   for each answer of the writer. It names the function and the lemmas that compiled, and its result is
   `accepted`, `kept`, `asked_for_lemmas`, `refused`, `gave_up`, `bad_answer`, `model_failed` or
-  `tool_failed`. Lemmas about a called
-  function are listed, with their cost, under the claim or fact that asked for them first.
+  `tool_failed`. Lemmas about a called function are listed, with their cost, under the claim or fact that
+  asked for them first.
 - `cost` has the wall time, container time, model calls and tokens. `lean` has the Lean runs, their
   time, and how long they waited for other users of the Lean container. The waiting time is an
   estimate.
@@ -187,16 +192,17 @@ busy, at about 8 workers for one container.
 
 ## Gaps
 
-The job ends with gaps that name each claim and fact that a failure or a limit left open.
+The job ends with gaps that name each claim that a failure or a limit left open.
 
-- **A model call, a proof check or a container fails:** Only that claim or fact is affected. The claim
-  is undecided because of `tool_failure` and the job goes on. A claim that rests on an unproved fact is
-  undecided because of `internal_fact_not_proved`.
+- **A model call, a proof check or a container fails:** Only that claim is affected. It is undecided
+  because of `tool_failure` and the job goes on.
+- **A fact is not proved:** The claims that rest on it are undecided because of
+  `internal_fact_not_proved`. If `job_lean_fact_proof` published nothing at all although a claim needs a
+  fact, this job says so in a gap.
 - **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
   claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
   cut off because of `resource_limit`. The next run continues with both. The order in which claims get
-  their turn depends only on their IDs, not on the tool or list that reported them. The facts that most
-  claims need come first.
+  their turn depends only on their IDs, not on the tool or list that reported them.
 - **The Lean image cannot be started at all:** The job fails.
 
 An `undecided` result alone is not a gap. The result names its reasons.
@@ -204,13 +210,14 @@ An `undecided` result alone is not a gap. The result names its reasons.
 ## Acceptance
 
 1. **A. Inputs:** Each result names the claim, statement, model, contract and checker by hash. Compare
-   them with the accepted outputs of the five jobs above.
+   them with the accepted outputs of the six jobs above.
 2. **B. Independent comparison:** Count the claims in the claim set and the results: every claim has
    exactly one. For each `refuted` result, find the modules of its proof in `lean_proof_source`
-   and check them again, in the listed order, with the Lean image. For each `confirmed` result, run its
+   and check them again, in the listed order, with the Lean image. Find each fact it names among the proved
+   facts of `job_lean_fact_proof`. For each `confirmed` result, run its
    input in the native build again.
 3. **C. Gaps:** Compare the gaps with the claims that ended with `tool_failure`, `resource_limit` or
-   `not_reached`, and with the facts whose record says `unfinished`.
+   `not_reached`.
 4. **D. Baseline:** Keep the results and `lean-determination-round-items.json` of the accepted run.
    Compare outcomes, reasons, time and model use with the next run.
 
@@ -218,7 +225,8 @@ An `undecided` result alone is not a gap. The result names its reasons.
 
 An interrupted job starts over as a whole in a new attempt, like every other job. Nothing is read from
 the old attempt, but its model calls stay in the telemetry. A finished job is reused while its inputs,
-settings and code stay the same.
+settings and code stay the same. A repeated job does not prove the facts again, because they belong to
+`job_lean_fact_proof`.
 
 A new run can keep decisions from an earlier round, as described under [Process](#process). Those come
 from the saved round that `job_lean_model_generation` names, not from an earlier attempt.
@@ -236,7 +244,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/job.py#L180) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L142) |
 
 ### Accepted input declarations
 
@@ -253,6 +261,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_proposition_freeze` | `lean_frozen_proposition` | `appsec-review/lean-frozen-proposition/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_unfrozen_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
 | `job_lean_statement_check` | `lean_statement_check` | `appsec-review/lean-statement-check/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_round_items` | `appsec-review/lean-fact-round-items/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_proof` | `appsec-review/lean-fact-proof/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_lemmas` | `appsec-review/lean-fact-lemmas/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -261,8 +272,6 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `lean_determination_result` | `publish` | `appsec-review/lean-determination-result/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_round_items` | `publish` | `appsec-review/lean-determination-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
-| `lean_fact_proof` | `publish` | `appsec-review/lean-fact-proof/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
-| `lean_fact_statement` | `publish` | `appsec-review/lean-fact-statement/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_proof_source` | `publish` | `appsec-review/lean-proof-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
@@ -306,13 +315,13 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_determination/test_contract.py`<br>`tests/unit/job_lean_determination/test_facts.py`<br>`tests/unit/job_lean_determination/test_job.py`<br>`tests/unit/job_lean_determination/test_proving.py`<br>`tests/unit/job_lean_determination/test_rounds.py`<br>`tests/unit/job_lean_determination/test_shared_facts.py` |
+| unit | `tests/unit/job_lean_determination/test_contract.py`<br>`tests/unit/job_lean_determination/test_facts.py`<br>`tests/unit/job_lean_determination/test_job.py`<br>`tests/unit/job_lean_determination/test_measure.py`<br>`tests/unit/job_lean_determination/test_pieces.py`<br>`tests/unit/job_lean_determination/test_proving.py`<br>`tests/unit/job_lean_determination/test_rounds.py`<br>`tests/unit/job_lean_determination/test_shared_facts.py`<br>`tests/unit/job_lean_determination/test_two_jobs.py` |
 
 ### Dagster placement
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **false**.
 
-Declared predecessors: `job_lean_correspondence`, `job_lean_statement_check`.
+Declared predecessors: `job_lean_fact_proof`.
 
 ### Declared dataflow
 
@@ -374,6 +383,21 @@ flowchart LR
   input_schema10["appsec-review/lean-statement-check/1"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
+  producer11["job_lean_fact_proof"]
+  input11["lean_fact_round_items"]
+  input_schema11["appsec-review/lean-fact-round-items/1"]
+  producer11 --> input11 --> job
+  input11 -. schema .-> input_schema11
+  producer12["job_lean_fact_proof"]
+  input12["lean_fact_proof"]
+  input_schema12["appsec-review/lean-fact-proof/1"]
+  producer12 --> input12 --> job
+  input12 -. schema .-> input_schema12
+  producer13["job_lean_fact_proof"]
+  input13["lean_fact_lemmas"]
+  input_schema13["appsec-review/lean-fact-lemmas/1"]
+  producer13 --> input13 --> job
+  input13 -. schema .-> input_schema13
   output0["lean_determination_result"]
   output_schema0["appsec-review/lean-determination-result/1"]
   job --> output0
@@ -386,18 +410,10 @@ flowchart LR
   output_schema2["appsec-review/container-execution/1"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["lean_fact_proof"]
-  output_schema3["appsec-review/lean-fact-proof/1"]
+  output3["lean_proof_source"]
+  output_schema3["appsec-review/lean-proof-source/1"]
   job --> output3
   output3 -. schema .-> output_schema3
-  output4["lean_fact_statement"]
-  output_schema4["appsec-review/lean-fact-statement/1"]
-  job --> output4
-  output4 -. schema .-> output_schema4
-  output5["lean_proof_source"]
-  output_schema5["appsec-review/lean-proof-source/1"]
-  job --> output5
-  output5 -. schema .-> output_schema5
 ```
 
 <!-- generated:end -->

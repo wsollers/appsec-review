@@ -55,7 +55,7 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
     Reason.FLOATING_POINT: ("floating point",),
     Reason.INDIRECT_CALL: ("indirect call",),
     Reason.INLINE_ASSEMBLY: ("inline assembly",),
-    Reason.EXCEPTION_HANDLING: ("exception handler", "typed exception handler", "exception specification"),
+    Reason.EXCEPTION_HANDLING: ("exception handler for a pointer", "exception type without a handler", "rethrow outside a handler", "exception specification"),
     Reason.CONCURRENCY: ("atomic access",),
     Reason.SIZE_LIMIT: ("large constant table", "large stack object"),
     Reason.TRANSLATOR_FAILURE: ("compiled form that could not be read",),
@@ -118,8 +118,9 @@ PLAIN: dict[str, str] = {
     "large stack object": "has a local object that is too large for the model ({0})",
     "nested aggregate value": "returns or passes a struct that contains another struct",
     "exception specification": "limits which C++ exceptions may leave it",
-    "typed exception handler": "catches C++ exceptions of a certain type",
-    "exception handler": "catches C++ exceptions",
+    "exception handler for a pointer": "catches a pointer that was thrown ({0})",
+    "exception type without a handler": "asks about the type of an exception that it does not catch ({0})",
+    "rethrow outside a handler": "throws an exception again that one of its callers has caught",
     "instruction ": "uses a machine-level operation that the generator does not support ({1})",
     "one-bit arithmetic": "does arithmetic on single bits",
     "exact ": "divides with a rule that the model does not cover (exact {1})",
@@ -142,10 +143,6 @@ PLAIN: dict[str, str] = {
     "call that can return twice": "calls {0}, which can return a second time",
     "compiler intrinsic": "uses a compiler operation that the generator does not support ({0})",
 }
-#: Compiler operations with a meaning of their own to a reader.
-INTRINSICS = (
-    ("llvm.eh.typeid.for", "catches C++ exceptions of a certain type"),
-)
 OPERAND = re.compile(r"\w+ operand of type (.*)")
 
 
@@ -164,10 +161,6 @@ def short_name(name: str) -> str:
 
 def plain(construct: str, detail: str) -> str:
     """What a refused function does, as the rest of a sentence that starts with its name."""
-    if construct == "compiler intrinsic":
-        for name, text in INTRINSICS:
-            if detail.startswith(name):
-                return text
     if construct in PLAIN:
         return PLAIN[construct].format(detail or "unnamed", "")
     for name, text in PLAIN.items():
@@ -193,7 +186,7 @@ CONSTRUCTOR = re.compile(r"(?:(?<![\w')])|\bUB)\.(\w+)\b")
 OPEN = re.compile(r"^open +([\w. ]+)$", re.M)
 FIELD = re.compile(r"\.([A-Za-z_][\w']*)")
 #: Namespaces that hold rules rather than operations of a type, so ``x.f`` never means one of them.
-RULE_SETS = {"Libc", "StdString", "StdTree", "Zlib", "Harness", "Wrong"}
+RULE_SETS = {"Libc", "Exn", "StdString", "StdTree", "Zlib", "Harness", "Wrong"}
 COMMENT = re.compile(r"/-.*?-/|--[^\n]*", re.S)
 ROOT = "CxxModel."
 

@@ -188,18 +188,19 @@ def report(text: str, code: int, binary: str) -> dict:
     a = memory or ASAN.search(text)
     if BROKEN.search(text):
         return {"tool": "broken", "message": text[:300], "frames": []}
-    if u:
-        return {"tool": "ubsan", "message": u.group(4)[:300], "frames": [], "file": u.group(1), "line": int(u.group(2))}
     frames = []
-    for line in text[a.start():].splitlines() if a else ():
+    start = u or a
+    for line in text[start.start():].splitlines() if start else ():
         m = FRAME.match(line)
         if m:
             if int(m.group(1)) != len(frames):
                 break
             frames.append((m.group(2), m.group(3)))
+    inside = [x for f, x in frames if os.path.basename(f) == os.path.basename(binary)][:16]
+    if u:
+        return {"tool": "ubsan", "message": u.group(4)[:300], "frames": inside, "file": u.group(1), "line": int(u.group(2))}
     if a:
-        inside = [x for f, x in frames if os.path.basename(f) == os.path.basename(binary)]
-        found = {"tool": "memory" if memory else "asan", "message": a.group(1)[:300], "frames": inside[:16]}
+        found = {"tool": "memory" if memory else "asan", "message": a.group(1)[:300], "frames": inside}
         access = ACCESS.search(text, a.end())
         if access:
             found["access"] = (access.group(1) or access.group(2)).lower()
@@ -219,7 +220,7 @@ def execute(request: dict, name: str) -> dict | None:
         "max_malloc_fill_size=2097152:malloc_fill_byte=190:print_scariness=0:print_legend=0:print_full_thread_history=0"
     )
     env["MSAN_OPTIONS"] = common
-    env["UBSAN_OPTIONS"] = "print_stacktrace=0:symbolize=0:halt_on_error=1:exitcode=78"
+    env["UBSAN_OPTIONS"] = "print_stacktrace=1:symbolize=0:halt_on_error=1:exitcode=78"
     passed = copies(name, request["copies"]) if name == "memory" else []
     Path(f"{name}.copies").write_text("\n".join([str(len(passed)), *passed]) + "\n")
     argv = [f"./{name}", request["cases"], *(f"{name}.{kind}" for kind in ("raw", "coverage", "stderr", "copies"))]

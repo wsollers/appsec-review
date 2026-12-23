@@ -218,7 +218,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     if choice.property.may_throw:
         _check_may_throw(claim, choice)
     kinds = _claimed_kinds(claim, choice)
-    if named and (misfit := why_not_covered(claim, choice.property, kinds, named)):
+    if misfit := why_not_covered(claim, choice.property, kinds, named):
         raise NotRendered(misfit.reason, misfit.text)
     reported = tuple(sorted({*kinds, *faults_of(named)}))
     if choice.property.may_abort:
@@ -402,7 +402,7 @@ def _says_set(term: Term, ways: set[str], also: Callable[[Term], bool]) -> bool:
 
 def _is_handed_on(place: Term, ways: set[str]) -> bool:
     *_, start = reached_through(place)
-    return start.op == "result" or start.name in ways
+    return start.op == "result" or show(start) in ways
 
 
 def _excuses(row: Term, sign: str, what: Term, ways: set[str]) -> bool:

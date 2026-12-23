@@ -9,8 +9,8 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 # Container packaging
 
 `catalog.toml` is the inventory for every image built by `build.py`. For the legacy audit it
-accounts for all 42 audited legacy image variants. The current enabled inventory contains 52
-images: 37 tool images, four shared runtime bases, and eleven build environments including the
+accounts for all 42 audited legacy image variants. The current enabled inventory contains 53
+images: 38 tool images, four shared runtime bases, and eleven build environments including the
 [manual Windows MSVC build environment](buildenv/msvc/README.md). An
 entry is always `enabled`, `deferred`, `replaced`, or `retired`; absence is not a decision.
 
@@ -37,6 +37,9 @@ bounded analysis of eligible accepted scanner seeds; this does not change the Le
 the C++11 to C++20 sources CBMC rejects. [`job_esbmc_analysis`](../docs/operations/job_esbmc_analysis.md)
 uses it and is on by default. The image is marked `manual = true`, so `job_image_pin_verification` does
 not block a host that has not built it; the job records a gap there instead.
+
+[`tool-klee`](tools/klee/README.md) runs LLVM bitcode of C and C++17 harnesses with symbolic inputs. No
+job uses it. It is `manual = true` too, so nothing builds or requires it unless you ask for it.
 
 [`tool-lean`](tools/lean/README.md) packages Lean 4 (`v4.37.1`, `lake`, `lean`, `leanchecker`,
 and the read-only `/opt/lean-cache/mathlib4` `.olean` cache) for offline formalization build
@@ -127,13 +130,13 @@ once per host, the first time the image is built there, and again after a re-loc
 files that no longer match first (the helpers produce what is missing and keep what exists), then
 verifies the result; bytes that no
 longer match mean the upstream moved, and re-locking is a reviewed edit, not something the launcher
-does. Six images have one: `tool-native-cpp`, `tool-report-latex`, `tool-cbmc`, `tool-esbmc` and `tool-svf` (`.deb` closures
+does. Seven images have one: `tool-native-cpp`, `tool-report-latex`, `tool-cbmc`, `tool-esbmc`, `tool-klee` and `tool-svf` (`.deb` closures
 resolved against the Ubuntu **snapshot** service inside a pinned image by their `acquire_assets.sh`,
 with the host's CA bundle lent read-only; the lock URL is the archive root, which marks the artifact
 as not fetchable) and `tool-tree-sitter` (`acquire_assets.sh` downloads the two
 hash-locked wheels and runs `acquire_assets.py` in the pinned base for the grammar libraries; its lock
 has no `artifacts` list, the wheels and grammars themselves are the local files). The helpers may use
-the network; these six tool-image build steps do not. `tool-sqlite-fts` has no asset lock.
+the network; these seven tool-image build steps do not. `tool-sqlite-fts` has no asset lock.
 
 ## Rule and query packs
 

@@ -589,6 +589,25 @@ build_args = { TOOL_VERSION = "8.9" }
 purpose = "Bounded C/C++ model checking with a Clang front end for C++11 through C++20 sources; no Lean proof authority."
 
 [[images]]
+id = "tool-klee"
+state = "enabled"
+# Provisioned via `containers/build.py build tool-klee`. No job uses this image, so `manual` keeps
+# `build --all` and `job_image_pin_verification` from asking for it.
+manual = true
+kind = "tool"
+version = "3.3"
+tag = "appsec-review/tool-klee:3.3"
+context = "containers/tools/klee"
+dockerfile = "Dockerfile"
+dependencies = []
+architectures = ["linux/amd64"]
+tool_manifest = "containers/tools/klee/tool.toml"
+assets_lock = "containers/tools/klee/assets.lock.json"
+acquire = "containers/tools/klee/acquire_assets.sh"
+build_args = { TOOL_VERSION = "3.3" }
+purpose = "Symbolic execution of LLVM 18 bitcode for C and C++17 harnesses; no job uses it, and it has no Lean proof authority."
+
+[[images]]
 id = "tool-lean"
 state = "enabled"
 # Provisioned via `containers/build.py build tool-lean` and `update-image-pins --include-manual --write`;

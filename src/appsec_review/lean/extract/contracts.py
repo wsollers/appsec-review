@@ -84,7 +84,15 @@ LIBC: dict[str, Contract] = {
     "__cxa_atexit": _c("Libc.atExit", "---", "u", "succeeds; what runs when the program ends is not part of the model"),
     "__cxa_thread_atexit": _c("Libc.atExit", "---", "u", "succeeds; what runs when the thread ends is not part of the model"),
     "__cxa_free_exception": _c("Libc.cxaFree", "p", "u", "releases an exception that was not thrown"),
+    "__cxa_begin_catch": _c("Exn.beginCatch", "p", "p", "starts handling the exception"),
+    "__cxa_end_catch": _c("Exn.endCatch", "", "u", "ends a handler; the last one destroys the exception"),
+    "__cxa_rethrow": _c("Exn.rethrow", "", "never", "throws the exception that is being handled again"),
 }
+for _k in "12":
+    LIBC[f"_ZNSt13runtime_errorC{_k}EPKc"] = _c(
+        "Exn.runtimeError", "pd", "u", "copies the message, which must be terminated text, to the heap"
+    )
+    LIBC[f"_ZNSt13runtime_errorD{_k}Ev"] = _c("Exn.dropRuntimeError", "p", "u", "releases the message")
 #: Rules that stand for a function even if the program compiles its own copy of it. For any other
 #: name, a definition in the program is what a call reaches.
 OWN_COPY = frozenset({"crc32"})
@@ -101,6 +109,7 @@ for _sym, _ty in {
     "_ZSt17__throw_bad_allocv": "std::bad_alloc",
     "_ZSt28__throw_bad_array_new_lengthv": "std::bad_array_new_length",
     "_ZSt25__throw_bad_function_callv": "std::bad_function_call",
+    "_ZSt16__throw_bad_castv": "std::bad_cast",
 }.items():
     LIBC[_sym] = _c("Libc.throwStd", "", "never", f"throws {_ty}", f'"{_ty}"')
 
@@ -240,7 +249,7 @@ SPECIAL = {
     "memcpy": ("Libc.memcpy", "copies n bytes; the regions must not overlap unless they are equal"),
     "memmove": ("Libc.memmove", "copies n bytes; the regions may overlap"),
     "memset": ("Libc.memset", "fills n bytes"),
-    "__cxa_throw": ("Libc.cxaThrow", "throws the given exception object and does not return"),
+    "__cxa_throw": ("Exn.raise", "throws the given exception object and does not return"),
 }
 #: Functions that access no memory when their length is zero.
 BLOCK = frozenset({"memcpy", "memmove", "memset", "memcmp", "bcmp"})
