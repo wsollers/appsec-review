@@ -24,20 +24,26 @@ from appsec_review.lean.determination.statement_check import (
     input_limits_task,
     kind_task,
     kinds_to_check,
+    reported_input_task,
+    reported_inputs,
     statement_task,
 )
 from appsec_review.lean.determination.vocabulary import FunctionRole
 
-from .sources import Code, for_assumption, for_entry, for_harness, for_statement
+from .sources import Code, for_assumption, for_entry, for_harness, for_reported_input, for_statement
 
 
 @dataclass(frozen=True, slots=True)
 class Unasked:
-    """A question that could not be put. Whatever needed its answer stays undecided."""
+    """A question that could not be put. Whatever needed its answer stays undecided.
+
+    ``claim_id`` is set for a reported input, because several findings can dispute the same condition.
+    """
 
     kind: CheckSubject
     subject: str
     reason: str
+    claim_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +93,17 @@ def about_kind(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
     return _checked((kind_task(assumption, code.contract, *for_assumption(code, assumption)),))
 
 
+def about_reported_input(code: Code, claim: Claim, proposition: FrozenProposition, assumption_id: str,
+                         others: Mapping[str, Code] = {}) -> tuple[CheckTask, ...]:
+    """Whether what the finding describes really never happens, as this condition of the contract says."""
+    assumption = code.contract.assumption(assumption_id)
+    if assumption is None:
+        raise ValueError(f"assumption {assumption_id} is not in the contract")
+    return _checked((reported_input_task(
+        claim, proposition, assumption, code.contract, code.manifest, code.graph,
+        *for_reported_input(code, claim, proposition, assumption, others), others=others),))
+
+
 def about_input_limits(code: Code, function_id: str) -> tuple[CheckTask, ...]:
     return _checked((input_limits_task(function_id, code.contract, code.manifest, code.graph,
                                        *for_entry(code, function_id)),))
@@ -122,7 +139,8 @@ def questions_for(components: Iterable[Component], claims: Mapping[str, Claim]) 
     and one about each entry function a failure could start from. The proofs of the facts that a
     statement uses rest on assumptions of their own, so those are asked about too. Functions of another
     contract may keep the same fact, so a contract without statements can get questions as well. A fact
-    about an object is not asked about twice, because it has to be proved anyway.
+    about an object is not asked about twice, because it has to be proved anyway. A condition that a
+    finding disputes gets one more question for each such finding: can what it describes really not happen.
 
     A harness gets one question, one about limits it leaves out, and one more for each limit, assumption
     and chosen state.
@@ -133,7 +151,9 @@ def questions_for(components: Iterable[Component], claims: Mapping[str, Claim]) 
     needed = {name: row.statements() for name, row in asking.items()}
     relied = relied_on(needed, codes)
     for name, row in asking.items():
-        row.assumptions(relied[name], {other: code for other, code in codes.items() if other != name})
+        others = {other: code for other, code in codes.items() if other != name}
+        row.reported_inputs(others)
+        row.assumptions(relied[name], others)
         row.limits_and_harnesses()
     return {name: Questions(tuple(row.tasks), tuple(row.unasked)) for name, row in asking.items()}
 
@@ -144,14 +164,16 @@ class _Asking:
     def __init__(self, component: Component, claims: Mapping[str, Claim]) -> None:
         self._component, self._claims = component, claims
         self._reached: dict[str, None] = {}
+        self._asked: list[tuple[Claim, FrozenProposition]] = []
         self.tasks: list[CheckTask] = []
         self.unasked: list[Unasked] = []
 
-    def _add(self, kind: CheckSubject, subject: str, build: Callable[[], tuple[CheckTask, ...]]) -> bool:
+    def _add(self, kind: CheckSubject, subject: str, build: Callable[[], tuple[CheckTask, ...]],
+             claim_id: str | None = None) -> bool:
         try:
             self.tasks.extend(build())
         except ValueError as problem:
-            self.unasked.append(Unasked(kind, subject, str(problem)[:2000]))
+            self.unasked.append(Unasked(kind, subject, str(problem)[:2000], claim_id))
             return False
         return True
 
@@ -170,7 +192,20 @@ class _Asking:
                     kind, row.proposition_id, partial(about_statement, self._component.code, claim, row)):
                 needed.update(dict.fromkeys(row.assumption_ids))
                 self._reached.update(dict.fromkeys(row.stated_functions))
+                self._asked.append((claim, row))
         return tuple(needed)
+
+    def reported_inputs(self, others: Mapping[str, Code]) -> None:
+        """Two statements about one finding can leave out the same input, which is then asked about once."""
+        code, known = self._component.code, set[tuple[str, str, str | None, tuple[str, ...]]]()
+        for claim, row in self._asked:
+            for name in reported_inputs(row, code.contract):
+                asked = (claim.claim_id, name, row.mapping.derived_failure, tuple(row.stated_functions))
+                if asked in known:
+                    continue
+                known.add(asked)
+                self._add(CheckSubject.REPORTED_INPUT, name, partial(
+                    about_reported_input, code, claim, row, name, others), claim.claim_id)
 
     def assumptions(self, relied: tuple[str, ...], others: Mapping[str, Code]) -> None:
         code = self._component.code
