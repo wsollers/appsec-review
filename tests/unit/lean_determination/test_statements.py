@@ -366,16 +366,19 @@ def test_memory_is_checked_at_a_stop_as_it_is_after_an_exception(asked: Property
         STOPPING.statement(replace(asked, may_throw=False, may_abort=True)).source, "Stopped")
 
 
-@pytest.mark.parametrize(("asked", "part"), [
-    (replace(REFUSES, effect="result.toNat = u8(out)"), "a stop returns no result"),
-    (replace(ensures(COPIED), may_abort=True), "whether that has to be true already when the program stops"),
-    (replace(ensures("u8(out) = 1"), may_abort=True), "whether that has to be true already when the program stops"),
+@pytest.mark.parametrize(("asked", "part", "reason"), [
+    (replace(REFUSES, effect="result.toNat = u8(out)"), "a stop returns no result", V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE),
+    (replace(ensures(COPIED), may_abort=True), "whether that has to be true already when the program stops",
+     V.UndecidedReason.STOP_NOT_ACCEPTED),
+    (replace(ensures("u8(out) = 1"), may_abort=True), "whether that has to be true already when the program stops",
+     V.UndecidedReason.STOP_NOT_ACCEPTED),
 ], ids=["compared-with-memory", "copied", "written"])
-def test_stop_is_refused_where_part_of_the_property_would_go_unchecked(asked: Property, part: str) -> None:
+def test_stop_is_refused_where_part_of_the_property_would_go_unchecked(
+        asked: Property, part: str, reason: V.UndecidedReason) -> None:
     STOPPING.statement(replace(asked, may_abort=False))
     with pytest.raises(NotRendered, match=f"may_abort: .*{part}") as refused:
         STOPPING.statement(asked)
-    assert refused.value.reason is V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE
+    assert refused.value.reason is reason
 
 
 def test_normal_return_has_to_occur_too_when_a_stop_is_accepted() -> None:

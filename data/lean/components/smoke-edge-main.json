@@ -88,5 +88,14 @@
       "subject": "the build that was analysed",
       "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
     }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    }
   ]
 }

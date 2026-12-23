@@ -2300,7 +2300,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "server-address",
@@ -2326,7 +2347,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "server-address-text",
@@ -2352,7 +2394,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-root",
@@ -2385,7 +2448,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-node",
@@ -2417,7 +2501,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-tree",
@@ -2449,7 +2554,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-id",
@@ -2479,7 +2605,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-names",
@@ -2515,7 +2662,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-texts",
@@ -2556,7 +2724,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-motion",
@@ -2593,7 +2782,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-camera",
@@ -2630,7 +2840,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-rotation",
@@ -2667,7 +2898,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "sessions-state",
@@ -2704,7 +2956,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "settings-root",
@@ -2737,7 +3010,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "settings-node",
@@ -2769,7 +3063,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "settings-text",
@@ -2801,7 +3116,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::StudioUdpServer"
+        ],
+        "established_by": [
+          "anonymous-namespace-.StudioUdpServer.StudioUdpServer:eca1a155c0"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.StudioUdpServer.on_state_tick:b45b62b103",
+          "anonymous-namespace-.StudioUdpServer.ensure_session:fb08e07796",
+          "anonymous-namespace-.StudioUdpServer.on_camera_sync:953c3e0e1d",
+          "anonymous-namespace-.StudioUdpServer.on_client_join:eb83e954e9",
+          "anonymous-namespace-.StudioUdpServer.on_ticket_join:db55d67d1e",
+          "anonymous-namespace-.StudioUdpServer.handle_datagram:08c939c9ff",
+          "anonymous-namespace-.StudioUdpServer.on_diag_console:43846432a3"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.StudioUdpServer.-StudioUdpServer:54dc6b2e26"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "session-names",
@@ -2837,7 +3173,20 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::SessionState"
+        ],
+        "established_by": [
+          "anonymous-namespace-.SessionState.SessionState:8067618d39"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.SessionState.-SessionState:b1d0688a28"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "session-roles",
@@ -2868,7 +3217,20 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::SessionState"
+        ],
+        "established_by": [
+          "anonymous-namespace-.SessionState.SessionState:8067618d39"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.SessionState.-SessionState:b1d0688a28"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "session-origin",
@@ -2904,7 +3266,20 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::SessionState"
+        ],
+        "established_by": [
+          "anonymous-namespace-.SessionState.SessionState:8067618d39"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.SessionState.-SessionState:b1d0688a28"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "session-preset",
@@ -2935,7 +3310,20 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::SessionState"
+        ],
+        "established_by": [
+          "anonymous-namespace-.SessionState.SessionState:8067618d39"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.SessionState.-SessionState:b1d0688a28"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "camera-preset",
@@ -2966,7 +3354,20 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::CameraRig"
+        ],
+        "established_by": [
+          "anonymous-namespace-.CameraRig.CameraRig:795576929a"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.CameraRig.-CameraRig:45da195339"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "session-distinct-first",
@@ -3007,7 +3408,20 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::SessionState"
+        ],
+        "established_by": [
+          "anonymous-namespace-.SessionState.SessionState:8067618d39"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.SessionState.-SessionState:b1d0688a28"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "session-distinct-middle",
@@ -3048,7 +3462,20 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::SessionState"
+        ],
+        "established_by": [
+          "anonymous-namespace-.SessionState.SessionState:8067618d39"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.SessionState.-SessionState:b1d0688a28"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "session-distinct-last",
@@ -3089,7 +3516,20 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::SessionState"
+        ],
+        "established_by": [
+          "anonymous-namespace-.SessionState.SessionState:8067618d39"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.SessionState.-SessionState:b1d0688a28"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "datagram-reply",
@@ -3967,6 +4407,24 @@
     {
       "subject": "memory limits of the deployed server",
       "reason": "The deployment files set no memory limit for the game server. If an operator adds one, the assumption that every request for memory succeeds has to be checked again."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat.",
+      "deployed": "gameserver/Dockerfile builds the server with the real nlohmann-json package.",
+      "source_paths": [
+        "third_party/studio_compat"
+      ],
+      "assumptions": []
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang without optimization.",
+      "deployed": "gameserver/Dockerfile builds the server with GCC and -O2.",
+      "assumptions": [],
+      "source_paths": []
     }
   ]
 }
