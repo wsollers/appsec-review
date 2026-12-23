@@ -12,13 +12,13 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 import re
 
-from .bundle import RoundBundle, is_located
+from .bundle import RoundBundle, SavedPart, is_located
 from .claims import Claim, ClaimSource
 from .identity import SnapshotRef, SourceLocation
 from .intake import SourceClaims
 from .inventory import CallGraph
 from .tracing import FollowedClaim, functions_at
-from .upkeep import follow_claims
+from .upkeep import ClaimCase, claim_cases, uncovered_cases
 from .vocabulary import TraceStatus
 
 CARRIED_SOURCE_PREFIX = "previous-round-"
@@ -35,15 +35,23 @@ class ClaimOrigin(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class FollowedRound:
-    """A saved round, and each of its claims by ID in the current code that ``graph`` describes."""
+    """A saved round, or the claims that no saved round of a run had, and each of its claims by ID in
+    the current code."""
 
-    bundle: RoundBundle
-    graph: CallGraph
-    claims: Mapping[str, FollowedClaim]
+    bundle: SavedPart
+    cases: Mapping[str, ClaimCase]
 
     @classmethod
     def of(cls, bundle: RoundBundle, graph: CallGraph) -> FollowedRound:
-        return cls(bundle, graph, follow_claims(bundle, graph))
+        return cls(bundle, claim_cases(bundle, graph))
+
+    @classmethod
+    def of_uncovered(cls, part: SavedPart, graphs: Iterable[CallGraph]) -> FollowedRound:
+        return cls(part, uncovered_cases(part, graphs))
+
+    @property
+    def claims(self) -> dict[str, FollowedClaim]:
+        return {key: row.followed for key, row in self.cases.items()}
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +120,8 @@ class _Joiner:
         for row in previous:
             self._add_round(row)
         self.sources = {row.source.source_id: row.source for row in parts}
-        self.old_functions = {item.key for row in previous for item in row.bundle.inventory.functions}
+        self.old_functions = {item.key for row in previous for inventory in row.bundle.inventories
+                              for item in inventory.functions}
         self.reported_ids = {claim.claim_id for row in parts for claim in row.claims}
         self.assigned: set[str] = set()
         self.continued: set[str] = set()
@@ -124,10 +133,11 @@ class _Joiner:
                 self.by_content[digest].append(claim)
 
     def _add_round(self, row: FollowedRound) -> None:
-        """Rounds of several components share their claims, and each planner needs its own followed claim."""
+        """Rounds that were saved without a run record can share claims, and each planner needs its own
+        followed claim."""
         sources = {source.source_id: source for source in row.bundle.claims.sources}
         for claim in row.bundle.claims.claims:
-            claim_id, followed = claim.claim_id, row.claims[claim.claim_id]
+            claim_id, followed = claim.claim_id, row.cases[claim.claim_id].followed
             known = self.followed.setdefault(claim_id, followed)
             if known.claim.content_sha256 != followed.claim.content_sha256:
                 raise ValueError(f"the previous rounds disagree about claim {claim_id}, so no single claim "
@@ -135,7 +145,7 @@ class _Joiner:
             if known is followed:
                 self.earlier[claim_id] = claim
                 self.earlier_sources[claim_id] = sources[claim.source_id]
-                self.earlier_sets[claim_id] = row.bundle.claims.identity_sha256
+                self.earlier_sets[claim_id] = row.bundle.claims.whole.sha256
 
     def functions(self, claim: Claim) -> frozenset[str]:
         """The compiled functions a report is about, when it is about the current code."""
@@ -255,7 +265,7 @@ def join_claims(parts: Sequence[SourceClaims], previous: Sequence[FollowedRound]
                 graphs: Sequence[CallGraph] = ()) -> tuple[tuple[JoinedClaim, ...], tuple[SourceClaims, ...]]:
     """Every claim of the new round, and the same claims by source, ready for ``combine``.
 
-    ``previous`` has one round for each component and ``graphs`` one graph for each build profile of
+    ``previous`` has every part of the previous run and ``graphs`` one graph for each build profile of
     the current source. Earlier claims that no source reports are carried under a source of their
     own, so that each is decided again and none ends silently.
     """

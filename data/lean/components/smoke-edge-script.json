@@ -1,0 +1,609 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-script",
+  "title": "Smoke C++ edge daemon: the helpers that read the text of a studio command",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "ScriptOp.ScriptOp:8882583e46",
+      "role": "entry",
+      "qualified_name": "ScriptOp::ScriptOp",
+      "linkage_name": "_ZN8ScriptOpC2Ev",
+      "source_path": "src/script.h",
+      "start_line": 5,
+      "end_line": 5,
+      "preconditions": [
+        {
+          "precondition_id": "op-storage",
+          "statement": "The object under construction is 40 bytes of live, aligned memory. Every ScriptOp is a local variable.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "op-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "next_script_op:5ff7e707f1",
+      "role": "entry",
+      "qualified_name": "next_script_op",
+      "linkage_name": "_Z14next_script_opPPKcP8ScriptOp",
+      "source_path": "src/script.cpp",
+      "start_line": 6,
+      "end_line": 23,
+      "preconditions": [
+        {
+          "precondition_id": "cursor-variable",
+          "statement": "cursor is the address of a live, aligned pointer variable.",
+          "lean_expr": "writable(cursor, 8) ∧ aligned(cursor, 8)",
+          "assumption_ids": [
+            "cursor-variable"
+          ]
+        },
+        {
+          "precondition_id": "cursor-text",
+          "statement": "*cursor points into a zero-terminated text apart from the pointer itself.",
+          "lean_expr": "terminated(ptr(cursor)) ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+          "assumption_ids": [
+            "cursor-text"
+          ]
+        },
+        {
+          "precondition_id": "text-length",
+          "statement": "At most 1019 bytes of the text are left.",
+          "lean_expr": "terminated(ptr(cursor)) ∧ strlen(ptr(cursor)) ≤ 1019",
+          "assumption_ids": [
+            "text-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "op-variable",
+          "statement": "op points to a live, aligned ScriptOp of 40 bytes, apart from the pointer behind cursor and from the text.",
+          "lean_expr": "writable(op, 40) ∧ aligned(op, 8) ∧ separate(op, 40, cursor, 8) ∧ separate(op, 40, ptr(cursor), strlen(ptr(cursor)) + 1)",
+          "assumption_ids": [
+            "op-variable"
+          ]
+        },
+        {
+          "precondition_id": "op-text",
+          "statement": "The name and the argument of op are each empty or a readable range.",
+          "lean_expr": "(u64(op) = 0 ∨ readable(ptr(op + 8), u64(op))) ∧ (u64(op + 16) = 0 ∨ readable(ptr(op + 24), u64(op + 16)))",
+          "assumption_ids": [
+            "op-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "read_bounded_int:362762afe3",
+      "role": "entry",
+      "qualified_name": "read_bounded_int",
+      "linkage_name": "_Z16read_bounded_intPPKciiPi",
+      "source_path": "src/script.cpp",
+      "start_line": 25,
+      "end_line": 34,
+      "preconditions": [
+        {
+          "precondition_id": "cursor-variable",
+          "statement": "cursor is the address of a live, aligned pointer variable.",
+          "lean_expr": "writable(cursor, 8) ∧ aligned(cursor, 8)",
+          "assumption_ids": [
+            "cursor-variable"
+          ]
+        },
+        {
+          "precondition_id": "cursor-text",
+          "statement": "*cursor points into a zero-terminated text apart from the pointer itself.",
+          "lean_expr": "terminated(ptr(cursor)) ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+          "assumption_ids": [
+            "cursor-text"
+          ]
+        },
+        {
+          "precondition_id": "text-length",
+          "statement": "At most 1019 bytes of the text are left.",
+          "lean_expr": "terminated(ptr(cursor)) ∧ strlen(ptr(cursor)) ≤ 1019",
+          "assumption_ids": [
+            "text-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "number-variable",
+          "statement": "out points to a live, aligned int, apart from the pointer behind cursor and from the text.",
+          "lean_expr": "writable(out, 4) ∧ aligned(out, 4) ∧ separate(out, 4, cursor, 8) ∧ separate(out, 4, ptr(cursor), strlen(ptr(cursor)) + 1)",
+          "assumption_ids": [
+            "number-variable"
+          ]
+        },
+        {
+          "precondition_id": "number-bounds",
+          "statement": "low and high are one of the pairs of constants that the callers pass.",
+          "lean_expr": "(low.toInt = 0 ∧ high.toInt = 200) ∨ (low.toInt = 0 ∧ high.toInt = 1000) ∨ (low.toInt = 0 ∧ high.toInt = 5000) ∨ (low.toInt = 0 ∧ high.toInt = 3600000) ∨ (low.toInt = 0 ∧ high.toInt = 1073741823) ∨ (low.toInt = 1 ∧ high.toInt = 1073741823) ∨ (low.toInt = 1 ∧ high.toInt = 64) ∨ (low.toInt = 1 ∧ high.toInt = 240) ∨ (low.toInt = 8 ∧ high.toInt = 80) ∨ (low.toInt = 25 ∧ high.toInt = 400)",
+          "assumption_ids": [
+            "number-bounds"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "skip_char:8bc73db47b",
+      "role": "entry",
+      "qualified_name": "skip_char",
+      "linkage_name": "_Z9skip_charPPKcc",
+      "source_path": "src/script.cpp",
+      "start_line": 36,
+      "end_line": 42,
+      "preconditions": [
+        {
+          "precondition_id": "cursor-variable",
+          "statement": "cursor is the address of a live, aligned pointer variable.",
+          "lean_expr": "writable(cursor, 8) ∧ aligned(cursor, 8)",
+          "assumption_ids": [
+            "cursor-variable"
+          ]
+        },
+        {
+          "precondition_id": "cursor-text",
+          "statement": "*cursor points into a zero-terminated text apart from the pointer itself.",
+          "lean_expr": "terminated(ptr(cursor)) ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+          "assumption_ids": [
+            "cursor-text"
+          ]
+        },
+        {
+          "precondition_id": "text-length",
+          "statement": "At most 1019 bytes of the text are left.",
+          "lean_expr": "terminated(ptr(cursor)) ∧ strlen(ptr(cursor)) ≤ 1019",
+          "assumption_ids": [
+            "text-length"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "expected-character",
+          "statement": "expected is one of the characters / b : , + and @.",
+          "lean_expr": "expected.toNat = 47 ∨ expected.toNat = 98 ∨ expected.toNat = 58 ∨ expected.toNat = 44 ∨ expected.toNat = 43 ∨ expected.toNat = 64",
+          "assumption_ids": [
+            "expected-character"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "cursor-variable",
+      "kind": "caller_obligation",
+      "statement": "cursor is the address of a live, aligned pointer variable. Every caller passes the address of its own parameter, and parse_cue_rate passes on the one it was given.",
+      "guarantor": "caller",
+      "guarantor_detail": "The functions behind the studio commands, which call these helpers",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(cursor, 8) ∧ aligned(cursor, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp run_stage_script",
+        "src/leases.cpp run_lease_script",
+        "src/meter.cpp run_window_script and read_level",
+        "src/overlay.cpp run_layer_script and render_caption",
+        "src/timeline.cpp run_track_script, locate_cue, snap_mark and parse_cue_rate",
+        "src/protocol.cpp run_notice_script"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "f985cf06c19c38b2d21223214df6890b7c97007ab365a6fabfab68e29d78dae8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "49fb8488822a8d9df581032304f03586fb90f152cc3842d38edddf11040a0a4e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_Z9skip_charPPKcc",
+          "sha256": "35ba5cebb408e3500649f5e33cd2f40e9e5e6db05ed29d14b9196a4297df580d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114parse_cue_rateEPPKcPNS_7CueRateE@src/timeline.cpp",
+          "sha256": "2c03130d97bb3a47540621f9610afefc8c6ee78687cf6148fe4d4975b7d50388"
+        }
+      ]
+    },
+    {
+      "assumption_id": "cursor-text",
+      "kind": "data_invariant",
+      "statement": "The pointer that cursor refers to points into a zero-terminated text that does not overlap the pointer itself. Each function behind a studio command starts with the text it was given, which makes this true before the first call, and passes the address of that same pointer to every later call. next_script_op, read_bounded_int and skip_char move the pointer forward and have to keep it inside the text or at its zero byte. No other code writes it. No function of this contract makes the fact true, so it counts as unproved.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "next_script_op, read_bounded_int and skip_char, the only functions that move the pointer",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(cursor)) ∧ separate(ptr(cursor), strlen(ptr(cursor)) + 1, cursor, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op, read_bounded_int and skip_char",
+        "src/staging.cpp run_stage_script",
+        "src/leases.cpp run_lease_script",
+        "src/meter.cpp run_window_script and read_level",
+        "src/overlay.cpp run_layer_script and render_caption",
+        "src/timeline.cpp run_track_script, locate_cue, snap_mark and parse_cue_rate",
+        "src/protocol.cpp run_notice_script"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "b1f58c76facec0187ae0bc58fb43cba745171da99b9f387187d1b52c82197952"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "03d0428e06b86013bce46cac2f5f82f5f395a89e8600aa9c5863890f8fc05572"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z9skip_charPPKcc",
+          "sha256": "d42ff255a2929114ad9633e9f86d925316d8fffa3ded85778f75015f1fedd90c"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "next_script_op:5ff7e707f1",
+          "read_bounded_int:362762afe3",
+          "skip_char:8bc73db47b"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "text-length",
+      "kind": "caller_obligation",
+      "statement": "At most 1019 bytes of the text are left. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them. The shortest command word that leads here, CUE, and the space after it take 4. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(cursor)) ∧ strlen(ptr(cursor)) ≤ 1019",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z9skip_charPPKcc",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "op-variable",
+      "kind": "caller_obligation",
+      "statement": "op points to a live, aligned ScriptOp of 40 bytes that overlaps neither the pointer behind cursor nor the text. Every caller passes a local variable of its own, and the text lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "The functions behind the studio commands, which call next_script_op with a local ScriptOp",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(op, 40) ∧ aligned(op, 8) ∧ separate(op, 40, cursor, 8) ∧ separate(op, 40, ptr(cursor), strlen(ptr(cursor)) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp run_stage_script",
+        "src/leases.cpp run_lease_script",
+        "src/meter.cpp run_window_script and read_level",
+        "src/overlay.cpp run_layer_script and render_caption",
+        "src/timeline.cpp run_track_script, locate_cue, snap_mark and parse_cue_rate",
+        "src/protocol.cpp run_notice_script",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "op-text",
+      "kind": "data_invariant",
+      "statement": "The name and the argument of a ScriptOp are each empty or a range of bytes that can be read. Its constructor makes both empty. next_script_op has to keep this: it stores ranges inside the text, or leaves the ScriptOp alone when the text has ended. No other code writes a ScriptOp. The text stays where it is until the request has been answered.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The constructor of ScriptOp and next_script_op, the only code that writes a ScriptOp",
+      "formal_role": "hypothesis",
+      "lean_expr": "(u64(op) = 0 ∨ readable(ptr(op + 8), u64(op))) ∧ (u64(op + 16) = 0 ∨ readable(ptr(op + 24), u64(op + 16)))",
+      "origin": "model",
+      "source_refs": [
+        "src/script.h struct ScriptOp",
+        "src/script.cpp next_script_op",
+        "src/staging.cpp run_stage_script",
+        "src/leases.cpp run_lease_script",
+        "src/meter.cpp run_window_script and read_level",
+        "src/overlay.cpp run_layer_script and render_caption",
+        "src/timeline.cpp run_track_script, locate_cue, snap_mark and parse_cue_rate",
+        "src/protocol.cpp run_notice_script"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "b1f58c76facec0187ae0bc58fb43cba745171da99b9f387187d1b52c82197952"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN8ScriptOpC2Ev",
+          "sha256": "116b4d6de342860a9304a181afad6001ccadbdcfcddf8f4c26f43e4a1f7d2e59"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "ScriptOp"
+        ],
+        "established_by": [
+          "ScriptOp.ScriptOp:8882583e46"
+        ],
+        "kept_by": [
+          "next_script_op:5ff7e707f1"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "ScriptOp.ScriptOp:8882583e46",
+            "lean_expr": "(u64(this_) = 0 ∨ readable(ptr(this_ + 8), u64(this_))) ∧ (u64(this_ + 16) = 0 ∨ readable(ptr(this_ + 24), u64(this_ + 16)))"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "number-variable",
+      "kind": "caller_obligation",
+      "statement": "out points to a live, aligned int that overlaps neither the pointer behind cursor nor the text. Every caller passes a local variable or a field of one, and the text lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "The functions behind the studio commands, which call read_bounded_int with an int of their own",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 4) ∧ aligned(out, 4) ∧ separate(out, 4, cursor, 8) ∧ separate(out, 4, ptr(cursor), strlen(ptr(cursor)) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp read_level",
+        "src/overlay.cpp render_caption",
+        "src/timeline.cpp locate_cue, snap_mark and parse_cue_rate",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "number-bounds",
+      "kind": "caller_obligation",
+      "statement": "low and high are one of the ten pairs of constants that the callers pass: 0 and 200, 0 and 1000, 0 and 5000, 0 and 3600000, 0 and 1073741823, 1 and 1073741823, 1 and 64, 1 and 240, 8 and 80 or 25 and 400.",
+      "guarantor": "caller",
+      "guarantor_detail": "read_level, render_caption, locate_cue, snap_mark and parse_cue_rate, which pass constants",
+      "formal_role": "hypothesis",
+      "lean_expr": "(low.toInt = 0 ∧ high.toInt = 200) ∨ (low.toInt = 0 ∧ high.toInt = 1000) ∨ (low.toInt = 0 ∧ high.toInt = 5000) ∨ (low.toInt = 0 ∧ high.toInt = 3600000) ∨ (low.toInt = 0 ∧ high.toInt = 1073741823) ∨ (low.toInt = 1 ∧ high.toInt = 1073741823) ∨ (low.toInt = 1 ∧ high.toInt = 64) ∨ (low.toInt = 1 ∧ high.toInt = 240) ∨ (low.toInt = 8 ∧ high.toInt = 80) ∨ (low.toInt = 25 ∧ high.toInt = 400)",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp read_level: kFullLevel, kMaxHeadroom",
+        "src/overlay.cpp render_caption: kMinCaptionCols, kMaxCaptionCols",
+        "src/timeline.cpp locate_cue: kMaxLeadMs, kMaxCueMs",
+        "src/timeline.cpp snap_mark: kMaxMark",
+        "src/timeline.cpp parse_cue_rate"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z16read_bounded_intPPKciiPi",
+          "sha256": "49fb8488822a8d9df581032304f03586fb90f152cc3842d38edddf11040a0a4e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "expected-character",
+      "kind": "caller_obligation",
+      "statement": "expected is one of the characters / b : , + and @. Every caller passes a character constant, never the zero byte.",
+      "guarantor": "caller",
+      "guarantor_detail": "read_level, render_caption, locate_cue, snap_mark and parse_cue_rate, which pass constants",
+      "formal_role": "hypothesis",
+      "lean_expr": "expected.toNat = 47 ∨ expected.toNat = 98 ∨ expected.toNat = 58 ∨ expected.toNat = 44 ∨ expected.toNat = 43 ∨ expected.toNat = 64",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp read_level",
+        "src/overlay.cpp render_caption",
+        "src/timeline.cpp locate_cue, snap_mark and parse_cue_rate"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z9skip_charPPKcc",
+          "sha256": "35ba5cebb408e3500649f5e33cd2f40e9e5e6db05ed29d14b9196a4297df580d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "op-storage",
+      "kind": "caller_obligation",
+      "statement": "The object under construction is 40 bytes of live, aligned memory. Every ScriptOp is a local variable.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler, which reserves the variable",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/script.h struct ScriptOp",
+        "src/staging.cpp run_stage_script",
+        "src/leases.cpp run_lease_script",
+        "src/meter.cpp run_window_script and read_level",
+        "src/overlay.cpp run_layer_script and render_caption",
+        "src/timeline.cpp run_track_script, locate_cue, snap_mark and parse_cue_rate",
+        "src/protocol.cpp run_notice_script"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8ScriptOpC2Ev",
+          "sha256": "2c3da3be7f5bc052cd745820471efc1a26a120a6fb241aade5db469e06be0df6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:strcspn",
+      "kind": "library_behavior",
+      "statement": "strcspn counts the bytes at the start of a zero-terminated string that do not occur in the second one, which has to be zero-terminated too. The count is at most the length of the string. If the second string is a single character, the byte after the counted ones is that character or the zero byte. It changes no memory. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures result.toNat ≤ strlen(arg1) ∧ (u8(arg2) = 0 ∨ u8(arg2 + 1) ≠ 0 ∨ u8(arg1 + result.toNat) = 0 ∨ u8(arg1 + result.toNat) = u8(arg2))",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: strcspn"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "strcspn",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:__isoc23_strtol",
+      "kind": "library_behavior",
+      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. It changes nothing else except errno. The program reads errno only through __errno_location, and the assumption about that function covers the change. This covers calls with base 10 and an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8); changes arg2, 8; ensures 0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0)",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp read_bounded_int: strtol",
+        "src/script.cpp next_script_op: strtol"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "__isoc23_strtol",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:memchr",
+      "kind": "library_behavior",
+      "statement": "memchr looks for the byte arg2 among the arg3 bytes at arg1, which have to be set. It returns the address of the first one, or null if there is none. It changes no memory. The formal text covers byte values from 0 to 255 and does not say that null means there is none. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires initialized(arg1, arg3.toNat) ∧ arg2.toNat ≤ 255; ensures result = null ∨ (0 ≤ distance(arg1, result) ∧ distance(arg1, result) < arg3.toNat ∧ u8(result) = arg2.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: std::string_view::find"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "memchr",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZSt24__throw_out_of_range_fmtPKcz",
+      "kind": "library_behavior",
+      "statement": "std::__throw_out_of_range_fmt always throws a std::out_of_range, or a std::bad_alloc if memory has run out, and never returns. No clause can say that a call never returns, so the formal text allows both. The call takes a format text, the name of the function that failed and two numbers. std::string_view::substr makes it only if the position is behind the end.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C++ library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns or throws; requires terminated(arg1) ∧ terminated(arg2); creates",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: std::string_view::substr"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZSt24__throw_out_of_range_fmtPKcz",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "cpp-library",
+      "analysed": "The C++ library of GCC in the image the program is built in. Its std::string_view holds the length in the first 8 bytes and the pointer in the next 8.",
+      "deployed": "Not known: nothing in the repository names the C++ library that the daemon is built with. Another one can store them the other way round.",
+      "assumptions": [
+        "op-text"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

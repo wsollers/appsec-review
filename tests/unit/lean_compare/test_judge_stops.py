@@ -55,3 +55,28 @@ def test_an_undefined_read_before_the_end_must_be_in_the_model(function: str, re
     run.memory = Run("report", report={"tool": "memory", "message": "use-of-uninitialized-value",
                                        "frames": [[function, "/target/a.c", 2]]})
     assert judge(run, parse(MODEL)[1], None, CASE).result == result
+
+
+@pytest.mark.parametrize("code", [1009, 1014, 1024], ids=["kill", "alarm", "processor"])
+def test_a_native_run_stopped_by_a_limit_says_nothing_about_the_model(code: int) -> None:
+    run = Run("report", report={"tool": "signal", "message": "", "code": code, "frames": []})
+    assert judge(run, parse("1.0.0 ub oobRead m 3")[1], None, CASE).result == "failed"
+
+
+@pytest.mark.parametrize("line", ["out of memory", None], ids=["ended", "missing"])
+def test_a_value_counts_only_if_the_search_for_indeterminate_reads_finished(line: str | None) -> None:
+    run = parse("1.0 ok i 5")[1]
+    model = parse("1.0.0 ok i 5")[1]
+    run.memory = parse("1.0 ok")[1]
+    assert judge(run, model, None, CASE).result == "value"
+    report = {"tool": "asan", "message": line, "frames": []}
+    run.memory = Run("report", report=report) if line else Run("harness", "memory build failed")
+    assert judge(run, model, None, CASE).result == "inconclusive"
+
+
+def test_a_program_that_ends_itself_ends_the_search_too() -> None:
+    run = native()
+    run.memory = Run("report", report={"tool": "signal", "message": "", "code": 1006, "frames": []})
+    assert judge(run, parse(MODEL)[1], None, CASE).result == "error"
+    run.memory = Run("report", report={"tool": "asan", "message": "out of memory", "frames": []})
+    assert judge(run, parse(MODEL)[1], None, CASE).result == "inconclusive"

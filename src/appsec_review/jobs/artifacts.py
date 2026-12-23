@@ -3883,6 +3883,72 @@ LEAN_DETERMINATION_TOOL_IO = Artifact(
     description='Model requests and answers, refused proofs, checker and native output, and container receipts.',
 )
 
+# 43g. job_lean_round_record
+LEAN_RUN_RECORD = Artifact(
+    job='job_lean_round_record',
+    name='lean_run_record',
+    pattern='.',
+    kind='dir',
+    optional=True,
+    schema='appsec-review/lean-run-record/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='The saved run: run.json names the round of each contract and holds the claims that no round has, with their records beside it.',
+)
+LEAN_ROUND_BUNDLE = Artifact(
+    job='job_lean_round_record',
+    name='lean_round_bundle',
+    pattern='.',
+    kind='dir',
+    optional=True,
+    schema='appsec-review/lean-round-bundle/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='One folder for each component contract with everything its round decided and rests on. A later run starts from it.',
+)
+LEAN_MAINTENANCE_ROUND = Artifact(
+    job='job_lean_round_record',
+    name='lean_maintenance_round',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-maintenance-round/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='What the round of one component contract kept, made again, decided or ended, and its cost. The same record as in its bundle.',
+)
+LEAN_NEXT_RUN_SETTINGS = Artifact(
+    job='job_lean_round_record',
+    name='lean_next_run_settings',
+    pattern='next-run.toml',
+    kind='file',
+    optional=True,
+    schema='appsec-review/lean-next-run-settings/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='The previous_run and previous_rounds settings with which a later run continues from this one.',
+)
+
 # 44. job_poc_generation
 POC_GENERATION_SUMMARY = Artifact(
     job='job_poc_generation',
@@ -4512,6 +4578,12 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_PROOF_SOURCE,
         LEAN_DETERMINATION_ROUND_ITEMS,
         LEAN_DETERMINATION_TOOL_IO,
+    ),
+    "job_lean_round_record": (
+        LEAN_RUN_RECORD,
+        LEAN_ROUND_BUNDLE,
+        LEAN_MAINTENANCE_ROUND,
+        LEAN_NEXT_RUN_SETTINGS,
     ),
     "job_poc_generation": (
         POC_GENERATION_SUMMARY,
