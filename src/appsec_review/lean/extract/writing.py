@@ -42,6 +42,8 @@ NOTHING: Origins = frozenset()
 
 _NAME = re.compile(r'@(?:"(?:[^"\\]|\\.)*"|[-\w$.]+)')
 _STORES = re.compile(rb"%[^a-zA-HJ-Z%]*(?:hh?|ll?|[qjztLZ]|wf?\d+)?n")
+#: Assembly outside functions that only makes a symbol visible, or not. ``<iostream>`` has one such line.
+_VISIBLE = re.compile(r"\s*\.(?:globl|global|hidden)\s+[\w$.]+\s*")
 _DROPS = {"br", "switch", "fence", "unreachable", "icmp", "fcmp"}
 #: Intrinsics that write nothing although they are given a pointer.
 _READS = (
@@ -150,7 +152,7 @@ class Writing:
         if program.incomplete:
             return f"{next(iter(program.incomplete))} is missing from the compiled code"
         for unit, digests in program.digests.items():
-            if digests.m.module_asm:
+            if digests.m.module_asm and self._assembled(unit):
                 return f"{unit} has assembly code outside of any function"
             for name in digests.m.aliases:
                 if digests.m.resolve(name) in digests.m.globals_text and name not in digests.m.internal_aliases:
@@ -161,6 +163,10 @@ class Writing:
         if taken := sorted(TAKES_MORE.intersection(used)):
             return f"the program calls {taken[0]}, so library functions can use its code or memory later"
         return ""
+
+    def _assembled(self, unit: str) -> bool:
+        lines = re.findall(r'^module asm "(.*)"', self.program.capture.units[unit].text(), re.MULTILINE)
+        return not lines or any(not _VISIBLE.fullmatch(line) for line in lines)
 
     # -- what a function writes
 

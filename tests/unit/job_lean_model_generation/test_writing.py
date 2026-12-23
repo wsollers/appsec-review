@@ -87,8 +87,9 @@ def test_a_table_and_a_returned_address_also_let_a_variable_out(tmp_path: Path) 
 ], ids=["reads", "fills", "scans", "prints", "counts", "unknown-format", "finds", "fresh", "errno", "end-pointer"])
 def test_library_functions_write_only_where_the_table_says(tmp_path: Path, code: str, names: str) -> None:
     texts = r'plain top constant [6 x i8] c"%s %%n"', r'counts top constant [6 x i8] c"%d%hn\00"'
+    header = "iostream assembly .globl _ZSt21ios_base_library_initv"
 
-    assert changed(tmp_path, "work", ir(code), *texts).names == tuple(names.split())
+    assert changed(tmp_path, "work", ir(code), *texts, header).names == tuple(names.split())
 
 
 @pytest.mark.parametrize("lines, reason", [
@@ -98,7 +99,7 @@ def test_library_functions_write_only_where_the_table_says(tmp_path: Path, code:
     ([ir("%v = freeze i32 %x")], "work has a part that cannot be read here"),
     ([ir("call void @llvm.masked.store.v2i32.p0(<2 x i32> zeroinitializer, ptr @count, i32 4, <2 x i1> zeroinitializer)")],
      "work uses llvm.masked.store.v2i32.p0, and nothing here says what that writes"),
-    (["work and 1", "text assembly .globl low"], "a.cpp has assembly code outside of any function"),
+    (["work and 1", "text assembly low: jmp high"], "a.cpp has assembly code outside of any function"),
     (["work and 1", "second top alias i32, ptr @count"], "a.cpp gives a variable the second name second"),
     (["work and 1", "malloc and 1"], "the program has its own malloc, which library functions call too"),
     (["work and 1", "other call _ZSt15set_new_handlerPFvvE"],
