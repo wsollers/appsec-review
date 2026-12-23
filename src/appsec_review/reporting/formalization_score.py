@@ -186,9 +186,8 @@ def settle(answer: Answer | None, *, unasked: bool, first_try: bool = False) -> 
     if answer.outcome == REFUTED:
         return REFUTED if yes(answer.statement) and yes(answer.assumptions) else UNDECIDED
     if answer.outcome == CONFIRMED:
-        entered = answer.started_at == "program" or (
-            answer.started_at == "entry" and yes(answer.input_limits) and yes(answer.setup))
-        return CONFIRMED if yes(answer.statement) and entered else UNDECIDED
+        entered = answer.started_at == "program" or answer.started_at == "entry" and yes(answer.input_limits)
+        return CONFIRMED if yes(answer.statement) and entered and yes(answer.setup) else UNDECIDED
     return answer.outcome
 
 
@@ -214,6 +213,12 @@ def wrongly_dismissed(case: Case, method: str) -> bool:
     names = REFUTING_TOOLS if method == COMBINED else (method,)
     return any(row.outcome in (REFUTED, REMOVED, SAYS_NOT_REAL) for name in names
                if (row := case.answers.get(name)) is not None)
+
+
+def could_read(case: Case, method: str) -> bool:
+    """Whether the method got as far as a statement or a harness. The combined check needs a tool that can refute."""
+    names = REFUTING_TOOLS if method == COMBINED else (method,)
+    return any((answer := case.answers.get(name)) is not None and answer.modelled for name in names)
 
 
 def evidence_failures(case: Case, method: str) -> tuple[str, ...]:
@@ -287,6 +292,7 @@ def tally(cases: Iterable[Case], method: str, *, first_try: bool = False) -> dic
                                           for case, value in found),
         "real_wrongly_refuted": _rate(sum(wrongly_dismissed(case, method) for case in real), len(real)),
         "undecided": sum(value in (UNDECIDED, REMOVED) for _, value in found),
+        "could_read": sum(could_read(case, method) for case in rows),
         "undecided_reasons": {} if method == COMBINED else _why_undecided(rows, method, first_try),
         "refutations_not_checked": states["not_checked"], "refutations_rejected": states["rejected"],
         "undecided_only_for_internal_start": sum(
@@ -362,6 +368,25 @@ def cost_summary(item: FindingSet, method: str) -> dict[str, Any]:
             "settled": settled, "median_wall_ms": median(row.cost.wall_ms for row in given) if given else None,
             "wall_ms_per_settled": total.wall_ms / settled if settled else None,
             "build": asdict(source.build) if source and source.build else None}
+
+
+def refutation_errors(cases: Iterable[Case], method: str) -> dict[str, Any]:
+    """How many refutations were of real issues, for those that rest on judged callers and for the others."""
+    rows = [(case, answer) for case in cases if case.label.scored
+            and (answer := case.answers.get(method)) is not None and answer.outcome == REFUTED]
+    return {name: _rate(sum(case.label.label == REAL for case, _ in part), len(part)) for name, part in (
+        ("judged_callers", [row for row in rows if row[1].judged_callers]),
+        ("others", [row for row in rows if not row[1].judged_callers]))}
+
+
+def without_judged_callers(item: FindingSet) -> FindingSet:
+    """The same answers, with every refutation that rests on judged callers left undecided."""
+    def changed(row: Answer) -> Answer:
+        return replace(row, outcome=UNDECIDED) if row.outcome == REFUTED and row.judged_callers else row
+
+    return replace(item, cases=tuple(replace(
+        case, answers={name: changed(row) for name, row in case.answers.items()},
+        before=changed(case.before) if case.before else None) for case in item.cases))
 
 
 # -- change rounds ---------------------------------------------------------------------------------------
@@ -570,6 +595,17 @@ def verdict_notes(name: str, verdict: Mapping[str, Any], readings: Iterable[Mapp
     return notes
 
 
+def readable_note(cases: Iterable[Case]) -> list[str]:
+    """The comparison with the best non-Lean check where a tool that can refute could read the code."""
+    rows = [case for case in cases if case.label.scored and case.label.in_scope]
+    if _missing(rows, (PIPELINE, *REFUTING_TOOLS)):
+        return []
+    part = [case for case in rows if could_read(case, COMBINED)]
+    both = compare(part, PIPELINE, COMBINED)
+    return [f"CBMC or ESBMC could read the code for {len(part)} of {len(rows)} findings. On those, only the pipeline "
+            f"was right on {both['only_left']} and only the best non-Lean check on {both['only_right']}."]
+
+
 def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wrong: int) -> dict[str, dict[str, Any]]:
     """The two comparisons on the harder Smoke C++ cases, each with both sides' scores."""
     rows, result = [case for case in cases if case.label.scored and case.label.in_scope], {}
@@ -579,25 +615,31 @@ def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wron
                  f"{sum(is_right(case, PIPELINE, unasked=False) for case in rows)} and {_RIVALS[rival]} on "
                  f"{sum(is_right(case, rival, unasked=False) for case in rows)}.",
                  f"Real cases wrongly dismissed: {counts['real_wrongly_refuted']} by the pipeline, "
-                 f"{sum(wrongly_dismissed(case, rival) for case in rows)} by {_RIVALS[rival]}."]
+                 f"{sum(wrongly_dismissed(case, rival) for case in rows)} by {_RIVALS[rival]}.",
+                 *(readable_note(rows) if rival == COMBINED else [])]
         result[name] = {**found, "notes": notes if found["rule"] else [], "readings": []}
     return result
 
 
-def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
-    """How often the checking agent accepted a statement that does not match its finding."""
-    if raw is None:
-        return {"wrong": 0, "matching": 0}
-    require_schema(raw, PLANTED_SCHEMA)
+def _planted(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     said: dict[str, list[CheckAnswer]] = {"wrong": [], "matching": []}
-    for row in raw["statements"]:
+    for row in rows:
         said[one_of(row["kind"], ("wrong", "matching"), "planted kind")].append(CheckAnswer(row["answer"]))
     accepted = sum(row is CheckAnswer.YES for row in said["wrong"])
-    known = raw.get("known_inputs", [])
     return {
         "wrong": len(said["wrong"]), "matching": len(said["matching"]), "wrong_accepted": accepted,
         "wrong_accepted_rate": _rate(accepted, len(said["wrong"])) if len(said["wrong"]) >= MIN_PLANTED else None,
-        "matching_rejected": sum(row is not CheckAnswer.YES for row in said["matching"]),
+        "matching_rejected": sum(row is not CheckAnswer.YES for row in said["matching"])}
+
+
+def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """How often the checking agent accepted a wrong statement, or a false fact about callers."""
+    if raw is None:
+        return {**_planted(()), "caller_facts": _planted(())}
+    require_schema(raw, PLANTED_SCHEMA)
+    known = raw.get("known_inputs", [])
+    return {
+        **_planted(raw["statements"]), "caller_facts": _planted(raw.get("caller_facts", ())),
         "known_inputs": len(known),
         "known_inputs_accepted_but_not_broken": sum(row["accepted"] and not row["breaks_statement"] for row in known),
     }
@@ -625,6 +667,56 @@ def _score_list(item: FindingSet) -> dict[str, Any]:
             for case in item.cases for name in given if (found := evidence_failures(case, name))]}
 
 
+def _safeties(sets: Sequence[FindingSet]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Safety over everything but the harder cases, and over those alone if there are any."""
+    main, harder = ({name: safety(part, certain=name == "certain") for name in ("certain", "all")} for part in (
+        [item for item in sets if item.source != HARDER], [item for item in sets if item.source == HARDER]))
+    return main, harder if any(item.source == HARDER for item in sets) else None
+
+
+def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[str, Any]]:
+    counts, harder_counts = _safeties(sets)
+    result: dict[str, dict[str, Any]] = {}
+    for name, source in (("value", FIX_HISTORY), ("added_over_github", GITHUB)):
+        rows = latest(item for item in sets if item.source == source)
+        if not rows:
+            continue
+        certain = [case for case in rows if case.label.certain]
+        main, wider = (
+            decide_value(part, counts[kind], planted_wrong) if source == FIX_HISTORY
+            else decide_github(part, planted_wrong) for part, kind in ((certain, "certain"), (rows, "all")))
+        readings = against_readings(certain)
+        result[name] = {
+            **main, "notes": verdict_notes(name, main, readings, not _missing(certain, TOOLS)) + (
+                readable_note(certain) if name == "value" else []),
+            "with_judgment_calls": wider, "readings": readings}
+    if harder_counts:
+        rows = latest(item for item in sets if item.source == HARDER)
+        certain = [case for case in rows if case.label.certain]
+        main_pair, wider_pair = (decide_harder(part, harder_counts[kind], planted_wrong)
+                                 for part, kind in ((certain, "certain"), (rows, "all")))
+        result.update({name: {**row, "with_judgment_calls": wider_pair[name]} for name, row in main_pair.items()})
+        missed = harder_counts["all"]["real_wrongly_refuted"]
+        if missed and "value" in result:
+            result["value"]["notes"].insert(
+                0, f"On the separate list of harder Smoke C++ cases, the pipeline wrongly refuted {missed} real "
+                   f"case{'s' if missed > 1 else ''}. This verdict does not count that list.")
+    return result
+
+
+def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
+    result = []
+    for name, part in (("all but the harder cases", [item for item in sets if item.source != HARDER]),
+                       ("harder cases", [item for item in sets if item.source == HARDER])):
+        cases = [case for item in part for case in item.cases]
+        for method in (PIPELINE, *REFUTING_TOOLS):
+            wider = refutation_errors(cases, method)
+            if any(row["of"] for row in wider.values()):
+                result.append({"lists": name, "method": method, "all": wider, "certain": refutation_errors(
+                    (case for case in cases if case.label.certain), method)})
+    return result
+
+
 def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = None,
           causes: Mapping[tuple[str, str], str] | None = None) -> dict[str, Any]:
     tested, causes = planted_summary(planted), causes or {}
@@ -637,41 +729,20 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
             result["across_rounds"].append({
                 "target": target, "source": source, "rounds": [item.round for item in group],
                 "safety": safety(group, certain=True), "latest": tally(newest, PIPELINE)})
-    harder = [item for item in sets if item.source == HARDER]
-    kinds = ("certain", "all")
-    result["safety"] = {name: safety((item for item in sets if item.source != HARDER), certain=name == "certain")
-                        for name in kinds}
-    result["harder_safety"] = {name: safety(harder, certain=name == "certain") for name in kinds} if harder else None
+    result["safety"], result["harder_safety"] = _safeties(sets)
     result["wrong_refutations"] = [
         {"list_id": item.list_id, "round": item.round, "finding_id": case.label.finding_id,
          "certain": case.label.certain,
          "accepted_by_check": _refutation_state(case.answers[PIPELINE]) == "accepted",
+         "judged_callers": case.answers[PIPELINE].judged_callers,
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
         for item in sets for case in item.cases if wrongly_dismissed(case, PIPELINE)]
-    for name, source in (("value", FIX_HISTORY), ("added_over_github", GITHUB)):
-        rows = latest(item for item in sets if item.source == source)
-        if not rows:
-            continue
-        certain = [case for case in rows if case.label.certain]
-        main, wider = (
-            decide_value(part, result["safety"][kind], tested["wrong"]) if source == FIX_HISTORY
-            else decide_github(part, tested["wrong"]) for part, kind in ((certain, "certain"), (rows, "all")))
-        readings = against_readings(certain)
-        result["verdicts"][name] = {
-            **main, "notes": verdict_notes(name, main, readings, not _missing(certain, TOOLS)),
-            "with_judgment_calls": wider, "readings": readings}
-    if harder:
-        rows = latest(harder)
-        certain = [case for case in rows if case.label.certain]
-        main_pair, wider_pair = (decide_harder(part, result["harder_safety"][kind], tested["wrong"])
-                                 for part, kind in ((certain, "certain"), (rows, "all")))
-        result["verdicts"].update({name: {**row, "with_judgment_calls": wider_pair[name]}
-                                   for name, row in main_pair.items()})
-        missed = result["harder_safety"]["all"]["real_wrongly_refuted"]
-        if missed and "value" in result["verdicts"]:
-            result["verdicts"]["value"]["notes"].insert(
-                0, f"On the separate list of harder Smoke C++ cases, the pipeline wrongly refuted {missed} real "
-                   f"case{'s' if missed > 1 else ''}. This verdict does not count that list.")
+    result["refutations"] = _refutations(sets)
+    result["verdicts"] = _verdicts(sets, tested["wrong"])
+    judged = any(row["all"]["judged_callers"]["of"] for row in result["refutations"])
+    without = _verdicts([without_judged_callers(item) for item in sets], tested["wrong"]) if judged else {}
+    for name, row in result["verdicts"].items():
+        row["without_judged_callers"] = without.get(name)
     return result
 
 

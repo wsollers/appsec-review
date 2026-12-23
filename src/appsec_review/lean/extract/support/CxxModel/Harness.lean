@@ -119,7 +119,7 @@ def showOutcome : Outcome (List Val) → String
   | .ok vs m => s!"ok {" ".intercalate (vs.map showVal)}{showMem m}"
   | .threw p m => s!"threw {exnType m p}{showMem m}"
   | .ub k s => s!"ub {((repr k).pretty.splitOn ".").getLast!} {s.fn} {s.id}"
-  | .aborted w => s!"aborted {w}"
+  | .aborted w m => s!"aborted {w}{showMem m}"
   | .stuck w s => s!"stuck {if s.fn == "" then "-" else s.fn} {s.id} {w}"
   | .outOfFuel => "fuel"
 

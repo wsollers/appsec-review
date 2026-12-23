@@ -15,7 +15,7 @@ import pytest
 from appsec_review.lean.compare.judge import Case, Run
 from appsec_review.lean.compare.run import Comparer
 from appsec_review.lean.determination import counterexample as C
-from appsec_review.lean.determination.component import ContractFunction
+from appsec_review.lean.determination.component import ContractFunction, Precondition
 from appsec_review.lean.determination.counterexample import (
     Assumptions,
     Budget,
@@ -31,6 +31,7 @@ from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ModelFunction
 from appsec_review.lean.determination.proposition import LeanStatement
 from appsec_review.lean.determination.vocabulary import (
+    AssumptionKind,
     FunctionRole,
     ModelErrorKind,
     ReproductionLevel,
@@ -318,6 +319,26 @@ def test_a_failure_the_native_code_does_not_show_is_not_as_claimed(tmp_path: Pat
     assert result.disagreements
 
 
+def test_a_read_no_build_can_check_is_not_counted_as_a_disagreement(tmp_path: Path) -> None:
+    def undefined(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+        allowed, holds, outcome = careful(far, room, n)
+        return allowed, holds and n > 0, outcome if n else "ub uninitRead {tag} {site}"
+
+    def quiet(symbol: str, room: int, n: int) -> Run:
+        return replace(native(symbol, room, n), memory=Run("ok"))
+
+    seen = []
+    for name, inside in (("target", False), ("library", True)):
+        asked = question(tmp_path / name, lean=undefined, native=quiet)
+        module = asked.comparer.library.module((UNIT, "item"))
+        if inside:
+            object.__setattr__(module, "inside_library", frozenset(range(len(module.sites))))
+        result = search(asked, FEW)
+        assert result.failing and not result.as_claimed
+        seen.append(bool(result.disagreements))
+    assert seen == [True, False]
+
+
 def stopped(*_: object) -> Run:
     raise RuntimeError("the native address build answered 3 of 60 cases.")
 
@@ -413,6 +434,31 @@ def level(question: Question) -> tuple[ReproductionLevel, tuple[str, ...]]:
 def test_a_direct_call_is_at_entry_level_only_for_an_entry_function(tmp_path: Path) -> None:
     assert level(question(tmp_path / "a", role=FunctionRole.ENTRY)) == (ReproductionLevel.COMPONENT_ENTRY, ())
     assert level(question(tmp_path / "b")) == (ReproductionLevel.FUNCTION_HARNESS, ("no entry function was given",))
+
+
+def test_a_call_to_another_compiled_version_is_not_at_entry_level(tmp_path: Path) -> None:
+    asked = question(tmp_path, role=FunctionRole.ENTRY)
+
+    def picking(unit: str) -> Question:
+        first, *rest = asked.contract.functions
+        return replace(asked, contract=replace(asked.contract, functions=(replace(first, unit=unit), *rest)))
+
+    assert picking(UNIT).level(asked.start) is ReproductionLevel.COMPONENT_ENTRY
+    assert picking("src/other.c").level(asked.start) is ReproductionLevel.FUNCTION_HARNESS
+
+
+def test_the_state_the_run_puts_in_place_is_recorded(tmp_path: Path) -> None:
+    asked = question(tmp_path, role=FunctionRole.ENTRY)
+    base = Target().assumption
+    kinds = {"state": AssumptionKind.DATA_INVARIANT, "config": AssumptionKind.ENVIRONMENT,
+             "length": AssumptionKind.CALLER_OBLIGATION, "elsewhere": AssumptionKind.ENVIRONMENT}
+    first, *rest = asked.contract.functions
+    needs = (Precondition("inputs", "The inputs are valid.", None, ("config", "length", "state")),)
+    contract = replace(asked.contract, functions=(replace(first, preconditions=needs), *rest),
+                       assumptions=tuple(replace(base, assumption_id=name, kind=kind) for name, kind in kinds.items()))
+    result = search(replace(asked, contract=contract), FEW)
+    assert result.counterexample is not None and result.counterexample.native is not None
+    assert result.counterexample.native.setup == ("config", "state")
 
 
 def test_a_failure_of_an_internal_function_is_replayed_from_an_entry(tmp_path: Path) -> None:

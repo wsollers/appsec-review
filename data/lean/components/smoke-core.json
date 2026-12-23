@@ -22,16 +22,16 @@
       "preconditions": [
         {
           "precondition_id": "list-text",
-          "statement": "raw_list is null or a zero-terminated string of at most 2^30 bytes.",
-          "lean_expr": "raw_list = null ∨ (terminated(raw_list) ∧ strlen(raw_list) ≤ 1073741824)",
+          "statement": "raw_list is a zero-terminated string of at most 1018 bytes.",
+          "lean_expr": "terminated(raw_list) ∧ strlen(raw_list) ≤ 1018",
           "assumption_ids": [
             "hop-list-text"
           ]
         },
         {
           "precondition_id": "output-size",
-          "statement": "out is null or has out_cap writable bytes, and out_cap fits in an int.",
-          "lean_expr": "out = null ∨ (writable(out, out_cap.toNat) ∧ out_cap.toNat ≤ 2147483647)",
+          "statement": "out has 512 writable bytes and out_cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512",
           "assumption_ids": [
             "hop-output-size"
           ]
@@ -39,7 +39,7 @@
         {
           "precondition_id": "buffers-separate",
           "statement": "The string and the output do not overlap.",
-          "lean_expr": "raw_list = null ∨ separate(raw_list, strlen(raw_list) + 1, out, out_cap.toNat)",
+          "lean_expr": "separate(raw_list, strlen(raw_list) + 1, out, out_cap.toNat)",
           "assumption_ids": [
             "hop-buffers-separate"
           ]
@@ -57,16 +57,16 @@
       "preconditions": [
         {
           "precondition_id": "frame-readable",
-          "statement": "frame is null or has frame_len initialized bytes.",
-          "lean_expr": "frame = null ∨ plain(frame, frame_len.toNat)",
+          "statement": "frame is a zero-terminated text of frame_len bytes, at most 1017.",
+          "lean_expr": "plain(frame, frame_len.toNat + 1) ∧ terminated(frame) ∧ strlen(frame) = frame_len.toNat ∧ frame_len.toNat ≤ 1017",
           "assumption_ids": [
             "padded-frame-readable"
           ]
         },
         {
           "precondition_id": "output-size",
-          "statement": "out is null or has out_cap writable bytes.",
-          "lean_expr": "out = null ∨ writable(out, out_cap.toNat)",
+          "statement": "out has 512 writable bytes and out_cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512",
           "assumption_ids": [
             "unpad-output-size"
           ]
@@ -74,7 +74,7 @@
         {
           "precondition_id": "buffers-separate",
           "statement": "frame and out do not overlap.",
-          "lean_expr": "separate(frame, frame_len.toNat, out, out_cap.toNat)",
+          "lean_expr": "separate(frame, frame_len.toNat + 1, out, out_cap.toNat)",
           "assumption_ids": [
             "unpad-buffers-separate"
           ]
@@ -112,6 +112,14 @@
           "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)))",
           "assumption_ids": [
             "assembler-buffer"
+          ]
+        },
+        {
+          "precondition_id": "stream-id",
+          "statement": "stream_id is 1.",
+          "lean_expr": "stream_id.toNat = 1",
+          "assumption_ids": [
+            "frame-stream-id"
           ]
         }
       ]
@@ -167,16 +175,16 @@
         },
         {
           "precondition_id": "segment-readable",
-          "statement": "seg is null or has seg_len initialized bytes.",
-          "lean_expr": "seg = null ∨ plain(seg, seg_len.toNat)",
+          "statement": "seg is not null, has seg_len bytes without a zero, and ends within 1017 bytes.",
+          "lean_expr": "plain(seg, seg_len.toNat) ∧ terminated(seg) ∧ seg_len.toNat ≤ strlen(seg) ∧ strlen(seg) ≤ 1017",
           "assumption_ids": [
             "segment-readable"
           ]
         },
         {
           "precondition_id": "segment-separate",
-          "statement": "The segment overlaps neither the object nor its buffer.",
-          "lean_expr": "separate(seg, seg_len.toNat, this_, 32) ∧ (ptr(this_) = null ∨ separate(seg, seg_len.toNat, ptr(this_), u64(this_ + 8)))",
+          "statement": "The segment and the text after it overlap neither the object nor its buffer.",
+          "lean_expr": "separate(seg, strlen(seg) + 1, this_, 32) ∧ (ptr(this_) = null ∨ separate(seg, strlen(seg) + 1, ptr(this_), u64(this_ + 8)))",
           "assumption_ids": [
             "segment-separate"
           ]
@@ -299,10 +307,18 @@
       "preconditions": [
         {
           "precondition_id": "result-storage",
-          "statement": "out is null or a live, aligned size_t.",
-          "lean_expr": "out = null ∨ (writable(out, 8) ∧ aligned(out, 8))",
+          "statement": "out is a live, aligned size_t that holds 0.",
+          "lean_expr": "writable(out, 8) ∧ aligned(out, 8) ∧ u64(out) = 0",
           "assumption_ids": [
             "tile-result-storage"
+          ]
+        },
+        {
+          "precondition_id": "dimensions",
+          "statement": "cols, rows and stride are each between 257 and 65535.",
+          "lean_expr": "257 ≤ cols.toNat ∧ cols.toNat ≤ 65535 ∧ 257 ≤ rows.toNat ∧ rows.toNat ≤ 65535 ∧ 257 ≤ stride.toNat ∧ stride.toNat ≤ 65535",
+          "assumption_ids": [
+            "tile-dimensions"
           ]
         }
       ]
@@ -318,8 +334,8 @@
       "preconditions": [
         {
           "precondition_id": "header-text",
-          "statement": "key and val are each null or a zero-terminated string.",
-          "lean_expr": "(key = null ∨ terminated(key)) ∧ (val = null ∨ terminated(val))",
+          "statement": "key and val are separate, zero-terminated strings of together at most 1016 bytes.",
+          "lean_expr": "terminated(key) ∧ terminated(val) ∧ strlen(key) + strlen(val) ≤ 1016 ∧ separate(key, strlen(key) + 1, val, strlen(val) + 1)",
           "assumption_ids": [
             "header-text"
           ]
@@ -345,10 +361,18 @@
         },
         {
           "precondition_id": "source-readable",
-          "statement": "src has n initialized bytes that do not overlap f.",
-          "lean_expr": "plain(src, n.toNat) ∧ separate(f, 80, src, n.toNat)",
+          "statement": "src is a zero-terminated text of n bytes that does not overlap f.",
+          "lean_expr": "plain(src, n.toNat + 1) ∧ terminated(src) ∧ strlen(src) = n.toNat ∧ separate(f, 80, src, n.toNat + 1)",
           "assumption_ids": [
             "frame-source"
+          ]
+        },
+        {
+          "precondition_id": "source-size",
+          "statement": "n is at most 131071.",
+          "lean_expr": "n.toNat ≤ 131071",
+          "assumption_ids": [
+            "argument-size"
           ]
         }
       ]
@@ -387,6 +411,14 @@
           "lean_expr": "writable(f, 80) ∧ aligned(f, 8)",
           "assumption_ids": [
             "frame-storage"
+          ]
+        },
+        {
+          "precondition_id": "tag-value",
+          "statement": "value is at most 2147483647.",
+          "lean_expr": "value.toNat ≤ 2147483647",
+          "assumption_ids": [
+            "frame-tag-value"
           ]
         }
       ]
@@ -431,8 +463,8 @@
       "preconditions": [
         {
           "precondition_id": "name-text",
-          "statement": "name is null or a zero-terminated string.",
-          "lean_expr": "name = null ∨ terminated(name)",
+          "statement": "name is a zero-terminated string of at most 1012 bytes.",
+          "lean_expr": "terminated(name) ∧ strlen(name) ≤ 1012",
           "assumption_ids": [
             "bundle-name-text"
           ]
@@ -470,27 +502,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
         },
         {
           "kind": "function_closure",
@@ -516,27 +548,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
         },
         {
           "kind": "function_closure",
@@ -583,27 +615,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
         },
         {
           "kind": "function_closure",
@@ -650,27 +682,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "f7672b70b830b17338dc61a92cc6cbca5a3171dab7dc0a36099b24e5d3709c4c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "3c275775c357c12d4aa8fda8d71571df545b25da682351403d7889f421c2b5c1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "b67ce7e99d3d914c566c99b2b2d33aa1cf4fe1d9a33c0202a7079db386b7b792"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "ff55aaaea7b5b177b3999e62626932d18f27e8239df03bc0cff1083a848b56b1"
         },
         {
           "kind": "function_closure",
@@ -741,34 +773,54 @@
       ]
     },
     {
+      "assumption_id": "frame-stream-id",
+      "kind": "caller_obligation",
+      "statement": "Every call passes the stream number 1. handle_request passes the constant 1U.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "stream_id.toNat = 1",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: FRAME branch, begin_frame call"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15StreamAssembler11begin_frameEj",
+          "sha256": "8a53edf033001395d5192f698286b42f010de6a0830604b58ef95fe5318c6987"
+        }
+      ]
+    },
+    {
       "assumption_id": "segment-readable",
       "kind": "caller_obligation",
-      "statement": "seg is null or points to at least seg_len initialized bytes. handle_request passes parts of the zero-terminated request line: from the argument to the first bar, from after the bar to the terminator, or the whole argument. The client chooses the bytes and the lengths within that line.",
+      "statement": "seg is not null and points into the zero-terminated request line, at least seg_len bytes before its end. So the segment holds no zero byte. handle_request passes the argument of the FRAME command up to the first bar and then the text after the bar, or the whole argument when it has no bar. serve_once receives at most 1023 bytes into its static array of 1024 bytes and writes a zero after them, and at least 6 of them come before the argument, so at most 1017 are left. The client chooses the bytes and the lengths within that line.",
       "guarantor": "caller",
       "guarantor_detail": "handle_request, with lengths taken from strchr and strlen on the request line",
       "formal_role": "hypothesis",
-      "lean_expr": "seg = null ∨ plain(seg, seg_len.toNat)",
+      "lean_expr": "plain(seg, seg_len.toNat) ∧ terminated(seg) ∧ seg_len.toNat ≤ strlen(seg) ∧ strlen(seg) ≤ 1017",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: FRAME branch, append_segment calls",
-        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+        "src/request.cpp serve_once: line array, recv size and line[n] = 0"
       ],
       "describes": [
         {
           "kind": "transitive_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "9126c349898a0d087af3d4be834b68e1694083812ea82916ed9fd4394033540e"
         }
       ]
     },
     {
       "assumption_id": "segment-separate",
       "kind": "caller_obligation",
-      "statement": "A segment never overlaps the StreamAssembler object or its buffer. Segments lie in the static request line of serve_once, the object is a local variable, and the buffer is a private malloc block. data() does hand out the buffer, but no caller passes it back.",
+      "statement": "The text that a segment is part of never overlaps the StreamAssembler object or its buffer. Segments lie in the static request line of serve_once, the object is a local variable, and the buffer is a private malloc block. data() does hand out the buffer, but no caller passes it back.",
       "guarantor": "caller",
       "guarantor_detail": "handle_request, which passes only parts of the request line",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(seg, seg_len.toNat, this_, 32) ∧ (ptr(this_) = null ∨ separate(seg, seg_len.toNat, ptr(this_), u64(this_ + 8)))",
+      "lean_expr": "separate(seg, strlen(seg) + 1, this_, 32) ∧ (ptr(this_) = null ∨ separate(seg, strlen(seg) + 1, ptr(this_), u64(this_ + 8)))",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: FRAME branch",
@@ -789,48 +841,48 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "9126c349898a0d087af3d4be834b68e1694083812ea82916ed9fd4394033540e"
         }
       ]
     },
     {
       "assumption_id": "padded-frame-readable",
       "kind": "caller_obligation",
-      "statement": "frame is null or points to at least frame_len initialized bytes. handle_request passes the zero-terminated argument of the UNPAD command with its strlen. The client chooses every byte.",
+      "statement": "frame is not null and points to a zero-terminated text of exactly frame_len bytes, at most 1017. handle_request passes the argument of the UNPAD command with its strlen. serve_once receives at most 1023 bytes into its static array of 1024 bytes and writes a zero after them, and at least 6 of them come before the argument. The client chooses the text, but it cannot contain a zero byte.",
       "guarantor": "caller",
       "guarantor_detail": "handle_request, which measures the argument with strlen",
       "formal_role": "hypothesis",
-      "lean_expr": "frame = null ∨ plain(frame, frame_len.toNat)",
+      "lean_expr": "plain(frame, frame_len.toNat + 1) ∧ terminated(frame) ∧ strlen(frame) = frame_len.toNat ∧ frame_len.toNat ≤ 1017",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: UNPAD branch",
-        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+        "src/request.cpp serve_once: line array, recv size and line[n] = 0"
       ],
       "describes": [
         {
           "kind": "transitive_callers",
           "subject": "_Z19strip_frame_paddingPKhmPhm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "1328e914d184ea1f7bc30b0d4da8833ac1dfd5724eeb8aeb5cb0691fb2ba29da"
         }
       ]
     },
     {
       "assumption_id": "unpad-output-size",
       "kind": "caller_obligation",
-      "statement": "out is null or points to at least out_cap writable bytes. handle_request passes its local array reply with sizeof(reply).",
+      "statement": "out points to 512 writable bytes and out_cap is 512. handle_request passes its local array reply with sizeof(reply).",
       "guarantor": "caller",
       "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
       "formal_role": "hypothesis",
-      "lean_expr": "out = null ∨ writable(out, out_cap.toNat)",
+      "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512",
       "origin": "model",
       "source_refs": [
-        "src/request.cpp handle_request: UNPAD branch"
+        "src/request.cpp handle_request: char reply[512] and UNPAD branch"
       ],
       "describes": [
         {
           "kind": "direct_callers",
           "subject": "_Z19strip_frame_paddingPKhmPhm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "acdec075919aa8bd1ac5419fdedb81bcd776facfffd032fde1130bc1f9677584"
         }
       ]
     },
@@ -841,7 +893,7 @@
       "guarantor": "caller",
       "guarantor_detail": "handle_request and serve_once, which use two different arrays",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(frame, frame_len.toNat, out, out_cap.toNat)",
+      "lean_expr": "separate(frame, frame_len.toNat + 1, out, out_cap.toNat)",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: reply and UNPAD branch",
@@ -851,18 +903,18 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19strip_frame_paddingPKhmPhm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "1328e914d184ea1f7bc30b0d4da8833ac1dfd5724eeb8aeb5cb0691fb2ba29da"
         }
       ]
     },
     {
       "assumption_id": "hop-list-text",
       "kind": "caller_obligation",
-      "statement": "raw_list is null or a zero-terminated string of at most 2^30 bytes. handle_request passes the argument of the HDRS command, which ends at the terminator that serve_once writes after the received bytes. The whole request line lives in a fixed array that is far smaller than 2^30 bytes. The client chooses the text.",
+      "statement": "raw_list is a zero-terminated string of at most 1018 bytes and never null. handle_request passes the argument of the HDRS command. serve_once receives at most 1023 bytes into its static array of 1024 bytes and writes a zero after them, and at least 5 of them come before the argument. The client chooses the text.",
       "guarantor": "caller",
       "guarantor_detail": "serve_once, which terminates the line, and handle_request, which passes part of it",
       "formal_role": "hypothesis",
-      "lean_expr": "raw_list = null ∨ (terminated(raw_list) ∧ strlen(raw_list) ≤ 1073741824)",
+      "lean_expr": "terminated(raw_list) ∧ strlen(raw_list) ≤ 1018",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: HDRS branch",
@@ -872,27 +924,27 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19format_wire_headersPKcPcm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "a5854491dbfc6366e1ad5650e338f65d4d0a3c29f07a39cf6d36e2201657fd8d"
         }
       ]
     },
     {
       "assumption_id": "hop-output-size",
       "kind": "caller_obligation",
-      "statement": "out is null or points to at least out_cap writable bytes, and out_cap fits in an int. handle_request passes its local array reply with sizeof(reply).",
+      "statement": "out points to 512 writable bytes and out_cap is 512. handle_request passes its local array reply with sizeof(reply).",
       "guarantor": "caller",
       "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
       "formal_role": "hypothesis",
-      "lean_expr": "out = null ∨ (writable(out, out_cap.toNat) ∧ out_cap.toNat ≤ 2147483647)",
+      "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512",
       "origin": "model",
       "source_refs": [
-        "src/request.cpp handle_request: HDRS branch"
+        "src/request.cpp handle_request: char reply[512] and HDRS branch"
       ],
       "describes": [
         {
           "kind": "direct_callers",
           "subject": "_Z19format_wire_headersPKcPcm",
-          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+          "sha256": "9258d8702b77d36a2ba3e3b0ad6847d5ed506367c35fbbc5e56176d80df12ca3"
         }
       ]
     },
@@ -903,7 +955,7 @@
       "guarantor": "caller",
       "guarantor_detail": "handle_request and serve_once, which use two different arrays",
       "formal_role": "hypothesis",
-      "lean_expr": "raw_list = null ∨ separate(raw_list, strlen(raw_list) + 1, out, out_cap.toNat)",
+      "lean_expr": "separate(raw_list, strlen(raw_list) + 1, out, out_cap.toNat)",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: reply and HDRS branch",
@@ -913,7 +965,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_Z19format_wire_headersPKcPcm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "a5854491dbfc6366e1ad5650e338f65d4d0a3c29f07a39cf6d36e2201657fd8d"
         }
       ]
     },
@@ -934,17 +986,17 @@
         {
           "kind": "direct_callers",
           "subject": "frame_fill",
-          "sha256": "0e0bf4c2b73bf88efa30a1f2624936ab2780f63b4d742c8079f965f88cb56af6"
+          "sha256": "056e53d7d67d8717ac83f50eb215bbee6a990ec8cf3ffb7814c00498f33a4ccd"
         },
         {
           "kind": "direct_callers",
           "subject": "frame_reset",
-          "sha256": "0e0bf4c2b73bf88efa30a1f2624936ab2780f63b4d742c8079f965f88cb56af6"
+          "sha256": "ef5db37ba8e4dd8114473ccff916c273a1dd41fff28f52e13c5848736ec3b0eb"
         },
         {
           "kind": "direct_callers",
           "subject": "frame_tag",
-          "sha256": "0e0bf4c2b73bf88efa30a1f2624936ab2780f63b4d742c8079f965f88cb56af6"
+          "sha256": "94c25217663375a59fd6eee0950f0ba585fa1676a0eef9319c62eaaaacfe13f2"
         },
         {
           "kind": "function_closure",
@@ -964,13 +1016,33 @@
       ]
     },
     {
+      "assumption_id": "frame-tag-value",
+      "kind": "caller_obligation",
+      "statement": "value is the number of command line arguments, which is a non-negative int. main passes argc.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "value.toNat ≤ 2147483647",
+      "origin": "model",
+      "source_refs": [
+        "src/main.cpp main: frame_tag call"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "frame_tag",
+          "sha256": "94c25217663375a59fd6eee0950f0ba585fa1676a0eef9319c62eaaaacfe13f2"
+        }
+      ]
+    },
+    {
       "assumption_id": "frame-source",
       "kind": "caller_obligation",
-      "statement": "src points to at least n initialized bytes that do not overlap the frame. main passes the first command line argument with its strlen. Linux hands every argument to main as a zero-terminated string outside main's local variables. Whoever starts the process chooses the text and its length.",
+      "statement": "src is a zero-terminated text of exactly n bytes that does not overlap the frame. main passes the first command line argument with its strlen. Linux hands every argument to main as a zero-terminated string outside main's local variables. Whoever starts the process chooses the text and its length.",
       "guarantor": "caller",
       "guarantor_detail": "main, which measures argv[1] with strlen; the operating system terminates it",
       "formal_role": "hypothesis",
-      "lean_expr": "plain(src, n.toNat) ∧ separate(f, 80, src, n.toNat)",
+      "lean_expr": "plain(src, n.toNat + 1) ∧ terminated(src) ∧ strlen(src) = n.toNat ∧ separate(f, 80, src, n.toNat + 1)",
       "origin": "model",
       "source_refs": [
         "src/main.cpp main: frame_fill call"
@@ -979,7 +1051,27 @@
         {
           "kind": "direct_callers",
           "subject": "frame_fill",
-          "sha256": "0e0bf4c2b73bf88efa30a1f2624936ab2780f63b4d742c8079f965f88cb56af6"
+          "sha256": "056e53d7d67d8717ac83f50eb215bbee6a990ec8cf3ffb7814c00498f33a4ccd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "argument-size",
+      "kind": "environment",
+      "statement": "n is at most 131071. src is one command line argument, and x86-64 Linux limits each argument to 128 KiB with its terminator when it starts a program.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through its limit for one command line argument",
+      "formal_role": "hypothesis",
+      "lean_expr": "n.toNat ≤ 131071",
+      "origin": "model",
+      "source_refs": [
+        "src/main.cpp main: frame_fill call"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "frame_fill",
+          "sha256": "056e53d7d67d8717ac83f50eb215bbee6a990ec8cf3ffb7814c00498f33a4ccd"
         }
       ]
     },
@@ -1007,14 +1099,14 @@
     {
       "assumption_id": "tile-result-storage",
       "kind": "caller_obligation",
-      "statement": "out is null or points to a live, aligned size_t. decode_tile_block passes the address of its local variable.",
+      "statement": "out points to a live, aligned size_t that holds 0. decode_tile_block passes the address of its local variable total, which it sets to 0 first.",
       "guarantor": "caller",
       "guarantor_detail": "decode_tile_block, which owns the result variable",
       "formal_role": "hypothesis",
-      "lean_expr": "out = null ∨ (writable(out, 8) ∧ aligned(out, 8))",
+      "lean_expr": "writable(out, 8) ∧ aligned(out, 8) ∧ u64(out) = 0",
       "origin": "model",
       "source_refs": [
-        "src/codec.cpp decode_tile_block"
+        "src/codec.cpp decode_tile_block: total"
       ],
       "describes": [
         {
@@ -1025,53 +1117,103 @@
       ]
     },
     {
+      "assumption_id": "tile-dimensions",
+      "kind": "caller_obligation",
+      "statement": "cols, rows and stride are each between 257 and 65535. decode_tile_block builds each of them from two of the first six bytes of its input. handle_request passes the argument of the TILE command with its strlen, and decode_tile_block has checked that it has at least six bytes, so none of the six is zero. The client chooses them otherwise.",
+      "guarantor": "caller",
+      "guarantor_detail": "decode_tile_block and handle_request, which measures the argument with strlen",
+      "formal_role": "hypothesis",
+      "lean_expr": "257 ≤ cols.toNat ∧ cols.toNat ≤ 65535 ∧ 257 ≤ rows.toNat ∧ rows.toNat ≤ 65535 ∧ 257 ≤ stride.toNat ∧ stride.toNat ≤ 65535",
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp decode_tile_block",
+        "src/request.cpp handle_request: TILE branch"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "checked_tile_bytes",
+          "sha256": "e586733b861139d5bccd524d7c5e7af61274483f1191bfa635b3d84f622506c9"
+        }
+      ]
+    },
+    {
       "assumption_id": "bundle-name-text",
       "kind": "caller_obligation",
-      "statement": "name is null or a zero-terminated string. load_bundle_index passes on the argument of the BUNDLE_IDX command, which ends at the terminator that serve_once writes after the received bytes. The client chooses the text and its length.",
+      "statement": "name is a zero-terminated string of at most 1012 bytes and never null. load_bundle_index passes on the argument of the BUNDLE_IDX command. serve_once receives at most 1023 bytes into its static array of 1024 bytes and writes a zero after them, and at least 11 of them come before the argument. The client chooses the text.",
       "guarantor": "caller",
       "guarantor_detail": "serve_once, which terminates the line; handle_request and load_bundle_index pass it on",
       "formal_role": "hypothesis",
-      "lean_expr": "name = null ∨ terminated(name)",
+      "lean_expr": "terminated(name) ∧ strlen(name) ≤ 1012",
       "origin": "model",
       "source_refs": [
         "src/archive.cpp load_bundle_index",
         "src/request.cpp handle_request: BUNDLE_IDX branch",
-        "src/request.cpp serve_once: line[n] = 0"
+        "src/request.cpp serve_once: line array, recv size and line[n] = 0"
       ],
       "describes": [
         {
           "kind": "transitive_callers",
           "subject": "valid_flat_name",
-          "sha256": "aabd6f6857064e31d251ae5e4a990d01dfec74ce4c7cec82f8087e1f44a5c09f"
+          "sha256": "0fb3b64eb1861b182ef4ee063e9363a52d50bcd72e7a8044f65a7746d85a2011"
         }
       ]
     },
     {
       "assumption_id": "header-text",
       "kind": "caller_obligation",
-      "statement": "key and val are each null or a zero-terminated string. handle_request passes the text before the colon as std::string::c_str(), which is always terminated, and the text after the colon, which ends at the terminator that serve_once writes. The client chooses both texts.",
+      "statement": "key and val are zero-terminated strings that do not overlap, neither is null, and together they have at most 1016 bytes. handle_request passes the text before the first colon as std::string::c_str(), which is a terminated copy, and the text after the colon in the request line. serve_once receives at most 1023 bytes into its static array of 1024 bytes and writes a zero after them, and the 6 bytes of the command word and the colon are not part of either text. The client chooses both texts, except that key holds no colon.",
       "guarantor": "caller",
       "guarantor_detail": "handle_request, through std::string and the terminated request line",
       "formal_role": "hypothesis",
-      "lean_expr": "(key = null ∨ terminated(key)) ∧ (val = null ∨ terminated(val))",
+      "lean_expr": "terminated(key) ∧ terminated(val) ∧ strlen(key) + strlen(val) ≤ 1016 ∧ separate(key, strlen(key) + 1, val, strlen(val) + 1)",
       "origin": "model",
       "source_refs": [
         "src/request.cpp handle_request: KVHDR branch",
-        "src/request.cpp serve_once: line[n] = 0"
+        "src/request.cpp serve_once: line array, recv size and line[n] = 0"
       ],
       "describes": [
         {
           "kind": "transitive_callers",
           "subject": "format_kv_header",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
+          "sha256": "b64c33c4f4d76568725da3e2cbeb4d55b35343642197c922ae73337e9d3774b5"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:system",
+      "kind": "library_behavior",
+      "statement": "system returns after running the constant command /bin/true, and it changes no memory of this process. The C library runs the command in a child process through /bin/sh and waits for it to end. A child process has its own memory. The call may set errno, which no function in this contract reads. Nothing is said about the result, which can differ between two identical calls, nor about any other command.",
+      "guarantor": "library",
+      "guarantor_detail": "The C library, with the /bin/sh and /bin/true of the host",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ strlen(arg1) = 9 ∧ u64(arg1) = 0x7572742f6e69622f ∧ u8(arg1 + 8) = 0x65",
+      "origin": "model",
+      "source_refs": [
+        "src/util.c maintenance_sync, the only caller",
+        "system(3), Linux manual: executes a command with sh -c in a child process and returns after it has completed"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "system",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
         }
       ]
     }
   ],
   "exclusions": [
     {
-      "subject": "the system() call in maintenance_sync (src/util.c)",
-      "reason": "The function runs the constant command /bin/true through the host shell and ignores the result. It relies on /bin/sh and /bin/true of the host being the real ones. No input reaches the command text. Two identical calls can end differently, and the model leaves system() open, so nothing can be stated about this function."
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    },
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the shell and /bin/true (maintenance_sync in src/util.c)",
+      "reason": "The function runs the constant command /bin/true through the host shell and ignores the result. No input reaches the command text. It relies on /bin/sh and /bin/true of the host being the real ones. Nothing here checks that."
     }
   ]
 }

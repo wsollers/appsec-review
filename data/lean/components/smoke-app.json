@@ -559,6 +559,22 @@
           ]
         },
         {
+          "precondition_id": "key-text",
+          "statement": "key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+          "assumption_ids": [
+            "receipt-key-text"
+          ]
+        },
+        {
+          "precondition_id": "message-size",
+          "statement": "message holds at most 3 MiB.",
+          "lean_expr": "u64(message + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "mac-message-size"
+          ]
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -588,8 +604,8 @@
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from the result.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request with a body of at most 3 MiB, apart from the result.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "json-request"
           ]
@@ -744,8 +760,8 @@
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from the result.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request with a body of at most 3 MiB, apart from the result.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "json-request"
           ]
@@ -909,6 +925,30 @@
           ]
         },
         {
+          "precondition_id": "key-text",
+          "statement": "hmac_key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+          "assumption_ids": [
+            "ticket-key-text"
+          ]
+        },
+        {
+          "precondition_id": "text-size",
+          "statement": "region and playlist each hold at most 3 MiB.",
+          "lean_expr": "u64(region + 8) ≤ 0x300000 ∧ u64(playlist + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "ticket-text-size"
+          ]
+        },
+        {
+          "precondition_id": "end-range",
+          "statement": "expires_at is between 600 and 2^40 + 600.",
+          "lean_expr": "600 ≤ expires_at.toInt ∧ expires_at.toInt ≤ 0x10000000258",
+          "assumption_ids": [
+            "ticket-end-range"
+          ]
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -958,6 +998,30 @@
           "assumption_ids": [
             "receipt-check-key-size"
           ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "hmac_key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+          "assumption_ids": [
+            "receipt-check-key-text"
+          ]
+        },
+        {
+          "precondition_id": "text-size",
+          "statement": "receipt_b64 and signature_hex each hold at most 3 MiB.",
+          "lean_expr": "u64(receipt_b64 + 8) ≤ 0x300000 ∧ u64(signature_hex + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "receipt-text-size"
+          ]
+        },
+        {
+          "precondition_id": "clock-range",
+          "statement": "now_epoch is between 0 and 2^40.",
+          "lean_expr": "0 ≤ now_epoch.toInt ∧ now_epoch.toInt ≤ 0x10000000000",
+          "assumption_ids": [
+            "receipt-clock-range"
+          ]
         }
       ]
     },
@@ -984,6 +1048,14 @@
           "lean_expr": "aligned(sku_id, 8) ∧ u64(sku_id + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(sku_id), u64(sku_id + 8) + 1) ∧ separate(agg_result, 48, sku_id, 32) ∧ separate(agg_result, 48, ptr(sku_id), u64(sku_id + 8) + 1)",
           "assumption_ids": [
             "order-inputs"
+          ]
+        },
+        {
+          "precondition_id": "text-size",
+          "statement": "sku_id holds at most 3 MiB.",
+          "lean_expr": "u64(sku_id + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "order-text-size"
           ]
         },
         {
@@ -1030,6 +1102,30 @@
           ]
         },
         {
+          "precondition_id": "key-text",
+          "statement": "secret is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(secret)) ∧ strlen(ptr(secret)) = u64(secret + 8) ∧ 1 ≤ u64(secret + 8)",
+          "assumption_ids": [
+            "webhook-secret-text"
+          ]
+        },
+        {
+          "precondition_id": "body-size",
+          "statement": "raw_body holds at most 3 MiB.",
+          "lean_expr": "u64(raw_body + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "webhook-body-size"
+          ]
+        },
+        {
+          "precondition_id": "header-size",
+          "statement": "timestamp_header and signature_header each hold at most 70000 bytes.",
+          "lean_expr": "u64(timestamp_header + 8) ≤ 70000 ∧ u64(signature_header + 8) ≤ 70000",
+          "assumption_ids": [
+            "webhook-header-size"
+          ]
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -1070,6 +1166,22 @@
           "lean_expr": "u64(key + 8) ≤ 0x20000",
           "assumption_ids": [
             "receipt-key-size"
+          ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+          "assumption_ids": [
+            "receipt-key-text"
+          ]
+        },
+        {
+          "precondition_id": "message-size",
+          "statement": "message holds at most 3 MiB.",
+          "lean_expr": "u64(message + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "mac-message-size"
           ]
         },
         {
@@ -1132,16 +1244,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1168,16 +1288,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1204,16 +1332,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1240,16 +1376,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1276,16 +1420,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1312,16 +1464,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1348,16 +1508,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1384,16 +1552,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1420,16 +1596,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1464,8 +1648,8 @@
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1515,32 +1699,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/economy.cpp",
-          "sha256": "573630153a764a74e069a1637bc7f514146789a0d77b8ab935a6ed147b3ed62e"
+          "sha256": "5e726130bade6db4277bc72dce1e8d293f004f7136afd8faf7492a71f7d0b984"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/economy.cpp",
-          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+          "sha256": "536768c9b63b243c711939fcc566568be63272796f47c58fa74936a374d9d588"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114store_hmac_keyB5cxx11Ev@app/src/economy.cpp",
-          "sha256": "cacb4b45c9854d5193240211c1e7a36334b2bdd3230853cc163c23cd175a5e6c"
+          "sha256": "bb63e202614527639805cf905b1879d3826fd44ecbcdc4ffcacac8c6ed810e96"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+          "sha256": "ccd9031b3dbd4d1e68c2e61783cba987c0be130fd46f03f80f45b6b0aa7c40c5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a1a08c3fa51ca8b95a0c62f82aa323c645539ab3dbf90a675c72b89e36914c3e"
+          "sha256": "13aebc34933881635d47ee25eea1bb971f933cad35c93e1aa4fd0a05d0d49ac9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "16a0fd3d69d2c60bf6a825091f4ebac7033764e07a01f126d8e02a1ee2660bdc"
+          "sha256": "baad19b8d08e384af6a10a8f63dda9a93fbe9753d887396a7e52584198fdc76a"
         }
       ]
     },
@@ -1560,47 +1744,47 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
-          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+          "sha256": "03d86de83ea0fcd23f0f6655310ea461a70a867a6cd52e8eeffc95d95480b224"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "35feef9734ccc124965402257d8beff5c823920d43996d4dab83fdc8a10d42d6"
+          "sha256": "1612940d486f8c8cb81375ea39a4da6bf3f1ea4e8aeec1c1f61876f0ac639a5b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/matchmaking.cpp",
-          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+          "sha256": "9b315fec5d75c9e70a383f5cf8814a62a74982141f05e7f5daa496bda5cba263"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/matchmaking.cpp",
-          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+          "sha256": "2800bc7c8ddc6c984dc19d87e99789839c0cfcbec200b659dd132d16f0d9bfb2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114webhook_secretB5cxx11Ev@app/src/matchmaking.cpp",
-          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+          "sha256": "9838ed47a01be96986aacb04459b3b43cde21dbf22ca74729c102faf6f453d3f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@app/src/matchmaking.cpp",
-          "sha256": "11dbe393c5625903720f9b995c6213ed82a8ded5fb5566a76dde65b1acc4e115"
+          "sha256": "3b13b158831cb7695f8f94bd61eae67fb799bd61496bdf5133844894f1d0229e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+          "sha256": "279bf27fce866886f38514ad7302f775a8d283962399b4d67c474311ce4ecfbf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/matchmaking.cpp",
-          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+          "sha256": "a1fd20e6fc6b47d00b4147ad62e83cc715d2bd0658f500b8ee3b41bed5ffe8aa"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
-          "sha256": "ecffbea24f1b592d0801745692c6e769e29e04f7b7bef98b28a7b5630a30b5d9"
+          "sha256": "e85bb980337f2794661e6bf3108a272ecff949f6618d19df7fa4db78f7548058"
         }
       ]
     },
@@ -1621,12 +1805,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/matchmaking.cpp",
-          "sha256": "65cb8d4595a5b73f9b0379a5843c057bb6e7764800886a25472c5c1d57327f46"
+          "sha256": "9beab8401e1873ed056953b0eff1c6c457d6fd7eabeeb8693a9045d0cc3a6bc5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/economy.cpp",
-          "sha256": "5dede0b9abbb38d5865727d9fa6b12cb0c06338dbfe0d0d20683b5b22477c5e5"
+          "sha256": "fc65a6ab1d0e90e24107d17eef3aecbdeceb388f200bdbcb9b51b2ff9fb26d82"
         },
         {
           "kind": "function_closure",
@@ -1656,7 +1840,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+          "sha256": "84e92b02ffa7fcf63b6658208f8e221f1cf96ccc2a8a51be29b98e7440290955"
         },
         {
           "kind": "function_closure",
@@ -1681,7 +1865,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
-          "sha256": "e5d7380c7442b5660b39d6b4d5654fbc144f04a1348ad22de93a59d71aa2540d"
+          "sha256": "f8543ac4466e8aa1e6e6284a0f57cd0db3dd69b79d8088221673204b9c809293"
         },
         {
           "kind": "function_closure",
@@ -1706,7 +1890,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
-          "sha256": "6399eb4d1997846a857fd881b99d3d5de8c64ab13b9bfe5b83bf78099e2055ff"
+          "sha256": "31258ab6191927c98df8c22a836f8fadf5f0f0386fb23264e5ff5d801378e482"
         },
         {
           "kind": "function_closure",
@@ -1731,7 +1915,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
-          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+          "sha256": "6e2a576e4c7621e8514c667e625ba119a7da12b1456d10c3d36e051dc6488066"
         }
       ]
     },
@@ -1753,12 +1937,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/economy.cpp",
-          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+          "sha256": "f7182af1cda46deac8023d3ae67e7230f8cd5e97ec1399161c2fb7267a31af7a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/matchmaking.cpp",
-          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+          "sha256": "0b74efde0990dd8ff5ca1730083d97a3dd772db0857ec9eb206042179abaf350"
         },
         {
           "kind": "function_closure",
@@ -1789,7 +1973,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/economy.cpp",
-          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+          "sha256": "8cea75f4b3e193b86c2a4acba547597ba52ded6f5c2e150f9949a51ff220790d"
         },
         {
           "kind": "function_closure",
@@ -1815,7 +1999,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/matchmaking.cpp",
-          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+          "sha256": "e1540c10209f62ae1b432a7de287c6c936a9ef75e3089ae80d819885ce16db79"
         },
         {
           "kind": "function_closure",
@@ -1842,17 +2026,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/matchmaking.cpp",
-          "sha256": "b0a6e69d42305312a9869b6606265cddb750e795b2deca35c30acda76aef8f08"
+          "sha256": "2ebd6357944205fbbbbb3c918f47e491eec5e657126171441f9cf46b0ec0b31e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/matchmaking.cpp",
-          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+          "sha256": "e1540c10209f62ae1b432a7de287c6c936a9ef75e3089ae80d819885ce16db79"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/economy.cpp",
-          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+          "sha256": "8cea75f4b3e193b86c2a4acba547597ba52ded6f5c2e150f9949a51ff220790d"
         },
         {
           "kind": "function_closure",
@@ -1887,7 +2071,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a1a08c3fa51ca8b95a0c62f82aa323c645539ab3dbf90a675c72b89e36914c3e"
+          "sha256": "13aebc34933881635d47ee25eea1bb971f933cad35c93e1aa4fd0a05d0d49ac9"
         }
       ]
     },
@@ -1907,7 +2091,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/matchmaking.cpp",
-          "sha256": "b0a6e69d42305312a9869b6606265cddb750e795b2deca35c30acda76aef8f08"
+          "sha256": "2ebd6357944205fbbbbb3c918f47e491eec5e657126171441f9cf46b0ec0b31e"
         }
       ]
     },
@@ -1928,7 +2112,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/matchmaking.cpp",
-          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+          "sha256": "a1fd20e6fc6b47d00b4147ad62e83cc715d2bd0658f500b8ee3b41bed5ffe8aa"
         },
         {
           "kind": "transitive_callers",
@@ -1940,11 +2124,11 @@
     {
       "assumption_id": "json-request",
       "kind": "caller_obligation",
-      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. Only the POST handlers call parse_json_object and parse_json_body, each with the request that the HTTP server gave it. The client chooses every header and every byte of the body. The headers and parameters inside are valid containers as well, which no expression can say.",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. Only the POST handlers call parse_json_object and parse_json_body, each with the request that the HTTP server gave it. The client chooses every header and every byte of the body, of which the server accepts at most 3 MiB. The headers and parameters inside are valid containers as well, which no expression can say.",
       "guarantor": "caller",
       "guarantor_detail": "The checkout, gift, redeem-receipt, ticket and heartbeat handlers",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1)",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
       "origin": "model",
       "source_refs": [
         "app/src/economy.cpp: register_economy_routes, the parse_json_object calls",
@@ -1955,12 +2139,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/matchmaking.cpp",
-          "sha256": "65cb8d4595a5b73f9b0379a5843c057bb6e7764800886a25472c5c1d57327f46"
+          "sha256": "9beab8401e1873ed056953b0eff1c6c457d6fd7eabeeb8693a9045d0cc3a6bc5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/economy.cpp",
-          "sha256": "5dede0b9abbb38d5865727d9fa6b12cb0c06338dbfe0d0d20683b5b22477c5e5"
+          "sha256": "fc65a6ab1d0e90e24107d17eef3aecbdeceb388f200bdbcb9b51b2ff9fb26d82"
         },
         {
           "kind": "function_closure",
@@ -1991,12 +2175,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/matchmaking.cpp",
-          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+          "sha256": "a1fd20e6fc6b47d00b4147ad62e83cc715d2bd0658f500b8ee3b41bed5ffe8aa"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
         },
         {
           "kind": "function_closure",
@@ -2021,7 +2205,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc@app/src/economy.cpp",
-          "sha256": "fd08a905804206c12ed322d6e48809fe2ddd900a2757a844587937bb078405fd"
+          "sha256": "44eb9484c8f6ea846793a8b11c28d2370f28a25ebc6a2d1ef758a419ae335790"
         },
         {
           "kind": "function_closure",
@@ -2046,7 +2230,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "35feef9734ccc124965402257d8beff5c823920d43996d4dab83fdc8a10d42d6"
+          "sha256": "1612940d486f8c8cb81375ea39a4da6bf3f1ea4e8aeec1c1f61876f0ac639a5b"
         }
       ]
     },
@@ -2067,12 +2251,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "35feef9734ccc124965402257d8beff5c823920d43996d4dab83fdc8a10d42d6"
+          "sha256": "1612940d486f8c8cb81375ea39a4da6bf3f1ea4e8aeec1c1f61876f0ac639a5b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/matchmaking.cpp",
-          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+          "sha256": "9b315fec5d75c9e70a383f5cf8814a62a74982141f05e7f5daa496bda5cba263"
         },
         {
           "kind": "function_closure",
@@ -2098,7 +2282,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
-          "sha256": "e5d7380c7442b5660b39d6b4d5654fbc144f04a1348ad22de93a59d71aa2540d"
+          "sha256": "f8543ac4466e8aa1e6e6284a0f57cd0db3dd69b79d8088221673204b9c809293"
         }
       ]
     },
@@ -2118,12 +2302,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+          "sha256": "84e92b02ffa7fcf63b6658208f8e221f1cf96ccc2a8a51be29b98e7440290955"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_nibbleEh@app/src/economy.cpp",
-          "sha256": "67d664f0c7917c8c2b460dc18f16d56e076393225780b0c7295f8950497f0b69"
+          "sha256": "2b8b6392b4b39e6c6c3588e66825a77ab61a016604cb900e900a7e711ef1ad20"
         }
       ]
     },
@@ -2143,12 +2327,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+          "sha256": "ccd9031b3dbd4d1e68c2e61783cba987c0be130fd46f03f80f45b6b0aa7c40c5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19b64_valueEh@app/src/economy.cpp",
-          "sha256": "33c6ae04b91c6ce9a5ca4e51538bacbefc1bc74bb554778c402e59641e178c44"
+          "sha256": "469a5b581268ab1443e2f73c354d0ccd86a980c65a6ca29fad3b40010edb001a"
         }
       ]
     },
@@ -2169,12 +2353,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
-          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+          "sha256": "6e2a576e4c7621e8514c667e625ba119a7da12b1456d10c3d36e051dc6488066"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "16a0fd3d69d2c60bf6a825091f4ebac7033764e07a01f126d8e02a1ee2660bdc"
+          "sha256": "baad19b8d08e384af6a10a8f63dda9a93fbe9753d887396a7e52584198fdc76a"
         }
       ]
     },
@@ -2194,14 +2378,14 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/economy.cpp",
-          "sha256": "573630153a764a74e069a1637bc7f514146789a0d77b8ab935a6ed147b3ed62e"
+          "sha256": "5e726130bade6db4277bc72dce1e8d293f004f7136afd8faf7492a71f7d0b984"
         }
       ]
     },
     {
       "assumption_id": "receipt-check-inputs",
       "kind": "caller_obligation",
-      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The redeem-receipt handler passes two strings of the client's JSON body as receipt and signature, so the client chooses their length and content. The test program passes constants and a receipt it signed itself. now_epoch may be any number. Only verify_store_receipt calls hex_decode and base64_decode_str, and only those call hex_nibble and b64_value.",
+      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The redeem-receipt handler passes two strings of the client's JSON body as receipt and signature, so the client chooses their length and content. The test program passes constants and a receipt it signed itself. Only verify_store_receipt calls hex_decode and base64_decode_str, and only those call hex_nibble and b64_value.",
       "guarantor": "caller",
       "guarantor_detail": "The redeem-receipt handler and the main function of the test program",
       "formal_role": "hypothesis",
@@ -2215,37 +2399,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+          "sha256": "84e92b02ffa7fcf63b6658208f8e221f1cf96ccc2a8a51be29b98e7440290955"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_nibbleEh@app/src/economy.cpp",
-          "sha256": "67d664f0c7917c8c2b460dc18f16d56e076393225780b0c7295f8950497f0b69"
+          "sha256": "2b8b6392b4b39e6c6c3588e66825a77ab61a016604cb900e900a7e711ef1ad20"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc@app/src/economy.cpp",
-          "sha256": "fd08a905804206c12ed322d6e48809fe2ddd900a2757a844587937bb078405fd"
+          "sha256": "44eb9484c8f6ea846793a8b11c28d2370f28a25ebc6a2d1ef758a419ae335790"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
-          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+          "sha256": "6e2a576e4c7621e8514c667e625ba119a7da12b1456d10c3d36e051dc6488066"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+          "sha256": "ccd9031b3dbd4d1e68c2e61783cba987c0be130fd46f03f80f45b6b0aa7c40c5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19b64_valueEh@app/src/economy.cpp",
-          "sha256": "33c6ae04b91c6ce9a5ca4e51538bacbefc1bc74bb554778c402e59641e178c44"
+          "sha256": "469a5b581268ab1443e2f73c354d0ccd86a980c65a6ca29fad3b40010edb001a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
-          "sha256": "6399eb4d1997846a857fd881b99d3d5de8c64ab13b9bfe5b83bf78099e2055ff"
+          "sha256": "31258ab6191927c98df8c22a836f8fadf5f0f0386fb23264e5ff5d801378e482"
         }
       ]
     },
@@ -2274,7 +2458,7 @@
     {
       "assumption_id": "ticket-inputs",
       "kind": "caller_obligation",
-      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The ticket handler passes two strings of the client's JSON body as region and playlist, so the client chooses their length and content. The test program passes constants. expires_at may be any number. Only mint_session_ticket calls base64url_encode and this hex_encode.",
+      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The ticket handler passes two strings of the client's JSON body as region and playlist, so the client chooses their length and content. The test program passes constants. Only mint_session_ticket calls base64url_encode and this hex_encode.",
       "guarantor": "caller",
       "guarantor_detail": "The ticket handler and the main function of the test program",
       "formal_role": "hypothesis",
@@ -2288,17 +2472,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
-          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+          "sha256": "03d86de83ea0fcd23f0f6655310ea461a70a867a6cd52e8eeffc95d95480b224"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+          "sha256": "279bf27fce866886f38514ad7302f775a8d283962399b4d67c474311ce4ecfbf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
-          "sha256": "ecffbea24f1b592d0801745692c6e769e29e04f7b7bef98b28a7b5630a30b5d9"
+          "sha256": "e85bb980337f2794661e6bf3108a272ecff949f6618d19df7fa4db78f7548058"
         }
       ]
     },
@@ -2341,7 +2525,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+          "sha256": "279bf27fce866886f38514ad7302f775a8d283962399b4d67c474311ce4ecfbf"
         },
         {
           "kind": "function_closure",
@@ -2372,7 +2556,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
-          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+          "sha256": "03d86de83ea0fcd23f0f6655310ea461a70a867a6cd52e8eeffc95d95480b224"
         },
         {
           "kind": "function_closure",
@@ -2398,22 +2582,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
-          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+          "sha256": "2c8fed2d610cfcb4f07708129ed56db1e5221f3c760fb4cc0bcfe37668280917"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_nibbleEcRh@app/src/matchmaking.cpp",
-          "sha256": "975591b156632330afbea447a4fd11231fdb3e434f3ba293e489e65c846dfff3"
+          "sha256": "da30f469da8106bc24c64de89c4cbf02e2977d5a06b57713af5b5d46b3765c52"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl@app/src/matchmaking.cpp",
-          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+          "sha256": "803e8a0976bc2ecaf0bb249cddaf91752abe02e4a3b2f76e24bea890f05b2e9e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
-          "sha256": "0faa776d908755c8b8d7c7c37e4e78897238e469a4fa06b3a4687cc64e86c9bc"
+          "sha256": "47dec18dbc24103db8d48036fc8aa800409f4fef02eb2e4673885ab9fc8b820a"
         }
       ]
     },
@@ -2434,7 +2618,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
-          "sha256": "0faa776d908755c8b8d7c7c37e4e78897238e469a4fa06b3a4687cc64e86c9bc"
+          "sha256": "47dec18dbc24103db8d48036fc8aa800409f4fef02eb2e4673885ab9fc8b820a"
         }
       ]
     },
@@ -2454,7 +2638,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl@app/src/matchmaking.cpp",
-          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+          "sha256": "803e8a0976bc2ecaf0bb249cddaf91752abe02e4a3b2f76e24bea890f05b2e9e"
         }
       ]
     },
@@ -2474,7 +2658,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl@app/src/matchmaking.cpp",
-          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+          "sha256": "803e8a0976bc2ecaf0bb249cddaf91752abe02e4a3b2f76e24bea890f05b2e9e"
         }
       ]
     },
@@ -2494,12 +2678,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
-          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+          "sha256": "2c8fed2d610cfcb4f07708129ed56db1e5221f3c760fb4cc0bcfe37668280917"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_nibbleEcRh@app/src/matchmaking.cpp",
-          "sha256": "975591b156632330afbea447a4fd11231fdb3e434f3ba293e489e65c846dfff3"
+          "sha256": "da30f469da8106bc24c64de89c4cbf02e2977d5a06b57713af5b5d46b3765c52"
         }
       ]
     },
@@ -2519,7 +2703,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
-          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+          "sha256": "2c8fed2d610cfcb4f07708129ed56db1e5221f3c760fb4cc0bcfe37668280917"
         }
       ]
     },
@@ -2539,7 +2723,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_nibbleEcRh@app/src/matchmaking.cpp",
-          "sha256": "975591b156632330afbea447a4fd11231fdb3e434f3ba293e489e65c846dfff3"
+          "sha256": "da30f469da8106bc24c64de89c4cbf02e2977d5a06b57713af5b5d46b3765c52"
         }
       ]
     },
@@ -2559,7 +2743,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_120is_supported_partnerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+          "sha256": "da2960f1c5d8abe60e1e3ac52bfd43fc05af8034aede6140a70a4232bf2319b6"
         }
       ]
     },
@@ -2580,12 +2764,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
-          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+          "sha256": "6e2a576e4c7621e8514c667e625ba119a7da12b1456d10c3d36e051dc6488066"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "16a0fd3d69d2c60bf6a825091f4ebac7033764e07a01f126d8e02a1ee2660bdc"
+          "sha256": "baad19b8d08e384af6a10a8f63dda9a93fbe9753d887396a7e52584198fdc76a"
         },
         {
           "kind": "program",
@@ -2611,7 +2795,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
-          "sha256": "6399eb4d1997846a857fd881b99d3d5de8c64ab13b9bfe5b83bf78099e2055ff"
+          "sha256": "31258ab6191927c98df8c22a836f8fadf5f0f0386fb23264e5ff5d801378e482"
         },
         {
           "kind": "program",
@@ -2637,7 +2821,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
-          "sha256": "ecffbea24f1b592d0801745692c6e769e29e04f7b7bef98b28a7b5630a30b5d9"
+          "sha256": "e85bb980337f2794661e6bf3108a272ecff949f6618d19df7fa4db78f7548058"
         },
         {
           "kind": "program",
@@ -2663,12 +2847,342 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
-          "sha256": "0faa776d908755c8b8d7c7c37e4e78897238e469a4fa06b3a4687cc64e86c9bc"
+          "sha256": "47dec18dbc24103db8d48036fc8aa800409f4fef02eb2e4673885ab9fc8b820a"
         },
         {
           "kind": "program",
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-key-text",
+      "kind": "caller_obligation",
+      "statement": "key is not empty and contains no zero byte. store_hmac_key copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "store_hmac_key, whose result the callers pass on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: store_hmac_key and its caller",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "baad19b8d08e384af6a10a8f63dda9a93fbe9753d887396a7e52584198fdc76a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-check-key-text",
+      "kind": "caller_obligation",
+      "statement": "hmac_key is not empty and contains no zero byte. store_hmac_key copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "store_hmac_key, whose result the callers pass on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: store_hmac_key and its caller",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-key-text",
+      "kind": "caller_obligation",
+      "statement": "hmac_key is not empty and contains no zero byte. ticket_hmac_key copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "ticket_hmac_key, whose result the callers pass on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: ticket_hmac_key and its caller",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-secret-text",
+      "kind": "caller_obligation",
+      "statement": "secret is not empty and contains no zero byte. webhook_secret copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "webhook_secret, whose result the callers pass on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(secret)) ∧ strlen(ptr(secret)) = u64(secret + 8) ∧ 1 ≤ u64(secret + 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: webhook_secret and its caller",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "order-text-size",
+      "kind": "caller_obligation",
+      "statement": "sku_id holds at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB, and a decoded JSON string is never longer than the text it came from. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The checkout handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(sku_id + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/economy.cpp: checkout handler",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-text-size",
+      "kind": "caller_obligation",
+      "statement": "region and playlist each hold at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB, and a decoded JSON string is never longer than the text it came from. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The ticket handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(region + 8) ≤ 0x300000 ∧ u64(playlist + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/matchmaking.cpp: ticket handler",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-text-size",
+      "kind": "caller_obligation",
+      "statement": "receipt_b64 and signature_hex each hold at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB, and a decoded JSON string is never longer than the text it came from. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The redeem-receipt handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(receipt_b64 + 8) ≤ 0x300000 ∧ u64(signature_hex + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/economy.cpp: redeem-receipt handler",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-message-size",
+      "kind": "caller_obligation",
+      "statement": "message holds at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB, and a decoded JSON string is never longer than the text it came from. The test program passes far shorter texts. verify_store_receipt passes the receipt.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_store_receipt and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(message + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/economy.cpp: verify_store_receipt",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "baad19b8d08e384af6a10a8f63dda9a93fbe9753d887396a7e52584198fdc76a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-body-size",
+      "kind": "caller_obligation",
+      "statement": "raw_body holds at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The webhook handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(raw_body + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/matchmaking.cpp: webhook handler",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-header-size",
+      "kind": "caller_obligation",
+      "statement": "timestamp_header and signature_header each hold at most 70000 bytes. The server of the analysed build stops reading headers before 70000 bytes. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The webhook handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(timestamp_header + 8) ≤ 70000 ∧ u64(signature_header + 8) ≤ 70000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/matchmaking.cpp: webhook handler",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-clock-range",
+      "kind": "environment",
+      "statement": "now_epoch is between 0 and 2^40. The redeem-receipt handler passes std::time in seconds. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds since 1970, which ends in the year 2262, and refuses to set an earlier date than 1970. The test program passes 1800000000 and 1900000000. Nothing here says that the clock is right.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through the range of its real-time clock",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ now_epoch.toInt ∧ now_epoch.toInt ≤ 0x10000000000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, std::time",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "31258ab6191927c98df8c22a836f8fadf5f0f0386fb23264e5ff5d801378e482"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-end-range",
+      "kind": "environment",
+      "statement": "expires_at is between 600 and 2^40 + 600. The ticket handler adds 600 to std::time in seconds. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds since 1970, which ends in the year 2262, and refuses to set an earlier date than 1970. The test program passes 1893456000. Nothing here says that the clock is right.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through the range of its real-time clock",
+      "formal_role": "hypothesis",
+      "lean_expr": "600 ≤ expires_at.toInt ∧ expires_at.toInt ≤ 0x10000000258",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes, expires_at",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "e85bb980337f2794661e6bf3108a272ecff949f6618d19df7fa4db78f7548058"
         }
       ]
     },
@@ -2699,12 +3213,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/economy.cpp",
-          "sha256": "b172d7ccb8518dce7b2f9bc7a44b1c0b3fdbff27399d6c72dbb954381f1f097f"
+          "sha256": "6e677a7ac8d3a8549c2039624a4caa7de1a569fbf1e7b2ada3c09124ea3ebd79"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "16a0fd3d69d2c60bf6a825091f4ebac7033764e07a01f126d8e02a1ee2660bdc"
+          "sha256": "baad19b8d08e384af6a10a8f63dda9a93fbe9753d887396a7e52584198fdc76a"
         }
       ]
     },
@@ -2727,27 +3241,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/economy.cpp",
-          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+          "sha256": "536768c9b63b243c711939fcc566568be63272796f47c58fa74936a374d9d588"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/matchmaking.cpp",
-          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+          "sha256": "2800bc7c8ddc6c984dc19d87e99789839c0cfcbec200b659dd132d16f0d9bfb2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114store_hmac_keyB5cxx11Ev@app/src/economy.cpp",
-          "sha256": "cacb4b45c9854d5193240211c1e7a36334b2bdd3230853cc163c23cd175a5e6c"
+          "sha256": "bb63e202614527639805cf905b1879d3826fd44ecbcdc4ffcacac8c6ed810e96"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114webhook_secretB5cxx11Ev@app/src/matchmaking.cpp",
-          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+          "sha256": "9838ed47a01be96986aacb04459b3b43cde21dbf22ca74729c102faf6f453d3f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@app/src/matchmaking.cpp",
-          "sha256": "11dbe393c5625903720f9b995c6213ed82a8ded5fb5566a76dde65b1acc4e115"
+          "sha256": "3b13b158831cb7695f8f94bd61eae67fb799bd61496bdf5133844894f1d0229e"
         },
         {
           "kind": "function_closure",
@@ -2932,12 +3446,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
         },
         {
           "kind": "function_closure",
@@ -2958,7 +3472,7 @@
       "guarantor": "caller",
       "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
       "origin": "model",
       "source_refs": [
         "third_party/studio_compat/httplib.h: Server::handle_connection",
@@ -2969,67 +3483,67 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+          "sha256": "84e92b02ffa7fcf63b6658208f8e221f1cf96ccc2a8a51be29b98e7440290955"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_nibbleEh@app/src/economy.cpp",
-          "sha256": "67d664f0c7917c8c2b460dc18f16d56e076393225780b0c7295f8950497f0b69"
+          "sha256": "2b8b6392b4b39e6c6c3588e66825a77ab61a016604cb900e900a7e711ef1ad20"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110read_int64ERKN8nlohmann4jsonEPKc@app/src/economy.cpp",
-          "sha256": "fd08a905804206c12ed322d6e48809fe2ddd900a2757a844587937bb078405fd"
+          "sha256": "44eb9484c8f6ea846793a8b11c28d2370f28a25ebc6a2d1ef758a419ae335790"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/economy.cpp",
-          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+          "sha256": "536768c9b63b243c711939fcc566568be63272796f47c58fa74936a374d9d588"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_portEv@app/src/economy.cpp",
-          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+          "sha256": "ce505c7873dd892f2b6ded28a3a16e12efc9618bc819578d57b9393aaf94962e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/economy.cpp",
-          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+          "sha256": "f7182af1cda46deac8023d3ae67e7230f8cd5e97ec1399161c2fb7267a31af7a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114store_hmac_keyB5cxx11Ev@app/src/economy.cpp",
-          "sha256": "cacb4b45c9854d5193240211c1e7a36334b2bdd3230853cc163c23cd175a5e6c"
+          "sha256": "bb63e202614527639805cf905b1879d3826fd44ecbcdc4ffcacac8c6ed810e96"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
-          "sha256": "d4ff295d102e3d4b3e0deaf716924e8b6160ef2b0b74c701614cdf2a1e093d1c"
+          "sha256": "6e2a576e4c7621e8514c667e625ba119a7da12b1456d10c3d36e051dc6488066"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117base64_decode_strERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a499976488dab49b0bab65d6a62bb512f849967e1f5358a43d0bb2191da71b13"
+          "sha256": "ccd9031b3dbd4d1e68c2e61783cba987c0be130fd46f03f80f45b6b0aa7c40c5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/economy.cpp",
-          "sha256": "5dede0b9abbb38d5865727d9fa6b12cb0c06338dbfe0d0d20683b5b22477c5e5"
+          "sha256": "fc65a6ab1d0e90e24107d17eef3aecbdeceb388f200bdbcb9b51b2ff9fb26d82"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_119relay_economy_replyERKN7httplib6ResultERNS0_8ResponseEPKcS7_@app/src/economy.cpp",
-          "sha256": "095ee86b3edd008ddcace09c7516c8ae0eac6f63c27226548978cc39e3b90660"
+          "sha256": "8cea75f4b3e193b86c2a4acba547597ba52ded6f5c2e150f9949a51ff220790d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_121extract_backend_errorERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@app/src/economy.cpp",
-          "sha256": "a1a08c3fa51ca8b95a0c62f82aa323c645539ab3dbf90a675c72b89e36914c3e"
+          "sha256": "13aebc34933881635d47ee25eea1bb971f933cad35c93e1aa4fd0a05d0d49ac9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19b64_valueEh@app/src/economy.cpp",
-          "sha256": "33c6ae04b91c6ce9a5ca4e51538bacbefc1bc74bb554778c402e59641e178c44"
+          "sha256": "469a5b581268ab1443e2f73c354d0ccd86a980c65a6ca29fad3b40010edb001a"
         },
         {
           "kind": "transitive_callers",
@@ -3065,7 +3579,7 @@
       "guarantor": "caller",
       "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
       "origin": "model",
       "source_refs": [
         "third_party/studio_compat/httplib.h: Server::handle_connection",
@@ -3076,87 +3590,87 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_decodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERSt6vectorIhSaIhEE@app/src/matchmaking.cpp",
-          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+          "sha256": "2c8fed2d610cfcb4f07708129ed56db1e5221f3c760fb4cc0bcfe37668280917"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_encodeB5cxx11EPKhm@app/src/matchmaking.cpp",
-          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+          "sha256": "03d86de83ea0fcd23f0f6655310ea461a70a867a6cd52e8eeffc95d95480b224"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110hex_nibbleEcRh@app/src/matchmaking.cpp",
-          "sha256": "975591b156632330afbea447a4fd11231fdb3e434f3ba293e489e65c846dfff3"
+          "sha256": "da30f469da8106bc24c64de89c4cbf02e2977d5a06b57713af5b5d46b3765c52"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "35feef9734ccc124965402257d8beff5c823920d43996d4dab83fdc8a10d42d6"
+          "sha256": "1612940d486f8c8cb81375ea39a4da6bf3f1ea4e8aeec1c1f61876f0ac639a5b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/matchmaking.cpp",
-          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+          "sha256": "9b315fec5d75c9e70a383f5cf8814a62a74982141f05e7f5daa496bda5cba263"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/matchmaking.cpp",
-          "sha256": "b0a6e69d42305312a9869b6606265cddb750e795b2deca35c30acda76aef8f08"
+          "sha256": "2ebd6357944205fbbbbb3c918f47e491eec5e657126171441f9cf46b0ec0b31e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/matchmaking.cpp",
-          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+          "sha256": "e1540c10209f62ae1b432a7de287c6c936a9ef75e3089ae80d819885ce16db79"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/matchmaking.cpp",
-          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+          "sha256": "2800bc7c8ddc6c984dc19d87e99789839c0cfcbec200b659dd132d16f0d9bfb2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112storage_portEv@app/src/matchmaking.cpp",
-          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+          "sha256": "e9e3d9c003d82e09065f2123c7e182ab2d637f269db649210244adea43f18798"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/matchmaking.cpp",
-          "sha256": "531fb379691a2b179dcd82e56c8cb12b70c713699a03dde1d6d5cc7578e334a8"
+          "sha256": "0b74efde0990dd8ff5ca1730083d97a3dd772db0857ec9eb206042179abaf350"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_114webhook_secretB5cxx11Ev@app/src/matchmaking.cpp",
-          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+          "sha256": "9838ed47a01be96986aacb04459b3b43cde21dbf22ca74729c102faf6f453d3f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/matchmaking.cpp",
-          "sha256": "65cb8d4595a5b73f9b0379a5843c057bb6e7764800886a25472c5c1d57327f46"
+          "sha256": "9beab8401e1873ed056953b0eff1c6c457d6fd7eabeeb8693a9045d0cc3a6bc5"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_115ticket_hmac_keyB5cxx11Ev@app/src/matchmaking.cpp",
-          "sha256": "11dbe393c5625903720f9b995c6213ed82a8ded5fb5566a76dde65b1acc4e115"
+          "sha256": "3b13b158831cb7695f8f94bd61eae67fb799bd61496bdf5133844894f1d0229e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116base64url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "de6d59288ad80d3bce5f7fdb6375102cd672e80ebef63dfb0dc2c81b90b29e55"
+          "sha256": "279bf27fce866886f38514ad7302f775a8d283962399b4d67c474311ce4ecfbf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/matchmaking.cpp",
-          "sha256": "720e37261c5f6bc3bf36dc4f2e87bee4ef6c6d5d9f96818c9c18becbe5d9627b"
+          "sha256": "a1fd20e6fc6b47d00b4147ad62e83cc715d2bd0658f500b8ee3b41bed5ffe8aa"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_118parse_strict_epochERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERl@app/src/matchmaking.cpp",
-          "sha256": "ec0295331e67fa1aec35e6d9e807985047c71293d6b7a39ed770e53915f7f7b6"
+          "sha256": "803e8a0976bc2ecaf0bb249cddaf91752abe02e4a3b2f76e24bea890f05b2e9e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_120is_supported_partnerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/matchmaking.cpp",
-          "sha256": "76fad35c0984e877f70e22b39e5b71541fbfafa91cff160989bca1271eaea6a9"
+          "sha256": "da2960f1c5d8abe60e1e3ac52bfd43fc05af8034aede6140a70a4232bf2319b6"
         },
         {
           "kind": "transitive_callers",
@@ -3251,13 +3765,13 @@
       ]
     },
     {
-      "assumption_id": "handler-resolver",
+      "assumption_id": "handler-object",
       "kind": "caller_obligation",
-      "statement": "The handler object is live and its copy of require_subject holds a function. main passes the function subject when it registers the routes, each handler keeps its own copy, and nothing changes that copy later. The server keeps the handler until the program ends.",
+      "statement": "The handler object is live. It holds one std::function of 32 bytes. The server gets the handler when main registers the routes, calls it only through its own copy, and keeps that copy until the program ends.",
       "guarantor": "caller",
-      "guarantor_detail": "The main function in api.cpp, which passes subject, and httplib::Server, which keeps the handlers",
+      "guarantor_detail": "httplib::Server, which keeps the handlers",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+      "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
       "origin": "model",
       "source_refs": [
         "app/src/api.cpp: main",
@@ -3269,12 +3783,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "70cb6f671cd16ee65ab097afc1de3d38e0ab6787790619aad8fb5e634687b4ce"
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
         },
         {
           "kind": "transitive_callers",
@@ -3324,6 +3838,48 @@
       ]
     },
     {
+      "assumption_id": "handler-resolver",
+      "kind": "data_invariant",
+      "statement": "While a handler object lives, its copy of require_subject holds a function. The two register functions build each handler from the resolver that main passes, which is the function subject, and a copy of a std::function that holds a function holds one too. The handlers are const lambdas without the word mutable, so a call cannot change that copy, and no other code can reach it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The two register functions, which build the handlers; a handler cannot change its own copy",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes",
+        "app/src/matchmaking.cpp: register_matchmaking_routes",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "52ca76fd1ba627991947e2215be9c53cf4250655cd89f19ef457dcea741ffbc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "d95f6aee27cba5a17278a1f86b7bc7ae4cb0aa3ddff84c7ca9a9595eec97920d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
       "assumption_id": "webhook-handler-object",
       "kind": "caller_obligation",
       "statement": "The handler object of the webhook route is live. It captures nothing. The server keeps it until the program ends.",
@@ -3343,16 +3899,65 @@
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
       ]
+    },
+    {
+      "assumption_id": "external:getenv",
+      "kind": "library_behavior",
+      "statement": "getenv returns null, or a zero-terminated text that belongs to the environment. It changes no memory. The caller passes a zero-terminated name. The text is shorter than 2^47 bytes, because x86-64 Linux gives a process no more addresses than that. No code of the application changes its environment, so the text stays as it is. Nothing is said about its content or about whether the variable is set.",
+      "guarantor": "library",
+      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1); ensures result = null ∨ (terminated(result) ∧ strlen(result) < 0x800000000000)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: storage_host, storage_port, store_hmac_key",
+        "app/src/matchmaking.cpp: storage_host, storage_port, ticket_hmac_key, webhook_secret",
+        "getenv(3), Linux manual, and C11 7.22.4.6: returns a pointer to the value, or null when the name is not found"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "getenv",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:atoi",
+      "kind": "library_behavior",
+      "statement": "For a zero-terminated text of at most 9 characters, atoi returns a number and changes no memory. Nine characters cannot hold a number outside the range of an int. For a longer text the C standard promises nothing when the number does not fit, so such a call is not covered. Nothing is said about which number comes back.",
+      "guarantor": "library",
+      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ strlen(arg1) ≤ 9",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: storage_port",
+        "app/src/matchmaking.cpp: storage_port",
+        "C11 7.22.1: the behaviour is undefined if the value cannot be represented",
+        "atoi(3), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "atoi",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
     }
   ],
   "exclusions": [
     {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
       "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
-      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. app/Dockerfile builds the server that is deployed with the real Debian packages, GCC and the Release setting. A statement about code that includes library code holds only for the analysed build. This also covers every object size and every request limit above."
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
     },
     {
       "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
-      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two handlers can run at once. The handlers share the statics that are set up on first use, the environment and the clock."
+      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time, and every statement about this component assumes that. The deployed server asks for two worker threads, so two handlers can run at once, and a result says nothing about what they do to each other. The handlers share the statics that are set up on first use, the environment and the clock."
     },
     {
       "subject": "the exception handler of the server (app/src/api.cpp)",
@@ -3364,11 +3969,11 @@
     },
     {
       "subject": "the storage service (CAMERA_STORAGE_HOST and CAMERA_STORAGE_PORT)",
-      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to enforce balances, ownership and single use of receipts. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. The port text goes through atoi."
+      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to enforce balances, ownership and single use of receipts. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. The description of atoi covers a port text of at most 9 characters, and no file of the project limits how long CAMERA_STORAGE_PORT may be."
     },
     {
       "subject": "the keys (STUDIO_STORE_HMAC_KEY, STUDIO_TICKET_HMAC_KEY, STUDIO_WEBHOOK_SECRET)",
-      "reason": "Each key is read from the environment on every use, and a constant from the source is used when the variable is missing or empty. Nothing here says that a key is secret, random or long. The three readers and storage_host and storage_port rely on getenv to return null or a zero-terminated text that stays unchanged."
+      "reason": "Each key is read from the environment on every use, and a constant from the source is used when the variable is missing or empty. Nothing here says that a key is secret, random or long. A result holds for whatever text the variables contain."
     },
     {
       "subject": "the system clock (std::time)",

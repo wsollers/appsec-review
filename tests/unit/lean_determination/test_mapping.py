@@ -226,3 +226,65 @@ def test_crash_can_be_the_exception_when_the_claim_is_not_undefined_behaviour() 
     assert isinstance(scene.freeze(about("CWE-789", statement="The size is not checked."), asked), FrozenProposition)
     refused(scene.freeze(about("CWE-789", statement="A large size crashes the server."), asked),
             R.PROPERTY_NOT_EXPRESSIBLE, "may_throw", "crash")
+
+
+STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
+STOPPING = Scene.of(*NEEDS, possible_errors=tuple(sorted(K))).ending("assert_failed")
+
+
+def test_accepting_a_stop_is_part_of_the_frozen_statement() -> None:
+    row = about()
+    plain, chosen = STOPPING.frozen(row), closed(STOPPING.frozen(row, STOPS))
+    assert not plain.property.may_abort and chosen.property.may_abort
+    assert plain.ref != chosen.ref and plain.statement.source != chosen.statement.source
+    assert any("THE PROGRAM MAY STOP" in line for line in chosen.reading)
+    assert check_proposition(chosen, row, STOPPING.contract, STOPPING.manifest) == ()
+
+
+BOMB = Alert("CodeQL", "2", None, (), None, "cpp/data-decompression-bomb", None, "warning", (), None, False, ())
+
+
+@pytest.mark.parametrize(("rule", "changes", "why"), [
+    ("CWE-248", {}, "CWE-248"),
+    ("CWE-617", {}, "CWE-617"),
+    ("CWE-755", {}, "CWE-755"),
+    ("CWE-401", {}, "CWE-401"),
+    ("CWE-789", {}, "CWE-789"),
+    ("CWE-409", {"alert": BOMB}, "CWE-409"),
+    (None, {"alert": BOMB}, "about exhaustion"),
+    ("CWE-125", {"statement": "A short packet makes parse read past the buffer, which can crash the server."}, "crash"),
+    ("CWE-125", {"statement": "A short packet takes the whole server down."}, "takes the whole server down"),
+    ("CWE-125", {"statement": "A short packet causes a segfault."}, "segfault"),
+    ("CWE-125", {"title": "Reachable dbg_assert in parse"}, "assert"),
+    ("CWE-125", {"statement": "Nothing catches the length_error for a long packet."}, "length_error"),
+    ("CWE-20", {"statement": "Enough packets use up memory: out-of-memory."}, "out-of-memory"),
+    (None, {"property_class": "availability"}, "availability"),
+    (None, {"statement": None}, "names no failure"),
+    ("CWE-20", {"statement": None}, "names no failure"),
+], ids=lambda value: value if isinstance(value, str) and value.startswith("CWE") else "")
+def test_stop_is_not_accepted_when_it_could_be_the_failure(rule: str | None, changes: dict, why: str) -> None:
+    row = replace(about(rule, **changes), hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
+    derived = {"derived_failure": "parse accepts a short packet"} if row.statement is None else {}
+    refused(STOPPING.freeze(row, replace(GRANTS, may_throw=False, may_abort=True), **derived),
+            R.PROPERTY_NOT_EXPRESSIBLE, "may_abort", why)
+
+
+@pytest.mark.parametrize(("rule", "kind"), [
+    ("CWE-476", K.NULL_DEREFERENCE), ("CWE-369", K.DIVISION_BY_ZERO)], ids=["null", "zero"])
+def test_stop_is_no_answer_to_a_failure_that_only_stops_the_program(rule: str, kind: V.ModelErrorKind) -> None:
+    row = about(rule, statement="A short packet leads here with a bad value.")
+    assert isinstance(STOPPING.freeze(row), FrozenProposition)
+    refused(STOPPING.freeze(row, STOPS), R.PROPERTY_NOT_EXPRESSIBLE, "may_abort", kind.value)
+
+
+@pytest.mark.parametrize(("rule", "asked", "statement"), [
+    ("CWE-125", STOPS, "A short packet makes parse read past the buffer."),
+    ("CWE-787", STOPS, "A long packet makes parse write past the output, which can run code of the sender."),
+    ("CWE-20", replace(ensures("result.toInt = 0 → n.toNat ≥ 2"), may_abort=True),
+     "parse accepts a packet without a check of its length."),
+], ids=["read", "write", "missing-check"])
+def test_stop_is_accepted_when_the_claimed_failure_is_something_else(
+        rule: str, asked: Property, statement: str) -> None:
+    result = STOPPING.freeze(about(rule, statement=statement), asked)
+    assert isinstance(result, FrozenProposition), result.explanation
+    assert result.property.may_abort

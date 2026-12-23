@@ -1,4 +1,4 @@
-"""What a statement may assume about a function outside the model, such as ``recv``.
+"""What a statement may assume about a function outside the model, such as ``recv``, and where a program ends.
 
 A model takes ``ext`` when it reaches functions that the generator has neither code nor a rule for.
 The manifest lists each of them as an assumption ``external:<symbol>`` that says nothing about what
@@ -25,6 +25,9 @@ assumption from hiding a fault:
   a call has no true statement.
 * Where no return could meet ``ensures``, nothing is assumed about that call either. So the assumptions
   of a statement can always be met together, and a contradictory one makes nothing true.
+
+A function that ends the program, such as ``__assert_fail``, needs no such assumption. The model stops
+there with a name for the place, and ``stop_name`` says which one.
 """
 from __future__ import annotations
 
@@ -59,6 +62,7 @@ from .expressions import (
 from .vocabulary import ModelErrorKind
 
 PREFIX = "external:"
+TERMINATE = "std::terminate"
 EXAMPLE = "returns; requires writable(arg1, arg2.toNat); changes arg1, arg2.toNat; ensures result.toInt ≥ -1"
 
 # What this file relies on in the Lean support library, and in the text the generator writes.
@@ -66,7 +70,11 @@ EXT, _VALUE, _OUTCOME = "CxxModel.Ext", "CxxModel.Val", "CxxModel.Outcome"
 _ENCODED = {"Ptr": ".ptr {0}", "Bool": ".int 1 (CxxModel.b2i 1 {0})"}
 _TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
 _COMPILED = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
-_ENDS = re.compile(r"[A-Za-z0-9_$.@?]+, compiled as .*, ends the program\.")
+_ENDS = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as .*, ends the program\.")
+# The library functions with a rule in the model that stops, and the name it gives.
+_STOPS = {"library:abort": "abort", "library:_ZSt9terminatev": TERMINATE, "library:__clang_call_terminate": TERMINATE}
+# These never return to their caller, which is all that a compiler records, but the program goes on.
+_GOES_ON = re.compile(r".*longjmp.*|pthread_exit|thrd_exit|png_(?:chunk_)?error")
 
 _T = TypeVar("_T")
 _K = ModelErrorKind
@@ -79,6 +87,14 @@ _BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD
 def ends_program(statement: str) -> bool:
     """Whether the model aborts at this function, by its generated assumption, and so never asks ``ext``."""
     return _ENDS.match(statement) is not None
+
+
+def stop_name(assumption_id: str, statement: str) -> str | None:
+    """The name with which the model stops at this function, or None if the program does not end there."""
+    found = _ENDS.match(statement)
+    if found is None or assumption_id in _STOPS:
+        return _STOPS.get(assumption_id)
+    return None if _GOES_ON.fullmatch(found[1]) else found[1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,7 +251,7 @@ class Outside:
             yield (f"Once {name} has returned, this is true: {say(self.ensures, False)}. In the exact notation: "
                    f"{show(self.ensures, False)}")
         yield (f"{name} may do anything these limits allow, and equal calls may get different answers wherever they "
-               "leave room. A call that is not covered, that is compiled with other types"
+               "leave room. A call that is not covered, that is compiled with types not listed here"
                f"{', or that no return could answer as assumed' if self.ensures is not None else ''}, may do anything "
                "at all, so the statement is false if one can be reached.")
 

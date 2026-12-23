@@ -38,6 +38,7 @@ from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUni
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library, support_digest
 from appsec_review.lean.extract.llir import Function, IRSyntaxError
 from appsec_review.lean.extract.translate import Project, Refused, Translated
+from appsec_review.lean.left_files import is_regular, left_file_sha256
 
 from .acceptance import counterexample_matches
 from .claims import Claim
@@ -444,7 +445,9 @@ class Question:
     def level(self, start: Entry) -> ReproductionLevel:
         """How much a native call that starts at a function shows about the component."""
         row = self.contract.function(start.function_id)
-        entered = row is not None and row.role is FunctionRole.ENTRY and row.linkage_name in (None, start.key[1])
+        unit, symbol = start.key
+        entered = (row is not None and row.role is FunctionRole.ENTRY and row.linkage_name in (None, symbol)
+                   and row.unit in (None, unit))
         return ReproductionLevel.COMPONENT_ENTRY if entered else ReproductionLevel.FUNCTION_HARNESS
 
     def setup(self, start: Entry) -> tuple[str, ...]:
@@ -549,7 +552,8 @@ class _Runs:
     def context(self, cid: str) -> Case:
         case = self.cases[cid]
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
-        return Case(len(case.buffers), private, self.comparer.library.contracts(self.start.key), self.locate)
+        return Case(len(case.buffers), private, self.comparer.library.contracts(self.start.key), self.locate,
+                    self.comparer.unwatched([self.plan]))
 
     def locate(self, site: tuple[str, int]) -> tuple[str, int] | None:
         return self.comparer.locate([self.plan])(site)
@@ -654,11 +658,11 @@ def _plain(run: Run) -> dict:
 
 
 def native_files(folder: Path) -> tuple[Path, ...]:
-    return tuple(f for name in ("address", "memory") for f in (folder / name, folder / f"{name}.out") if f.is_file())
+    return tuple(f for name in ("address", "memory") for f in (folder / name, folder / f"{name}.out") if is_regular(f))
 
 
 def _digest(file: Path) -> str:
-    return sha256(file.read_bytes()).hexdigest()
+    return left_file_sha256(file)
 
 
 def model_digest(library: Library, key: Key) -> str:

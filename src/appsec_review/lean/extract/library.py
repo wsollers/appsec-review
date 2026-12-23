@@ -163,7 +163,13 @@ done
 
 
 class LeanBuild:
-    """A folder of Lean modules and what has been compiled from it."""
+    """A folder of Lean modules and what has been compiled from it.
+
+    Do not give it Lean text that an AI wrote. Compiling Lean can run code, and every command here can
+    write to the whole folder, which this class then reads and writes by path and reuses. It is for
+    models, and for statements that ``determination/render.py`` prints. ``ProofChecker`` compiles
+    AI-written proofs.
+    """
 
     def __init__(self, runner: LeanContainerRunner, folder: Path) -> None:
         self.runner, self.folder = runner, folder
