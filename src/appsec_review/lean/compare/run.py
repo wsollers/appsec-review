@@ -370,6 +370,7 @@ class Comparer:
                 "sanitize": SANITIZE,
                 "runtime": [RUNTIME[0], CALLS],
                 "wrapped": WRAPPED,
+                "absent": self.absent([unit, *extra]),
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,
@@ -474,6 +475,14 @@ class Comparer:
             linked |= new
             out |= project.reached((u, INITIALIZERS) for u in new if project.units[u].module.defines_global(INITIALIZERS))
         return sorted(linked - {unit})
+
+    def absent(self, units: Iterable[str]) -> list[str]:
+        """Functions without code in the program that the static initializers of ``units`` can call."""
+        project = self.library.project
+        modules = [project.units[u].module for u in units]
+        starts = [(u, INITIALIZERS) for u, m in zip(units, modules, strict=True) if m.defines_global(INITIALIZERS)]
+        names = project.outside(starts)
+        return sorted(n for n in names if not n.startswith("llvm.") and any(n in m.declares for m in modules))
 
     def model(self, plans: Sequence[_Plan], folder: Path) -> tuple[dict[str, Run], dict[str, str]]:
         """Run the models. The second result holds modules that Lean rejected."""

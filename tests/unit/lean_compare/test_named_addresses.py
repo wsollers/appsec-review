@@ -147,3 +147,14 @@ def test_what_a_linked_unit_needs_at_its_start_is_linked_too() -> None:
     p = project(PROGRAM, OTHER + start % ("first", "first"), first + start % ("last", "last"), last, "@unused = global i32 0\n")
     comparer = Comparer(Library(p), None, None, None, None)  # type: ignore[arg-type]
     assert comparer.linked_units("0.cpp", plans_of(comparer.library)) == ["1.cpp", "2.cpp", "3.cpp"]  # type: ignore[arg-type]
+
+
+def test_an_initializer_can_call_a_function_without_code() -> None:
+    entry = "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @start, ptr null }]\n"
+    calls = "".join(f"  call void @{name}()\n" for name in ("there", "missing", "llvm.trap"))
+    start = f"define internal void @start() {{\n{calls}  ret void\n}}\n"
+    later = "define dso_local void @later() {\n  call void @also_missing()\n  ret void\n}\n"
+    declared = "".join(f"declare void @{name}()\n" for name in ("there", "missing", "llvm.trap", "also_missing"))
+    p = project(entry + "@data = external global i32\n" + start + later + declared, "define dso_local void @there() {\n  ret void\n}\n")
+    comparer = Comparer(Library(p), None, None, None, None)  # type: ignore[arg-type]
+    assert comparer.absent(["0.cpp", "1.cpp"]) == ["missing"]

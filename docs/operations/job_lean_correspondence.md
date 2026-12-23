@@ -127,6 +127,7 @@ runs both sides and judges the results. No AI model is used.
    1. Generate the inputs, and choose deliberately wrong models.
    2. Build the native code twice, once for each group of sanitizers, and run every input in both builds. The
       program contains the files whose code the functions reach, and what the static initializers of those files need.
+      A function that an initializer calls and that has no code in the build does nothing and returns zero.
    3. Run the model and the wrong models on the same inputs in the Lean container.
    4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
 7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.
