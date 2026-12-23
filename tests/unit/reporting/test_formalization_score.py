@@ -44,6 +44,7 @@ from appsec_review.reporting.formalization_score import (
     settle,
     upper_bound,
     views,
+    without_judged_callers,
     wrongly_dismissed,
 )
 from tests.unit.lean_determination.examples import Target, claim, confirmed, finished, freeze, native, refuted, sha
@@ -210,6 +211,45 @@ def test_github_verdict(rows: list[Case], verdict: str) -> None:
     assert decide_github(rows, 20)["verdict"] == verdict
 
 
+def judged(rows: list[Case], keep: Any) -> list[Case]:
+    """The same cases, where the chosen pipeline refutations rest on judged callers."""
+    return [replace(row, answers={**row.answers, "pipeline": replace(row.answers["pipeline"], judged_callers=True)})
+            if keep(row) else row for row in rows]
+
+
+def test_refutations_on_judged_callers_count_in_full_and_are_shown_apart() -> None:
+    planted = {"schema": PLANTED_SCHEMA, "statements": [{"kind": "wrong", "answer": "no"}] * 20,
+               "caller_facts": [{"kind": "wrong", "answer": "yes"}, {"kind": "matching", "answer": "yes"}]}
+
+    def scored(rows: list[Case]) -> dict[str, Any]:
+        return score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {})], planted=planted)
+
+    good = scored(judged(group(20, 20, 20), lambda row: row.label.label == "not_real"))
+    row = good["verdicts"]["value"]
+    assert (row["verdict"], row["without_judged_callers"]["verdict"]) == ("Has value", "No value as built")
+    bad = [case(real=True, about=label(f"W{index}"), pipeline=says_refuted(f"W{index}"), cbmc=undecided(),
+                esbmc=undecided(), sanitizers=undecided()) for index in range(2)]
+    found = scored(judged([*group(20, 20, 20), *bad], lambda row: row.label.finding_id.startswith(("W", "F000"))))
+    row = found["verdicts"]["value"]
+    assert (row["verdict"], row["without_judged_callers"]["verdict"]) == ("No value as built", "Has value")
+    assert found["safety"]["certain"]["real_wrongly_refuted"] == 2
+    [shown] = found["refutations"]
+    assert [(shown["certain"][name]["count"], shown["certain"][name]["of"]) for name in ("judged_callers", "others")] == [
+        (2, 3), (0, 19)]
+    text = render({**found, "corrections": []})
+    assert "rests on judged callers were left undecided, the result would be: Has value." in text
+    assert "Planted false facts about callers: 1 tried, 1 accepted" in text
+
+
+def test_leaving_judged_refutations_undecided_adds_no_silent_carry_over() -> None:
+    kept = says_refuted(judged_callers=True, basis=KEPT)
+    item = FindingSet("L", "T", "fix_history", 1, (
+        case(real=False, about=label(real=False, affected=False), before=says_refuted(judged_callers=True), pipeline=kept),))
+    [changed] = without_judged_callers(item).cases
+    assert outcome_of(changed, "pipeline", unasked=True) == "undecided"
+    assert not is_silent_carry_over(changed)
+
+
 def test_verdict_says_when_reading_or_a_cheaper_check_did_as_well() -> None:
     rows = tuple(replace(row, answers={**row.answers, "existing_review": Answer(
         row.label.finding_id, "says_real" if row.label.label == "real" else "says_not_real")})
@@ -317,6 +357,7 @@ def test_bundle_keeps_a_refused_check_apart_from_missing_evidence() -> None:
 
     good = read(made)
     assert (good.outcome, good.statement, good.assumptions, good.problems) == ("refuted", YES, YES, ())
+    assert good.judged_callers  # Its assumption is an obligation of the caller.
     refused = read(refuted(target, row, proposition, state=target.checked(row, proposition, NO)), statement=NO)
     assert (refused.statement, refused.problems, refused.stale_check) == (NO, (), False)
     unproved = read(replace(made, proof=None))
