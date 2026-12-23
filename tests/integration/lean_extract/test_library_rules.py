@@ -144,7 +144,7 @@ def raising : M Unit := raisingOf (P 0) "_ZNSt13runtime_errorD1Ev"
 def handle (body : M Unit) (f : Ptr → M Unit) : M Unit :=
   M.invoke body (fun _ => pure ()) fun p => do f (← Exn.beginCatch p at')
 def again (body : M Unit) : M Unit :=
-  handle body fun _ => M.invoke (Exn.rethrow at') (fun _ => pure ()) fun p => do Exn.endCatch at'; M.throwPtr p
+  handle body fun _ => M.invoke (Exn.rethrow (α := Unit) at') (fun _ => pure ()) fun p => do Exn.endCatch at'; M.throwPtr p
 def swallow (body : M Unit) : M Unit := handle body fun _ => Exn.endCatch at'
 def after (r : Outcome Unit) : List Bool × Nat := match r with
   | .ok _ m | .threw _ m => (m.dyn.toList.map (·.live), m.caught.length)
