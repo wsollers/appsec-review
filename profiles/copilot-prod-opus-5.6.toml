@@ -8,6 +8,7 @@
 # remediation writer; <=200K input / 32768 output tokens), with gemini-4-hydrogen@high on ISR
 # models.fallback for intake preflight verification and automatic Attempt-2 cyber/policy refusal
 # failover, and require_distinct_model_for_ship_blocking = false for uniform-Opus comparison parity.
+# claude-sonnet-5.5@high checks the Lean statements that claude-opus-5.6 writes.
 
 [jobs.job_target_analysis_plan.settings.model]
 provider = "copilot-sdk"
@@ -309,7 +310,7 @@ timeout_seconds = 900
 
 [jobs.job_lean_statement_check.settings.models.default]
 provider = "copilot-sdk"
-model = "gemini-4-hydrogen"
+model = "claude-sonnet-5.5"
 reasoning = "high"
 max_input_tokens = 200000
 max_output_tokens = 32768
