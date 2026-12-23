@@ -13,6 +13,8 @@ from tests.unit.job_lean_model_generation import fakes
 VARIABLES = "count top global i32 0", "total top global i32 0", "last top global ptr null", "log top external global ptr"
 STRING = "St7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
 ANY = "%p = inttoptr i32 %x to ptr ; "  # a pointer that the function did not make itself
+#: A local that holds the address of a variable.
+INSIDE = "%s = alloca ptr ; store ptr @count, ptr %s ; "
 
 
 def changed(tmp_path: Path, name: str, *lines: str, files: Collection[str] = (), names: str = "count total last") -> Changed:
@@ -84,7 +86,13 @@ def test_a_table_and_a_returned_address_also_let_a_variable_out(tmp_path: Path) 
     ("%p = call ptr @malloc(i64 4) ; store i32 0, ptr %p", "log"),
     ("%p = call ptr @__errno_location() ; store i32 0, ptr %p", "log"),
     ("%s = alloca ptr ; %r = call i64 @strtol(ptr @count, ptr %s, i32 0) ; %p = load ptr, ptr %s ; store i8 0, ptr %p", "count log"),
-], ids=["reads", "fills", "scans", "prints", "counts", "unknown-format", "finds", "fresh", "errno", "end-pointer"])
+    (f"{INSIDE}%r = call i32 (i32, i64, ...) @ioctl(i32 0, i64 1, ptr %s)", "count log"),
+    (f"{INSIDE}%r = call i32 @getsockopt(i32 0, i32 1, i32 2, ptr %s, ptr null)", "count log"),
+    (f"{INSIDE}%r = call ptr @strsep(ptr %s, ptr null)", "count log"),
+    (f"{INSIDE}%r = call i32 (i32, i32, ...) @fcntl(i32 0, i32 1, ptr %s)", "log"),
+    ("%r = call i32 @sendmmsg(i32 0, ptr @count, i32 1, i32 0)", "count log"),
+], ids=["reads", "fills", "scans", "prints", "counts", "unknown-format", "finds", "fresh", "errno", "end-pointer",
+        "device-request", "socket-option", "splits", "file-request", "sends-many"])
 def test_library_functions_write_only_where_the_table_says(tmp_path: Path, code: str, names: str) -> None:
     texts = r'plain top constant [6 x i8] c"%s %%n"', r'counts top constant [6 x i8] c"%d%hn\00"'
     header = "iostream assembly .globl _ZSt21ios_base_library_initv"
@@ -136,9 +144,10 @@ def test_a_static_variable_belongs_to_its_file(tmp_path: Path) -> None:
     (f"_ZN{STRING}6appendEPKcm", (0,)), (f"_ZN{STRING}C1EOS4_", (0, 1)), (f"_ZN{STRING}4swapERS4_", (0, 1)),
     (f"_ZN{STRING}9_M_createERmm", (0, 1)), (f"_ZNK{STRING}4sizeEv", ()), (f"_ZNK{STRING}6substrEmm", (0,)),
     (f"_ZNK{STRING}4copyEPcmm", (1,)), ("_ZSt20__throw_length_errorPKc", ()),
-    ("_ZNSt6chrono3_V212steady_clock3nowEv", ()),
+    ("_ZNSt6chrono3_V212steady_clock3nowEv", ()), ("_ZSt20__throw_system_errori", ()),
+    ("_ZSt21__glibcxx_assert_failPKciS0_S0_", ()),
 ])
-def test_members_of_a_string_write_the_strings_they_may_change(name: str, writes: tuple[int, ...]) -> None:
+def test_library_functions_write_only_what_they_may_change(name: str, writes: tuple[int, ...]) -> None:
     found = rule(name)
     assert isinstance(found, Rule) and found.writes == writes
 
