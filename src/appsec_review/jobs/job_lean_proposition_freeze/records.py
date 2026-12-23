@@ -64,6 +64,7 @@ class StatementTry:
     template: PropertyTemplate | None
     function_id: str | None
     may_throw: bool | None
+    may_abort: bool | None
     statement_sha256: str | None
     folder: str
 
@@ -75,6 +76,7 @@ class StatementTry:
             read_cost(read), read.boolean("usage_reported"), read.text("provider"), read.text("model"),
             read.optional("template", lambda name: read.enum(name, PropertyTemplate)),
             read.optional("function_id", read.identifier), read.optional("may_throw", read.boolean),
+            read.optional("may_abort", read.boolean),
             read.optional("statement_sha256", read.sha256), read.text("folder"))
         read.done()
         return result
