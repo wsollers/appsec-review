@@ -1385,8 +1385,9 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
     try:
         new = capture(comparer.executor, old.source_root, [CompileUnit(u.path, u.cwd, u.argv) for u in changed],
                       folder / "capture", {TARGET.rstrip("/"): TARGET.rstrip("/")}, mounts)
-        project = Project()
-        project.units |= library.project.units
+        # What the contract keeps outside the model stays outside, so only the edit makes a difference.
+        project = Project(library.project.boundary, dict(library.project.units))
+        project.ambiguous = library.project.ambiguous
         for u in changed:
             project.add_unit(u.path, new.units[u.path].text())
     except (CaptureError, IRSyntaxError) as e:

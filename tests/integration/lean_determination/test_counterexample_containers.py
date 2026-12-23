@@ -22,12 +22,14 @@ from appsec_review.lean.determination.counterexample import (
     Assumptions,
     Budget,
     Question,
+    allowed_input,
     search,
     sensitivity,
     version_evidence,
 )
+from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.proposition import LeanStatement
-from appsec_review.lean.determination.vocabulary import ModelErrorKind, ReproductionLevel
+from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.library import LeanBuild, Library
 from appsec_review.lean.extract.translate import Project
@@ -117,12 +119,20 @@ def about_both(asked: Question, need: str) -> Question:
 
 
 def test_a_missing_bound_is_confirmed(item: Question) -> None:
-    result = search(about(item, "readable(row, n.toNat)", limit="2 < n.toNat"), FEW)
+    asked = about(item, "readable(row, n.toNat)", limit="2 < n.toNat")
+    result = search(asked, FEW)
     example = result.counterexample
     assert not result.reason and result.as_claimed and example is not None and example.native is not None
     assert (example.model_error, example.native.level, example.satisfies_preconditions, example.satisfies_limits) == (
         ModelErrorKind.OUT_OF_BOUNDS_READ, ReproductionLevel.FUNCTION_HARNESS, True, True)
     assert int(next(value.value for value in example.inputs if value.name == "n"), 16) > 2
+
+    # The statement of a fact has the same form. Here it is false on an allowed input.
+    fact = FactStatement("fact:sized:item", "sized", FactPart.ESTABLISHED, "item", ("item",), (),
+                         asked.proposition.statement, ("item makes the size right.",), ())
+    given = allowed_input(asked.comparer, asked.key, fact, FEW)
+    assert given.reason is None and given.satisfiability is not None and given.satisfiability.satisfiable
+    assert given.failing is not None and "(oobRead) at src/row.c:2" in given.failing
 
 
 def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None:

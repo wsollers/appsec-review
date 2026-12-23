@@ -691,6 +691,20 @@ def test_a_function_that_calls_code_outside_the_model_gives_only_reasons(tmp_pat
     assert varied.attempts and all("calls peer" in a.detail for a in varied.attempts)
 
 
+@pytest.mark.parametrize("rule", ("boundary", "ambiguous"))
+def test_a_variant_leaves_the_same_calls_outside_the_model(tmp_path: Path, compiled: Any, rule: str) -> None:
+    compiled(PEER)
+    asked = question(tmp_path, lean=careful, native=lambda *_: OVERREAD)
+    project = asked.comparer.library.project
+    project.add_unit("src/peer.c", IR.partition("define")[0] + "define i32 @peer(ptr %row, i32 %n) {\nentry:\n  ret i32 %n\n}\n")
+    if rule == "boundary":
+        project.boundary = frozenset({"peer"})
+    else:
+        project.ambiguous = lambda _, symbol: symbol == "peer"
+    result = sensitivity(asked, replace(FEW, edits=1))
+    assert [a.result for a in result.attempts] == ["not modeled"], result.attempts[0].detail
+
+
 def test_each_compiled_version_needs_a_variant_that_fails(tmp_path: Path, compiled: Any) -> None:
     builds = compiled({UNIT: FAR, SECOND: IR}, FAR)  # the first edit changes only one of them
     asked = question(tmp_path, lean=careful, native=lambda *_: OVERREAD, other=IR)
