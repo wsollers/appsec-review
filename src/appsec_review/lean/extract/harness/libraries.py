@@ -1,17 +1,22 @@
-"""Which library files of the image export a function, and what they import. Runs inside the native tool image."""
+"""Which library files of the image export a function, and what they import.
+
+Runs inside the native tool image, or alone inside the image that a project was built in.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 from collections import deque
 from pathlib import Path
 from urllib.parse import quote
 
-COMPILER = "/usr/bin/clang++-18"
+COMPILERS = ("clang++-18", "clang++", "g++", "c++")
 SHARED_OBJECT = 3
 FUNCTIONS = frozenset("TWi")
 IMPORTED = frozenset("Uwv")
@@ -48,6 +53,21 @@ def functions(path: str, *options: str) -> set[str]:
         if kind in FUNCTIONS and (not version or line.startswith(f"{name}@@")):
             found.add(name)
     return found
+
+
+def compiler_for(triple: str) -> list[str]:
+    """The command of a compiler of this image that links programs for a machine."""
+    def machine_of(name: str) -> tuple[str, list[str]]:
+        parts = name.strip().split("-")
+        return parts[0], parts[-2:]
+
+    for name in COMPILERS:
+        path = shutil.which(name)
+        if path and "clang" in name:
+            return [path, f"--target={triple}"]
+        if path and machine_of(run(path, "-dumpmachine")) == machine_of(triple):
+            return [path]
+    raise ValueError(f"no compiler of the image links programs for {triple}")
 
 
 def linked(compiler: list[str]) -> list[str]:
@@ -109,7 +129,7 @@ def choose(wanted: set[str], standard: dict[str, set[str]], archived: set[str], 
 
 
 def libraries(request: dict) -> dict:
-    compiler = [COMPILER, f"--target={request['triple']}"]
+    compiler = compiler_for(request["triple"])
     always = linked(compiler)
     standard = {path: functions(path, "-D") for path in always if machine(path)}
     kinds = {machine(path) for path in standard}
@@ -156,7 +176,7 @@ def imports(request: dict) -> dict:
     ``always`` are those of every program, and ``homes`` are those that define a given symbol. An object in an
     archive, written ``archive(member)``, only becomes part of a program that needs one of its symbols.
     """
-    compiler = [COMPILER, f"--target={request['triple']}"]
+    compiler = compiler_for(request["triple"])
     always, places, names = linked(compiler), folders(compiler), set(request["names"])
     kinds = {machine(path) for path in always} - {None}
     if len(kinds) != 1:
@@ -202,3 +222,13 @@ def imports(request: dict) -> dict:
                        "missing": sorted(soname for soname, file in needs.items() if file is None)}
         pending += files[name]["needs"]
     return {"always": whole, "homes": homes, "files": files}
+
+
+def main() -> None:
+    request = json.loads(Path("request.json").read_text())
+    result = {"libraries": libraries, "imports": imports}[request["operation"]](request)
+    Path("result.json").write_text(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

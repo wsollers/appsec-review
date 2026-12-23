@@ -143,6 +143,8 @@ class ModelGenerationSettings:
     lean_max_heartbeats: int = DEFAULT_LEAN_HEARTBEATS
     tool_id: str = LEAN_TOOL_ID
     previous_run: PreviousRun | None = None
+    #: The image that configures and compiles the target's other projects. Empty means the compiler image.
+    other_projects_tool_id: str = ""
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelGenerationSettings:
@@ -161,6 +163,9 @@ class ModelGenerationSettings:
         tool_id = _text(raw, "tool_id", LEAN_TOOL_ID)
         if not tool_id.startswith("tool-"):
             raise _refuse("tool_id", "must name a tool-* catalog entry")
+        other_projects = _text(raw, "other_projects_tool_id", "")
+        if other_projects and not other_projects.startswith("tool-"):
+            raise _refuse("other_projects_tool_id", "must be empty or name a tool-* catalog entry")
         return cls(
             enabled, contracts_dir, _text(raw, "target", ""), previous, boundary,
             _memory(raw, "memory", DEFAULT_MEMORY_LIMIT),
@@ -170,4 +175,5 @@ class ModelGenerationSettings:
             _integer(raw, "lean_max_heartbeats", DEFAULT_LEAN_HEARTBEATS, 1000, 10_000_000),
             tool_id,
             PreviousRun.from_mapping(run, "previous_run") if (run := raw.get("previous_run")) else None,
+            other_projects,
         )

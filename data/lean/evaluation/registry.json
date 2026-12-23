@@ -139,6 +139,9 @@
       "commit": "64c4ccbaa8afc068c8dab73a016c99681aeee656"
     },
     {
+      "commit": "f1a0605ccfdb3aa98688c17e15538888e4bd6ad6"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -155,13 +158,13 @@
       "target": "ddnet"
     },
     {
-      "commit": null,
-      "target": "appsec-review-smoke-cpp",
-      "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"
+      "commit": "1d962823dfce1e15a04f189af94c2d10abf788c0",
+      "target": "ddnet"
     },
     {
       "commit": null,
-      "still_missing": "the question in job_lean_statement_check about which kinds of failure a finding reports, without which every finding whose author had to name them ends undecided"
+      "target": "appsec-review-smoke-cpp",
+      "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"
     },
     {
       "commit": null,
@@ -337,6 +340,14 @@
       "correct": 20,
       "replaced": 7,
       "sentence_corrected": 7
+    },
+    {
+      "planted_id": "ruled-out-inputs",
+      "kind": "ruled_out_inputs",
+      "conditions_sha256": "afada941cd2e75455b0d69124c2a3c96fff40dc40fda30e0b6319514862ec891",
+      "draw_script_sha256": "1912a6f39659b9ab3d52f0dc155afa1e5292f0a6728f99b431ce3c2c4cd4fbdc",
+      "functions": 45,
+      "conditions": 90
     }
   ]
 }

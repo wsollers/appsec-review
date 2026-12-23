@@ -233,7 +233,7 @@
 \noindent
 \statcard{60}{Registered semantic jobs\\(49 enabled in dev graph)}{evidence-accent}\hfill
 \statcard{31}{Read-only retrieval tools\\(MCP + in-process)}{result-accent}\hfill
-\statcard{53}{Enabled catalog images\\(4 bases, 11 build, 38 tools)}{response-accent}\hfill
+\statcard{54}{Enabled catalog images\\(4 bases, 11 build, 39 tools)}{response-accent}\hfill
 \statcard{16}{Runtime worker skills\\(41 registered roles)}{feedback-accent}
 
 \vspace{8mm}
@@ -874,7 +874,7 @@ Runtime worker prompts are composed deterministically from versioned files under
 
 \subsection{Container Catalog, Lockfile, and Runtime Policy}
 
-Tooling images are declared in \code{containers/catalog.toml} (\textbf{70 total entries, 53 enabled}: 4 base images, 11 build environments including manual Windows MSVC, and 38 analyzer/report tools including manual \code{tool-lean}, \code{tool-esbmc} and \code{tool-klee}). Every downloaded tarball, wheel, binary, or git snapshot is pinned by exact byte length and SHA-256 digest in \code{containers/assets.lock.json}. Builds execute via \code{containers/build-all.sh} with \code{--provenance=false --sbom=false} so image IDs stay reproducible across BuildKit versions.
+Tooling images are declared in \code{containers/catalog.toml} (\textbf{71 total entries, 54 enabled}: 4 base images, 11 build environments including manual Windows MSVC, and 39 analyzer/report tools including manual \code{tool-lean}, \code{tool-esbmc}, \code{tool-klee} and \code{tool-native-cpp-packages}). Every downloaded tarball, wheel, binary, or git snapshot is pinned by exact byte length and SHA-256 digest in \code{containers/assets.lock.json}. Builds execute via \code{containers/build-all.sh} with \code{--provenance=false --sbom=false} so image IDs stay reproducible across BuildKit versions.
 
 \begin{codepanel}
 \begin{lstlisting}
