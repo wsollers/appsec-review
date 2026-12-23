@@ -7,6 +7,8 @@ only say what this file gives a meaning to, and every one of them can be decided
 Values
   ``n.toNat`` / ``n.toInt``   an integer parameter read as unsigned / signed. A bare ``n`` is refused.
   ``flag``                    a ``Bool`` parameter is a condition.
+  ``trunc(x)`` / ``finite(x)``  a ``double`` without its fraction / whether it is a finite number. No other
+                              arithmetic or order of doubles can be written. ``x = y`` compares their bits.
   ``result``                  the returned value, read the same way. A pair is ``result.1``, ``result.2``.
   ``0x1F``, ``31``, ``-1``    numbers. All arithmetic is exact, so nothing wraps or saturates.
   ``null``, ``p + n``         pointers. ``p + n`` is n bytes further. ``null + n`` is null.
@@ -62,6 +64,7 @@ BEFORE, AFTER, RESULT = "mem'", "after'", "result'"
 _MAX_TERMS, _MAX_DEPTH, _MAX_CASES = 200, 40, 20_000
 MAX_REPEATS = 4096  # for ``every`` and ``total``, over all that are nested in each other
 _MAX_WAYS = 16
+DOUBLE = "Fp 64"  # The type of a ``double``, as the generator and the support library name it.
 ERRNO = "(errno)"  # No variable of a model has this name, because no symbol has brackets.
 ERRNO_STORAGE = f'[{{ name := "{ERRNO}", align := 4, size := 4 }}]'
 
@@ -75,6 +78,7 @@ class Sort(StrEnum):
     NUMBER = "a number"
     POINTER = "a pointer"
     BITS = "a machine integer"
+    REAL = "a floating-point number"
     PAIR = "a pair"
     TEXT = "a text"
     CHOICE = "a named answer"
@@ -453,6 +457,12 @@ FACTS = MappingProxyType({
                         "p is the address of one of the functions named after it, each as the program that this statement "
                         "is about has it. Null is not. It says nothing about what the function does, or about "
                         "memory that it needs.", memory=False),
+    "finite": Fact((Sort.REAL,), C, "(({0}).trunc.isSome = true)", "{0} is a finite number",
+                   "x is a number: neither infinite nor NaN.", memory=False),
+    "trunc": Fact((Sort.REAL,), N, "(({0}).trunc.getD 0)", "{0} without its fraction",
+                  "the whole number that is left when the fraction of x is dropped, as when C converts it to an integer. It "
+                  "is exact, however large x is. It has no value unless finite(x).",
+                  "(({0}).trunc.isSome = true)", memory=False),
 })
 
 
@@ -523,7 +533,7 @@ def value_types(lean_type: str) -> tuple[str, ...]:
     return tuple(parts)
 
 
-_TYPES = MappingProxyType({"Bool": Sort.CONDITION, "Ptr": Sort.POINTER,
+_TYPES = MappingProxyType({"Bool": Sort.CONDITION, "Ptr": Sort.POINTER, DOUBLE: Sort.REAL,
                            **{f"BitVec {bits}": Sort.BITS for bits in (8, 16, 32, 64)}})
 _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_][A-Za-z0-9_]*)"
                     r"|(->|→|\\/|∨|/\\|∧|!=|≠|<=|≤|>=|≥|[!¬=<>+\-*().,])"
@@ -536,7 +546,7 @@ _ONE_VARIABLE = "variable(...) takes the name of one variable, as the model's ma
 _FUNCTIONS = 'is_function(p, "f", "g") takes a pointer and then the names of functions in quotation marks'
 _SPELLING = MappingProxyType({"->": "→", "\\/": "∨", "/\\": "∧", "!": "¬", "!=": "≠", "<=": "≤", ">=": "≥"})
 _COMPARE = ("=", "≠", "<", "≤", ">", "≥")
-_OPAQUE = (Sort.TEXT, Sort.CHOICE, Sort.LIBRARY)
+_OPAQUE = (Sort.TEXT, Sort.CHOICE, Sort.LIBRARY, Sort.REAL)
 _OPPOSITE = MappingProxyType({"=": "≠", "≠": "=", "<": "≥", "≥": "<", ">": "≤", "≤": ">"})
 KEYWORDS = ("result", "null", "old", "errno")
 _REPEATED = MappingProxyType({"every": "C", "total": "E"})  # with what is said for each index
@@ -1363,7 +1373,9 @@ def show(term: Term, before: bool = True) -> str:
     if term.op == "result":
         return f"result.{term.name}" if term.name else "result"
     if term.op in ("signed", "unsigned"):
-        return f"{show(term.args[0])}.{'toInt' if term.op == 'signed' else 'toNat'}"
+        if not before and _is_memory(term.args[0]) and term.args[0].before:
+            return f"old({show(term, True)})"
+        return f"{show(term.args[0], before)}.{'toInt' if term.op == 'signed' else 'toNat'}"
     if term.op == "fact":
         if _is_memory(term) and term.before and not before:
             return f"old({show(term, True)})"
@@ -1422,7 +1434,7 @@ def encoded(kind: str, name: str) -> str:
     if " × " in kind:
         parts = kind[1:-1].split(" × ")
         return f".pair ({encoded(parts[0], f'{name}.1')}) ({encoded(parts[1], f'{name}.2')})"
-    return {"Ptr": f".ptr {name}", "Bool": f".int 1 (CxxModel.b2i 1 {name})"}.get(
+    return {"Ptr": f".ptr {name}", "Bool": f".int 1 (CxxModel.b2i 1 {name})", DOUBLE: f".fp 64 {name}"}.get(
         kind, f".int {kind.removeprefix('BitVec ')} {name}")
 
 
@@ -1591,6 +1603,8 @@ def say(term: Term, before: bool = True) -> str:
     if term.op in ("∧", "∨"):
         rows = [say(row, before) for row in _parts(term, term.op)]
         return (" and " if term.op == "∧" else " or ").join(f"[{row}]" for row in rows)
+    if term.op in _WORDS and term.args[0].sort is Sort.REAL:
+        return f"{args[0]} {'has' if term.op == '=' else 'does not have'} the same bits as {args[1]}"
     if term.op in _WORDS:
         return f"{args[0]} {_WORDS[term.op]} {args[1]}"
     sign = {"*": "×", "move+": "+", "move-": "-"}.get(term.op, term.op)
@@ -1603,9 +1617,10 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
     used = {row.name for term in terms for row in term.walk() if row.op == "fact"}
     for name in reversed(_ALL_FACTS):
         if name in used:
-            used.update(re.findall(r"(\w+)\(p", _ALL_FACTS[name].means))
+            used.update(re.findall(r"(\w+)\([px]", _ALL_FACTS[name].means))
     letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
-        2: {"aligned": "p, k", "distance": "p, q"}.get(name, "p, n"), 1: "p", 0: ""}[
+        2: {"aligned": "p, k", "distance": "p, q"}.get(name, "p, n"),
+        1: "x" if fact.takes == (Sort.REAL,) else "p", 0: ""}[
         len(fact.takes)] for name, fact in _ALL_FACTS.items()} | {"is_function": 'p, "f", "g"'}
     repeats = {row.op for term in terms for row in term.walk()} & _REPEATED.keys()
     named = {name for term in terms for name in variables_of(term)}

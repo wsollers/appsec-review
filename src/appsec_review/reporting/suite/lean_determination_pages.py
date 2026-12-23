@@ -14,6 +14,7 @@ from functools import partial
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
 from appsec_review.lean.determination.result import NamedValue, NativeReproduction
+from appsec_review.lean.determination.reuse import UNFINISHED
 from appsec_review.lean.determination.statement_check import start_problem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
@@ -211,7 +212,7 @@ def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     for row in record.without_round:
         yield ("No saved round for contract ", Code(row.contract.id), f": {row.explanation}")
     counts = Counter(row.result.undecided_reason for row in decisions.findings)
-    for reason in (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK, UndecidedReason.NOT_REACHED):
+    for reason in UNFINISHED:
         if counts[reason]:
             yield (many(counts[reason], "finding"), " undecided for the reason ",
                    Link(reason_text(reason).label, f"#{_reason_anchor(reason)}"), ".")

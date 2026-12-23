@@ -107,6 +107,8 @@ def memory_facts(functions: tuple[str, ...] = ()) -> list[dict[str, Any]]:
                 rows.append({"write": 'is_function(p, "name", ...)', "gives": fact.gives.value, "means": fact.means,
                              "names": list(functions)})
             continue
+        if Sort.REAL in fact.takes:
+            continue  # No function that a claim is about has a double.
         letters = {Sort.POINTER: iter("pq"), Sort.NUMBER: iter("k" if name == "aligned" else "nk")}
         names = [next(letters[sort]) for sort in fact.takes]
         rows.append({"write": f"{name}({', '.join(names)})", "gives": fact.gives.value, "means": fact.means,

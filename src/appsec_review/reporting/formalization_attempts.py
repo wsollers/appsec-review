@@ -17,7 +17,7 @@ from appsec_review.interchange import ProducerStatus
 ROUND_JOB, MODEL_JOB = "job_lean_round_record", "job_lean_model_generation"
 ENDED = frozenset({ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED,
                    ProducerStatus.NOT_APPLICABLE, ProducerStatus.COMPLETED_WITH_GAPS})
-ALL_CLAIMS, STOPPED_CLAIMS, NO_CLAIM = "all", "stopped_by_a_tool", "none"
+ALL_CLAIMS, STOPPED_CLAIMS, NO_CLAIM = "all", "missed_attempt", "none"
 _LEAN = "job_lean_"
 _EVENTS = Path("data", "logs", "pipeline.jsonl")
 _SETTINGS = Path("data", "configuration", "resolved.json")
