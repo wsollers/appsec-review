@@ -176,6 +176,13 @@ besides a schema-bearing object, the exact complete field set of a native depend
 proposal without its `schema` field; the request fixes the schema and the job's validators still
 authorize every value (T-5022).
 
+When a Copilot reply reaches the output limit, the runtime asks the model to continue, up to twice, and
+reports only the last reply as an assistant message. The adapter takes the earlier text from the raw
+events and joins the parts only between JSON tokens, where nothing can be lost or repeated unnoticed. In
+every other case, including a part without a raw event and a last reply that was cut off too, the call
+ends as `truncated_output` ("answer cut off"), even if the last part alone would parse. Token counts
+always cover all parts.
+
 Recordings use `<job>/<request-key>.<sequence>.json`; repeated identical calls reserve their
 ordinal at admission, not completion. On an in-place repair re-run in `record` mode, an existing
 same-run recording with a `result` is replayed instead of calling the live provider again, while an
