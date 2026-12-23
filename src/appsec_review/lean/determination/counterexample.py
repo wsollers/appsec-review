@@ -35,7 +35,7 @@ from appsec_review.lean.compare.inputs import Buffer, parameters
 from appsec_review.lean.compare.inputs import Case as Input
 from appsec_review.lean.compare.judge import Case, Run, judge, parse
 from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, step_limit
-from appsec_review.lean.compare.variables import places
+from appsec_review.lean.compare.variables import places, variables
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import pointee, sizeof, strip
 from appsec_review.lean.extract.held import Registers
@@ -736,6 +736,8 @@ def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
     objects = unreceived(start.statement, start.space, plan.translated)
     unit = comparer.library.project.units[plan.translated.unit]
     rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
+    held = {v.kind: v.type for v in variables(comparer.library.project.statics, comparer.library.state(start.key))
+            if v.type is not None and v.module is unit.module and types.size(v.type) == v.storage.size}
 
     def aimed(case: Input, n: int) -> Input:
         rng = random.Random(f"{seed}:{n}")
@@ -743,7 +745,7 @@ def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
             case = fitted(case, near, unit.module, rows, rng)
         for _ in objects:
             case = with_object(case, rng)
-        return repaired(case, said, types, [*rows, *(None for _ in objects)], rng) if n % 2 else case
+        return repaired(case, said, types, [*rows, *(None for _ in objects)], rng, held) if n % 2 else case
 
     return replace(plan, cases=[aimed(case, n) for n, case in enumerate(plan.cases)])
 

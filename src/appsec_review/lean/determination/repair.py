@@ -14,20 +14,22 @@ program could have would make a failure look real. So the types decide what may 
   objects and structures that arrive in a register.
 * Only plain arrays of numbers grow. The characters of a ``std::string`` and the numbers in a
   ``std::vector`` can change, and their count changes together with everything that records it. The other
-  links and counts of library objects stay as generated, and so do variables.
+  links and counts of library objects stay as generated.
+* A variable of the program can change like an object of its type, but not its size, and no pointer is led to
+  it. One without a debug type stays as generated.
 """
 
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from math import log2
 from typing import Any
 
 from ..compare.inputs import NODE_LINKS, Buffer, Case
-from ..compare.variables import places
+from ..compare.variables import PREFIX, places
 from ..extract.debuginfo import NoTypeInfo, Parameter, sizeof, strip
 from ..extract.llir import Module
 from .stated import Node, Stated
@@ -169,11 +171,12 @@ class Layout:
 
 
 class _Walk:
-    """Follows the types from the parameters through a case."""
+    """Follows the types from the parameters and the variables through a case."""
 
-    def __init__(self, types: Types, case: Case, rows: Sequence[Parameter | None]) -> None:
+    def __init__(self, types: Types, case: Case, rows: Sequence[Parameter | None], variables: Mapping[str, int]) -> None:
         self.types, self.case, self.out = types, case, Layout()
-        self.variables = set(places(case).values())
+        stored = places(case)
+        self.unknown = {b for kind, b in stored.items() if kind not in variables}
         self.claimed: dict[int, Any] = {}
         self.torn: set[int] = set()
         copies: set[int] = set()  # the callee's own objects, which no other pointer leads to
@@ -188,15 +191,18 @@ class _Walk:
                 copies.add(to)
             elif (cell := passed(types, row)) is not None and cell.kind == "pointer":
                 self.follow(cell.type, to)
+        for kind, b in stored.items():
+            if kind in variables:
+                self.follow(variables[kind], b)
         for b in self.torn:
             self.out.bytes.pop(b, None)
-        unusable = self.torn | copies
+        unusable = self.torn | copies | set(stored.values())
         self.out.arrays = [b for b in self.out.arrays if b not in unusable]
         self.out.homes = {t: [p for p in found if p[0] not in unusable] for t, found in self.out.homes.items()}
 
     def claim(self, b: int, what: Any) -> bool:
         """Whether this is the first time that something says what is in a buffer."""
-        if b in self.variables:
+        if b in self.unknown:
             return False
         if b in self.claimed:
             if self.claimed[b] != what:
@@ -290,7 +296,7 @@ class _Walk:
             if self.claim(b, ("node", item)):
                 self.out.library.add(b)
                 self.inside(b, 0, item)
-        elif b not in self.variables:
+        elif b not in self.unknown:
             self.torn.add(b)
 
     def inside(self, b: int, at: int, item: int | None) -> None:
@@ -322,20 +328,21 @@ class Attempt:
     """One case while it changes. Buffers are copied when they are first written to."""
 
     def __init__(self, types: Types, rows: Sequence[Parameter | None], said: Stated, case: Case,
-                 known: Sequence[int], rng: random.Random) -> None:
+                 known: Sequence[int], rng: random.Random, variables: Mapping[str, int] | None = None) -> None:
         self.types, self.rows, self.said, self.known, self.rng = types, rows, said, known, rng
+        self.variables, self.stored = variables or {}, places(case)
         self.case, self.own = Case(list(case.buffers), list(case.args)), set[int]()
         self.index = {name: n for n, name in enumerate(said.parameters)}
 
     def again(self) -> Attempt:
-        other = Attempt(self.types, self.rows, self.said, self.case, self.known, self.rng)
+        other = Attempt(self.types, self.rows, self.said, self.case, self.known, self.rng, self.variables)
         if "layout" in self.__dict__:
             other.layout = self.layout
         return other
 
     @cached_property
     def layout(self) -> Layout:
-        return _Walk(self.types, self.case, self.rows).out
+        return _Walk(self.types, self.case, self.rows, self.variables).out
 
     def reshaped(self) -> None:
         self.__dict__.pop("layout", None)
@@ -387,6 +394,8 @@ class Attempt:
             return pointer(x, y) if kind == "p" else NULL if kind == "n" else x
         if op == "null":
             return NULL
+        if op == "variable":
+            return pointer(self.stored.get(kind := PREFIX + t.value, kind), 0)
         if op in ("∧", "∨"):
             return (all if op == "∧" else any)(self.value(a) for a in t.args)
         if op == "→":
@@ -780,7 +789,8 @@ class Attempt:
         rng = self.rng
         if op == "owned":
             p = self.value(args[1])
-            if p[0] not in self.layout.bytes or p[0] in self.layout.library or not self.put(args[1], (p[0], 0)):
+            if (p[0] not in self.layout.bytes or p[0] in self.layout.library or p[0] in self.stored.values()
+                    or not self.put(args[1], (p[0], 0))):
                 return False
             self.buffer(p[0]).kind = args[0].value
             return True
@@ -828,17 +838,19 @@ def mentioned(t: Node) -> set[int]:
     return {t.value} if t.op == "number" else {n for a in t.args for n in mentioned(a)}
 
 
-def repaired(case: Case, said: Stated, types: Types, rows: Sequence[Parameter | None], rng: random.Random) -> Case:
+def repaired(case: Case, said: Stated, types: Types, rows: Sequence[Parameter | None], rng: random.Random,
+             variables: Mapping[str, int] | None = None) -> Case:
     """The case after changes that make it meet the conditions of a statement, as far as that worked.
 
-    Half of the cases also aim for the limits that a confirmation has to keep.
+    Half of the cases also aim for the limits that a confirmation has to keep. ``variables`` has the debug
+    type of each variable that may change, by the kind of its buffer.
     """
     goals = [parts(said.allowed), parts(said.limits) if rng.random() < 0.5 else []]
     size = sum(t.size for part in goals for t in part)
     if not size:
         return case
     known = sorted({n for part in goals for t in part for n in mentioned(t)})
-    best = Attempt(types, rows, said, case, known, rng)
+    best = Attempt(types, rows, said, case, known, rng, variables)
 
     def wrong(state: Attempt) -> tuple[float, float]:
         first, second = (sum(state.cost(t) for t in part) for part in goals)

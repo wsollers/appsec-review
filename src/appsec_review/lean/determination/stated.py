@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from typing import Any
 
+from .expressions import ERRNO, POINTER
 from .proposition import LeanStatement
 
 #: The helper functions that a condition can use, by their Lean names, with the number of arguments.
@@ -29,7 +30,7 @@ MOST_TERMS = 4000
 #: mostly says something of each element of a vector, and an input has few elements.
 FIRST_INDEXES = (8, 4, 2)
 
-_TOKEN = re.compile(r"[()¬∀]|[^\s()¬]+")
+_TOKEN = re.compile(r'"[^"]*"' r"|[()¬∀]|[^\s()¬]+")
 _DEFINITION = re.compile(r"^def (Allowed|Limits)(\d*) .*?\(mem' : \S+\)(.*) : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
 _BINDER = re.compile(r"\((\S+) : ([^()]*)\)")
 _AFTERWARDS = re.compile(r"^def (?:Claimed|Thrown|Stopped) .* : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
@@ -50,7 +51,7 @@ class Node:
 
     ``some`` asks whether an optional value is there, and ``get`` is that value. ``stored`` is a number in
     memory. ``signed`` reads the lowest ``value`` bits as a signed number. ``choice`` is a number that
-    counts only on a condition.
+    counts only on a condition. ``variable`` is the address of the program's variable ``value``.
     """
 
     op: str
@@ -200,6 +201,8 @@ class _Reader:
             return Node("¬", (self.read(rest, known),))
         if head == "-":
             return Node("-", (Node("number", value=0), self.read(rest, known)))
+        if head == f"{POINTER}.loc" and rest[1:] == ["0"] and rest[0][0] == ".glob" and rest[0][1] != f'"{ERRNO}"':
+            return Node("variable", value=rest[0][1].strip('"'))
         if rest[0] == ".isSome" and len(rest) == 1:
             return Node("some", (self.read(head, known),))
         if rest[0] == ".getD" and len(rest) == 2:
