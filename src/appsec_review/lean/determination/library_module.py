@@ -73,12 +73,12 @@ def lean_modules(libraries: Iterable[LibraryModule]) -> tuple[StatementModule, .
 
 
 def scope_with(libraries: tuple[LibraryModule, ...], parameters: tuple[tuple[str, str], ...],
-               result: str | None = None) -> Scope:
+               result: str | None = None, *, variables: tuple[str, ...] = ()) -> Scope:
     """What a condition can name. Raises ``ExpressionError`` if two libraries share a word."""
     if not libraries:
-        return Scope(parameters, result)
+        return Scope(parameters, result, variables=variables)
     first, *others = (row.words for row in libraries)
-    return first.along_with(others).scope(parameters, result)
+    return first.along_with(others).scope(parameters, result, variables)
 
 
 @lru_cache(maxsize=64)

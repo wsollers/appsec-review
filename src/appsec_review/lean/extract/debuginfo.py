@@ -167,6 +167,23 @@ def variable_text(module: Module, symbol: str, scope: Callable[[object], str]) -
     return scope((member or d).get("scope")) + str(d["name"]), source_type(module, d.get("type"), scope)
 
 
+def declared_const(module: Module, symbol: str) -> bool | None:
+    """Whether C++ calls the variable, or the elements of the array, ``const``. None without debug information."""
+    g = module.global_var(symbol)
+    ref = (((module.di(g.dbg) or {}) if g else {}).get("var")) if g else None
+    ref = (module.di(ref) or {}).get("type")
+    for _ in range(64):
+        d = module.di(ref)
+        if d is None:
+            return None
+        if d.get("tag") == "DW_TAG_const_type":
+            return True
+        if d.get("tag") not in WRAPPERS and d.get("tag") != "DW_TAG_array_type":
+            return False
+        ref = d.get("baseType")
+    return None
+
+
 def parameter_types(module: Module, layout: Layout, fn: Function, scope: Callable[[object], str]) -> list[str]:
     """One description per compiled parameter, saying how the source value is passed."""
     try:
