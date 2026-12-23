@@ -14,7 +14,8 @@ from appsec_review.inference.recording import (
     request_key,
     MODE_ENVIRONMENT, REPLAY_ENVIRONMENT, ModelReplayMiss, recorded, unit_scope)
 from appsec_review.inference.errors import (
-    ExecutionContractError, ExecutionLimit, ModelCancelled, ModelOutputError, ModelTimeout, ProviderError,
+    ExecutionContractError, ExecutionLimit, ModelCancelled, ModelOutputError, ModelTimeout, PromptLimitExceeded,
+    ProviderError,
 )
 from appsec_review.inference.usage import Usage
 
@@ -156,6 +157,7 @@ def _replay_one(root, source, monkeypatch):
     ProviderError("authentication unavailable", code="authentication_missing"),
     ModelOutputError("invalid reply", raw_response="raw", rejected_output="reject"),
     ExecutionLimit("max_calls"),
+    PromptLimitExceeded(tokens=59_424, cap=50_000),
     TypeError("programming bug"),
     RuntimeError("unexpected application error"),
 ])
@@ -171,7 +173,7 @@ def test_closed_error_round_trip(tmp_path, monkeypatch, error):
         assert type(error).__name__ in str(raised.value)
     else:
         assert str(raised.value) == str(error)
-    for name in ("code", "retryable", "raw_response", "rejected_output"):
+    for name in ("code", "retryable", "raw_response", "rejected_output", "tokens", "cap"):
         if hasattr(error, name):
             assert getattr(raised.value, name) == getattr(error, name)
 

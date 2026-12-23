@@ -867,7 +867,7 @@
     },
     {
       "subject": "the state of sockets (poll, close and fcntl)",
-      "reason": "Whether a descriptor is open, and what poll reports for it, is known to the operating system only. Identical calls give different results. These three functions also set errno when they fail, which no assumption about them can say yet, so they stay undescribed. Claims that depend on them stay undecided."
+      "reason": "Whether a descriptor is open, and what poll reports for it, is known to the operating system only. Identical calls give different results. The shared descriptions of these three functions only say which results are possible. Claims that depend on one particular result, or on whether a descriptor is still open, stay undecided."
     },
     {
       "subject": "the JSON library (nlohmann::json)",
