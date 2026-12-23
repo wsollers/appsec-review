@@ -30,7 +30,7 @@ answered as described, because the stand-in of the library shows that this is po
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 import re
 
@@ -158,15 +158,17 @@ class LibraryCall:
                 raise ExpressionError("ensures: created(...) needs the clause 'creates'; without it the call creates nothing")
             if True not in truth(term, () if covered is None else (covered,)):
                 raise ExpressionError(f"{word}: nothing can meet {show(term, False)}")
-        kept = _kept(words, (*made, *altered), (*altered, *ended))
+        always = dict.fromkeys((*made, *altered), ())
+        kept = _kept(words, always, (*altered, *ended))
         if thrown is not None:
-            said = required(thrown)
-            if any(words.valid(row, False) in said for row in made):
+            if any(words.valid(row, False) in thrown.walk() for row in made):
                 raise ExpressionError("thrown: an object whose construction failed does not exist")
-            there = tuple(row for row in altered if words.valid(row, False) in said)
+            said = tuple(_told(thrown))
+            there = {row: next(given for given, term in said if term == words.valid(row, False))
+                     for row in altered if any(term == words.valid(row, False) for _, term in said)}
             thrown = _joined(words, there, _kept(words, there, (*altered, *ended)), said)
         if kept:
-            ensures = _joined(words, (*made, *altered), kept, () if ensures is None else required(ensures))
+            ensures = _joined(words, always, kept, () if ensures is None else tuple(_told(ensures)))
         return cls(assumption_id, signature, callers, first == "returns or throws", first == "returns or ends", words,
                    tuple(some), covered, changes, made, altered, ended, creates, ensures, thrown)
 
@@ -368,13 +370,27 @@ def _apart(words: LibraryWords, made: tuple[Thing, ...], altered: tuple[Thing, .
                 yield under((*given, *when), words.clear(thing, other))
 
 
-def _joined(words: LibraryWords, there: tuple[Thing, ...], kept: tuple[Term, ...], said: Iterable[Term]) -> Term:
+def _told(term: Term, given: tuple[Term, ...] = ()) -> Iterator[tuple[tuple[Term, ...], Term]]:
+    """What the condition says, one by one, and under which conditions."""
+    for row in required(term):
+        if row.op == "→":
+            yield from _told(row.args[1], (*given, *required(row.args[0])))
+        else:
+            yield given, row
+
+
+def _joined(words: LibraryWords, there: Mapping[Thing, tuple[Term, ...]], kept: tuple[Term, ...],
+            said: Iterable[tuple[tuple[Term, ...], Term]]) -> Term:
     """What is added about the objects, and what the author says beyond their being valid."""
-    known = {words.valid(row, False) for row in there}
-    return both(*dict.fromkeys((*kept, *(row for row in said if row not in known))))
+    known = {(given, words.valid(row, False)) for row, given in there.items()}
+    return both(*dict.fromkeys((*kept, *(under(given, term) for given, term in said if (given, term) not in known
+                                         and ((), term) not in known))))
 
 
-def _kept(words: LibraryWords, there: tuple[Thing, ...], old: tuple[Thing, ...]) -> tuple[Term, ...]:
+def _kept(words: LibraryWords, there: Mapping[Thing, tuple[Term, ...]], old: tuple[Thing, ...]) -> tuple[Term, ...]:
     """The objects are valid after the call, own nothing that was foreign to it, and share nothing."""
-    return (*(words.gained(row, old) for row in there), *(words.distinct(row, False) for row in there if row.several),
-            *(words.clear(row, other, False) for at, row in enumerate(there) for other in there[at + 1:]))
+    rows = tuple(there.items())
+    return (*(under(given, words.gained(row, old)) for row, given in rows),
+            *(under(given, words.distinct(row, False)) for row, given in rows if row.several),
+            *(under(tuple(dict.fromkeys((*given, *also))), words.clear(row, other, False))
+              for at, (row, given) in enumerate(rows) for other, also in rows[at + 1:]))

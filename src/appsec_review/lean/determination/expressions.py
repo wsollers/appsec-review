@@ -72,6 +72,8 @@ class Term:
     """One node. ``before`` is set on a memory fact that describes memory before the call.
 
     ``every`` has its index in ``name`` and the count in ``value``. Inside it, the index is a term of its own.
+    ``each`` is the same with a count that is not written as a number. It has the count as its first argument,
+    only a library's words can make one, and it may be about nothing at all.
     ``meaning`` is set on a fact that is not in ``FACTS`` but comes from ``Scope.words``.
     """
 
@@ -788,17 +790,19 @@ def indices(term: Term) -> frozenset[Term]:
     """The indices the term uses and does not explain itself, when it was taken out of an ``every``."""
     if term.op == "index":
         return frozenset((term,))
+    if term.op == "each":
+        return indices(term.args[0]) | (indices(term.args[1]) - {_index(term)})
     inside = frozenset(item for row in term.args for item in indices(row))
     return inside - {_index(term)} if term.op == "every" else inside
 
 
 def _index(every: Term) -> Term:
-    return Term("index", N, name=every.name, low=0, high=every.value - 1)
+    return Term("index", N, name=every.name, low=0, high=every.value - 1 if every.op == "every" else None)
 
 
 def _for_each(every: Term, body: Term) -> Term:
     """That the part ``body`` of ``every`` holds each time."""
-    return replace(every, args=(body,)) if _index(every) in indices(body) else body
+    return replace(every, args=(*every.args[:-1], body)) if _index(every) in indices(body) else body
 
 
 def _for_some(every: Term, body: Term) -> Term:
@@ -914,7 +918,7 @@ def conclusions(term: Term) -> Iterator[Term]:
     if term.op in ("∧", "∨"):
         for row in term.args:
             yield from conclusions(row)
-    elif term.op in ("→", "every"):
+    elif term.op in ("→", "every", "each"):
         yield from conclusions(term.args[-1])
     elif _is_some(term):
         yield from conclusions(negated(term.args[0].args[0]))
@@ -925,7 +929,7 @@ def conclusions(term: Term) -> Iterator[Term]:
 def openings(term: Term) -> Iterator[Term]:
     """The conditional parts and alternatives of a condition: where it can hold without saying much."""
     term = _spread(term)
-    if term.op in ("→", "∨") or _is_some(term):
+    if term.op in ("→", "∨", "each") or _is_some(term):
         yield term
     for row in (_parts(term, term.op) if term.op in ("∧", "∨") else term.args[-1:] if term.op in ("→", "every") else
                 (negated(term.args[0].args[0]),) if _is_some(term) else ()):
@@ -947,6 +951,9 @@ def situations(term: Term, given: tuple[Term, ...] = ()) -> tuple[Term, ...]:
         rows = [both(*given, negated(row)) for row in _parts(term, "∨")]
     elif term.op == "every":
         rows = [both(*given, _for_some(term, row)) for row in situations(term.args[0])]
+    elif term.op == "each":
+        rows = [both(*given, at_least_one(term.args[0])),
+                *(both(*given, _for_some(term, row)) for row in situations(term.args[1]))]
     elif _is_some(term):
         every = term.args[0]
         if every.value > _MAX_WAYS:
@@ -1067,6 +1074,8 @@ def show(term: Term, before: bool = True) -> str:
         return term.name
     if term.op == "every":
         return f"every({term.name}, {term.value}, {show(term.args[0], before)})"
+    if term.op == "each":
+        return f"each({term.name}, {show(term.args[0], before)}, {show(term.args[1], before)})"
     if term.op == "result":
         return f"result.{term.name}" if term.name else "result"
     if term.op in ("signed", "unsigned"):
@@ -1095,8 +1104,8 @@ def lean(term: Term) -> str:
         return f"({text} = true)" if term.sort is C else text
     if term.op == "index":
         return f"({term.name}'' : Int)"
-    if term.op == "every":
-        return _repeated(term, args[0])
+    if term.op in ("every", "each"):
+        return _repeated(term, args[-1])
     if term.op == "unsigned":
         return f"(BitVec.toNat {args[0]} : Int)"
     if term.op == "signed":
@@ -1112,7 +1121,8 @@ def lean(term: Term) -> str:
 
 def _repeated(every: Term, body: str) -> str:
     """The Lean name of an index ends in two marks, which no parameter and no helper does."""
-    return f"(∀ {every.name}'' : Nat, {every.name}'' < {every.value} → {body})"
+    count = every.value if every.op == "every" else f"Int.toNat {lean(every.args[0])}"
+    return f"(∀ {every.name}'' : Nat, {every.name}'' < {count} → {body})"
 
 
 def _all(*parts: str | None) -> str | None:
@@ -1137,9 +1147,10 @@ def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
                 needed = f"({lean(negated(row) if term.op == '∨' else row)} → {needed})"
             needed = _all(own, needed)
         return needed
-    if term.op == "every":
-        inside = defined(term.args[0], known)
-        return None if inside is None else _repeated(term, inside)
+    if term.op in ("every", "each"):
+        inside = defined(term.args[-1], known)
+        return _all(defined(term.args[0], known) if term.op == "each" else None,
+                    None if inside is None else _repeated(term, inside))
     parts = []
     for row in term.args:
         parts.append(defined(row, known))
@@ -1154,7 +1165,7 @@ def _own(term: Term, text: str) -> str:
 
 def _told(term: Term, holds: bool) -> frozenset[str]:
     """What is known about objects of a library once ``defined`` holds for this term, and the term itself if ``holds``."""
-    if term.op in ("∧", "→", "∨", "every"):
+    if term.op in ("∧", "→", "∨", "every", "each"):
         return frozenset()
     rows = {_own(row, row.meaning.defined) for row in term.walk() if row.meaning is not None and row.meaning.defined}
     if holds and term.meaning is not None:
@@ -1174,7 +1185,7 @@ def decidable_by(long: bool, terms: Iterable[Term]) -> str:
     if not long:
         return "infer_instance"
     parts = "".join(f"    | with_reducible refine @instDecidable{row} _ _ ?_ ?_\n" for row in ("And", "Or", "Forall"))
-    if any(row.op == "every" for term in terms for row in term.walk()):
+    if any(row.op in ("every", "each") for term in terms for row in term.walk()):
         parts += ("    | with_reducible refine @instDecidableNot _ ?_\n"
                   "    | with_reducible refine @Nat.decidableBallLT _ _ ?_; intro _ _\n")
     return f"repeat' first\n{parts}    | infer_instance"
@@ -1217,6 +1228,8 @@ def say(term: Term, before: bool = True) -> str:
         return term.name
     if term.op == "every":
         return f"for {_counted('each', term)}, [{args[0]}]"
+    if term.op == "each":
+        return f"for each whole number {term.name} from 0 to one less than [{args[0]}], [{args[1]}]"
     if term.op == "result":
         text = {"": "the returned value", "1": "the first returned value", "2": "the second returned value"}[term.name]
         return f"{text} is true" if term.sort is C else text

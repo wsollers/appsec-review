@@ -47,7 +47,39 @@ def test_condition_of_a_use_is_kept_where_it_must_be_apart() -> None:
     assert "arg3.toNat = 0 → apart(box(arg1), box(arg2))" in covered
 
 
+ROW = "returns or throws; makes box(arg1); alters box(arg2, arg3.toNat); requires each(i, arg3.toNat, {}); thrown box(arg2, arg3.toNat)"
+
+
+def test_condition_on_each_object_of_a_row_of_unknown_length() -> None:
+    row = read(ROW.format("count(arg2 + size(box) * i) = 0 ∨ box(item(arg2 + size(box) * i, 0))"), "void (ptr, ptr, i64)")
+    covered = show(row.covered)
+    assert "each(i, arg3.toNat, count(arg2 + 16 * i) = 0 ∨ box(item(arg2 + 16 * i, 0)))" in covered
+    # Object number i of the row is part of the row. What it refers to must be apart from the new object, for each i.
+    assert covered.count("apart(arg1, 16, box(arg2, arg3.toNat))") == 1 and "apart(arg1, 16, box(arg2 + 16 * i))" not in covered
+    assert "each(i, arg3.toNat, ¬(count(arg2 + 16 * i) = 0) → apart(arg1, 16, box(item(arg2 + 16 * i, 0))))" in covered
+    assert "for each whole number i from 0 to one less than" in say(row.covered)
+    text = "\n".join(row.definitions(0))
+    assert "∀ i'' : Nat, i'' < Int.toNat" in text and row.unclear == ()
+
+
+def test_what_an_exception_leaves_valid_can_depend_on_the_state_before() -> None:
+    thrown = show(read("returns or throws; alters box(arg1); alters box(arg2); "
+                       "thrown box(arg2) ∧ (old(count(arg1)) ≠ 0 → box(arg1))").thrown, False)
+    assert "old(count(arg1)) ≠ 0 → box(arg1)" in thrown
+    assert "old(count(arg1)) ≠ 0 → apart(box(arg1), box(arg2))" in thrown
+
+
+def test_text_that_only_has_to_be_there() -> None:
+    call = read("returns; requires has_text(arg1) ∧ has_c_text(arg2)")
+    assert show(call.covered) == "has_text(arg1) ∧ has_c_text(arg2)" and call.unclear == ()
+    assert "apart(arg1, 16, c_text(arg2))" in show(read("returns; makes box(arg1); requires has_c_text(arg2)").covered)
+
+
 @pytest.mark.parametrize(("text", "message"), [
+    (ROW.format("arg1 = null").replace("arg3.toNat, arg1", "4, arg1"), "write every"),
+    (ROW.format("arg1 = null"), "does not use"),
+    (ROW.format("i = 0").replace("each(i,", "each(arg1,"), "arg1"),
+    ("returns; requires box(arg1) ∧ size(stone) = 0", "stone"),
     ("returns; releases arg1", "says which object it ends or alters"),
     ("returns; ends arg1 = null", "is no object"),
     ("returns; ends box(old(arg1))", "ends"),
@@ -71,7 +103,7 @@ def test_condition_of_a_use_is_kept_where_it_must_be_apart() -> None:
 ])
 def test_text_without_an_exact_or_a_usable_meaning_is_refused(text: str, message: str) -> None:
     with pytest.raises(ExpressionError, match=message.replace("(", r"\(")):
-        read(text)
+        read(text, "void (ptr, ptr, i64)" if "arg3" in text else "void (ptr, ptr)")
 
 
 def test_failures_that_show_as_an_uncovered_call() -> None:

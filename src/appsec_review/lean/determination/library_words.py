@@ -13,7 +13,10 @@ The descriptions of a library name its types and the questions that can be asked
 ``apart(json(p), json(q))``    neither has a byte or private memory in common with the other. One side can
                           also be a range ``q, n``, ``text(q)`` or ``c_text(q)``.
 ``distinct(json(p, n))``  so do any two of the n objects
-``text(p)``, ``c_text(p)``  the text in the ``std::string``, or the C string, at p
+``text(p)``, ``c_text(p)``  the text in the ``std::string``, or the C string, at p. ``has_text(p)`` and
+                          ``has_c_text(p)`` say that there is one.
+``size(json)``            how many bytes an object of the type has in the analysed build
+``each(i, count(p), C)``  C holds for each whole number i from 0 to one less than the count
 
 What is in a library's private memory, and what makes an object valid, stays unknown. In Lean both are a
 value of the type ``Meaning`` in the library's own module (``library_module.py``), and a statement is about
@@ -32,7 +35,7 @@ from .vocabulary import AnswerKind, TypeForm
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
 _OBJECTS = "CxxObjects"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_OWN = ("at", "inside", "apart", "distinct", "text", "c_text")
+_OWN = ("at", "inside", "apart", "distinct", "text", "c_text", "has_text", "has_c_text", "size", "each")
 # The bytes a value has when the compiled code passes it in registers.
 _REGISTER = {"Ptr": (8, "CxxModel.ptrBytes {0}"),
              **{f"BitVec {8 * size}": (size, f"CxxModel.leBytes {size} {{0}}") for size in (1, 2, 4, 8)}}
@@ -44,6 +47,10 @@ _MEANS = {
     "text": "p points to a std::string. The text is the number of characters it counts, from where it says they are. It "
             "has no value if one of them is missing or was never set.",
     "c_text": "p points to a zero-terminated string. The text is what comes before the first zero byte.",
+    "has_text": "text(p) has a value.",
+    "has_c_text": "c_text(p) has a value.",
+    "each": "C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
+            "whole condition is false. It holds if n is 0.",
     "at": "the bytes that a value of the library's type has at p. It has no value unless all of them are set.",
 }
 
@@ -132,8 +139,9 @@ class LibraryWords:
         for asked in self.terms.questions:
             rows[asked.name] = lambda parser, asked=asked: self._question(parser, asked)
         rows["inside"], rows["apart"], rows["distinct"] = self._inside, self._apart, self._distinct
-        rows["text"] = lambda parser: _text(parser, "text")
-        rows["c_text"] = lambda parser: _text(parser, "c_text")
+        for name in ("text", "c_text", "has_text", "has_c_text"):
+            rows[name] = lambda parser, name=name: _text(parser, name)
+        rows["size"], rows["each"] = self._size, _each
         rows["at"] = lambda parser: _refuse("at(p) is a value of a library's type, so it can stand only where a question "
                                             "asks for one")
         return rows
@@ -191,6 +199,14 @@ class LibraryWords:
         if not row.several:
             raise ExpressionError(f"distinct(...) is about several objects, as in distinct({row.kind}(p, n))")
         return self.distinct(row, parser.before)
+
+    def _size(self, parser: Parser) -> Term:
+        kind, name = parser.rows[parser.at]
+        parser.at += 1
+        if kind != "name" or not self.is_object(name):
+            raise ExpressionError(f"size(...) is about a type of objects of the library, not {name!r}")
+        parser.need(")")
+        return number(self.size(name))
 
     def _value(self, parser: Parser, name: str) -> Term:
         """A value of a value type: stored somewhere, or in the registers of the call."""
@@ -360,9 +376,11 @@ class LibraryWords:
             yield from self.uses(left, given)
             yield from self.uses(right, (*given, left if term.op == "→" else negated(left)))
             return
-        if term.op == "every" and any(row.op == "fact" for row in term.walk()):
-            raise ExpressionError(f"{show(term)} reads memory in every(...), which a function that changes an object cannot "
-                                  "require; use json(p, n) for several objects")
+        if term.op in ("every", "each"):
+            for row in term.args[:-1]:
+                yield from self.uses(row, given)
+            yield from self.uses(term.args[-1], (*given, replace(term, args=term.args[:-1])))
+            return
         for row in term.args:
             yield from self.uses(row, given)
         if term.op != "fact":
@@ -372,9 +390,11 @@ class LibraryWords:
         if asked is not None and term.meaning is not None:
             for argument, row in zip(args, asked.parameters):
                 if self.is_object(row.type):
-                    yield Thing(row.type, (argument,)), given
-        elif term.meaning is not None and (self.is_object(name) or name in ("text", "c_text")):
-            yield Thing(name, args), given
+                    yield self._whole(row.type, argument, given)
+        elif term.meaning is not None and self.is_object(name):
+            yield self._whole(name, args[0], given) if len(args) == 1 else (Thing(name, args), given)
+        elif term.meaning is not None and name in ("text", "c_text", "has_text", "has_c_text"):
+            yield Thing(name.removeprefix("has_"), args), given
         elif name == "at" and term.meaning is not None and term.meaning.kind:
             yield Thing("", (args[0], number(self.size(term.meaning.kind.rpartition(".")[2])))), given
         elif name in ("readable", "writable", "initialized", "plain", "unchanged"):
@@ -386,6 +406,18 @@ class LibraryWords:
             yield Thing("", (args[0], number(8 if name == "ptr" else int(name[1:]) // 8))), given
         elif name in ("terminated", "strlen", "lacks"):
             yield Thing("c_text", args[:1]), given
+
+    def _whole(self, kind: str, start: Term, given: tuple[Term, ...]) -> tuple[Thing, tuple[Term, ...]]:
+        """The object at ``start``, or all n of them if that is number i of a row in ``each(i, n, ...)``.
+
+        A function that changes the row could not be apart from each object in it.
+        """
+        for at, row in enumerate(given):
+            if row.op in ("every", "each") and start.op == "move+" and any(
+                    step.args and step.op == "*" and number(self.size(kind)) in step.args and any(
+                        item.op == "index" and item.name == row.name for item in step.args) for step in start.args[1:]):
+                return Thing(kind, (start.args[0], row.args[0] if row.op == "each" else number(row.value))), given[:at]
+        return Thing(kind, (start,)), given
 
     def named_in(self, term: Term) -> bool:
         """Whether the condition depends on which objects of this library are valid, or on what they hold."""
@@ -417,14 +449,17 @@ def meanings(term: Term) -> Iterator[Fact]:
 
 def shared_glossary(terms: Iterable[Term]) -> tuple[str, ...]:
     """The same for the words that every library has."""
-    used = {row.name for term in terms for row in term.walk() if row.meaning is not None}
-    return tuple(f"{name}: {_MEANS[name]}" for name in _MEANS if name in used)
+    used = {row.op if row.op == "each" else row.name for term in terms for row in term.walk()
+            if row.meaning is not None or row.op == "each"}
+    used |= {name.removeprefix("has_") for name in used}
+    return tuple(f"{'each(i, n, C)' if name == 'each' else name}: {_MEANS[name]}" for name in _MEANS if name in used)
 
 
 def under(given: tuple[Term, ...], term: Term) -> Term:
-    """The condition, asked for only where all of ``given`` hold."""
+    """The condition, asked for only where all of ``given`` hold. An ``every`` or ``each`` in it has no condition yet."""
     for row in reversed(given):
-        term = implies(row, term)
+        repeats = row.op == "every" and not row.args or row.op == "each" and len(row.args) == 1
+        term = replace(row, args=(*row.args, term)) if repeats else implies(row, term)
     return term
 
 
@@ -448,10 +483,34 @@ def _loose(single: str) -> str:
 def _text(parser: Parser, name: str) -> Term:
     start = parser.want(parser.implication(), P)
     parser.need(")")
-    read = f"({_OBJECTS}.{'stringText' if name == 'text' else 'cText'} {{m}} {{0}})"
-    return Term("fact", Sort.TEXT, (start,), name=name, before=parser.before, meaning=Fact(
-        (P,), Sort.TEXT, f"({read}.getD [])", f"the text of the {'std::string' if name == 'text' else 'C string'} at {{0}}",
-        _MEANS[name], f"({read}.isSome = true)"))
+    of = name.removeprefix("has_")
+    what = "std::string" if of == "text" else "C string"
+    read = f"({_OBJECTS}.{'stringText' if of == 'text' else 'cText'} {{m}} {{0}})"
+    there = f"({read}.isSome = true)"
+    return Term("fact", C if of != name else Sort.TEXT, (start,), name=name, before=parser.before, meaning=Fact(
+        (P,), C, there, f"{{0}} points to a {what} with a text", _MEANS[name]) if of != name else Fact(
+        (P,), Sort.TEXT, f"({read}.getD [])", f"the text of the {what} at {{0}}", _MEANS[name], there))
+
+
+def _each(parser: Parser) -> Term:
+    """``i, n, C)``, where n is a number that is known only when the call happens."""
+    kind, name = parser.rows[parser.at]
+    parser.at += 1
+    if kind != "name" or not name[0].isalpha() or name in parser.types or name in parser.indices or name in FACTS or (
+            name in ("result", "null", "old", "every", *parser.scope.words)):
+        raise ExpressionError(f"each(i, n, C) starts with a new name for the index, not {name!r}")
+    parser.need(",")
+    count = parser.want(parser.implication(), N)
+    if count.op == "number":
+        raise ExpressionError(f"each({name}, {count.value}, ...) repeats a known number of times; write every(...)")
+    parser.need(",")
+    parser.indices[name] = Term("index", N, name=name, low=0)
+    body = parser.want(parser.implication(), C)
+    parser.need(")")
+    index = parser.indices.pop(name)
+    if index not in body.walk():
+        raise ExpressionError(f"{show(body, parser.before)} does not use {name}, so it is the same condition each time")
+    return parser.make("each", C, (count, body), name=name)
 
 
 def _refuse(why: str) -> Term:
