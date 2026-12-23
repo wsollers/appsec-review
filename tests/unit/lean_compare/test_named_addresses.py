@@ -101,10 +101,15 @@ define dso_local void @g() {
 """
 
 
+def plans_of(library: Library) -> list[SimpleNamespace]:
+    key = ("0.cpp", "f")
+    return [SimpleNamespace(result=SimpleNamespace(key=key), library=library, module=library.module(key), cases=[])]
+
+
 def test_symbols_are_looked_up_where_they_are_defined() -> None:
     p = project(PROGRAM, OTHER)
     comparer = Comparer(Library(p), None, None, None, None)  # type: ignore[arg-type]
-    plans = [SimpleNamespace(result=SimpleNamespace(key=("0.cpp", "f")))]
+    plans = plans_of(comparer.library)
     assert comparer.named(plans) == {  # type: ignore[arg-type]
         "g:mine@0.cpp": ("0.cpp", "mine"),
         "g:theirs": ("1.cpp", "theirs"),
@@ -120,7 +125,7 @@ def test_symbols_are_looked_up_where_they_are_defined() -> None:
 def test_a_file_local_name_that_another_linked_unit_defines_is_not_made_global() -> None:
     p = project(PROGRAM, OTHER + "@mine = internal constant i32 5, align 4\n")
     comparer = Comparer(Library(p), None, None, None, None)  # type: ignore[arg-type]
-    plans = [SimpleNamespace(result=SimpleNamespace(key=("0.cpp", "f")))]
+    plans = plans_of(comparer.library)
     assert "g:mine@0.cpp" not in comparer.symbols("0.cpp", ["1.cpp"], plans)  # type: ignore[arg-type]
 
 

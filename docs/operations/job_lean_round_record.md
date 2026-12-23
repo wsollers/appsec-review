@@ -144,7 +144,7 @@ If all files are readable, none is for this target and there is no earlier run, 
 | `INPUT_UNAVAILABLE` | `contracts` | No contract is for this target, and a contract file could not be used. | Fix that file and rerun `job_lean_model_generation` and the jobs after it. |
 | `INPUT_UNAVAILABLE` | `contracts` | An earlier run is configured, but no contract is for this target. | Check `target` and `contracts_dir`, or remove the earlier run from the settings. |
 | `INPUT_UNAVAILABLE` | A contract | It got no model, so it has no round. | Fix the reason that is given and rerun `job_lean_model_generation` and the jobs after it. |
-| `PRODUCER_REPORTED_GAP` | `claims` | Claims are undecided because a tool failed or stopped. | They are decided again in the next round. |
+| `PRODUCER_REPORTED_GAP` | `claims` | Claims are undecided because a tool failed or the time ran out. | They are decided again in the next round. |
 
 The job fails and saves nothing when a later run could not rely on the result:
 

@@ -47,7 +47,8 @@ RUN_NAME = "run.json"
 _LIMIT = 1_000_000
 _FINISHED = frozenset({ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED,
                        ProducerStatus.NOT_APPLICABLE})
-_UNFINISHED = frozenset({UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK})
+_UNFINISHED = frozenset({
+    UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK, UndecidedReason.NOT_REACHED})
 _LISTS = ("inventories", "results", "propositions", "statement_checks", "fact_statements", "fact_proofs",
           "kept_inventories", "kept_correspondences", "kept_results")
 

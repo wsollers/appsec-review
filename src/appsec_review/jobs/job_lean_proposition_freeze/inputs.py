@@ -11,6 +11,7 @@ from typing import Any
 from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
+    LEAN_CONTRACT_CHOICE,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_PACKAGE,
     LEAN_SNAPSHOT_INVENTORY,
@@ -18,6 +19,7 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
 from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
+from appsec_review.lean.determination.answering import ContractChoice, choose_contracts
 from appsec_review.lean.determination.bundle import RoundBundle, SavedPart
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
@@ -42,7 +44,8 @@ from appsec_review.lean.extract.library import support_digest
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import ResolvedInput
 
-CONSUMES = (LEAN_CLAIM_SET, LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_PACKAGE)
+CONSUMES = (LEAN_CLAIM_SET, LEAN_COMPONENT_CONTRACT, LEAN_CONTRACT_CHOICE, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST,
+            LEAN_MODEL_PACKAGE)
 _MODEL_JOB = LEAN_MODEL_MANIFEST.job
 # Statements do not depend on the proof checker or its settings. The job that decides plans again with them.
 _NO_CHECKER = Tool("not-used-for-statements", "0", "0" * 64)
@@ -107,12 +110,23 @@ class EarlierRound:
 
 @dataclass(frozen=True, slots=True)
 class Inputs:
-    """``unmodeled`` holds contracts whose model was not published."""
+    """``unmodeled`` holds contracts whose model was not published. ``choice`` is None if it was not published."""
 
     claims: ClaimSet
     components: tuple[Component, ...]
     unmodeled: tuple[ComponentContract, ...]
     rounds: tuple[EarlierRound, ...]
+    choice: ContractChoice | None
+
+    @property
+    def contracts(self) -> tuple[ComponentContract, ...]:
+        return tuple(sorted((*(row.contract for row in self.components), *self.unmodeled),
+                            key=lambda row: row.contract_id))
+
+    @property
+    def answering(self) -> ContractChoice:
+        """The published choice, or one in which no contract answers for a function that several list."""
+        return self.choice or choose_contracts(self.contracts, None)
 
 
 def resolved_configuration(run_root: Path) -> dict[str, Any]:
@@ -130,6 +144,18 @@ def load_contracts(context: JobContext) -> tuple[ComponentContract, ...]:
     if len({row.contract_id for row in contracts}) != len(contracts):
         raise ValueError("two published component contracts have the same ID")
     return tuple(sorted(contracts, key=lambda row: row.contract_id))
+
+
+def load_choice(context: JobContext, contracts: Iterable[ComponentContract]) -> ContractChoice | None:
+    """Which contract answers for a function that several of them list."""
+    rows = context.inputs(LEAN_CONTRACT_CHOICE)
+    if len(rows) > 1:
+        raise ValueError(f"expected one contract choice, found {len(rows)}")
+    choice = ContractChoice.from_mapping(rows[0].read_json()) if rows else None
+    if choice is not None and (
+            strays := {row.contract_id for row in contracts} - {row.contract_id for row in choice.contracts}):
+        raise ValueError(f"the contract choice does not know the published contract {min(strays)}")
+    return choice
 
 
 def load_claims(context: JobContext) -> ClaimSet | None:

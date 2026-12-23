@@ -21,6 +21,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.author import describe_quest
 from appsec_review.jobs.job_lean_proposition_freeze.freeze import candidate_functions
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component
 from appsec_review.jobs.job_lean_proposition_freeze.source import Shown
+from appsec_review.lean.determination.answering import choose_contracts
 from appsec_review.lean.determination.claims import Alert, Claim
 from appsec_review.lean.determination.identity import DocumentRef, NamedValue, SourceLocation
 from appsec_review.lean.determination.render import NotRendered, describe
@@ -88,7 +89,8 @@ def test_a_reason_names_the_claimed_code(repository: Bench, settings: dict[str, 
     target = replace(repository.target(), **settings)
     reported = claim(target, locations=(SourceLocation(PATH, line),))
     with pytest.raises(NotRendered, match=text) as raised:
-        candidate_functions(reported, Component(target.contract, target.manifest, target.graph, target.modules))
+        candidate_functions(reported, Component(target.contract, target.manifest, target.graph, target.modules),
+                            choose_contracts([target.contract], None))
     assert raised.value.reason == reason
 
 

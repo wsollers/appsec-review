@@ -30,11 +30,13 @@ A statement from an earlier round is kept unchanged when nothing it depends on h
 
 ### `publish`
 
-1. Read the claims, the contracts, the generated models and the earlier rounds.
-2. For each claim, keep the earlier statement if the upkeep plan allows it. If the model, the
-   support library and the Lean version are unchanged, it is not compiled again.
-3. Otherwise trace the claim to current code. End it as undecided if the code is gone, is not in the
-   model or cannot be traced, or if no kind of statement fits. A function in a header is compiled once
+1. Read the claims, the contracts, the generated models, the earlier rounds and `contract-choice.json`.
+2. For each claim, keep the earlier statement if the upkeep plan allows it and its contract still
+   [answers](#which-contract-a-claim-goes-to) for the code. If the model, the support library and the
+   Lean version are unchanged, it is not compiled again.
+3. Otherwise trace the claim to current code and find the contract that answers for it. End the claim as
+   undecided if the code is gone, is not in the model or cannot be traced, if no contract answers, or if
+   no kind of statement fits. A function in a header is compiled once
    for each source file that includes it. One statement then covers every version that has a model,
    and it is true only if it holds for all of them. The claim's record names each version left out
    and the reason.
@@ -45,12 +47,36 @@ A statement from an earlier round is kept unchanged when nothing it depends on h
 6. Publish one record for each claim. Then check that every claim has exactly one and that no record
    differs from what was written.
 
+### Which contract a claim goes to
+
+Several contracts can list the same function. `job_lean_model_generation` decides which of them answers for
+it and writes that to `contract-choice.json`
+([the rule](job_lean_model_generation.md#functions-that-several-contracts-list)). This job follows the file.
+The order of the contracts plays no part.
+
+| Situation | Result |
+| --- | --- |
+| One contract answers for all the claimed code | The claim goes to this contract. |
+| No contract answers for a claimed function | `no_answering_contract`. The explanation gives the reason and the contracts. |
+| Different contracts answer for the claimed code | `no_answering_contract`. A statement of one contract would decide code that another one answers for. |
+| The answering contract has no model of the function | `function_not_modeled`, with the reason in its manifest |
+| The answering contract has no model in this run | `tool_failure` |
+| `contract-choice.json` is missing | No contract answers for a function that several list. A function that only one lists is not affected. |
+
+No other contract ever takes the place of the answering one, even if it has a model of the function.
+
+The model may choose a caller of the claimed function only if the same contract answers for the caller. The
+code that this function calls may have other contracts, because the statement covers it only as called here.
+
+The same rule applies to a statement from an earlier round. If its contract no longer answers for the claimed
+code or for the function in the statement, the claim is handled as a new one.
+
 ## Dataflow
 
 ```mermaid
 flowchart LR
   intake["job_lean_claim_intake"] --> claims["Claims"]
-  generation["job_lean_model_generation"] --> model["Contract, model, sources"]
+  generation["job_lean_model_generation"] --> model["Contracts, contract choice, models, sources"]
   earlier["Earlier rounds"] --> job
   checkout["Target source lines"] --> job
   claims --> job["job_lean_proposition_freeze"]
@@ -281,8 +307,8 @@ gaps, because the run could not examine something:
 
 | Gap code | Meaning |
 | --- | --- |
-| `INPUT_UNAVAILABLE` | A component contract has no published model, or an earlier round belongs to a component without one. |
-| `PRODUCER_REPORTED_GAP` | A claim ended with `tool_failure` or `resource_limit`: a module of the model does not compile, the model call failed, or Lean ran out of time or memory. |
+| `INPUT_UNAVAILABLE` | A component contract has no published model, an earlier round belongs to a component without one, or `contract-choice.json` is missing. |
+| `PRODUCER_REPORTED_GAP` | A claim ended with `tool_failure` or `resource_limit`: a module of the model does not compile, the contract that answers for the code has no model in this run, the model call failed, or Lean ran out of time or memory. |
 
 A statement that Lean rejected on every try ends as `property_not_expressible`, because no reason
 exists for that case alone. Its tries in the round items show `compile_failed`.
@@ -324,7 +350,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L182) |
+| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L185) |
 
 ### Accepted input declarations
 
@@ -332,6 +358,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `job_lean_claim_intake` | `lean_claim_set` | `appsec-review/lean-claim-set/1` | current_out | required | reject |
 | `job_lean_model_generation` | `lean_component_contract` | `appsec-review/lean-component-contract/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_contract_choice` | `appsec-review/lean-contract-choice/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_package` | `appsec-review/lean-source/1` | current_out | optional | gap |
@@ -410,20 +437,25 @@ flowchart LR
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_lean_model_generation"]
-  input2["lean_snapshot_inventory"]
-  input_schema2["appsec-review/lean-snapshot-inventory/1"]
+  input2["lean_contract_choice"]
+  input_schema2["appsec-review/lean-contract-choice/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_lean_model_generation"]
-  input3["lean_model_manifest"]
-  input_schema3["appsec-review/lean-model-manifest/1"]
+  input3["lean_snapshot_inventory"]
+  input_schema3["appsec-review/lean-snapshot-inventory/1"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_lean_model_generation"]
-  input4["lean_model_package"]
-  input_schema4["appsec-review/lean-source/1"]
+  input4["lean_model_manifest"]
+  input_schema4["appsec-review/lean-model-manifest/1"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
+  producer5["job_lean_model_generation"]
+  input5["lean_model_package"]
+  input_schema5["appsec-review/lean-source/1"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
   output0["lean_freeze_round_items"]
   output_schema0["appsec-review/lean-freeze-round-items/1"]
   job --> output0
