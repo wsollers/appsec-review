@@ -39,6 +39,7 @@ from appsec_review.reporting.lean_marks import (
     mark_cells,
     mark_fields,
     mark_heads,
+    notice_lines,
     set_apart,
 )
 from appsec_review.reporting.model import (
@@ -2326,7 +2327,7 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
     ]
 
     if NOTICE in report:
-        lines.extend([f"**{NOTICE_TITLE}**", "", *(f"- {_md_escape(text)}" for text in (*report[NOTICE], SEE_PAGE)), ""])
+        lines.extend([f"**{NOTICE_TITLE}**", "", *(f"- {_md_escape(text)}" for text in (*notice_lines(report), SEE_PAGE)), ""])
 
     all_defects = [*(report.get("defects") or ()), *(report.get("backlog_defects") or ())]
     indexed = main_list(all_defects)
@@ -2844,7 +2845,7 @@ def build_report_document(
 
     more = mark_heads(report)
     if NOTICE in report:
-        blocks.append(Box(kind=BoxKind.PROVENANCE, title=NOTICE_TITLE, items=(Bullets(items=(*report[NOTICE], SEE_PAGE)),)))
+        blocks.append(Box(kind=BoxKind.PROVENANCE, title=NOTICE_TITLE, items=(Bullets(items=(*notice_lines(report), SEE_PAGE)),)))
 
     all_defects = [*(report.get("defects") or ()), *(report.get("backlog_defects") or ())]
     indexed = main_list(all_defects)

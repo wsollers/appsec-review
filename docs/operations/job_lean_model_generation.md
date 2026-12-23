@@ -15,13 +15,14 @@ that later jobs can prove or disprove statements about them. It also lists every
 models rest on, and says what changed since the previous round. It decides nothing about a finding.
 
 It is off by default and needs an accepted C or C++ build from `job_cpp_compiled_analysis`. It
-publishes `NOT_APPLICABLE` when no contract in `contracts_dir` is about the target.
+publishes `NOT_APPLICABLE` when no contract in `contracts_dir` is about the target. If the contracts are for a
+similar target name, it reports a gap instead, because the setting [`target`](#settings) is probably missing.
 
 ## Process
 
 ### `generate`
 
-One unit, `generate.models`, does all of the work:
+One unit, `generate.component_models`, does all of the work:
 
 1. Read the contracts about the target and the shared library descriptions.
 2. Find the C++ project of each contract. Components of the same build profile share one build, so they have
@@ -230,6 +231,36 @@ published in both cases, but no decision may rest on a contradicted assumption.
 Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
 check also leaves out the traps that the job itself adds to find undefined behavior.
 
+### Functions that several contracts list
+
+The job takes every contract with the name of the target, whatever commit it was written for. Several of them
+can therefore list the same function. Then only one of them, or none, answers for it:
+
+- The contract written for the commit of this run answers.
+- If there is no such contract or more than one, or if the commit of the run is unknown, no contract answers.
+  The job reports a gap with the functions, the contracts and their commits.
+
+The other contracts keep their models of the function, because the models of their other functions may call
+it. A contract that is the only one to list a function answers for it, whatever its commit is.
+
+`contract-choice.json` has the commit of the run, the original commit of every contract and, for each function
+that several contracts list, who answers for it. The published contracts have the commit of this run instead of
+their original one. `contract_choice` in `summary.json` has the same content.
+
+The job decides this before it opens the build:
+
+- Two entries are the same function if they have the same source file and the same linker name. A function
+  whose file was renamed between two commits is not recognized. Neither are two versions of a template.
+- A contract that answers may turn out to have no model of the function, or may be unusable, for example
+  because a library file is missing. No other contract takes its place.
+- A file that cannot be read at all takes no part, because nobody knows what it lists.
+
+If several files have the same contract ID, only the one written for the commit of this run is used. If there
+is no such file or more than one, none of them is used.
+
+`job_lean_proposition_freeze` does not read `contract-choice.json` yet. It still uses the first contract, by
+ID, that has a model of the function.
+
 ### Functions whose exceptions end the program
 
 If nothing catches an exception, C++ ends the program where the exception is thrown. No other code of the
@@ -391,13 +422,26 @@ file could call or replace any of it.
 | --- | --- |
 | `enabled` | Off by default. |
 | `contracts_dir` | Folder of component contracts, inside the repository. |
-| `target` | Target name the contracts use, when it differs from the run's own target name. |
+| `target` | Target name the contracts use, when it differs from the run's own target name. See the example below. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. `path` is the round's folder or that file. |
 | `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. `path` is the record's folder or that file. Not set by default. It has the claims that no contract covers. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 
-Set both settings from the same earlier run. A saved run comes with a file `next-run.toml` that has them
+A run without a repository name calls its target like the folder of the checkout. For DDNet this is for example
+`ddnet-20.2.1`, but the contracts say `ddnet`. Such a run needs this setting:
+
+```toml
+target = "ddnet"
+```
+
+Without it, no contract is used, and the later Lean jobs have nothing to work with. The job never chooses
+contracts by a similar name. It reports a gap if the run's name begins with the name in a contract, whatever
+the case of the letters. Whenever there are contracts but none is for the target, `no_contract` in `summary.json`
+says so in a sentence. `run_target_names` has the names that the job looked for, and `contract_target_names`
+those in the contracts.
+
+Set `previous_run` and `previous_rounds` from the same earlier run. A saved run comes with a file `next-run.toml` that has them
 ready to copy. The other Lean jobs read them here too, and refuse rounds that leave out some claims of
 their run.
 
@@ -433,10 +477,13 @@ full error.
 
 | Gap code | Cause | What to do |
 | --- | --- | --- |
+| `input_unavailable` with `no usable contract is for target` | The run's target name begins with the target name of some contracts, but is not the same. No model is published. | Set [`target`](#settings) to the name in the contracts if it is the same target. |
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
+| `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function should stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
+| `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
@@ -477,6 +524,7 @@ folder name.
 | Artifact | Files |
 | --- | --- |
 | `lean_component_contract` | `<component>/component-contract.json`: the contract with this run's snapshot, line numbers and dependency digests |
+| `lean_contract_choice` | `contract-choice.json`: the original commit of every contract, and which one answers for a function that several list |
 | `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
 | `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
@@ -505,7 +553,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L487) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L537) |
 
 ### Accepted input declarations
 
@@ -520,6 +568,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
 | `lean_component_contract` | `publish` | `appsec-review/lean-component-contract/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_contract_choice` | `publish` | `appsec-review/lean-contract-choice/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_generation_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_manifest` | `publish` | `appsec-review/lean-model-manifest/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_package` | `publish` | `appsec-review/lean-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
@@ -573,34 +622,38 @@ flowchart LR
   output_schema0["appsec-review/lean-component-contract/1"]
   job --> output0
   output0 -. schema .-> output_schema0
-  output1["lean_model_generation_tool_io"]
-  output_schema1["appsec-review/container-execution/1"]
+  output1["lean_contract_choice"]
+  output_schema1["appsec-review/lean-contract-choice/1"]
   job --> output1
   output1 -. schema .-> output_schema1
-  output2["lean_model_manifest"]
-  output_schema2["appsec-review/lean-model-manifest/1"]
+  output2["lean_model_generation_tool_io"]
+  output_schema2["appsec-review/container-execution/1"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["lean_model_package"]
-  output_schema3["appsec-review/lean-source/1"]
+  output3["lean_model_manifest"]
+  output_schema3["appsec-review/lean-model-manifest/1"]
   job --> output3
   output3 -. schema .-> output_schema3
-  output4["lean_model_round_items"]
-  output_schema4["appsec-review/lean-model-round-items/1"]
+  output4["lean_model_package"]
+  output_schema4["appsec-review/lean-source/1"]
   job --> output4
   output4 -. schema .-> output_schema4
-  output5["lean_model_source_map"]
-  output_schema5["appsec-review/lean-model-source-map/1"]
+  output5["lean_model_round_items"]
+  output_schema5["appsec-review/lean-model-round-items/1"]
   job --> output5
   output5 -. schema .-> output_schema5
-  output6["lean_snapshot_inventory"]
-  output_schema6["appsec-review/lean-snapshot-inventory/1"]
+  output6["lean_model_source_map"]
+  output_schema6["appsec-review/lean-model-source-map/1"]
   job --> output6
   output6 -. schema .-> output_schema6
-  output7["lean_source_regions"]
-  output_schema7["appsec-review/lean-source-regions/1"]
+  output7["lean_snapshot_inventory"]
+  output_schema7["appsec-review/lean-snapshot-inventory/1"]
   job --> output7
   output7 -. schema .-> output_schema7
+  output8["lean_source_regions"]
+  output_schema8["appsec-review/lean-source-regions/1"]
+  job --> output8
+  output8 -. schema .-> output_schema8
 ```
 
 <!-- generated:end -->

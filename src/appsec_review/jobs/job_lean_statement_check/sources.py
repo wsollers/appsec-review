@@ -34,11 +34,15 @@ _NAMED = 100
 _STARTS_NAMED = 20
 _CALLERS_NAMED = 10
 _LONGEST_LIST = 1900
+_LISTS_IN_FULL = 10
 _CAN_CHANGE = "NOT SHOWN, BUT THEY MAY CHANGE IT"
 _CAN_CALL = "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"
 _IS_CALLED = "NOT SHOWN, BUT SHOWN CODE CALLS THEM"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
+_NAMES_IN = re.compile(r"([^\s:]+\.\w+)(?::\s*|\s+)(\S.*)", re.DOTALL)
+_LAMBDA = re.compile(r"\((?:unnamed|lambda)[^()]*\)::operator\(\)")
+_PASSED_ON = re.compile(r"\b[A-Za-z_]\w*\b(?!\s*[(<])")
 _STARTS_THREAD = re.compile(r"thread_?(?:create|new|start|spawn)|create_?thread|thrd_create|_M_start_thread|_beginthread"
                             r"|GOMP_parallel|__kmpc_fork_call", re.IGNORECASE)
 _HANDLES_SIGNALS = re.compile(r"(?:bsd_|__sysv_)?signal|sigaction|sigset|timer_create|SetConsoleCtrlHandler")
@@ -106,6 +110,7 @@ class Code:
     _callees: dict[str, tuple[str, ...]] = field(init=False)
     _written: dict[str, set[int]] = field(init=False)
     _signatures: Signatures | None = field(init=False, default=None)
+    _sure: dict[str, set[str]] | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
         problems = check_manifest(self.manifest, self.contract)
@@ -145,6 +150,38 @@ class Code:
             self._signatures = Signatures(self.graph, texts, included)
         return self._signatures
 
+    def sure_callers(self, key: str) -> frozenset[str]:
+        """The functions with a direct call and, for a lambda, the one it is written in, which sets what it captures.
+
+        A call through a pointer counts as a call to every function whose address is taken. Those callers
+        are missing here.
+        """
+        if self._sure is None:
+            sure, by_file = dict[str, set[str]](), dict[str, list[FunctionFingerprint]]()
+            for row in self.graph.inventory.functions:
+                for callee in row.callees:
+                    sure.setdefault(callee, set()).add(row.key)
+                if row.in_target and row.source_path is not None and not row.compiler_generated:
+                    by_file.setdefault(row.source_path, []).append(row)
+            for row in self.graph.inventory.functions:
+                if row.source_path in by_file and _LAMBDA.search(row.qualified_name):
+                    around = [item for item in by_file[row.source_path] if _spans(item, row) and not _spans(row, item)]
+                    inner = min(((item.end_line or 0) - (item.start_line or 0) for item in around), default=0)
+                    sure.setdefault(row.key, set()).update(
+                        item.key for item in around if (item.end_line or 0) - (item.start_line or 0) == inner)
+            self._sure = sure
+        return frozenset(self._sure.get(key, ()))
+
+    def passed_on(self, keys: Iterable[str]) -> tuple[str, ...]:
+        """The target's functions that these name without calling them, such as a callback they hand over."""
+        words: set[str] = set()
+        for row in (self.graph.rows[key] for key in keys):
+            if row.in_target and row.source_path is not None and row.start_line is not None:
+                text = (self.files.lines(row.source_path) or ())[row.start_line - 1:row.end_line or row.start_line]
+                words.update(_PASSED_ON.findall("\n".join(text)))
+        return tuple(sorted(row.key for row in self.graph.inventory.functions if row.in_target and row.address_taken
+                            and row.qualified_name.rsplit("::", 1)[-1] in words))
+
     def outside_functions(self, path: str) -> list[int]:
         """The lines of a file that belong to no function: includes, constants, types and globals."""
         written = self._written.get(path, set())
@@ -154,6 +191,25 @@ class Code:
 def _name(row: FunctionFingerprint) -> str:
     """The unit tells the compiled versions of one function apart."""
     return row.qualified_name if row.unit is None else f"{row.qualified_name} (compiled in {row.unit})"
+
+
+def _spans(outer: FunctionFingerprint, inner: FunctionFingerprint) -> bool:
+    first, last = outer.start_line, outer.end_line or outer.start_line
+    return first is not None and last is not None and inner.start_line is not None and (
+        first <= inner.start_line and (inner.end_line or inner.start_line) <= last)
+
+
+def _listings(heading: str, names: list[str]) -> Iterator[str]:
+    """All the names, in as many sentences as it takes."""
+    for _ in range(_LISTS_IN_FULL - 1):
+        size = count = 0
+        while count < len(names) and (not count or size + len(names[count]) <= _LONGEST_LIST - len(heading)):
+            size, count = size + len(names[count]) + 2, count + 1
+        if count == len(names):
+            break
+        yield _listing(heading, names[:count])
+        names = names[count:]
+    yield _listing(heading, names)
 
 
 def _listing(heading: str, names: list[str]) -> str:
@@ -185,6 +241,8 @@ class _Shown:
         self._left: dict[tuple[str, int, int], str] = {}
         self._tried: dict[str, None] = {}
         self._deeper: dict[str, None] = {}
+        self.sure: dict[str, None] = {}
+        self.passed_on: dict[str, None] = {}
 
     def note(self, text: str) -> None:
         self._notes.setdefault(text[:2000])
@@ -280,7 +338,16 @@ class _Shown:
         return row.source_path == place.path and row.start_line <= first and last <= row.end_line
 
     def reference(self, text: str) -> None:
-        """A place written as ``path:line`` or ``path:first-last``. Any other reference is only text."""
+        """A place written as ``path:line`` or ``path:first-last``, or functions named after their file.
+
+        Any other reference is only text.
+        """
+        named = _NAMES_IN.fullmatch(text)
+        if named and not _REFERENCE.fullmatch(text):
+            words = set(re.findall(r"\w+", named[2]))
+            self.functions((row.key for row in self._code.graph.inventory.functions if row.source_path == named[1]
+                            and row.in_target and row.qualified_name.rsplit("::", 1)[-1] in words),
+                           "which the assumption names")
         found = _REFERENCE.fullmatch(text)
         if found and self._code.files.lines(found[1]) is not None:
             first, last = int(found[2]), int(found[3] or found[2])
@@ -314,6 +381,12 @@ class _Shown:
                 self.note(f"{_name(row)} may also be called through a pointer. Every function that makes "
                           "such calls counts as a caller here.")
         if all_of_them:
+            sure = tuple(_nearest_first(called, self._code.sure_callers))
+            passed_on = self._code.passed_on((*called, *sure))
+            self.functions(sure, "which can reach the function in question")
+            self.functions(passed_on, "which code that can reach the function in question passes on")
+            self.sure.update(dict.fromkeys(sure))
+            self.passed_on.update(dict.fromkeys(passed_on))
             self.functions(_nearest_first(called, graph.callers), "which can reach the function in question")
         else:
             self.functions(sorted({row for key in called for row in graph.callers(key)} - set(called)),
@@ -339,7 +412,10 @@ class _Shown:
         return row is not None and row.in_target and not row.compiler_generated and not self._whole(key)
 
     def _name_missing(self, groups: Iterable[tuple[str, Callable[[str], bool]]]) -> Iterator[str]:
-        """One sentence for each group with the functions in it that are not shown, those nearest first."""
+        """For each group the functions in it that are not shown, those nearest first.
+
+        A direct caller, or a function that one of them passes on, is named however long the list gets.
+        """
         rows = self._code.graph.rows
         missing = {key: rows[key] for key in (*self._tried, *self._deeper) if self._is_missing(key)}
         for heading, belongs in groups:
@@ -349,9 +425,11 @@ class _Shown:
                 self._deeper.pop(key, None)
                 if row.source_path is not None and row.start_line is not None:
                     self._left.pop((row.source_path, row.start_line, row.end_line or row.start_line), None)
-            if found:
-                yield _listing(heading, [f"{_name(row)[:300]} ({row.source_path}:{row.start_line})" if row.source_path
-                                         else _name(row)[:300] for row in found.values()])
+            certain = {key: row for key, row in found.items() if key in self.sure or key in self.passed_on}
+            for some, listed in ((certain, _listings), (found, lambda heading, names: (_listing(heading, names),))):
+                if names := [f"{_name(row)[:300]} ({row.source_path}:{row.start_line})" if row.source_path
+                             else _name(row)[:300] for key, row in some.items() if some is certain or key not in certain]:
+                    yield from listed(heading, names)
 
     def result(self, *groups: tuple[str, Callable[[str], bool]]) -> Selection:
         """The lines, and what is missing. The missing functions of each group are named first, under its heading."""
@@ -510,7 +588,8 @@ def _may_change(code: Code, having: set[str]) -> tuple[str, Callable[[str], bool
 def _brings(code: Code, shown: _Shown, called: Iterable[str]) -> tuple[tuple[str, Callable[[str], bool]], ...]:
     """Of the functions not shown, those that can reach ``called``, and those that shown code calls."""
     called = tuple(called)
-    callers, below = set(_nearest_first(called, code.graph.callers)), shown.called(but=called)
+    callers = {*_nearest_first(called, code.graph.callers), *shown.sure}
+    below = {*shown.called(but=called), *shown.passed_on}
     return (_CAN_CALL, callers.__contains__), (_IS_CALLED, below.__contains__)
 
 
