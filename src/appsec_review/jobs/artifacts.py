@@ -4099,6 +4099,39 @@ PUBLICATION_GATE_DECISIONS = Artifact(
 )
 
 # 49. job_final_report_publication
+# Only the readers in ``private_index.ALLOWED`` get these. The shards are declared as files, not as
+# ``sqlite``, because the runner adds every ``sqlite`` input of a job to the index its cells can query.
+LEAN_COVERAGE_MANIFEST = Artifact(
+    job='job_lean_coverage_indexing',
+    name='lean_coverage_manifest',
+    pattern='manifest.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-coverage-index/1',
+    step='index',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_lean_coverage (operator tools and the final report jobs only)',
+    description='Names the parts of the Lean coverage index with their hashes, inputs, row counts and gaps.',
+)
+LEAN_COVERAGE_INDEX = Artifact(
+    job='job_lean_coverage_indexing',
+    name='lean_coverage_index',
+    pattern='*.sqlite',
+    kind='file',
+    optional=True,
+    step='index',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_lean_coverage (operator tools and the final report jobs only)',
+    description='What Lean covers: for each function its models, assumptions and place in the shipped files, and for each finding its statement and checks.',
+)
 FINAL_REPORT_PUBLICATIONS = Artifact(
     job='job_final_report_publication',
     name='final_report_publications',
@@ -4146,6 +4179,22 @@ FINAL_REPORT_SARIF_ACCOUNTING = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='SARIF export accounting and finding reconciliation.',
 )
+FINAL_REPORT_LEAN_COVERAGE = Artifact(
+    job='job_final_report_publication',
+    name='lean_coverage',
+    pattern='lean-coverage.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-coverage-report/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='none (the operator reads this file in the finished run)',
+    description='Totals and gaps of the Lean coverage index, and which jobs asked for it without permission. No job reads it and no export has it.',
+)
 
 # 50. job_detailed_finding_report
 DETAILED_FINDING_REPORTS = Artifact(
@@ -4162,6 +4211,22 @@ DETAILED_FINDING_REPORTS = Artifact(
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Deep-dive standalone finding reports with call-graph slices.',
+)
+DETAILED_REPORT_LEAN_COVERAGE = Artifact(
+    job='job_detailed_finding_report',
+    name='lean_coverage',
+    pattern='lean-coverage.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-coverage-report/1',
+    step='acceptance',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='none (the operator reads this file in the finished run)',
+    description='What the Lean coverage index has on the functions of each reported finding. No job reads it and no export has it.',
 )
 
 # 51. job_openvex_export
@@ -4600,12 +4665,14 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
     ),
     "job_dossier_publication": (DOSSIER_PUBLICATIONS,),
     "job_final_publication_gate": (PUBLICATION_GATE_DECISIONS,),
+    "job_lean_coverage_indexing": (LEAN_COVERAGE_INDEX, LEAN_COVERAGE_MANIFEST),
     "job_final_report_publication": (
         FINAL_REPORT_PUBLICATIONS,
         FINAL_REPORT_SARIF,
         FINAL_REPORT_SARIF_ACCOUNTING,
+        FINAL_REPORT_LEAN_COVERAGE,
     ),
-    "job_detailed_finding_report": (DETAILED_FINDING_REPORTS,),
+    "job_detailed_finding_report": (DETAILED_FINDING_REPORTS, DETAILED_REPORT_LEAN_COVERAGE),
     "job_openvex_export": (
         OPENVEX_DEPENDENCY_DOCUMENTS,
         OPENVEX_DEPENDENCY_ACCOUNTING,

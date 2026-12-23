@@ -26,6 +26,7 @@ from appsec_review.lean.determination.vocabulary import ItemKind as I
 from tests.unit.lean_determination.examples import (
     BUFFER,
     FUNCTIONS,
+    MAIN,
     PATH,
     Target,
     agent,
@@ -40,6 +41,7 @@ from tests.unit.lean_determination.examples import (
     refuted,
     removed,
     sha,
+    throwing,
     tool,
 )
 
@@ -112,6 +114,21 @@ def test_a_program_that_newly_contains_the_code_reopens_what_relies_on_callers()
     plan = planned(first, one.changed("two", programs=(*one.programs, client)))
     assert [row.decision.action for row in plan.claims] == [A.RECHECK, A.KEEP]
     assert [item.kind for item in plan.claims[0].decision.changes] == [K.CALLER_COVERAGE]
+
+
+@pytest.mark.parametrize("now, changes", [
+    ((("server", True), ("client", True)), []),
+    ((("server", True), ("client", False)), [K.UNCAUGHT_EXCEPTIONS]),
+    ((("server", True), ("client", None)), [K.UNCAUGHT_EXCEPTIONS]),
+], ids=["still-ends", "now-caught", "no-longer-known"])
+def test_a_handler_added_outside_the_contract_reopens_what_left_out_exceptions(now: Any, changes: list[K]) -> None:
+    one = Target(**throwing(("server", True), ("client", True)))
+    first = decided(one)
+    main = replace(MAIN, representation_sha256=sha("main with a handler"))
+    row = planned(first, one.changed("two", main, **throwing(*now))).claims[0]
+    kinds = [item.kind for item in row.decision.changes]
+    assert [kind for kind in kinds if kind is K.UNCAUGHT_EXCEPTIONS] == changes
+    assert row.outcome is V.Outcome.UNDECIDED or not changes
 
 
 @pytest.mark.parametrize("make", [refuted, confirmed], ids=["refuted", "confirmed"])

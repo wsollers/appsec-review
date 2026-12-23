@@ -11,7 +11,7 @@ from appsec_review.lean import asking, validate_lean_document
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import Precondition
-from appsec_review.lean.determination.expressions import EVERY, FACTS, Sort
+from appsec_review.lean.determination.expressions import EVERY, FACTS, TOTAL, Sort
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import Property, used_assumptions
 from appsec_review.lean.determination.render import read_question
@@ -103,7 +103,8 @@ def memory_facts() -> list[dict[str, Any]]:
         names = [next(letters[sort]) for sort in fact.takes]
         rows.append({"write": f"{name}({', '.join(names)})", "gives": fact.gives.value, "means": fact.means,
                      **({"only_after_the_call": True} if fact.after_only else {})})
-    return [*rows, {"write": "every(i, n, C)", "gives": Sort.CONDITION.value, "means": EVERY}]
+    return [*rows, {"write": "every(i, n, C)", "gives": Sort.CONDITION.value, "means": EVERY},
+            {"write": "total(i, n, E) or total(i, n, E if C)", "gives": Sort.NUMBER.value, "means": TOTAL}]
 
 
 def describe_question(claim: Claim, component: Component, functions: Mapping[str, tuple[str, ...]],

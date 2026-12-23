@@ -42,10 +42,12 @@ from appsec_review.lean.determination.vocabulary import (
     ReproductionLevel,
     VariantKind,
 )
+from appsec_review.lean.compare.inputs import Case as Input
 from appsec_review.lean.extract.capture import Capture, CapturedUnit
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.translate import Project
 from tests.unit.lean_determination.examples import Target, claim, freeze
+from tests.unit.lean_determination.scenes import NO_UB, Scene
 
 K = ModelErrorKind
 UNIT = "src/row.c"
@@ -215,8 +217,10 @@ class Runs(Comparer):
 
 def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: str = "1",
              rejected: Mapping[str, str] | None = None, within: Callable[[int], bool] = bool,
-             other: str = "", another_pick: Lean | None = None) -> Comparer:
-    """``other`` is what the second file compiles to. The native function sees its ``item`` as ``other``.
+             other: str = "", another_pick: Lean | None = None, ir: str = IR) -> Comparer:
+    """``ir`` is what the source compiles to, and ``other`` is the same for the second file.
+
+    The native function sees the ``item`` of the second file as ``other``.
 
     ``another_pick`` answers for the runs in which open results are something else.
     """
@@ -224,10 +228,10 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
     (tmp / "source" / UNIT).write_text(SOURCE)
     (tmp / "lean").mkdir()
     project, units = Project(), {}
-    for n, (unit, ir) in enumerate(((UNIT, IR), (SECOND, other))):
-        if ir:
-            (tmp / f"{n}.ll").write_text(ir)
-            project.add_unit(unit, ir)
+    for n, (unit, text) in enumerate(((UNIT, ir), (SECOND, other))):
+        if text:
+            (tmp / f"{n}.ll").write_text(text)
+            project.add_unit(unit, text)
             units[unit] = CapturedUnit(unit, ("cc", "-c", unit), "/target", "0" * 64, tmp / f"{n}.ll")
     runner = SimpleNamespace(lean=lean, native=native, occurs=occurs, within=within, sites={},
                              other=another_pick)
@@ -652,6 +656,85 @@ def test_a_fact_without_an_allowed_input_is_told_from_one_that_cannot_run(tmp_pa
     assert (none.failing, none.reason) == (None, None)
     unmodeled = allowed_input(comparer(tmp_path / "b", other=PEER), (SECOND, "item"), FACT, FEW)
     assert unmodeled.satisfiability is None and (unmodeled.reason or "").startswith("not modeled")
+
+
+AREA = """
+source_filename = "/target/src/row.c"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-linux-gnu"
+
+define dso_local void @item(i32 noundef %cols, i32 noundef %rows, i32 noundef %stride, ptr noundef %out, ptr noundef %last) !dbg !10 {
+entry:
+  %area = mul i32 %cols, %rows, !dbg !20
+  %wide = zext i32 %area to i64, !dbg !20
+  store i64 %wide, ptr %out, align 8, !dbg !20
+  ret void, !dbg !20
+}
+
+!llvm.dbg.cu = !{!0}
+!llvm.module.flags = !{!2, !3}
+
+!0 = distinct !DICompileUnit(language: DW_LANG_C11, file: !1, producer: "clang", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)
+!1 = !DIFile(filename: "/target/src/row.c", directory: "/scratch")
+!2 = !{i32 7, !"Dwarf Version", i32 5}
+!3 = !{i32 2, !"Debug Info Version", i32 3}
+!10 = distinct !DISubprogram(name: "item", scope: !1, file: !1, line: 1, type: !12, scopeLine: 1, spFlags: DISPFlagDefinition, unit: !0)
+!12 = !DISubroutineType(types: !13)
+!13 = !{null, !17, !17, !17, !15, !21}
+!14 = !DIBasicType(name: "size_t", size: 64, encoding: DW_ATE_unsigned)
+!15 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !14, size: 64)
+!17 = !DIBasicType(name: "unsigned int", size: 32, encoding: DW_ATE_unsigned)
+!20 = !DILocation(line: 2, column: 10, scope: !10)
+!21 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !22, size: 64)
+!22 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "last", file: !1, line: 9, size: 64, elements: !23)
+!23 = !{!24}
+!24 = !DIDerivedType(tag: DW_TAG_member, name: "cols", scope: !22, file: !1, line: 9, baseType: !17, size: 32)
+"""
+
+
+def cases_for(tmp_path: Path, *needs: str) -> list[Input]:
+    """What the search tries for ``item(cols, rows, stride, out, last)`` when it needs these conditions."""
+    kinds = {name: (name, name, "BitVec 32") for name in ("cols", "rows", "stride")}
+    scene = Scene.of(*needs, parameters=(*kinds.values(), ("out", "out", "Ptr"), ("last", "last", "Ptr")), result="Unit")
+    entry = Entry("item", (UNIT, "item"), scene.statement(NO_UB))
+    return C.planned(comparer(tmp_path, ir=AREA), entry, 900, 1).cases
+
+
+def held(case: Input, n: int) -> int | None:
+    """The number of 8 bytes that an argument points to, if they are all there and aligned."""
+    kind, to, at = case.args[n]
+    raw = case.buffers[to].data[at:at + 8] if kind == "p" and at % 8 == 0 else []
+    return int.from_bytes(raw, "little") if len(raw) == 8 and None not in raw else None
+
+
+def test_inputs_use_the_numbers_that_the_statement_has_for_each_parameter(tmp_path: Path) -> None:
+    ranges = [f"257 <= {name}.toNat /\\ {name}.toNat <= 65535" for name in ("cols", "rows", "stride")]
+    zero = "writable(out, 8) /\\ aligned(out, 8) /\\ u64(out) = 0"
+
+    def allowed(cases: list[Input]) -> int:
+        return sum(all(257 <= case.args[n][1] <= 65535 for n in range(3)) and held(case, 3) == 0 for case in cases)
+
+    cases = cases_for(tmp_path / "a", zero, *ranges)
+    assert allowed(cases) >= 15
+    assert {256, 257, 65535, 65536} <= {case.args[1][1] for case in cases}
+    assert allowed(cases_for(tmp_path / "b", "writable(out, 8)")) == 0
+
+
+def test_the_numbers_of_a_statement_do_not_change_what_is_inside_a_structure(tmp_path: Path) -> None:
+    def structures(cases: list[Input]) -> list[list[int | None]]:
+        return [case.buffers[case.args[4][1]].data for case in cases if case.args[4][0] == "p"]
+
+    cases = cases_for(tmp_path / "a", "u32(last) = 4242 /\\ readable(last, 512) /\\ stride.toNat = 4242")
+    assert structures(cases) == structures(cases_for(tmp_path / "b", "readable(last, 4)"))
+    assert 4242 in {case.args[2][1] for case in cases}
+
+
+def test_a_version_uses_the_numbers_of_its_own_conditions() -> None:
+    statement = Scene.of("n.toNat = 300").compiled_twice(needs=("n.toNat = 900",)).statement(NO_UB)
+    row = Entry("parse", (UNIT, "parse"), statement)
+    first, second = (C.numbers(replace(row, namespace=C.version_space(statement, k))) for k in (0, 1))
+    assert (300 in first[1], 900 in first[1]) == (True, False)
+    assert (300 in second[1], 900 in second[1]) == (False, True)
 
 
 @pytest.fixture

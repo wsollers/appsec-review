@@ -93,8 +93,8 @@ def test_the_list_names_the_access_and_the_call_that_leads_there() -> None:
 DECLARED = """
 %struct.Packet = type { [8 x i8], [8 x i8] }
 @packets = external global [0 x %struct.Packet], align 1
-define dso_local void @first(i64 noundef %i, i64 noundef %n) {
-  %data = getelementptr inbounds [0 x %struct.Packet], ptr @packets, i64 0, i64 %i, i32 0
+define dso_local void @first(i64 noundef %n) {
+  %data = getelementptr inbounds [0 x %struct.Packet], ptr @packets, i64 0, i64 0, i32 0
   call void @clear(ptr noundef %data, i64 noundef %n)
   ret void
 }
