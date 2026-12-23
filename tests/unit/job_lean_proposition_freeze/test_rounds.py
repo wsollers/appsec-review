@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
+from functools import cached_property
 import json
 from typing import Any
 
@@ -9,8 +11,11 @@ import pytest
 
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component, earlier_rounds
 from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.inventory import CallGraph
+from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.rounds import RoundItem
-from appsec_review.lean.determination.upkeep import follow_claims
+from appsec_review.lean.determination.upkeep import follow_claims, uncovered_cases
 from tests.unit.job_lean_claim_intake.review import PARSE, READ, SERVE, code
 from tests.unit.lean_determination.examples import claim, claim_set, finished, follows, refuted
 
@@ -41,6 +46,21 @@ class Earlier:
              lean: Lean | None = None, **settings: Any) -> Outcome:
         return self.repository.freeze(target, self.followed(target) if claims is None else claims,
                                       model or Model([answer()]), lean, rounds=[self.saved], **settings)
+
+
+class DebugBuild(Modeled):
+    @cached_property
+    def graph(self) -> CallGraph:
+        return CallGraph(replace(super().graph.inventory, build_profile="debug"))
+
+    @property
+    def contract(self) -> ComponentContract:
+        return replace(super().contract, build_profile="debug")
+
+    @property
+    def manifest(self) -> ModelManifest:
+        made = super().manifest
+        return replace(made, build=replace(made.build, profile="debug"))
 
 
 def only(outcome: Outcome) -> RoundItem:
@@ -121,6 +141,18 @@ def test_a_claim_whose_code_is_gone_is_undecided_and_names_the_earlier_decision(
     assert (result.undecided_reason, result.basis, model.asked) == ("code_not_traceable", "withdrawn", [])
     assert result.previous is not None and result.previous.outcome == "refuted"
     assert (only(outcome).disposition, only(outcome).current) == ("untraceable", None)
+
+
+def test_a_claim_whose_build_was_not_measured_names_the_earlier_decision_only_as_earlier(repository: Bench) -> None:
+    earlier, model, same = Earlier(repository), Model([answer()]), repository.target()
+    other = DebugBuild("debug", same.functions, root=same.root, commit=same.commit, component="other",
+                       scope=("read_u16",))
+    claims = [row.followed.claim for row in uncovered_cases(earlier.bundle, [other.graph]).values()]
+    outcome = earlier.next(other, claims, model)
+    result = outcome.unfrozen["V-1"]
+    assert (result.outcome, result.undecided_reason, result.contract) == ("undecided", "code_not_traceable", None)
+    assert "no function inventory of build profile release" in result.explanation
+    assert result.previous is not None and result.previous.outcome == "refuted" and model.asked == []
 
 
 def test_each_earlier_statement_is_accounted_for(repository: Bench) -> None:

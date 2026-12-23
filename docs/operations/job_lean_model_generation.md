@@ -228,23 +228,35 @@ published in both cases, but no decision may rest on a contradicted assumption.
 Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
 check also leaves out the traps that the job itself adds to find undefined behavior.
 
-### Functions that two contracts cover
+### Functions that several contracts list
 
-The job takes every contract with the name of the target, whatever commit it was written for. Two of them can
-therefore cover the same function. `job_lean_proposition_freeze` then uses the first contract, by ID, that has a
-model of the function, and the assumptions of the other contract do not count. If no contract has a model of it,
-claims about the function stay undecided.
+The job takes every contract with the name of the target, whatever commit it was written for. Several of them
+can therefore list the same function. Then only one of them, or none, answers for it:
 
-The job reports a gap for every two such contracts and says which contract is used for which function. The
-gap names up to three functions for each contract. `shared_functions` in `summary.json` lists all of them,
-and `used` is null if no contract has a model. The components are published as usual.
+- The contract written for the commit of this run answers.
+- If there is no such contract or more than one, or if the commit of the run is unknown, no contract answers.
+  The job reports a gap with the functions, the contracts and their commits.
 
-Two functions count as the same if this build has them on the same source lines. This includes two versions of
-a template and a function in two build profiles. Functions of two files that only have the same name do not
-count. A contract is left out of this check if its build profile has no inventory.
+The other contracts keep their models of the function, because the models of their other functions may call
+it. A contract that is the only one to list a function answers for it, whatever its commit is.
 
-A claim that names several places uses the first contract that has a model of a function at any of them. A claim
-whose statement is kept from an earlier round stays with the contract of that round.
+`contract-choice.json` has the commit of the run, the original commit of every contract and, for each function
+that several contracts list, who answers for it. The published contracts have the commit of this run instead of
+their original one. `contract_choice` in `summary.json` has the same content.
+
+The job decides this before it opens the build:
+
+- Two entries are the same function if they have the same source file and the same linker name. A function
+  whose file was renamed between two commits is not recognized. Neither are two versions of a template.
+- A contract that answers may turn out to have no model of the function, or may be unusable, for example
+  because a library file is missing. No other contract takes its place.
+- A file that cannot be read at all takes no part, because nobody knows what it lists.
+
+If several files have the same contract ID, only the one written for the commit of this run is used. If there
+is no such file or more than one, none of them is used.
+
+`job_lean_proposition_freeze` does not read `contract-choice.json` yet. It still uses the first contract, by
+ID, that has a model of the function.
 
 ### Functions whose exceptions end the program
 
@@ -393,7 +405,8 @@ full error.
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
-| `producer_reported_gap` with `both cover` | Two contracts cover the same source function, so claims about it can use only one of them. | See [Functions that two contracts cover](#functions-that-two-contracts-cover). Take the function out of one contract, or point `contracts` to a folder with one version of each contract. |
+| `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function should stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
+| `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
@@ -434,6 +447,7 @@ folder name.
 | Artifact | Files |
 | --- | --- |
 | `lean_component_contract` | `<component>/component-contract.json`: the contract with this run's snapshot, line numbers and dependency digests |
+| `lean_contract_choice` | `contract-choice.json`: the original commit of every contract, and which one answers for a function that several list |
 | `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
 | `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
@@ -462,7 +476,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L552) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L537) |
 
 ### Accepted input declarations
 
@@ -477,6 +491,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | Dataset | Step | Schema | Stage | Indexes | MCP route |
 | --- | --- | --- | --- | --- | --- |
 | `lean_component_contract` | `publish` | `appsec-review/lean-component-contract/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_contract_choice` | `publish` | `appsec-review/lean-contract-choice/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_generation_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_manifest` | `publish` | `appsec-review/lean-model-manifest/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_package` | `publish` | `appsec-review/lean-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
@@ -530,34 +545,38 @@ flowchart LR
   output_schema0["appsec-review/lean-component-contract/1"]
   job --> output0
   output0 -. schema .-> output_schema0
-  output1["lean_model_generation_tool_io"]
-  output_schema1["appsec-review/container-execution/1"]
+  output1["lean_contract_choice"]
+  output_schema1["appsec-review/lean-contract-choice/1"]
   job --> output1
   output1 -. schema .-> output_schema1
-  output2["lean_model_manifest"]
-  output_schema2["appsec-review/lean-model-manifest/1"]
+  output2["lean_model_generation_tool_io"]
+  output_schema2["appsec-review/container-execution/1"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["lean_model_package"]
-  output_schema3["appsec-review/lean-source/1"]
+  output3["lean_model_manifest"]
+  output_schema3["appsec-review/lean-model-manifest/1"]
   job --> output3
   output3 -. schema .-> output_schema3
-  output4["lean_model_round_items"]
-  output_schema4["appsec-review/lean-model-round-items/1"]
+  output4["lean_model_package"]
+  output_schema4["appsec-review/lean-source/1"]
   job --> output4
   output4 -. schema .-> output_schema4
-  output5["lean_model_source_map"]
-  output_schema5["appsec-review/lean-model-source-map/1"]
+  output5["lean_model_round_items"]
+  output_schema5["appsec-review/lean-model-round-items/1"]
   job --> output5
   output5 -. schema .-> output_schema5
-  output6["lean_snapshot_inventory"]
-  output_schema6["appsec-review/lean-snapshot-inventory/1"]
+  output6["lean_model_source_map"]
+  output_schema6["appsec-review/lean-model-source-map/1"]
   job --> output6
   output6 -. schema .-> output_schema6
-  output7["lean_source_regions"]
-  output_schema7["appsec-review/lean-source-regions/1"]
+  output7["lean_snapshot_inventory"]
+  output_schema7["appsec-review/lean-snapshot-inventory/1"]
   job --> output7
   output7 -. schema .-> output_schema7
+  output8["lean_source_regions"]
+  output_schema8["appsec-review/lean-source-regions/1"]
+  job --> output8
+  output8 -. schema .-> output_schema8
 ```
 
 <!-- generated:end -->

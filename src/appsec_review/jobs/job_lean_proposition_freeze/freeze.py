@@ -277,6 +277,9 @@ class Freezer:
                     return undecided(claim, R.TOOL_FAILURE, f"the model of {contract.contract_id} was not generated",
                                      subject=contract.contract_id, contract=contract.ref)
         for row in self.inputs.rounds:
+            lost = row.not_followed.get(row.claims.get(claim.claim_id, ""))
+            if lost and result.undecided_reason in _NEEDS_A_MODEL:
+                return undecided(claim, R.CODE_NOT_TRACEABLE, lost)
             planned = row.upkeep(claim)
             if planned is None:
                 continue

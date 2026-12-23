@@ -1,0 +1,887 @@
+"""What each compiled function does with addresses.
+
+``Reader`` turns one function into a list of effects on addresses, in the order of its blocks and
+without evaluating anything: where an address comes from, how it is moved, where it is stored, and
+what is read, written, released or called through it. ``outside`` gives the same list for functions
+of the C and C++ libraries. Both can be used for a single function without looking at the program.
+
+An effect that cannot be described is ``lost``: whoever evaluates the list has to assume that
+everything reachable from its operands was written and that its result can be any address.
+
+One assumption is built in: arithmetic on an address stays inside the object it started from. The
+distance between two addresses is a number, not an address.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
+from functools import cache
+from math import gcd
+from typing import NamedTuple
+
+from .llir import TOKEN, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, unquote
+from .ssa import callee_name, promote
+
+
+class Shift(NamedTuple):
+    """A set of distances: ``at``, or every ``at + k * every`` if ``every`` is not 0."""
+
+    at: int
+    every: int = 0
+
+    def plus(self, other: Shift) -> Shift:
+        return shift(self.at + other.at, gcd(self.every, other.every))
+
+    def meets(self, size: int | None, other: Shift, other_size: int | None) -> bool:
+        """Whether ``size`` bytes here can overlap ``other_size`` bytes there. None is unknown."""
+        g = gcd(self.every, other.every)
+        d = other.at - self.at
+        if g:
+            d %= g
+            return size is None or other_size is None or d < size or g - d < other_size
+        return (size is None or d < size) and (other_size is None or -d < other_size)
+
+
+def shift(at: int, every: int = 0) -> Shift:
+    return Shift(at % every if every else at, every)
+
+
+ZERO = Shift(0)
+ANYWHERE = Shift(0, 1)
+
+
+class Address(NamedTuple):
+    """The address of a function or variable, moved by ``shift``."""
+
+    name: str
+    shift: Shift = ZERO
+
+
+#: A register, a known address, or None for a value that is no address.
+Operand = str | Address | None
+
+#: The register that holds what a function returns, and the one with its variable arguments.
+RESULT = " result"
+REST = " rest"
+
+
+@dataclass(frozen=True, slots=True)
+class Effect:
+    """One effect.
+
+    ======== =====================================================================
+    new      ``dst`` is the address of a new object of ``size`` bytes
+    join     ``dst`` is one of ``src``
+    move     ``dst`` is ``src[0]`` moved by ``shift``
+    load     ``dst`` is what is stored at ``src[0]``, ``size`` bytes
+    text     like load for the text of a ``std::string``, without its inline buffer
+    store    ``src[1]`` is stored at ``src[0]``, ``size`` bytes
+    inline   the string at ``src[0]`` uses its inline buffer: the address of that is stored in it
+    copy     ``size`` bytes are copied from ``src[1]`` to ``src[0]``
+    read     ``size`` bytes are read at ``src[0]``
+    write    ``size`` bytes without addresses are written at ``src[0]``
+    free     the object at ``src[0]`` is released
+    call     ``dst`` is the result of ``callee`` with the arguments ``src``
+    keep     a library remembers ``src[0]``; ``what`` names the memory
+    recall   ``dst`` is an address that a library remembers or owns
+    lost     cannot be followed, for the reason ``what``
+    ======== =====================================================================
+
+    ``size`` is None if it is not a constant. ``length`` is then the operand that holds it, if one
+    does. ``ins`` is the instruction as compiled; the effects of a library function have none.
+    """
+
+    op: str
+    dst: str | None = None
+    src: tuple[Operand, ...] = ()
+    size: int | None = None
+    shift: Shift = ZERO
+    callee: Operand = None
+    what: str = ""
+    length: Value | str | None = None
+    ins: Instr | None = None
+
+
+@dataclass
+class Effects:
+    parameters: tuple[str, ...]
+    steps: list[Effect] = field(default_factory=list)
+    vararg: bool = False
+
+
+def is_function_name(op: Operand) -> bool:
+    return isinstance(op, Address) and op.shift == ZERO
+
+
+#: Intrinsics that neither access memory nor return an address.
+QUIET = re.compile(
+    r"llvm\.(?:abs|assume|bitreverse|bswap|ceil|copysign|ct(?:lz|pop|tz)|dbg|donothing|eh\.typeid|exp|expect|fabs|floor"
+    r"|fma|fmuladd|fsh[lr]|invariant|is|lifetime|log|max(?:imum|num)|min(?:imum|num)|nearbyint|objectsize|pow"
+    r"|experimental\.noalias|prefetch|rint|round|roundeven|[su](?:add|sub|mul|min|max)|sqrt|stack(?:save|restore)"
+    r"|trap|trunc|ubsantrap|va_end)(?:\.|$)"
+)
+ARITHMETIC = {"add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor"}
+WITHOUT_ADDRESS = {
+    "icmp", "fcmp", "fence", "br", "switch", "unreachable", "resume", "fneg", "fadd", "fsub", "fmul", "fdiv", "frem",
+    "sitofp", "uitofp", "fptosi", "fptoui", "fpext", "fptrunc",
+}  # fmt: skip
+#: Bytes of a ``va_list``, and where it points at the arguments.
+VA_LIST, VA_AREAS = 24, (8, 16)
+
+
+class Reader:
+    """The effects of one function of a compiled unit."""
+
+    def __init__(self, module: Module, layout: Layout, fn: Function) -> None:
+        self.m, self.lay, self.fn = module, layout, fn
+        self.out = Effects(
+            tuple(p.name if p.name is not None else f" {k}" for k, p in enumerate(fn.params)), vararg=fn.vararg
+        )
+        self.temps = 0
+        #: Registers with an address as a number.
+        self.numbers: set[str] = set()
+
+    def read(self) -> Effects:
+        g = promote(self.fn)
+        kept = {i.name for n in g.order for i in g.blocks[n].instrs if i.op == "alloca"}
+        self.gone = set(g.slots) - kept
+        if self.fn.vararg:
+            self.add("new", " extra", what="variable arguments")
+            self.add("store", src=(self.moved(" extra", ANYWHERE), REST), size=8)
+        for n in g.order:
+            for phi in g.phis[n]:
+                if self.carries(phi.ty):
+                    self.join(phi.name, [v for v in phi.incoming.values() if v is not None])
+            for ins in g.blocks[n].instrs:
+                self.instruction(ins)
+        return self.out
+
+    def add(self, op: str, dst: str | None = None, **more: object) -> None:
+        self.out.steps.append(Effect(op, dst, **more))  # type: ignore[arg-type]
+
+    def temp(self) -> str:
+        self.temps += 1
+        return f" t{self.temps}"
+
+    # -- operands ----------------------------------------------------------------
+
+    def carries(self, ty: Type | None) -> bool:
+        """Whether a value of this type can hold an address. A narrower integer cannot."""
+        if ty is None:
+            return True
+        if ty[0] == "int":
+            return bool(ty[1] >= 64)
+        if ty[0] in ("struct", "named"):
+            ty = self.m.expand(ty)
+            return ty[0] == "struct" and any(self.carries(t) for t in ty[2])
+        if ty[0] in ("array", "vector"):
+            return self.carries(ty[2])
+        return bool(ty[0] == "ptr")
+
+    def moved(self, base: Operand, by: Shift, ins: Instr | None = None) -> Operand:
+        if base is None or by == ZERO:
+            return base
+        if isinstance(base, Address):
+            return Address(base.name, base.shift.plus(by))
+        out = self.temp()
+        self.add("move", out, src=(base,), shift=by, ins=ins)
+        return out
+
+    def operand(self, v: Value) -> Operand:
+        if v.kind == "local":
+            return str(v.data)
+        if v.kind == "global":
+            return Address(str(v.data))
+        if v.kind == "gep":
+            source, _, args = v.data
+            return self.moved(self.operand(args[0]), self.distance(source, args[1:]))
+        if v.kind == "ptrtoint":
+            return self.operand(v.data)
+        if v.kind == "agg":
+            return self.one_of([self.operand(x) for x in v.data])
+        if v.kind == "expr":
+            names = [unquote(t[0]) for t in TOKEN.finditer(v.data) if t[0].strip()[:1] == "@"]
+            return self.one_of([Address(n, ANYWHERE) for n in names])
+        return None
+
+    def one_of(self, values: list[Operand]) -> Operand:
+        known = list(dict.fromkeys(x for x in values if x is not None))
+        if len(known) < 2:
+            return known[0] if known else None
+        out = self.temp()
+        self.add("join", out, src=tuple(known))
+        return out
+
+    def distance(self, source: Type, index: list[Value]) -> Shift:
+        """How far a ``getelementptr`` moves."""
+        at = every = 0
+        ty = source
+        for n, v in enumerate(index):
+            k = v.data if v.kind == "int" else 0 if v.kind in ("zero", "null") else None
+            if n:
+                ty = self.m.expand(ty)
+                if ty[0] == "struct":
+                    if k is None:
+                        return ANYWHERE
+                    at += self.lay.fields(ty)[k]
+                    ty = ty[2][k]
+                    continue
+                if ty[0] not in ("array", "vector"):
+                    return ANYWHERE
+                ty = ty[2]
+            size = self.lay.size(ty)
+            if k is None:
+                every = gcd(every, size)
+            else:
+                at += k * size
+        return shift(at, every)
+
+    def size(self, ty: Type) -> int | None:
+        try:
+            return self.lay.size(ty)
+        except IRSyntaxError:
+            return None
+
+    def leaves(self, ty: Type) -> list[tuple[int, Type]]:
+        """The parts of a value that can hold an address, with where they are in memory."""
+        full = self.m.expand(ty)
+        if full[0] == "struct":
+            return [
+                (at + o, t)
+                for at, part in zip(self.lay.fields(full), full[2], strict=True)
+                if self.carries(part)
+                for o, t in self.leaves(part)
+            ]
+        if full[0] in ("array", "vector"):
+            size = self.lay.size(full[2])
+            inner = self.leaves(full[2]) if self.carries(full[2]) else []
+            return [(k * size + o, t) for k in range(full[1]) for o, t in inner]
+        return [(0, ty)] if self.carries(ty) else []
+
+    # -- instructions --------------------------------------------------------------
+
+    def join(self, dst: str | None, values: Iterable[Value]) -> None:
+        self.add("join", dst, src=tuple(self.operand(v) for v in values))
+
+    def lost(self, ins: Instr, reason: str) -> None:
+        if ins.args is not None:
+            values = [self.operand(v) for v in ins.args if v.kind not in ("metadata", "asm")]
+            callee = ins.info.get("callee")
+            if callee is not None and callee.kind != "asm":
+                values.append(self.operand(callee))
+        else:
+            values = []
+            for t in TOKEN.finditer(ins.text):
+                word = t[0].strip()
+                if word[:1] == "@":
+                    values.append(Address(unquote(word)))
+                elif word[:1] == "%" and unquote(word) != ins.name:
+                    values.append(unquote(word))
+                    if unquote(word) in self.gone:
+                        reason = f"{reason} that uses a local variable"
+        self.add("lost", ins.name, src=tuple(dict.fromkeys(x for x in values if x is not None)), what=reason, ins=ins)
+
+    def instruction(self, ins: Instr) -> None:
+        op, a = ins.op, ins.args
+        if op in ("call", "invoke"):
+            if a is None:
+                self.lost(ins, "inline assembly" if re.search(r"\basm\b", ins.text) else "a call that could not be read")
+            else:
+                self.call(ins, a)
+            return
+        if op in WITHOUT_ADDRESS:
+            return
+        if a is None:
+            self.lost(ins, f"the instruction {op}")
+            return
+        if op == "alloca":
+            size = self.size(ins.info["alloc"])
+            count = a[0] if a else None
+            if count is not None:
+                size = size * count.data if size is not None and count.kind == "int" else None
+            self.add("new", ins.name, size=size, what="local", ins=ins)
+        elif op == "load":
+            self.load(ins, a[0])
+        elif op == "store":
+            self.store(ins, a[1], a[0])
+        elif op == "getelementptr":
+            self.add("move", ins.name, src=(self.operand(a[0]),), shift=self.distance(ins.info["source"], a[1:]), ins=ins)
+        elif op in ARITHMETIC:
+            if self.carries(ins.ty):
+                self.arithmetic(ins, a)
+        elif op == "select":
+            if self.carries(ins.ty):
+                self.join(ins.name, a[1:])
+        elif op == "inttoptr":
+            self.add("join", ins.name, src=(self.operand(a[0]),), what="integer", ins=ins)
+        elif op in ("ptrtoint", "bitcast", "trunc", "zext", "sext", "addrspacecast", "freeze"):
+            if op == "ptrtoint" and ins.name is not None:
+                self.numbers.add(ins.name)
+            if self.carries(ins.ty) and self.carries(a[0].ty):
+                self.join(ins.name, a[:1])
+        elif op == "phi":
+            if self.carries(ins.ty):
+                self.join(ins.name, a)
+        elif op in ("extractvalue", "insertvalue"):
+            values = [v for v in a if self.carries(v.ty)]
+            if values and self.carries(ins.ty):
+                self.join(ins.name, values)
+        elif op == "atomicrmw":
+            self.add("load", ins.name, src=(self.operand(a[0]),), size=self.size(a[1].ty), ins=ins)
+            value = self.operand(a[1]) if self.carries(a[1].ty) else None
+            if ins.info.get("operation") != "xchg" and value is not None:
+                value = self.moved(value, ANYWHERE)
+            self.add("store", src=(self.operand(a[0]), value), size=self.size(a[1].ty), ins=ins)
+        elif op == "cmpxchg":
+            self.add("load", ins.name, src=(self.operand(a[0]),), size=self.size(a[1].ty), ins=ins)
+            value = self.operand(a[2]) if self.carries(a[2].ty) else None
+            self.add("store", src=(self.operand(a[0]), value), size=self.size(a[1].ty), ins=ins)
+        elif op == "landingpad":
+            self.add("recall", ins.name, what="exception", ins=ins)
+        elif op == "ret":
+            if a and self.carries(a[0].ty):
+                self.join(RESULT, a[:1])
+        else:
+            self.lost(ins, f"the instruction {op}")
+
+    def arithmetic(self, ins: Instr, a: list[Value]) -> None:
+        x, y = self.operand(a[0]), self.operand(a[1])
+        if ins.op == "sub" and (a[1].kind == "ptrtoint" or a[1].kind == "local" and a[1].data in self.numbers):
+            return  # The distance between two addresses is a number.
+        if ins.op == "sub" and x is not None and y is not None:
+            self.add("move", ins.name, src=(x,), shift=ANYWHERE, ins=ins)
+        elif ins.op in ("add", "sub") and y is None and a[1].kind == "int":
+            n = a[1].data if ins.op == "add" else -a[1].data
+            self.add("move", ins.name, src=(x,), shift=Shift(n), ins=ins)
+        elif ins.op != "sub" or x is not None:
+            self.add("move", ins.name, src=(self.one_of([x, y]),), shift=ANYWHERE, ins=ins)
+
+    def load(self, ins: Instr, at: Value) -> None:
+        p = self.operand(at)
+        assert ins.ty is not None
+        if not self.carries(ins.ty):
+            self.add("read", src=(p,), size=self.size(ins.ty), ins=ins)
+            return
+        parts = self.leaves(ins.ty)
+        if [o for o, _ in parts] == [0]:
+            self.add("load", ins.name, src=(p,), size=self.size(ins.ty), ins=ins)
+            return
+        self.add("read", src=(p,), size=self.size(ins.ty), ins=ins)
+        for o, ty in parts:
+            self.add("load", ins.name, src=(self.moved(p, Shift(o)),), size=self.size(ty), ins=ins)
+
+    def store(self, ins: Instr, at: Value, v: Value) -> None:
+        p = self.operand(at)
+        value = self.operand(v) if self.carries(v.ty) else None
+        parts = self.leaves(v.ty) if value is not None else []
+        if value is None or [o for o, _ in parts] == [0]:
+            self.add("store", src=(p, value), size=self.size(v.ty), ins=ins)
+            return
+        self.add("write", src=(p,), size=self.size(v.ty), ins=ins)
+        for o, ty in parts:
+            self.add("store", src=(self.moved(p, Shift(o)), value), size=self.size(ty), ins=ins)
+
+    def call(self, ins: Instr, a: list[Value]) -> None:
+        name = callee_name(ins)
+        if name.startswith("llvm."):
+            self.intrinsic(name, ins, a)
+            return
+        callee = ins.info["callee"]
+        if callee.kind == "asm":
+            self.lost(ins, "inline assembly")
+            return
+        given: list[Operand] = []
+        for v, at in zip(a, ins.info["attrs"], strict=True):
+            x = self.operand(v) if self.carries(v.ty) else None
+            if "byval" in at:
+                own, size = self.temp(), self.size(at["byval"])
+                self.add("new", own, size=size, what="local", ins=ins)
+                self.add("copy", src=(own, x), size=size, ins=ins)
+                x = own
+            given.append(x)
+        dst = ins.name if ins.name is not None and self.carries(ins.ty) else None
+        self.add("call", dst, src=tuple(given), callee=self.operand(callee), ins=ins)
+
+    def intrinsic(self, name: str, ins: Instr, a: list[Value]) -> None:
+        kind = name.split(".")[1]
+        if kind in ("memcpy", "memmove", "memset"):
+            n = a[2].data if a[2].kind == "int" else None
+            if kind == "memset":
+                self.add("write", src=(self.operand(a[0]),), size=n, length=a[2], what="library", ins=ins)
+            else:
+                self.add(
+                    "copy", src=(self.operand(a[0]), self.operand(a[1])), size=n, length=a[2], what="library", ins=ins
+                )
+        elif kind in ("threadlocal", "launder", "strip", "ptrmask"):
+            self.join(ins.name, a[:1])
+        elif kind == "va_start":
+            for o in VA_AREAS:
+                self.add("store", src=(self.moved(self.operand(a[0]), Shift(o)), " extra"), size=8, ins=ins)
+            self.add("write", src=(self.operand(a[0]),), size=VA_LIST, ins=ins)
+        elif kind == "va_copy":
+            self.add("copy", src=(self.operand(a[0]), self.operand(a[1])), size=VA_LIST, ins=ins)
+        elif not QUIET.match(name):
+            self.lost(ins, f"the compiler function {name}")
+
+
+# -- libraries -----------------------------------------------------------------------
+
+
+def _rule(text: str) -> Effects:
+    """Effects written as words; numbers are arguments.
+
+    ``r0`` reads what argument 0 points at, ``w0`` writes it, ``f0`` releases it, ``k0`` keeps the
+    address. ``r0:2`` says that argument 2 holds the number of bytes, ``r0=8`` that it is 8, and
+    ``r0"`` that it is a text up to its end. ``r3+`` stands for argument 3 and all later ones.
+    ``c0<1:2`` copies from 1 to 0 and ``s0<1`` stores the address 1 at 0. ``x0(1)`` calls 0 with 1.
+    ``=0`` returns argument 0, ``>0`` an address inside the same object, ``>new:0`` a new object of
+    as many bytes as argument 0 says, and ``>libc`` memory of a library.
+    """
+    out = Effects(tuple(str(k) for k in range(12)))
+    ops = {"r": "read", "w": "write", "f": "free", "k": "keep", "c": "copy", "s": "store"}
+    for word in text.split():
+        m = re.fullmatch(r'([rwfkcs])(\d+)(\+?)(?:<(\d+))?(?::(\d+)|=(\d+)|("))?', word)
+        if m:
+            for k in range(int(m[2]), 12) if m[3] else [int(m[2])]:
+                src = (str(k),) if m[4] is None else (str(k), m[4])
+                size = 8 if m[1] == "s" else int(m[6]) if m[6] else None
+                what = "text" if m[7] else "library" if m[1] == "k" else ""
+                if m[1] == "s":  # an address somewhere in the object
+                    out.steps.append(Effect("move", " s", (m[4],), shift=ANYWHERE))
+                    src = (str(k), " s")
+                out.steps.append(Effect(ops[m[1]], None, src, size, length=m[5], what=what))
+        elif m := re.fullmatch(r"x(\d+)\((\d*)\)", word):
+            out.steps.append(Effect("call", None, (m[2],) if m[2] else (), callee=m[1]))
+        elif m := re.fullmatch(r"=(\d+)", word):
+            out.steps.append(Effect("join", RESULT, (m[1],)))
+        elif m := re.fullmatch(r">(\d+)", word):
+            out.steps.append(Effect("move", RESULT, (m[1],), shift=ANYWHERE))
+        elif m := re.fullmatch(r">new(?::(\d+))?", word):
+            out.steps.append(Effect("new", RESULT, length=m[1], what="heap"))
+        elif m := re.fullmatch(r">([a-z]\w*)", word):
+            out.steps.append(Effect("recall", RESULT, what=m[1]))
+        else:
+            raise ValueError(f"unknown word {word!r}")
+    return out
+
+
+#: What functions outside the build do, by name. A function that has no line here can do anything
+#: with what it is given. Formats are assumed not to use ``%n``.
+RULES = {
+    # memory
+    "malloc _Znwm _Znam _ZnwmRKSt9nothrow_t _ZnamRKSt9nothrow_t _ZnwmSt11align_val_t _ZnamSt11align_val_t"
+    " __cxa_allocate_exception valloc": ">new:0",
+    "calloc": ">new",
+    "aligned_alloc memalign": ">new:1",
+    "free _ZdlPv _ZdaPv _ZdlPvm _ZdaPvm _ZdlPvSt11align_val_t _ZdaPvSt11align_val_t _ZdlPvmSt11align_val_t"
+    " _ZdaPvmSt11align_val_t _ZdlPvRKSt9nothrow_t __cxa_free_exception": "f0",
+    "strdup __strdup": 'r0" >new',
+    "strndup": "r0:1 >new",
+    "memcpy memmove mempcpy": "c0<1:2 =0",
+    "memset explicit_bzero": "w0:2 =0",
+    "bzero": "w0:1",
+    "memcmp bcmp timingsafe_bcmp CRYPTO_memcmp": "r0:2 r1:2",
+    "memchr memrchr": "r0:2 >0",
+    # text
+    "strlen strspn strcspn strcmp strcoll strcasecmp puts atoi atof atol atoll access unlink remove rename mkdir rmdir"
+    " mkfifo chdir perror _ZSt20__throw_length_errorPKc system chmod inet_addr __assert_fail": 'r0" r1"',
+    "strnlen": "r0:1",
+    "strncmp strncasecmp": "r0:2 r1:2",
+    "strchr strrchr strstr strpbrk strcasestr index rindex strchrnul": 'r0" r1" >0',
+    "strcpy strcat stpcpy": 'w0 r1" >0',
+    "strncpy strncat strlcpy strlcat": "w0:2 r1 =0",
+    "strtod strtof strtold": 'r0" s1<0',
+    "strtol strtoul strtoll strtoull __isoc23_strtol __isoc23_strtoul __isoc23_strtoll __isoc23_strtoull": 'r0" s1<0',
+    "sprintf": 'w0 r1" r2+',
+    "snprintf": 'w0:1 r2" r3+',
+    "vsprintf": 'w0 r1" r2',
+    "vsnprintf": 'w0:1 r2" r3',
+    "sscanf __isoc99_sscanf __isoc23_sscanf": 'r0" r1" w2+',
+    "tolower toupper isalpha isdigit isspace isalnum isxdigit isupper islower ispunct isprint": "",
+    "htons ntohs htonl ntohl": "",
+    "strerror gai_strerror getenv __errno_location __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc setlocale": (
+        'r0" >libc'
+    ),
+    "strftime": 'w0:1 r2" r3',
+    # files, processes and sockets
+    "fopen fopen64 freopen popen": 'r0" r1" >libc',
+    "fdopen": 'r1" >libc',
+    "fclose pclose fflush ferror feof fileno fgetc getc rewind clearerr ftell ftello fseek fseeko fseeko64 ftello64"
+    " setbuf": "w0",
+    "ungetc fputc putc": "w1",
+    "fgets": "w0:1 w2 =0",
+    "fputs": 'r0" w1',
+    "fread": "w0 w3",
+    "fwrite": "r0 w3",
+    "fprintf": 'w0 r1" r2+',
+    "vfprintf": 'w0 r1" r2',
+    "printf": 'r0" r1+',
+    "putchar getchar": "",
+    "open open64 openat openat64 creat": 'r0" r1"',
+    "close dup dup2 pipe2 lseek lseek64 fsync ftruncate ftruncate64 isatty": "",
+    "pipe": "w0=8",
+    "read recv": "w1:2",
+    "write send": "r1:2",
+    "readlink": 'r0" w1:2',
+    "getcwd": "w0:1 =0",
+    "realpath": 'r0" w1 =1 >new',
+    "stat stat64 lstat lstat64": 'r0" w1',
+    "fstat fstat64": "w1",
+    "fstatat fstatat64": 'r1" w2',
+    "opendir": 'r0" >libc',
+    "readdir readdir64": "w0 >libc",
+    "closedir": "w0",
+    "fcntl fcntl64 ioctl": "w2",
+    "fork getpid getppid getuid geteuid getgid getegid kill umask": "",
+    "execv execvp": 'r0" r1',
+    "wait": "w0=4",
+    "waitpid": "w1=4",
+    "socket listen shutdown": "",
+    "bind connect": "r1:2",
+    "accept accept4 getsockname getpeername": "w1 w2=4",
+    "sendto": "r1:2 r4",
+    "recvfrom": "w1:2 w4 w5=4",
+    "sendmsg": "r1",
+    "setsockopt": "r3:4",
+    "getsockopt": "w3 w4=4",
+    "poll": "w0",
+    "select": "w1 w2 w3 w4",
+    "freeaddrinfo": "w0 f0",
+    "inet_ntop": 'r1 w2:3 =2',
+    "inet_pton": 'r1" w2',
+    # time, numbers and the process
+    "time": "w0=8",
+    "clock difftime": "",
+    "localtime gmtime": "r0=8 >libc",
+    "localtime_r gmtime_r": "r0=8 w1=56 =1",
+    "mktime timegm": "w0=56",
+    "clock_gettime clock_getres": "w1=16",
+    "gettimeofday": "w0=16 w1",
+    "nanosleep": "r0=16 w1=16",
+    "usleep sleep sched_yield sysconf getpagesize rand random srand srandom": "",
+    "uname": "w0",
+    "abort exit _exit _Exit quick_exit": "",
+    "atexit": "x0()",
+    "signal": "x1() >libc",
+    "asin asinf acos acosf atan atanf atan2 atan2f sin sinf cos cosf tan tanf sinh cosh tanh exp expf exp2 log logf log2"
+    " log2f log10 pow powf sqrt sqrtf cbrt fmod fmodf floor floorf ceil ceilf round roundf trunc fabs hypot lround"
+    " llround": "",
+    "qsort": "w0 x3(0)",
+    # threads
+    "pthread_create": "w0=8 x2(3)",
+    "pthread_once": "w0=4 x1()",
+    "pthread_self pthread_detach": "",
+    "pthread_join": "w1=8",
+    "pthread_setname_np": 'r1"',
+    "pthread_mutex_init pthread_mutex_lock pthread_mutex_trylock pthread_mutex_unlock pthread_mutex_destroy"
+    " pthread_mutexattr_init pthread_mutexattr_settype pthread_mutexattr_destroy pthread_cond_init pthread_cond_signal"
+    " pthread_cond_broadcast pthread_cond_destroy pthread_attr_init pthread_attr_setstacksize pthread_attr_destroy"
+    " sem_init sem_wait sem_post sem_destroy sem_trywait sem_timedwait": "w0",
+    "pthread_cond_wait pthread_cond_timedwait": "w0 w1",
+    "_ZNSt18condition_variable10notify_allEv _ZNSt18condition_variable10notify_oneEv _ZNSt18condition_variableC1Ev"
+    " _ZNSt18condition_variableD1Ev": "w0=48",
+    "_ZNSt6thread4joinEv _ZNSt6thread6detachEv": "w0=8",
+    "_ZNSt6thread20hardware_concurrencyEv": "",
+    "_ZNSt6thread6_StateD2Ev": "",
+    "_ZNSt10_Sp_lockerC1EPKv _ZNSt10_Sp_lockerC1EPKvS1_": "w0=2",
+    "_ZNSt10_Sp_lockerD1Ev": "",
+    # the C++ runtime
+    "__cxa_atexit __cxa_thread_atexit": "x0(1)",
+    "__clang_call_terminate": "",
+    "__cxa_guard_acquire __cxa_guard_release __cxa_guard_abort": "w0=8",
+    "__cxa_begin_catch __cxa_get_exception_ptr": "=0",
+    "__cxa_rethrow __cxa_pure_virtual __gxx_personality_v0 _Unwind_Resume __cxa_bad_cast __cxa_bad_typeid"
+    " __cxa_throw_bad_array_new_length _ZSt9terminatev _ZSt16__throw_bad_castv _ZSt17__throw_bad_allocv"
+    " _ZSt20__throw_system_errori _ZSt25__throw_bad_function_callv _ZSt28__throw_bad_array_new_lengthv"
+    " _ZSt19__throw_regex_errorNSt15regex_constants10error_typeE": "",
+    "_ZSt19__throw_logic_errorPKc _ZSt20__throw_out_of_rangePKc _ZSt24__throw_out_of_range_fmtPKcz"
+    " _ZSt24__throw_invalid_argumentPKc _ZSt21__throw_runtime_errorPKc": 'r0" r1+',
+    "__dynamic_cast": ">0",
+    "_ZSt11_Hash_bytesPKvmm": "r0:1",
+    "_ZNKSt8__detail20_Prime_rehash_policy11_M_next_bktEm _ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm": (
+        "w0=16"
+    ),
+    "_ZNSt6chrono3_V212system_clock3nowEv _ZNSt6chrono3_V212steady_clock3nowEv": "",
+    "_ZNSt15__exception_ptr13exception_ptr9_M_addrefEv": "w0=8",
+    # streams and locales: the objects belong to the program, what they point at to the library
+    "_ZNSt6localeC1Ev _ZNSt6localeC1ERKS_ _ZNSt6localeD1Ev": "w0=8",
+    "_ZNSt6localeaSERKS_": "w0=8 =0",
+    "_ZNKSt5ctypeIcE13_M_widen_initEv _ZNKSt6locale2id5_M_idEv": "w0",
+    "_ZSt9use_facetISt5ctypeIcEERKT_RKSt6locale _ZSt9use_facetINSt7__cxx117collateIcEEERKT_RKSt6locale": ">libstdcxx",
+    "_ZNKSt13runtime_error4whatEv _ZNKSt9exception4whatEv _ZNKSt11logic_error4whatEv": "r0 >libstdcxx",
+    "_ZNSt13runtime_errorC1EPKc _ZNSt13runtime_errorC2EPKc _ZNSt12out_of_rangeC1EPKc _ZNSt11logic_errorC1EPKc"
+    " _ZNSt11logic_errorC2EPKc _ZNSt16invalid_argumentC1EPKc": 'w0=16 r1"',
+    "_ZNSt13runtime_errorD1Ev _ZNSt13runtime_errorD2Ev _ZNSt12out_of_rangeD1Ev _ZNSt11regex_errorD1Ev"
+    " _ZNSt11logic_errorD1Ev _ZNSt11logic_errorD2Ev _ZNSt16invalid_argumentD1Ev": "w0=16",
+    "_ZNKSt9basic_iosIcSt11char_traitsIcEE4failEv _ZNKSt9basic_iosIcSt11char_traitsIcEEcvbEv"
+    " _ZNKSt9basic_iosIcSt11char_traitsIcEEntEv": "r0",
+    "_ZNSirsERi _ZNSirsERl _ZNSirsERm _ZNSirsERj": "w0 w1 =0",
+    "_ZNSolsEi _ZNSolsEj _ZNSolsEl _ZNSolsEm _ZNSolsEt _ZNSolsEs _ZNSolsEd _ZNSolsEf _ZNSolsEb _ZNSolsEPKv"
+    " _ZSt4endlIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_"
+    " _ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_c"
+    " _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St5_Setw"
+    " _ZStlsIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_St8_SetfillIS3_E _ZNSo5flushEv": "w0 =0",
+    "_ZNSolsEPFRSoS_E _ZNSolsEPFRSt8ios_baseS0_E _ZNSirsEPFRSt8ios_baseS0_E": "w0 x1(0) =0",
+    "_ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc": 'w0 r1" =0',
+    "_ZNSo5writeEPKcl": "w0 r1:2 =0",
+    "_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEEC1ERKNS_12basic_stringIcS2_S3_EESt13_Ios_Openmode": "w0 r1",
+    "_ZStlsIcSt11char_traitsIcESaIcEERSt13basic_ostreamIT_T0_ES7_RKNSt7__cxx1112basic_stringIS4_S5_T1_EE": "w0 r1 =0",
+    "_ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEEC1Ev"
+    " _ZNSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEED1Ev"
+    " _ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEED1Ev": "w0",
+    # tables of checksums
+    "crc32 adler32": "r1:2",
+}
+BASIC_STRING = "St7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
+#: Members of ``std::string`` that only read it and return no address.
+ONLY_READ = frozenset(
+    "size length capacity max_size empty compare find rfind find_first_of find_last_of find_first_not_of "
+    "find_last_not_of starts_with ends_with contains _S_compare _M_check _M_check_length _M_limit _M_is_local "
+    "_M_disjunct".split()
+)
+#: Where a ``std::string`` keeps short texts, and its size.
+INLINE, STRING = 16, 32
+
+
+class _Builder:
+    """Effects of a library function that need more than a line."""
+
+    def __init__(self) -> None:
+        self.out = Effects(tuple(str(k) for k in range(12)))
+        self.n = 0
+
+    def add(self, op: str, dst: str | None = None, *src: Operand, **more: object) -> str | None:
+        self.out.steps.append(Effect(op, dst, src, **more))  # type: ignore[arg-type]
+        return dst
+
+    def temp(self) -> str:
+        self.n += 1
+        return f" u{self.n}"
+
+    def at(self, base: str, n: int) -> str:
+        out = self.temp()
+        self.add("move", out, base, shift=Shift(n))
+        return out
+
+    def anywhere(self, base: str) -> str:
+        out = self.temp()
+        self.add("move", out, base, shift=ANYWHERE)
+        return out
+
+    def load(self, base: str, n: int = 0) -> str:
+        out = self.temp()
+        self.add("load", out, self.at(base, n), size=8)
+        return out
+
+    def text(self, s: str) -> str:
+        """The text of a string that is not in its inline buffer."""
+        out = self.temp()
+        self.add("text", out, s, size=8)
+        return out
+
+    def made(self, s: str) -> None:
+        """A string is set up with a new text."""
+        self.add("write", None, s, size=STRING)
+        new = self.temp()
+        self.add("new", new, what="heap")
+        self.add("write", None, new)
+        self.add("store", None, s, new, size=8)
+        self.add("inline", None, s, size=8)
+
+    def changed(self, s: str) -> None:
+        old = self.text(s)
+        self.add("write", None, old)
+        self.add("free", None, old)
+        self.made(s)
+
+    def moved(self, to: str, source: str) -> None:
+        self.add("write", None, to, size=STRING)
+        self.add("store", None, to, self.text(source), size=8)
+        self.add("inline", None, to, size=8)
+        self.add("write", None, source, size=STRING)
+        self.add("inline", None, source, size=8)
+
+    def linked(self, *nodes: str) -> str:
+        """Nodes of a red-black tree, whose three links can lead to one another."""
+        n = self.temp()
+        self.add("join", n, *nodes)
+        self.add("write", None, n, size=4)
+        for k in (8, 16, 24):
+            self.add("join", n, self.load(n, k))
+        for k in (8, 16, 24):
+            self.add("store", None, self.at(n, k), n, size=8)
+        return n
+
+
+def _string_member(name: str) -> Effects | None:
+    m = re.match(rf"_ZNK?{BASIC_STRING}(.*)$", name)
+    if not m:
+        return None
+    b = _Builder()
+    member = m[1]
+    word = re.match(r"\d+([A-Za-z_]+?)(?=E|I)", member)
+    short = word[1] if word else member[:2]
+    if member.startswith("12_Alloc_hiderC") or short == "_M_data" and member.endswith("EPc"):
+        b.add("store", None, "0", "1", size=8)
+    elif short in ("_S_copy_chars", "_S_copy", "_S_move", "_S_assign"):
+        b.add("write", None, "0")
+        b.add("read", None, "1")
+    elif short == "_M_local_data":
+        b.add("move", RESULT, "0", shift=Shift(INLINE))
+    elif short in ("data", "c_str", "_M_data"):
+        b.add("load", RESULT, "0", size=8)
+    elif short in ("begin", "end", "cbegin", "cend", "back", "front", "at", "ix"):
+        b.add("move", RESULT, b.load("0"), shift=ANYWHERE)
+    elif short == "substr":
+        b.made("0")
+        b.add("read", None, "1")
+    elif short == "get_allocator":
+        b.add("write", None, "0", size=1)
+    elif member.startswith("cvSt17basic_string_view"):
+        b.add("move", RESULT, b.load("0"), shift=ANYWHERE)
+    elif short == "copy":
+        b.add("write", None, "1")
+        b.add("read", None, "0")
+    elif short in ONLY_READ:
+        b.add("read", None, "0", size=STRING)
+        b.add("read", None, "1")
+        b.add("read", None, "3")
+    elif short in ("_M_capacity", "_M_length", "_M_set_length", "clear", "pop_back"):
+        b.add("write", None, "0", size=STRING)
+        b.add("write", None, b.load("0"))
+    elif short == "_M_create":
+        b.add("write", None, "1", size=8)
+        b.add("new", RESULT, what="heap")
+    elif short in ("_M_dispose", "_M_destroy") or re.match(r"D[012]Ev", member):
+        b.add("free", None, b.text("0"))
+        b.add("write", None, "0", size=STRING)
+    elif re.match(r"C[12]EOS4_", member):
+        b.moved("0", "1")
+    elif member.startswith("aSEOS4_"):
+        old = b.text("0")
+        b.add("free", None, old)
+        b.moved("0", "1")
+        b.add("store", None, "1", old, size=8)
+        b.add("join", RESULT, "0")
+    elif short == "swap":
+        old = b.text("0")
+        b.moved("0", "1")
+        b.add("store", None, "1", old, size=8)
+    elif re.match(r"C[12][EI]", member) or short.startswith("_M_construct"):
+        b.made("0")
+        b.add("read", None, "1")
+    elif short in (
+        "append", "assign", "insert", "erase", "replace", "resize", "reserve", "shrink_to_fit", "push_back", "aS", "pL",
+        "_M_append", "_M_assign", "_M_mutate", "_M_replace", "_M_replace_aux", "_M_erase",
+    ):  # fmt: skip
+        b.add("read", None, "1")
+        b.add("read", None, "2")
+        b.add("read", None, "3")
+        b.changed("0")
+        if short in ("insert", "erase") and "normal_iterator" in member:
+            b.add("move", RESULT, b.load("0"), shift=ANYWHERE)
+        else:
+            b.add("join", RESULT, "0")
+    else:
+        return None
+    return b.out
+
+
+def _written_out(name: str) -> Effects | None:
+    b = _Builder()
+    if name == "realloc":
+        b.add("new", RESULT, length="1", what="heap")
+        b.add("copy", None, RESULT, "0")
+        b.add("free", None, "0")
+    elif name == "__cxa_throw":
+        b.add("keep", None, "0", what="exception")
+        b.add("call", None, "0", callee="2")
+    elif name == "__cxa_end_catch":
+        b.add("recall", " e", what="exception")
+        b.add("free", None, " e", what="exception")
+    elif name == "_ZNSt15__exception_ptr13exception_ptr10_M_releaseEv":
+        b.add("free", None, b.load("0"))
+        b.add("write", None, "0", size=8)
+    elif name == "getaddrinfo":
+        for k in "012":
+            b.add("read", None, k)
+        b.add("new", " a", what="heap")
+        b.add("store", None, b.at(" a", 0), b.anywhere(" a"), size=None)
+        b.add("store", None, "3", " a", size=8)
+    elif name == "_ZSt17current_exceptionv":
+        b.add("recall", " e", what="exception")
+        b.add("store", None, "0", " e", size=8)
+    elif name == "_ZSt17rethrow_exceptionNSt15__exception_ptr13exception_ptrE":
+        b.add("keep", None, b.load("0"), what="exception")
+    elif name == "_ZNSt6thread15_M_start_threadESt10unique_ptrINS_6_StateESt14default_deleteIS1_EEPFvvE":
+        # The new thread runs the state through its virtual table and deletes it.
+        b.add("write", None, "0", size=8)
+        state = b.load("1")
+        b.add("store", None, "1", None, size=8)
+        table = b.load(state)
+        for k in (16, 8):
+            b.add("call", None, state, callee=b.load(table, k))
+    elif re.match(r"_ZSt18_Rb_tree_(in|de)crementPK?St18_Rb_tree_node_base$", name):
+        n = b.temp()
+        b.add("join", n, "0")
+        for k in (8, 16, 24):
+            b.add("join", n, b.load(n, k))
+        b.add("join", RESULT, n)
+    elif name == "_ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_":
+        b.linked("1", "2", "3")
+    elif name == "_ZSt28_Rb_tree_rebalance_for_erasePSt18_Rb_tree_node_baseRS_":
+        b.add("join", RESULT, b.linked("0", "1"))
+    elif name in (
+        "_ZNKSt7__cxx1119basic_ostringstreamIcSt11char_traitsIcESaIcEE3strEv",
+        "_ZNKSt7__cxx1118basic_stringstreamIcSt11char_traitsIcESaIcEE3strEv",
+        "_ZNKSt7__cxx117collateIcE9transformEPKcS3_",
+    ):
+        b.made("0")
+        b.add("read", None, "1")
+    elif name == "_ZNSt12out_of_rangeC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE":
+        b.add("write", None, "0", size=16)
+        b.add("read", None, "1")
+    elif re.match(r"_ZSt7getlineIcSt11char_traitsIcESaIcEE|_ZStrsIcSt11char_traitsIcESaIcEE", name):
+        b.add("write", None, "0")
+        b.changed("1")
+        b.add("join", RESULT, "0")
+    else:
+        return None
+    return b.out
+
+
+@cache
+def _lines() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for names, text in RULES.items():
+        for name in names.split():
+            if name in out:
+                raise ValueError(f"{name} is described twice")
+            out[name] = text
+    return out
+
+
+def by_rule(name: str) -> bool:
+    """Whether the rule for a function is used although the build has its code.
+
+    Members of ``std::string`` come from a header, so some of them are compiled with the program. Their
+    rule keeps a string's text apart from the object that the string is part of."""
+    return re.match(rf"_ZNK?{BASIC_STRING}", name) is not None and _string_member(name) is not None
+
+
+@cache
+def outside(name: str) -> Effects | None:
+    """What a library function does. Its parameters are called "0", "1" and so on."""
+    text = _lines().get(name)
+    if text is not None:
+        return _rule(text)
+    return _string_member(name) or _written_out(name)
+
+
+def renamed(e: Effect, name: Callable[[Operand], Operand]) -> Effect:
+    """The same effect on other registers."""
+    return replace(
+        e, dst=name(e.dst), src=tuple(name(x) for x in e.src), callee=name(e.callee)
+    )  # type: ignore[arg-type]
