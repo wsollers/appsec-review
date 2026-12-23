@@ -64,7 +64,7 @@ from .scope_execution import (
     _remember_scope_result_digests,
     _run_validation_scope,
     _verified_file_digest,
-    parse_scope,
+    parse_scope_parts,
 )
 from .generated_sources import (
     MAX_GENERATED_FILES,
@@ -401,7 +401,8 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         dynamic_root = unit.unit_root / "dynamic"
         dynamic = [dynamic_root / f"{scope['scope_id']}.json" for scope in planned["scopes"]]
         if dynamic and all(path.is_file() for path in dynamic):
-            results = [json.loads(path.read_text(encoding="utf-8")) for path in dynamic]
+            results = [result for path in dynamic
+                       for result in json.loads(path.read_text(encoding="utf-8"))["results"]]
         else:
             settings = unit.job.config.settings
             cfg_fns = int(settings.get("max_cfg_functions_per_file", MAX_CFG_FUNCTIONS_PER_FILE))
@@ -427,7 +428,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                     futures = []
                     for scope in planned["scopes"]:
                         future = pool.submit(
-                            parse_scope,
+                            parse_scope_parts,
                             unit,
                             scope,
                             executor_factory,
@@ -436,21 +437,24 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                         starts[future] = time.monotonic_ns()
                         futures.append(future)
                     for future in as_completed(futures):
-                        result = future.result()
-                        _remember_scope_result_digests(unit.job.run_root, result)
-                        results.append(result)
-                        counts = result.get("counts", {})
-                        unit.job.events.write("TREE_SITTER_SCOPE_COMPLETED", scope_id=result["scope_id"],
-                            language=result["language"], disposition=result["terminal_status"],
-                            duration_ms=(time.monotonic_ns() - starts[future]) // 1_000_000,
-                            files_parsed=counts.get("files_parsed", 0),
-                            bytes_parsed=counts.get("bytes_parsed", 0), nodes_parsed=counts.get("nodes_parsed", 0),
-                            cfg_functions_built=counts.get("cfg_functions_built", 0),
-                            cfg_nodes_emitted=counts.get("cfg_nodes_emitted", 0),
-                            cfg_edges_emitted=counts.get("cfg_edges_emitted", 0),
-                            cfg_guards_classified=counts.get("cfg_guards_classified", 0),
-                            errors=counts.get("diagnostic_count", 0), gaps=len(result.get("gaps", ())),
-                            reused=bool(result.get("index_reused")))
+                        parts = future.result()
+                        duration_ms = (time.monotonic_ns() - starts[future]) // 1_000_000
+                        for result in parts:
+                            _remember_scope_result_digests(unit.job.run_root, result)
+                            results.append(result)
+                            counts = result.get("counts", {})
+                            unit.job.events.write("TREE_SITTER_SCOPE_COMPLETED", scope_id=result["scope_id"],
+                                language=result["language"], disposition=result["terminal_status"],
+                                duration_ms=duration_ms,
+                                files_parsed=counts.get("files_parsed", 0),
+                                bytes_parsed=counts.get("bytes_parsed", 0),
+                                nodes_parsed=counts.get("nodes_parsed", 0),
+                                cfg_functions_built=counts.get("cfg_functions_built", 0),
+                                cfg_nodes_emitted=counts.get("cfg_nodes_emitted", 0),
+                                cfg_edges_emitted=counts.get("cfg_edges_emitted", 0),
+                                cfg_guards_classified=counts.get("cfg_guards_classified", 0),
+                                errors=counts.get("diagnostic_count", 0), gaps=len(result.get("gaps", ())),
+                                reused=bool(result.get("index_reused")))
         results.sort(key=lambda value: str(value["scope_id"]))
         skipped_scopes = (
             list(planned["skipped_scopes"])
@@ -470,7 +474,8 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
                 "vendor_bytes_skipped": int(planned.get("vendor_bytes_skipped", 0)),
                 "vendor_excluded_by_disposition": dict(planned.get("vendor_excluded_by_disposition") or {}),
                 "vendor_slimming_summary": planned.get("vendor_slimming_summary"),
-                "scope_count": planned["scope_count"], "successful_scope_count": sum(
+                "scope_count": planned["scope_count"] + len(results) - len(planned["scopes"]),
+                "successful_scope_count": sum(
                     value.get("terminal_status") in {"SUCCEEDED", "PARTIAL"} and "index_identity" in value for value in results)}
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:

@@ -57,6 +57,7 @@ from appsec_review.reporting.formalization_attempts import (
     check_contracts,
     ran_again,
     read_attempts,
+    saved_round,
 )
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 
@@ -603,14 +604,15 @@ def _without_round(list_id: str, list_sha256: str, output: Path) -> tuple[dict[s
     unfinished = {job_id for (job_id, _), row in last.items() if not row.ended}
     if ROUND_JOB not in {job_id for job_id, _ in last}:
         unfinished.add(ROUND_JOB)
-    said = [run / "jobs" / job_id / instance / row.attempt_id / "gaps.jsonl" for (job_id, instance), row in last.items()
-            if job_id == ROUND_JOB]
+    tries = [run / "jobs" / row.job_id / row.instance / row.attempt_id for row in attempts if row.job_id == ROUND_JOB]
+    said = [folder / "gaps.jsonl" for folder in tries if not saved_round(folder)][-1:]
+    unusable = ["a round saved later does not count, because jobs before it ran again"] if any(map(saved_round, tries)) else []
     return {
         "run_id": run.name, "attempt": None, "follows": None, "finished": not unfinished,
         "unfinished_jobs": sorted(unfinished), "contracts_without_round": [], "claims_cut_off": {}, "gaps": {},
         "attempts": [asdict(row) for row in attempts], "ran_again": [],
-        "nothing_saved": [json.loads(line)["reason"] for path in said if path.is_file()
-                          for line in path.read_text(encoding="utf-8").splitlines()],
+        "nothing_saved": [*(json.loads(line)["reason"] for path in said if path.is_file()
+                            for line in path.read_text(encoding="utf-8").splitlines()), *unusable],
     }, tuple(row.claim_id for row in claims.claims if row.source_id == list_id)
 
 

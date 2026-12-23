@@ -14,8 +14,8 @@ from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.model import ModelFunction
 from appsec_review.lean.extract.inventory import Program
-from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library
-from appsec_review.lean.extract.manifest import model_digest, support_tool, translator_tool
+from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError
+from appsec_review.lean.extract.manifest import component_library, model_digest, support_tool, translator_tool
 from appsec_review.lean.images import NATIVE_TOOL_ID, lean_toolchain, native_catalog
 from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import SavedCapture
@@ -94,5 +94,5 @@ def start_comparisons(state: DecisionState, harness: Harness, saved: SavedCaptur
     build = LeanBuild(runner, work / "lean")
     if rejected := build.compile(["CxxModel.Harness"]):
         raise LeanBuildError(f"Lean rejected the support library: {next(iter(rejected.values()))[:600]}")
-    comparer = Comparer(Library(program.project, program.canonical), saved.capture, executor, build, work / "native")
+    comparer = Comparer(component_library(state.contract, program, state.graph), saved.capture, executor, build, work / "native")
     return LibraryComparisons(state, harness, program, comparer)

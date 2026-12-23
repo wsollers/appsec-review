@@ -467,8 +467,64 @@ are the entries of the vtables that this code uses.
   the number or size of the arguments differs, the model never runs that function. If only the C++ types
   differ, it runs the function and reports nothing.
 - **Handlers from outside the function:** If a caller hands over a callback or an object, nothing in the
-  function says what it can be. The table is then often empty, and every such call goes to `ext`. The library
-  accepts names of possible functions (`Library.given`), but no contract field or setting supplies them yet.
+  function says what it can be. The table is then often empty, and every such call goes to `ext`, unless the
+  contract names the functions.
+
+### Naming the functions that a pointer can hold
+
+A contract names them in the formal text of a condition:
+
+```text
+is_function(ptr(this_ + 8), "_ZL6on_popPv@src/ring.cpp", "free")
+```
+
+This is true if the pointer is the address of one of these functions, and false for null and everything else.
+It says nothing about what the function does or which memory it needs. The job puts the same names into the
+table, so the condition and the table cannot differ. Only the condition can be wrong. It is an assumption like
+any other, with its own proof or check:
+
+| Where the pointer is | Kind of assumption | What shows that the list is complete |
+| --- | --- | --- |
+| In an object | `data_invariant` with `keepers` | A proof for each function that sets or keeps it. The proof fails if one stores a function that is not on the list. |
+| In an argument | `caller_obligation` | The check of the callers in every program. |
+
+An assumption that is not proved or confirmed leaves the finding undecided, like every other one. So does a
+listed function that has no model.
+
+**How to write it**
+
+- **Name:** the linker name, or `<linker name>@<file>` for a function that only its own file can call, with
+  `%20` for a space in the file. 1 to 16 names in double quotes. The job refuses a contract with a name that
+  the build does not have, that is a variable, or that is a second name of another function. The message
+  says which name to use instead.
+- **Null:** if the pointer can also be null, write `ptr(p) = null ∨ is_function(ptr(p), ...)`.
+- **Data for the callback:** put it into the same condition. A `std::function` is 32 bytes with GCC's library:
+  the captured data at 0, the manager at 16 and the invoker at 24. If it can hold two different handlers, each
+  gets its own bracket, so that no manager is paired with the data of the other:
+
+  ```text
+  ptr(p + 16) = null
+  ∨ (is_function(ptr(p + 16), "<manager A>") ∧ is_function(ptr(p + 24), "<invoker A>") ∧ readable(ptr(p), 8))
+  ∨ (is_function(ptr(p + 16), "<manager B>") ∧ is_function(ptr(p + 24), "<invoker B>"))
+  ```
+
+- **Where to write it:** in a precondition of the function, or in an assumption that a precondition names or
+  that the function has to keep. It then also holds for the calls in functions that this one calls.
+  Names in the description of an outside function (`external:`) count for every function of the contract.
+- **Functions without code in the program:** `free` or a function of another library can be on the list. If the
+  model has a rule for it, the rule runs. Otherwise the call counts as outside code, and the contract has to
+  describe it with `external:<name>`.
+
+`named_functions` in the manifest lists every name with the program's definitions of it in `keys`. For a
+function that the program only declares, `keys` is empty. No statement can name a function that is not there.
+
+**What it does not cover**
+
+- Virtual functions of an object that the caller hands over. The pointer in such an object leads to a vtable,
+  which this condition cannot name.
+- Pointers to member functions, and the calls listed above as refused.
+- Naming a function does not show that calling it is allowed. If the C++ type is wrong but the arguments have
+  the same number and sizes, the model runs it.
 
 ## Structures with unused bytes in a register
 
@@ -652,6 +708,8 @@ full error.
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
+| `producer_reported_gap` with `are not on the list` | A `caller_obligation` names the functions that a pointer can hold. The program uses the address of other functions of the same type. A function without debug information is not noticed. | Look at the callers. Add the functions that they can pass, or leave the list if they pass only the listed ones. |
+| `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
 | `input_unavailable` with `no accepted C++ project` | No C++ project that was built contains the contract's files. | Look for a gap about a project that was not built, and fix that build. |
@@ -725,7 +783,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L578) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L580) |
 
 ### Accepted input declarations
 

@@ -11,11 +11,13 @@ checkout and does not use the live Dagster stack. Pins and limits are in `snapsh
 | `config NAME [--codeql-source ID]` | Writes the ignored `ddnet-NAME.local.toml` and the image pins |
 | `facts NAME [--check]` | Starts a collection-only run; `--check` only reports whether it could start |
 | `history NAME [--check]` | Runs only the commit-history job and the five jobs it needs, under the same configuration |
+| `job NAME JOB [--check]` | The same for any other job of a facts run, for example to prove the build alone |
+| `lean NAME [--check]` | Runs the jobs of a facts run, ESBMC, and Lean model generation for the contracts in `data/lean/components` |
 | `github-scan NAME [--build-only]` | Runs GitHub's default suite and then its extended suite as separate results |
 
 Run `config` again after `appsec-review.toml`, `snapshots.toml` or an image changes, including when
-`audit-buildenv-cpp:local` moves to or from a snapshot's image for a live review. `facts`, `history` and
-`github-scan` refuse to start while another review is active, or if the source, configuration or images are
+`audit-buildenv-cpp:local` moves to or from a snapshot's image for a live review. `facts`, `history`, `job`,
+`lean` and `github-scan` refuse to start while another review is active, or if the source, configuration or images are
 not the pinned ones. A collection-only run cannot be resumed; after a failure, start a new one.
 
 ## Facts run
@@ -23,6 +25,12 @@ not the pinned ones. A collection-only run cannot be resumed; after a failure, s
 Model settings, the OWASP assessment and GitHub enrichment are off. The model connectivity job still asks
 each configured provider which models it serves. In a collection-only run, a provider that does not answer is
 a recorded gap unless a job in the collection graph needs it.
+
+## Lean models
+
+A collection-only run admits neither Lean model generation nor ESBMC. `lean` therefore starts the jobs one by one
+in a normal run: first model generation and the jobs it needs, then the rest. The review jobs and all models are
+off, and the command refuses to start if an enabled job would still use a model.
 
 ## Commit history
 

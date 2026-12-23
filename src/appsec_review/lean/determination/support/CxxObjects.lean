@@ -180,6 +180,23 @@ def stringAt (m : Mem) (p : Ptr) : List Thing :=
     | some (q, n) => [(q, n + 1, {})]
     | none => []
 
+/-- What a valid `std::string` at `p` owns. Its text is in the object, which has room for 15 characters, or in an
+allocation of its own, which has one byte more than the string's capacity. A zero byte follows the text. -/
+def string (m : Mem) (p : Ptr) : Option Owns :=
+  match stringParts m p with
+  | none => none
+  | some (q, n) =>
+    if room m p 32 8 = true ∧ (stringText m p).isSome = true ∧ number m (moved q n) 1 = some 0 then
+      if q = moved p 16 then if n ≤ 15 then some {} else none
+      else match q, number m (moved p 16) 8 with
+        | .loc (.dyn b) 0, some c => match m.dyn[b]? with
+          | some x =>
+            if x.live = true ∧ x.kind = .new ∧ x.data.size = c + 1 ∧ n ≤ c ∧ Owns.has ⟨[b], []⟩ p = false then some ⟨[b], []⟩
+            else none
+          | none => none
+        | _, _ => none
+    else none
+
 def untilZero : List Byte → Option (List (BitVec 8))
   | .val v :: rest => if v = 0#8 then some [] else (untilZero rest).map (v :: ·)
   | _ => none
