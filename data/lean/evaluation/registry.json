@@ -186,6 +186,9 @@
       "commit": "cdf4ea5acb22c20c1ba8cb47fd2823e5f6a373bd"
     },
     {
+      "commit": "91ac1b6969f0ac99c5d703f6a4a92363b27bd432"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -227,7 +230,11 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a function that reads a value nobody set does not pass as tested although the model left out a call to outside code before that read"
+      "still_missing": "the fix so that a recorded difference between model and compiled code ends only after its input ran again with the new model and both agreed, and counts for every modeled function that ran for that input"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix so that a function that reads a value nobody set does not pass as tested although the model left out a call to outside code before that read, and so that the record of a comparison says which description of an outside function it tested"
     },
     {
       "commit": null,
