@@ -170,6 +170,10 @@ Nothing is assumed about the values of these bytes. A published contract holds t
 These functions are not modeled. The last column says whether two calls with the same arguments and the same
 memory can return different results. A model must then not treat them as equal.
 
+Functions of the C library such as `fwrite` and `fclose` are described once for all projects, in
+[`data/lean/libraries`](../../data/lean/libraries). A contract that reaches one names that file. The table below
+comes from this project's own rows.
+
 | Outside | What is assumed | Same call, different result |
 |---|---|---|
 | `net_udp_recv` | Returns 0, or the size of one datagram from 1 to 1,400 bytes. Content and sender are arbitrary. The bytes stay valid until the next call for that socket | yes |
