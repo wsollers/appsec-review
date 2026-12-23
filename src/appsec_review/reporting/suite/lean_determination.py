@@ -443,7 +443,8 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.MODEL_CONTRADICTED: ReasonText(
         "A model that it rests on is wrong",
         "On one input the compiled code did something that its model does not do. The search for another finding or an "
-        "earlier round showed this. No proof about that model counts until the input was compared again or the code changed."),
+        "earlier round showed this. No proof about the models that ran for it counts until the same input was compared again "
+        "and both agree."),
     _R.NATIVE_RESULT_NOT_MODELED: ReasonText(
         "The code did something that no run of the model did",
         "The language leaves the result open. None of the runs of the model that were tried had the result of the compiled "

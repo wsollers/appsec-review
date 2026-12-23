@@ -56,7 +56,7 @@ from appsec_review.lean.determination.description_tests import (
     needed,
     tests_id,
 )
-from appsec_review.lean.determination.disagreements import model_disagreement
+from appsec_review.lean.determination.disagreements import KnownDisagreements, model_disagreement
 from appsec_review.lean.determination.facts import FactProof, FactStatement, fact_needs, index_facts
 from appsec_review.lean.determination.identity import (
     Agent,
@@ -378,7 +378,7 @@ class Target:
             for row in manifest.functions if row.modeled and row.function_id not in records}
         return replace(bare, correspondences=records, others={row.component: row.state for row in self.beside},
                        facts=index_facts(self.fact_proofs, self.checker, self.library), proof_library_sha256=self.library,
-                       disagreements=())
+                       disagreements=KnownDisagreements())
 
     @cached_property
     def fact_statements(self) -> tuple[FactStatement, ...]:
@@ -671,10 +671,11 @@ def follows(result: DeterminationResult, previous: RoundBundle,
 
 
 def seen(target: Target, name: str = "parse", kind: V.DisagreementKind = V.DisagreementKind.DIFFERS,
-         **changes: Any) -> ModelDisagreement:
+         ran: tuple[str, ...] | None = None, **changes: Any) -> ModelDisagreement:
     """What the search for the claim found: the compiled function does something that its model doesn't."""
-    row = model_disagreement(kind, name, target.manifest, target.state.graph, claim(target).ref, "n = 3: 0 and 7",
-                             case="case 3 0", log_sha256=sha("search log"))
+    row = model_disagreement(kind, name, target.manifest, target.graph, claim=claim(target).ref, seen="n = 3: 0 and 7",
+                             test_sha256=target.compared.native_environment_sha256, case="case 3 0",
+                             log_sha256=sha("search log"), ran=ran)
     return closed(replace(row, **changes))
 
 
