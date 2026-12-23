@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from pathlib import Path
 import re
 from typing import Any
 
 import pytest
 
+from appsec_review.jobs.job_cpp_compiled_analysis.job import normalize_compile_db
 from appsec_review.jobs.job_lean_model_generation.project import (
     choose_scope,
     compared,
@@ -83,6 +85,40 @@ def test_a_file_with_several_versions_is_a_failed_unit(
     for number, order in enumerate((options, options[::-1])):
         unit, _ = built(tmp_path / str(number), text, *order)
         assert re.search(expected, unit.error) and unit.ir_path is None and unit.ir_sha256 is None
+
+
+def with_dropped(folder: Path, *dropped: tuple[str, ...]) -> CapturedUnit:
+    """``a.c`` after a build that compiles it once for each row, whose command lost the options ``dropped``."""
+    scope = project_in(folder, {"a.c": "low and 1\n", "b.c": "other and 7\n"})
+    rows = [{**COMMAND, **({"dropped_options": list(options)} if options else {})} for options in dropped]
+    project = open_project(scope_of(folder, [*rows, scope.compile_commands[1]]), folder / "io")
+    captured = compile_project(FakeNative(), project, folder / "work")
+    assert not captured.units["b.c"].error
+    return captured.units["a.c"]
+
+
+@pytest.mark.parametrize("dropped", [
+    [("-fplugin=/opt/p.so",)],
+    [("-fplugin=/opt/p.so",), ()],
+    [(), ("-fplugin=/opt/p.so",)],
+], ids=["only-command", "first-of-two", "second-of-two"])
+def test_a_file_whose_command_lost_an_option_is_a_failed_unit(tmp_path: Path, dropped: list[tuple[str, ...]]) -> None:
+    unit = with_dropped(tmp_path, *dropped)
+    assert "-fplugin=/opt/p.so" in unit.error and unit.ir_path is None and unit.ir_sha256 is None
+
+
+def test_the_options_that_the_cpp_job_drops_reach_the_model_generator(tmp_path: Path) -> None:
+    scope = project_in(tmp_path, {"a.c": "low and 1\n", "b.c": "other and 7\n"})
+    (tmp_path / "build" / "compile_commands.json").write_text(json.dumps([
+        {"directory": "/scratch/build", "file": f"/scratch/source/{name}",
+         "arguments": ["clang", *more, "-c", f"/scratch/source/{name}"]}
+        for name, more in (("a.c", ["@flags.rsp"]), ("b.c", ["-DUNUSED=1"]))]), encoding="utf-8")
+    rows = normalize_compile_db(tmp_path, {"project_key": "p", "project_id": "p", "root": ".",
+                                           "case_snapshot": "a" * 64, "files": list(scope.files)})
+    captured = compile_project(FakeNative(), open_project(scope_of(tmp_path, rows), tmp_path / "io"), tmp_path / "work")
+
+    assert "@flags.rsp" in captured.units["a.c"].error and captured.units["a.c"].ir_path is None
+    assert not captured.units["b.c"].error
 
 
 def test_the_reason_says_when_only_the_folder_differs() -> None:

@@ -19,6 +19,10 @@ _CODE_LOADING = re.compile(
     r"|mllvm"                                                                      # options for LLVM itself
     r")")
 _TAKES_NEXT = frozenset({"-load", "-plugin", "-add-plugin", "-config", "-specs", "-wrapper", "-B", "-prefix", "-mllvm"})
+_PLUGIN_ARGUMENT = "-plugin-arg-"      # "-plugin-arg-NAME" takes the next argument
+# These can carry macros or include directories: files of options, preprocessor lists, and the directory
+# prefixes, which GCC also searches for headers.
+_CARRIES_CONTEXT = re.compile(r"@|-Wp,|-(?:config|specs|B|prefix)")
 # "-Wp,-MD,FILE" only names the dependency file to write.
 _DEPENDENCY_FILE = re.compile(r"-Wp,-MM?D,[^,-][^,]*")
 # These hand their value to another stage of the compiler, so they go when their value goes.
@@ -40,6 +44,18 @@ def _one_dash(argument: str) -> str:
     return "-" + argument.lstrip("-") if argument.startswith("-") else argument
 
 
+def _takes_next(argument: str) -> bool:
+    return argument in _TAKES_NEXT or argument.startswith(_PLUGIN_ARGUMENT)
+
+
+def may_carry_macros_or_includes(dropped: str) -> bool:
+    """Whether a dropped entry could have set macros or include directories the analysis now lacks."""
+    words = dropped.split(" ")
+    while len(words) > 1 and _FORWARDS_NEXT.fullmatch(words[0]):
+        words.pop(0)
+    return _CARRIES_CONTEXT.match(_one_dash(words[0].removeprefix("-Xclang="))) is not None
+
+
 def split_code_loading_options(arguments: Sequence[str]) -> tuple[list[str], list[str]]:
     """Return the arguments to keep, and the dropped ones, each with the value it takes.
 
@@ -58,7 +74,7 @@ def split_code_loading_options(arguments: Sequence[str]) -> tuple[list[str], lis
         entry = [argument]
         if kept and _FORWARDS_NEXT.fullmatch(kept[-1]):
             entry.insert(0, kept.pop())
-        if _one_dash(argument) in _TAKES_NEXT and index < len(arguments):
+        if _takes_next(_one_dash(argument)) and index < len(arguments):
             if _FORWARDS_NEXT.fullmatch(arguments[index]) and index + 1 < len(arguments):
                 entry.append(arguments[index])
                 index += 1

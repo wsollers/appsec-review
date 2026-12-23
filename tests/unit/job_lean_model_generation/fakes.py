@@ -23,7 +23,7 @@ from appsec_review.jobs.job_lean_model_generation.project import (
 )
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.extract.capture import Capture, CapturedUnit, base_arguments
+from appsec_review.lean.extract.capture import Capture, CapturedUnit, CaptureError, base_arguments
 from appsec_review.lean.extract.inventory import Program, build_inventory
 from appsec_review.lean.extract.manifest import draft_contract
 from appsec_review.lean.extract.regions import SourceRegions
@@ -114,16 +114,20 @@ class FakeNative:
     image: OutsideSource = IMAGE
 
     def capture(self, project: Project, work: Path) -> Capture:
+        work.mkdir(parents=True, exist_ok=True)
         units = {}
         for number, unit in enumerate(project.units):
             text = (project.source_root / unit.path).read_text("utf-8")
-            argv = base_arguments(unit, project.recorded)
+            try:
+                argv = base_arguments(unit, project.recorded)
+            except CaptureError as error:
+                units[unit.path] = CapturedUnit(unit.path, unit.argv, unit.directory, None, None, str(error))
+                continue
             for name, value in (a[2:].split("=") for a in argv if a.startswith("-D") and "=" in a):
                 text = text.replace(name, value)
             if text.startswith("error"):
                 units[unit.path] = CapturedUnit(unit.path, argv, unit.directory, None, None, text.strip())
                 continue
-            work.mkdir(parents=True, exist_ok=True)
             ir = work / f"{number:04d}.ll"
             ir.write_text(compiled_form(unit.path, text), "utf-8")
             digest = hashlib.sha256(ir.read_bytes()).hexdigest()
