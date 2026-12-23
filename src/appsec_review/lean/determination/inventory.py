@@ -1,7 +1,7 @@
 """Per-function fingerprints of one compiled snapshot, used to detect what a change affects."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -159,15 +159,18 @@ class CallGraph:
     _own: dict[str, str] = field(init=False)
     _callers: dict[str, set[str]] = field(init=False)
     _address_taken: tuple[str, ...] = field(init=False)
+    _indirect: tuple[str, ...] = field(init=False)
     _program: str = field(init=False)
 
     def __post_init__(self) -> None:
         self.rows = {row.key: row for row in self.inventory.functions}
         self._own = {key: row.own_digest for key, row in self.rows.items()}
         self._address_taken = tuple(sorted(row.key for row in self.inventory.functions if row.address_taken))
+        self._indirect = tuple(sorted(row.key for row in self.inventory.functions if row.has_indirect_calls))
+        # Direct calls only. The indirect ones can be millions of pairs, so ``_reach`` and ``callers`` add them.
         self._callers = {key: set() for key in self.rows}
         for row in self.inventory.functions:
-            for callee in self.callees(row.key):
+            for callee in row.callees:
                 self._callers[callee].add(row.key)
         self._program = self._digest(self.rows)
 
@@ -175,13 +178,25 @@ class CallGraph:
         row = self.rows[key]
         return (*row.callees, *self._address_taken) if row.has_indirect_calls else row.callees
 
-    def _reach(self, start: str, step: Mapping[str, Iterable[str]] | None) -> set[str]:
-        seen, pending = {start}, [start]
+    def _reach(self, starts: Iterable[str], *, backwards: bool = False, without: str | None = None,
+               stop: Set[str] = frozenset()) -> set[str]:
+        """These functions and all they can call, or with ``backwards`` all that can call them, but never ``without``.
+
+        Every indirect call can reach every address-taken function. So the first member of one group adds the whole
+        other group, and the next ones add nothing. The set is incomplete once it contains a member of ``stop``.
+        """
+        seen = set(starts) - {without}
+        pending, joined = list(seen) if seen.isdisjoint(stop) else [], False
         while pending:
-            key = pending.pop()
-            for item in (self.callees(key) if step is None else step[key]):
-                if item not in seen:
+            row = self.rows[pending.pop()]
+            found: Iterable[str] = self._callers[row.key] if backwards else row.callees
+            if not joined and (row.address_taken if backwards else row.has_indirect_calls):
+                joined, found = True, (*found, *(self._indirect if backwards else self._address_taken))
+            for item in found:
+                if item != without and item not in seen:
                     seen.add(item)
+                    if item in stop:
+                        return seen
                     pending.append(item)
         return seen
 
@@ -192,29 +207,21 @@ class CallGraph:
 
     def closure(self, key: str) -> set[str]:
         """The function and everything it can call."""
-        return self._reach(key, None)
+        return self._reach((key,))
 
     def affected_by(self, keys: Iterable[str]) -> set[str]:
         """The given functions and everything that can reach them."""
-        result: set[str] = set()
-        for key in keys:
-            if key not in result:
-                result |= self._reach(key, self._callers)
-        return result
+        return self._reach(keys, backwards=True)
 
-    def _around(self, key: str, callers: Iterable[str]) -> set[str]:
-        """The callers and what else they run, which decides what they pass. ``key`` itself is left out."""
-        seen = set(callers) - {key}
-        pending = list(seen)
-        while pending:
-            for item in self.callees(pending.pop()):
-                if item != key and item not in seen:
-                    seen.add(item)
-                    pending.append(item)
-        return seen
+    def around(self, key: str, callers: Iterable[str], stop: Set[str] = frozenset()) -> set[str]:
+        """The callers and what else they run, which decides what they pass. ``key`` itself is left out.
+
+        The set is incomplete once it contains a member of ``stop``.
+        """
+        return self._reach(callers, without=key, stop=stop)
 
     def callers(self, key: str) -> frozenset[str]:
-        return frozenset(self._callers[key])
+        return frozenset(self._callers[key]).union(self._indirect if self.rows[key].address_taken else ())
 
     def own_digest(self, key: str) -> str:
         return self._own[key]
@@ -231,11 +238,11 @@ class CallGraph:
             return None
         if kind is DependencyKind.DIRECT_CALLERS:
             return (self._program if self.rows[key].address_taken
-                    else self._digest(self._around(key, self._callers[key])))
+                    else self._digest(self.around(key, self._callers[key])))
         if kind is DependencyKind.TRANSITIVE_CALLERS:
-            reached = self._reach(key, self._callers)
+            reached = self._reach((key,), backwards=True)
             return (self._program if any(self.rows[item].address_taken for item in reached)
-                    else self._digest(self._around(key, reached)))
+                    else self._digest(self.around(key, reached)))
         raise ValueError(f"{kind.value} is not a code dependency")
 
     def dependency(self, kind: DependencyKind, key: str) -> Dependency:

@@ -854,70 +854,6 @@
           "sha256": "b2e512f28e603d12e90964d92f77d550f19c9ce72c5a3596f59579fdec8e9b21"
         }
       ]
-    },
-    {
-      "assumption_id": "external:__errno_location",
-      "kind": "library_behavior",
-      "statement": "__errno_location returns the address of errno, a live and aligned int that is always set. It is the same address on every call, and the call itself does not change errno. Every other call of a described function may change what errno holds, also where its own description does not say so. That covers the changes that other library calls make to errno in between.",
-      "guarantor": "library",
-      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; ensures result = errno ∧ unchanged(errno, 4)",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_server.cpp: connect_in_progress, send_interrupted",
-        "__errno_location, Linux Standard Base 5.0: returns the address of the errno variable for the current thread"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "__errno_location",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:inet_ntop",
-      "kind": "library_behavior",
-      "statement": "For an IPv4 or IPv6 address and an output buffer that is large enough, inet_ntop writes the address as zero-terminated text into the buffer and returns the buffer. It changes no other memory. An IPv4 text has at most 15 characters and needs a buffer of 16 bytes. An IPv6 text has at most 45 and needs 46. Calls with another address family or a smaller buffer are not covered.",
-      "guarantor": "library",
-      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires (arg1.toNat = 2 ∧ 16 ≤ arg4.toNat ∧ plain(arg2, 4) ∧ separate(arg2, 4, arg3, arg4.toNat)) ∨ (arg1.toNat = 10 ∧ 46 ≤ arg4.toNat ∧ plain(arg2, 16) ∧ separate(arg2, 16, arg3, arg4.toNat)); changes arg3, arg4.toNat; ensures result = arg3 ∧ terminated(arg3) ∧ strlen(arg3) ≤ 45 ∧ (arg1.toNat = 2 → strlen(arg3) ≤ 15)",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_server.cpp: format_endpoint",
-        "inet_ntop(3), Linux manual: returns a pointer to dst, or null for an unknown family or too little space",
-        "POSIX.1-2017, inet_ntop: INET_ADDRSTRLEN is 16 and INET6_ADDRSTRLEN is 46"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "inet_ntop",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:ntohs",
-      "kind": "library_behavior",
-      "statement": "ntohs returns the 16-bit number with its two bytes swapped and changes no memory. The statement leaves the number open, because no expression can describe swapping bytes.",
-      "guarantor": "library",
-      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/udp_server.cpp: format_endpoint",
-        "ntohs(3), Linux manual, and POSIX.1-2017"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "ntohs",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -974,6 +910,13 @@
       "main_path": "gameserver/src/udp_server.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
     }
   ]
 }

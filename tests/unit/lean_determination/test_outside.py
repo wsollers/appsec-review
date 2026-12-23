@@ -429,6 +429,7 @@ def test_reading_warns_about_an_answer_that_never_varies(text: str, warned: bool
     ("CWE-908", "returns; requires plain(arg2, arg3.toNat)", True),
     ("CWE-908", "returns; requires lacks(arg2, 0x25)", True),
     ("CWE-125", "returns; format arg2", True),
+    ("CWE-134", "returns; format arg2", True),
     ("CWE-415", "returns; releases arg2", True),
     ("CWE-416", "returns; releases arg2", True),
     ("CWE-416", "returns; requires from_malloc(arg2)", True),

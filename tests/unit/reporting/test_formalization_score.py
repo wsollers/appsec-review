@@ -84,6 +84,8 @@ from tests.unit.lean_determination.runs import DONE, Decided, Run, make_run, no_
 
 YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
+ASKED = {"provider": CHECKER.provider, "model": CHECKER.model, "prompt_sha256": CHECKER.prompt_sha256}
+CONTRACTS = {"target": "demo", "contracts_dir": "contracts/demo"}
 
 
 def says_refuted(key: str = "F", **changes: Any) -> Answer:
@@ -251,7 +253,7 @@ def judged(rows: list[Case], keep: Any) -> list[Case]:
 
 
 def test_refutations_on_judged_callers_count_in_full_and_are_shown_apart() -> None:
-    planted = {"schema": PLANTED_SCHEMA, "statements": [{"kind": "wrong", "answer": "no"}] * 20,
+    planted = {"schema": PLANTED_SCHEMA, "checker": ASKED, "statements": [{"kind": "wrong", "answer": "no"}] * 20,
                "caller_facts": [{"kind": "wrong", "answer": "yes"}, {"kind": "matching", "answer": "yes"}]}
 
     def scored(rows: list[Case]) -> dict[str, Any]:
@@ -350,7 +352,7 @@ def test_results_for_described_functions_are_shown_together_and_a_stop_counts_on
         rows = [replace(row, answers={**row.answers, "pipeline": replace(row.answers["pipeline"], **labels)})
                 if row.label.label == "not_real" else row for row in group(20, 20, 20)]
         found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {})], planted={
-            "schema": PLANTED_SCHEMA, "statements": statements, "descriptions": descriptions})
+            "schema": PLANTED_SCHEMA, "checker": ASKED, "statements": statements, "descriptions": descriptions})
         row = found["verdicts"]["value"]
         return ([part["verdict"] for part in (row, row["without_described_effects"], row["without_described_functions"])],
                 row["caveat"], render({**found, "corrections": []}))
@@ -402,7 +404,7 @@ def test_refutations_where_callers_rule_out_the_input_are_a_result_and_a_group_o
             "pipeline": replace(row.answers["pipeline"], judged_callers=True, callers_rule_out_input=True)})
             if row.label.label == "not_real" else row for index, row in enumerate(group(20, 20, 20))]
         found = score([FindingSet("L", "ddnet", "fix_history", 0, (*rows, *extra), {})], planted={
-            "schema": PLANTED_SCHEMA, "statements": [{"kind": "wrong", "answer": "no"}] * 20, "ruled_out_inputs": items})
+            "schema": PLANTED_SCHEMA, "checker": ASKED, "statements": [{"kind": "wrong", "answer": "no"}] * 20, "ruled_out_inputs": items})
         return found, render({**found, "corrections": []})
 
     found, text = scored(ruled_out(20, 1, 5))
@@ -504,7 +506,7 @@ def harder(pipeline_right: int, reading_right: int, tool_right: int = 0, wrong: 
         rows[index] = replace(rows[index], answers={**rows[index].answers, "pipeline": says_refuted()})
     return score([FindingSet("D", "ddnet", "fix_history", 0, tuple(group(20, 20, 12)), {}),
                   FindingSet("H", "smoke", "harder_cases", 0, tuple(rows), {})],
-                 planted={"schema": PLANTED_SCHEMA, "statements": [{"kind": "wrong", "answer": "no"}] * 20})
+                 planted={"schema": PLANTED_SCHEMA, "checker": ASKED, "statements": [{"kind": "wrong", "answer": "no"}] * 20})
 
 
 def test_harder_cases_get_one_answer_against_reading_and_one_against_the_tools() -> None:
@@ -888,6 +890,7 @@ def test_saved_run_gives_an_answer_for_every_claim_and_its_whole_cost(tmp_path: 
     assert (found.build.wall_ms, found.total.wall_ms + 500) == (500, made.saved.record.cost.wall_ms)
     [state] = found.runs
     assert not state["finished"] and state["unfinished_jobs"] == [failed.job_id] and state["attempts"] is None
+    assert (state["written_by"], state["checked_by"]) == ([AUTHOR.model], [ASKED])
 
     labels = tuple(Case(label(key), {"pipeline": part}) for key, part in found.rows.items())
     scored = score([FindingSet("list-1", "ddnet", "fix_history", 0, labels, {"pipeline": found})])
@@ -911,9 +914,15 @@ def test_saved_run_gives_an_answer_for_every_claim_and_its_whole_cost(tmp_path: 
 CHECK, ROUND = "job_lean_statement_check", "job_lean_round_record"
 
 
+def started_with(run: Path, **settings: str) -> None:
+    write(run / "data/configuration/resolved.json", {"jobs": {
+        "job_lean_model_generation": {"settings": {**CONTRACTS, **settings}}}})
+
+
 def attempt(run: Path, job_id: str, number: int, status: str | None, *, error: str | None = None,
             **upstream: int) -> Path:
     """The folder of one job attempt, as the runtime leaves it. Without a status the process was killed."""
+    started_with(run)
     folder = run / "jobs" / job_id / "base" / f"attempt_{number:04d}"
     write(folder / "claim.json", {"upstream_attempts": {
         name: {"base": f"attempt_{used:04d}"} for name, used in upstream.items()}})
@@ -932,7 +941,8 @@ def saved_in(folder: Path, made: Run) -> dict[str, str]:
 
 
 def named(made: Run) -> dict[str, Any]:
-    return {"list_sha256": sha("list-1"), "runs": [{"run_id": made.saved.record.run_id, "pipeline_commit": "c0ffee123456"}]}
+    return {"list_sha256": sha("list-1"), "runs": [
+        {"run_id": made.saved.record.run_id, "pipeline_commit": "c0ffee123456", **CONTRACTS}]}
 
 
 def scored_on(found: Answers) -> dict[str, Any]:
@@ -941,18 +951,18 @@ def scored_on(found: Answers) -> dict[str, Any]:
     return score([FindingSet("list-1", "ddnet", "fix_history", 0, cases, {"pipeline": found})])
 
 
-@pytest.mark.parametrize("status", ["COMPLETED_WITH_GAPS", "NOT_APPLICABLE"])
-def test_run_that_ended_without_a_model_is_finished_and_says_why(tmp_path: Path, status: str) -> None:
+def test_run_that_ended_without_a_model_is_finished_and_says_why(tmp_path: Path) -> None:
     target = Target()
     row = claim(target)
     made = make_run(target, (row,), (), (no_contract(row),))
     run = tmp_path / made.saved.record.run_id
     intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
     write(intake / "out/lean_claim_set/lean-claim-set.json", claim_set(target, row).to_dict())
-    last = attempt(run, ROUND, 1, status, job_lean_claim_intake=1)
-    if status == "COMPLETED_WITH_GAPS":
-        (last / "gaps.jsonl").write_text("".join(
-            json.dumps({"scope_id": key, "reason": f"{key} got no model"}) + "\n" for key in ("packets", "codec")))
+    tried = attempt(run, "job_lean_model_generation", 1, "COMPLETED_WITH_GAPS")
+    write(tried / "out/lean_model_generation_tool_io/summary.json", {"components": [{"contract_id": "packets"}]})
+    last = attempt(run, ROUND, 1, "COMPLETED_WITH_GAPS", job_lean_claim_intake=1)
+    (last / "gaps.jsonl").write_text("".join(
+        json.dumps({"scope_id": key, "reason": f"{key} got no model"}) + "\n" for key in ("packets", "codec")))
 
     found = read_runs("list-1", named(made), [{"claims": str(intake / "out")}], tmp_path)
     assert [(part.outcome, part.reason) for part in found.rows.values()] == [("undecided", "no_saved_round")]
@@ -960,7 +970,56 @@ def test_run_that_ended_without_a_model_is_finished_and_says_why(tmp_path: Path,
     assert not any("did not finish" in note for note in scored["verdicts"]["value"]["notes"])
     text = render({**scored, "corrections": []})
     assert "finished. It saved no round, so all its claims are undecided." in text
-    assert ("Reasons given: packets got no model; codec got no model." in text) == (status == "COMPLETED_WITH_GAPS")
+    assert "Reasons given: packets got no model; codec got no model." in text
+
+
+def test_run_that_did_not_use_its_registered_contracts_is_no_result(tmp_path: Path) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+    run = tmp_path / made.saved.record.run_id
+    intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+    write(intake / "out/lean_claim_set/lean-claim-set.json", claim_set(target, row).to_dict())
+    tried = attempt(run, "job_lean_model_generation", 1, "NOT_APPLICABLE")
+    write(tried / "out/lean_model_generation_tool_io/summary.json", {"components": []})
+    attempt(run, ROUND, 1, "NOT_APPLICABLE", job_lean_claim_intake=1)
+    claims = [{"claims": str(intake / "out")}]
+    with pytest.raises(ValueError, match="found no contract"):
+        read_runs("list-1", named(made), claims, tmp_path)
+
+    write(tried / "out/lean_model_generation_tool_io/summary.json", {"components": [{"contract_id": "packets"}]})
+    assert read_runs("list-1", named(made), claims, tmp_path).rows
+    started_with(run, target="")
+    with pytest.raises(ValueError, match="started with target ''"):
+        read_runs("list-1", named(made), claims, tmp_path)
+    saved = [saved_in(attempt(run, ROUND, 1, "SUCCEEDED"), made)]
+    assert read_runs("list-1", named(made), saved, tmp_path).rows
+    started_with(run, contracts_dir="other")
+    with pytest.raises(ValueError, match="contracts_dir 'other'"):
+        read_runs("list-1", named(made), saved, tmp_path)
+    known = named(made)
+    known["runs"][0]["no_result"] = "It was started without its contracts."
+    with pytest.raises(ValueError, match="not a run that was named"):
+        read_runs("list-1", known, saved, tmp_path)
+
+
+@pytest.mark.parametrize(("model", "prompt", "says"), [
+    ("claude-sonnet-5.5", "tested", "Both come from Anthropic"), ("gemini-4", "tested", "different vendors"),
+    ("claude-sonnet-5.5", "changed", "count as not run")])
+def test_planted_tests_name_the_models_and_count_only_for_the_agent_that_was_asked(
+        model: str, prompt: str, says: str) -> None:
+    checker = {"provider": "cli", "model": model, "prompt_sha256": sha(prompt)}
+    state = {"run_id": "run-1", "attempt": None, "follows": None, "finished": True, "unfinished_jobs": [],
+             "contracts_without_round": [], "claims_stopped_by_a_tool": 0, "gaps": {}, "commits": ["c0ffee123456"],
+             "attempts": [], "ran_again": [], "written_by": ["claude-opus-5.6"], "checked_by": [checker]}
+    rows = group(20, 20, 12)
+    found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {
+        "pipeline": Answers("L", "pipeline", {}, runs=(state,))})], planted={
+            "schema": PLANTED_SCHEMA, "checker": {**checker, "prompt_sha256": sha("tested")},
+            "statements": [{"kind": "wrong", "answer": "no"}] * 20})
+    assert found["planted_statements"]["wrong"] == (20 if prompt == "tested" else 0)
+    text = render({**found, "corrections": []})
+    assert f"written by claude-opus-5.6 and checked by {model}. " in text and text.count(says) == 2
 
 
 def test_run_without_a_saved_round_leaves_every_claim_it_read_undecided(tmp_path: Path) -> None:
@@ -1136,7 +1195,7 @@ def files(tmp_path: Path) -> Path:
         "list_sha256": listed, "labels_sha256": labels, "second_labels_sha256": second}]})
     write(private / "pipeline.json", {"schema": ANSWERS_SCHEMA, "list_id": "L-r0", "method": "pipeline", "answers": [
         {"finding_id": key, "outcome": "refuted", "statement": "yes", "assumptions": "yes"} for key in keys]})
-    write(private / "planted.json", {"schema": PLANTED_SCHEMA, "statements": [
+    write(private / "planted.json", {"schema": PLANTED_SCHEMA, "checker": ASKED, "statements": [
         *({"kind": "wrong", "answer": "yes" if index < 2 else "no"} for index in range(20)),
         {"kind": "matching", "answer": "yes"}]})
     write(private / "manifest.json", {
@@ -1199,10 +1258,12 @@ def test_a_list_that_is_not_published_yet_is_read_from_the_private_folder(files:
         write(path, raw)
     registry = json.loads((files / "root/data/lean/evaluation/registry.json").read_text(encoding="utf-8"))
     seen = {"date": "2026-01-01", "who": "One session", "saw": "read the list."}
+    registry["rounds"][0]["runs"] = [{"run_id": "run-0", "no_result": "It was started without its contracts."}]
     registry["exposures"] = [{"list_id": registry["rounds"][0]["list_id"], **seen}, {"list_id": "another", **seen}]
     write(files / "root/data/lean/evaluation/registry.json", registry)
     assert run(files, outside) == 0
-    assert (outside / "score.md").read_text(encoding="utf-8").count("One session read the list.") == 1
+    text = (outside / "score.md").read_text(encoding="utf-8")
+    assert text.count("One session read the list.") == 1 and "L-r0, run-0: It was started without" in text
     write(files / "private/r0.json", {"findings": []})
     with pytest.raises(ValueError, match="not the registered one"):
         run(files, outside)

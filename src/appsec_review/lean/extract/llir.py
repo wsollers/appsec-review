@@ -758,14 +758,18 @@ class Module:
         self._globals[name] = g
         return g
 
-    def function(self, name: str) -> Function | None:
+    def function(self, name: str, *, keep: bool = True) -> Function | None:
+        """The parsed code of a function. ``keep=False`` saves memory when many functions are read only once."""
         name = self.resolve(name)
-        if name not in self._functions:
-            lines = self.defines.get(name)
-            if lines is None:
-                return None
-            self._functions[name] = self._parse_function(name, lines)
-        return self._functions[name]
+        if name in self._functions:
+            return self._functions[name]
+        lines = self.defines.get(name)
+        if lines is None:
+            return None
+        function = self._parse_function(name, lines)
+        if keep:
+            self._functions[name] = function
+        return function
 
     def _parse_function(self, name: str, lines: list[str]) -> Function:
         t = Tokens(lines[0].rstrip("{ "))

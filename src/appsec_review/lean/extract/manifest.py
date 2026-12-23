@@ -21,7 +21,7 @@ from pathlib import Path
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction, ExternalAssumption
 from appsec_review.lean.determination.dependencies import model_dependencies
 from appsec_review.lean.determination.frame import in_library
-from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource, SnapshotRef, Tool
+from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource, SnapshotRef, Tool, symbol_key
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.libraries import outside_id, without_type
 from appsec_review.lean.determination.model import (
@@ -276,7 +276,7 @@ def _float_environment() -> ExternalAssumption:
         AssumptionKind.ENVIRONMENT,
         "The thread keeps the processor's default floating-point settings: results are rounded to the nearest value, "
         "ties go to the even one, and very small (subnormal) numbers are not replaced by zero.",
-        Guarantor.COMPONENT_OWNER,
+        Guarantor.DEPLOYMENT,
         "The compiled code uses whatever is set. fesetround, or a library built with -ffast-math, can change it.",
         [Dependency(DependencyKind.SUPPORT_LIBRARY, support.name, support.sha256)],
     )
@@ -813,11 +813,12 @@ class _Builder:
         return model_dependencies(key, names, self.contract, self.graph, self.translator, self.support)
 
     def absent(self, item: ContractFunction, why: str) -> ModelFunction:
-        name = item.linkage_name or f"?{item.function_id}"
+        name = re.sub(r"[^A-Za-z0-9_$.@?]", "_", item.linkage_name or f"?{item.function_id}")
         return ModelFunction(
-            item.function_id, re.sub(r"[^A-Za-z0-9_$.@?]", "_", name), None, item.qualified_name, item.source_path,
+            item.function_id, name, item.unit, item.qualified_name, item.source_path,
             item.start_line, item.end_line, False, None, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), (),
-            (), (), NotModeledReason.SOURCE_UNAVAILABLE, printable(why), self.depends(name, ()),
+            (), (), NotModeledReason.SOURCE_UNAVAILABLE, printable(why),
+            self.depends(symbol_key(name, item.unit), ()),
         )  # fmt: skip
 
     def sites(self, key: str) -> tuple[tuple[str, int, int] | None, ...]:

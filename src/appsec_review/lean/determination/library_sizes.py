@@ -11,12 +11,22 @@ from typing import Any
 from ..extract.debuginfo import NoTypeInfo, sizeof, strip
 from ..extract.inventory import Places
 from ..extract.llir import Module
+from .component import ComponentContract
 from .libraries import LibraryUse
 from .vocabulary import TypeForm
 
 # Start, size, alignment, and whether the alignment is certain.
 _Part = tuple[int, int, int, bool]
 _POINTERS = ("DW_TAG_pointer_type", "DW_TAG_reference_type", "DW_TAG_rvalue_reference_type")
+
+
+def check_sizes(contract: ComponentContract, modules: Iterable[Module]) -> None:
+    """Raises ``ValueError`` if the contract is wrong about a type of a library that one of its models calls."""
+    called = {row.library.library_id for row in contract.assumptions if row.library is not None}
+    modules = tuple(modules)
+    for use in contract.libraries:
+        if use.library_id in called and (problems := wrong_sizes(use, modules)):
+            raise ValueError(f"library {use.library_id}: {' '.join(problems)}")
 
 
 def wrong_sizes(use: LibraryUse, modules: Iterable[Module]) -> tuple[str, ...]:
