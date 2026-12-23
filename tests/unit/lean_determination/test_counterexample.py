@@ -16,6 +16,7 @@ import pytest
 from appsec_review.lean.compare.judge import Case, Run
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.determination import counterexample as C
+from appsec_review.lean.determination.code_edits import Edit, candidate_edits
 from appsec_review.lean.determination.component import ContractFunction, FactWording, Precondition
 from appsec_review.lean.determination.counterexample import (
     Assumptions,
@@ -947,10 +948,10 @@ GUARDED = """int checked_sum(unsigned n, const int *p) {
 """
 
 
-def proposed(line: int, *kinds: K) -> list[C.Edit]:
+def proposed(line: int, *kinds: K) -> list[Edit]:
     base = Target().manifest.functions[0]
     row = replace(base, function_id="f", source_path=UNIT, start_line=1, end_line=9)
-    return list(C.candidate_edits({UNIT: GUARDED}, [row], [SourceLocation(UNIT, line)], kinds))
+    return list(candidate_edits({UNIT: GUARDED}, [row], [SourceLocation(UNIT, line)], kinds))
 
 
 def test_checks_on_the_claimed_values_are_removed_before_faults_are_put_in() -> None:
