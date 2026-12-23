@@ -419,13 +419,17 @@ class _Outside:
             rows,
         )
 
-    def external(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
+    def external(self, unit: str, symbol: str, signature: str, fixed: int | None = None) -> ExternalAssumption:
+        """``fixed`` is the number of arguments before the variable ones, for a function that has those."""
         rows, detail = self.pins(unit, symbol)
+        more = "" if fixed is None else (
+            f" It takes {fixed} fixed argument{'s' * (fixed != 1)} and then a variable number of others."
+        )
         return _assumption(
             outside_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             f"{symbol}, compiled as {signature}, is not modeled. A result about its callers holds only for the "
-            "behavior of this function that the statement spells out.",
+            f"behavior of this function that the statement spells out.{more}",
             Guarantor.LIBRARY,
             detail,
             rows,
@@ -605,7 +609,8 @@ class _Builder:
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
-        used |= {self.note(self.outside.external(t.unit, s, sig)) for s, sigs in t.externals.items() for sig in sigs}
+        for s, sigs in t.externals.items():
+            used |= {self.note(self.outside.external(t.unit, s, sig, t.variadic.get((s, sig)))) for sig in sigs}
         for s, sigs in t.endings.items():
             used |= {self.note(self.outside.ending(t.unit, s, sig)) for sig in sigs}
             if s in t.unread:
