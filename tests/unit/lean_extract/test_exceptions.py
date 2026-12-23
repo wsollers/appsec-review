@@ -63,14 +63,111 @@ def test_a_handler_for_everything_begins_and_ends_and_the_function_returns() -> 
 @pytest.mark.parametrize(
     ("clause", "why"),
     [
-        ("catch ptr @_ZTIi", ("typed exception handler", "_ZTIi")),
-        ("catch ptr @_ZTIi catch ptr null", ("typed exception handler", "_ZTIi")),
+        ("catch ptr @_ZTIPKc", ("exception handler for a pointer", "_ZTIPKc")),
         ("filter [0 x ptr] zeroinitializer", ("exception specification", "")),
     ],
-    ids=["typed", "typed-first", "filter"],
+    ids=["pointer", "filter"],
 )
-def test_a_handler_that_chooses_by_type_is_refused(clause: str, why: tuple[str, str]) -> None:
+def test_a_handler_without_a_rule_is_refused(clause: str, why: tuple[str, str]) -> None:
     assert refusals(project(RUNTIME + guarded(clause, SWALLOW)), "guarded") == [why]
+
+
+CLASSES = """
+@_ZTVN10__cxxabiv117__class_type_infoE = external global ptr
+@_ZTVN10__cxxabiv120__si_class_type_infoE = external global ptr
+@_ZTVN10__cxxabiv121__vmi_class_type_infoE = external global ptr
+@_ZTISt9exception = external constant ptr
+@_ZTIPKc = external constant ptr
+@_ZTI4Base = constant { ptr, ptr } { ptr getelementptr inbounds (ptr, ptr @_ZTVN10__cxxabiv117__class_type_infoE, i64 2), ptr null }
+@_ZTI4Next = constant { ptr, ptr, ptr } { ptr getelementptr inbounds (ptr, ptr @_ZTVN10__cxxabiv120__si_class_type_infoE, i64 2), ptr null, ptr @_ZTI4Base }
+@_ZTI4Last = constant { ptr, ptr, ptr } { ptr getelementptr inbounds (ptr, ptr @_ZTVN10__cxxabiv120__si_class_type_infoE, i64 2), ptr null, ptr @_ZTI4Next }
+@_ZTI4Mine = constant { ptr, ptr, ptr } { ptr getelementptr inbounds (ptr, ptr @_ZTVN10__cxxabiv120__si_class_type_infoE, i64 2), ptr null, ptr @_ZTISt13runtime_error }
+@_ZTI4Both = constant { ptr, ptr, i32, i32, ptr, i64 } { ptr getelementptr inbounds (ptr, ptr @_ZTVN10__cxxabiv121__vmi_class_type_infoE, i64 2), ptr null, i32 0, i32 1, ptr @_ZTI4Base, i64 2 }
+"""
+
+
+def thrower(typeinfo: str, destructor: str = "null", name: str = "fail") -> str:
+    return f"""
+define dso_local void @{name}() {{
+  %e = call ptr @__cxa_allocate_exception(i64 8)
+  store i64 7, ptr %e
+  call void @__cxa_throw(ptr %e, ptr @{typeinfo}, ptr {destructor})
+  unreachable
+}}
+"""
+
+
+def catching(clause: str, callee: str = "fail", body: str = SWALLOW) -> str:
+    return guarded(clause, body).replace("@risky(i32 noundef %n)", f"@{callee}()")
+
+
+@pytest.mark.parametrize(
+    ("typeinfo", "known"),
+    [
+        ("_ZTI4Last", '[("_ZTI4Last", ["_ZTI4Next", "_ZTI4Base"])]'),
+        ("_ZTI4Mine", '[("_ZTI4Mine", ["std::runtime_error", "std::exception"])]'),
+        ("_ZTIi", '[("_ZTIi", [])]'),
+        ("_ZTIPKc", '[("_ZTIPKc", [])]'),
+        ("_ZTI4Both", "[]"),
+        ("_ZTISt13runtime_error", "[]"),
+    ],
+    ids=["derived-twice", "from-library", "number", "pointer", "several-bases", "library"],
+)
+def test_a_handler_for_a_type_knows_the_classes_that_can_arrive(typeinfo: str, known: str) -> None:
+    text = Library(project(RUNTIME + CLASSES + thrower(typeinfo) + catching("catch ptr @_ZTI4Base"))).module(
+        ("0.cpp", "guarded")
+    ).text
+    assert f"def classes' : Exn.Classes := {known}\n" in text
+    assert 'Exn.select exn [(some "_ZTI4Base", 1)] false classes\' ' in text
+
+
+def test_two_classes_with_one_name_and_different_bases_are_not_guessed_between() -> None:
+    other = CLASSES.replace("ptr null, ptr @_ZTI4Next }", "ptr null, ptr @_ZTI4Base }")
+    p = project(
+        RUNTIME.replace("@risky", "@risky1") + CLASSES + thrower("_ZTI4Last", name="fail1"),
+        RUNTIME + other + thrower("_ZTI4Last") + "\ndeclare void @fail1()\n"
+        + "define dso_local void @either() {\n  call void @fail1()\n  call void @fail()\n  ret void\n}\n"
+        + catching("catch ptr @_ZTI4Base", "either"),
+    )
+    assert "def classes' : Exn.Classes := []\n" in Library(p).module(("1.cpp", "guarded")).text
+
+
+def test_handlers_are_numbered_and_the_number_of_a_type_is_what_the_code_compares_with() -> None:
+    body = """%id = call i32 @llvm.eh.typeid.for.p0(ptr @_ZTI4Base)
+  %c = call ptr @__cxa_begin_catch(ptr %p)
+  call void @__cxa_end_catch()
+  ret i32 %id"""
+    text = Library(project(
+        RUNTIME + CLASSES + "declare i32 @llvm.eh.typeid.for.p0(ptr)\n" + thrower("_ZTI4Last")
+        + catching("cleanup catch ptr @_ZTISt9exception catch ptr @_ZTI4Base catch ptr null", body=body)
+    )).module(("0.cpp", "guarded")).text
+    assert '[(some "std::exception", 1), (some "_ZTI4Base", 2), (none, 3)] true' in text
+    assert "pure 2#32" in text
+
+
+DESTRUCTOR = """
+define dso_local void @gone(ptr noundef %this) {
+  store i64 0, ptr %this
+  ret void
+}
+"""
+
+
+def test_the_last_handler_runs_the_destructor_of_a_class_of_the_program() -> None:
+    lib = Library(project(RUNTIME + CLASSES + DESTRUCTOR + thrower("_ZTI4Last", "@gone") + catching("catch ptr null")))
+    text = lib.module(("0.cpp", "guarded")).text
+    assert ("0.cpp", "gone") in lib.closure(("0.cpp", "guarded"))
+    assert ("0.cpp", "gone") not in lib.closure(("0.cpp", "fail"))
+    assert f'| "gone" => some fun p => {lib.module(("0.cpp", "gone")).name}.run p' in text
+    assert "Exn.endCatch (site 1) release'" in text
+
+
+def test_a_destructor_without_a_model_is_left_to_the_rule_that_stops() -> None:
+    odd = DESTRUCTOR.replace("store i64 0, ptr %this", 'call void asm "", ""()')
+    text = Library(project(RUNTIME + CLASSES + odd + thrower("_ZTI4Last", "@gone") + catching("catch ptr null"))).module(
+        ("0.cpp", "guarded")
+    ).text
+    assert "release'" not in text
 
 
 def test_a_rethrow_that_depends_on_the_caller_is_refused() -> None:

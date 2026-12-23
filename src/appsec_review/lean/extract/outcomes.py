@@ -55,7 +55,7 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
     Reason.FLOATING_POINT: ("floating point",),
     Reason.INDIRECT_CALL: ("indirect call",),
     Reason.INLINE_ASSEMBLY: ("inline assembly",),
-    Reason.EXCEPTION_HANDLING: ("typed exception handler", "rethrow outside a handler", "exception specification"),
+    Reason.EXCEPTION_HANDLING: ("exception handler for a pointer", "exception type without a handler", "rethrow outside a handler", "exception specification"),
     Reason.CONCURRENCY: ("atomic access", "thread-local variable"),
     Reason.SIZE_LIMIT: ("large constant table", "large stack object"),
     Reason.TRANSLATOR_FAILURE: ("compiled form that could not be read",),
@@ -121,7 +121,8 @@ PLAIN: dict[str, str] = {
     "large stack object": "has a local object that is too large for the model ({0})",
     "nested aggregate value": "returns or passes a struct that contains another struct",
     "exception specification": "limits which C++ exceptions may leave it",
-    "typed exception handler": "catches C++ exceptions of a certain type",
+    "exception handler for a pointer": "catches a pointer that was thrown ({0})",
+    "exception type without a handler": "asks about the type of an exception that it does not catch ({0})",
     "rethrow outside a handler": "throws an exception again that one of its callers has caught",
     "instruction ": "uses a machine-level operation that the generator does not support ({1})",
     "one-bit arithmetic": "does arithmetic on single bits",
@@ -148,7 +149,6 @@ PLAIN: dict[str, str] = {
 }
 #: Compiler operations with a meaning of their own to a reader.
 INTRINSICS = (
-    ("llvm.eh.typeid.for", "catches C++ exceptions of a certain type"),
     ("llvm.threadlocal.address", "uses a thread-local variable"),
 )
 OPERAND = re.compile(r"\w+ operand of type (.*)")

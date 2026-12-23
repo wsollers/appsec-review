@@ -105,6 +105,7 @@ class Cycles:
         return {key: self.open.pop(key) for key in list(self.open)[at:]}
 
     def _close(self, members: dict[Key, _Open]) -> None:
+        from .exceptions import settle
         from .translate import Refused, Translated
 
         refused = {key: item.result for key, item in members.items() if isinstance(item.result, Refused)}
@@ -118,6 +119,7 @@ class Cycles:
         for t in results.values():
             for name, data in together.items():
                 t.globals.setdefault(name, data)
+        settle(results.values(), self.done)
         self.done.update(results)
 
     @staticmethod

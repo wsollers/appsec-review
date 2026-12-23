@@ -75,6 +75,12 @@ class Translated:
     unread: set[str] = field(default_factory=set)
     #: Constants that the function can reach, also through addresses in other constants.
     globals: dict[str, GlobalData] = field(default_factory=dict)
+    #: Classes of the program that it, or anything it calls, throws.
+    thrown: dict[str, exceptions.Thrown] = field(default_factory=dict)
+    #: The destructors that its handlers can run, by address.
+    releases: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: Rules that need the classes of arriving exceptions.
+    handling: list[str] = field(default_factory=list)
 
 
 class _Tainted(Exception):
@@ -804,7 +810,7 @@ class _Translator:
                 s.ty = "u"
             return ("invoke", s, ins.info["normal"], ins.info["unwind"])
         elif op == "landingpad":
-            which = const(exceptions.chosen(ins), "i32")
+            which = exceptions.selector(self, ins, exn or "exn")
             self.env[ins.name or ""] = E("tuple", ("p", "i32"), (var(exn or "exn", "p"), which))
         elif op == "resume":
             return ("throw", mk("proj", "p", self.val(a[0]), data=0))
@@ -905,6 +911,8 @@ class _Translator:
         if name == "__cxa_throw":
             ty = raw(f'"{exceptions.thrown_type(str(ins.args[1].data))}"')
             self.uses_contract(name)
+            thrown = exceptions.describe(self.p, self.u.name, str(ins.args[1].data), ins.args[2])
+            exceptions.merge(self.out.thrown, [thrown] if thrown else [])
             return S("Exn.raise", None, "never", (self.val(ins.args[0]), ty, self.val(ins.args[2])), ins.dbg)
         if name == exceptions.RETHROW:
             exceptions.check_rethrow(self.fn)
@@ -941,6 +949,7 @@ class _Translator:
                 self.out.callees.append(target)
             if sub is not None:
                 self.out.globals.update(sub.globals)
+                exceptions.merge(self.out.thrown, sub.thrown.values())
             return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
         if isinstance(ret, tuple):
             raise Refuse("external function returning an aggregate", detail=name)
@@ -1123,6 +1132,12 @@ class _Translator:
             return None
         if name.startswith("llvm.expect."):
             self.define(ins, self.val(a[0]))
+            return None
+        if name.startswith("llvm.eh.typeid.for"):
+            number = exceptions.type_ids(self.fn).get(str(a[0].data))
+            if number is None:
+                raise Refuse("exception type without a handler", detail=str(a[0].data))
+            self.define(ins, const(number, "i32"))
             return None
         if name.startswith("llvm.is.constant."):
             # An optimizer may know a value that this code does not show, so only a literal has a fixed answer.

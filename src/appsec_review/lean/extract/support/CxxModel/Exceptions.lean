@@ -71,8 +71,11 @@ def raise (p : Ptr) (ty : String) (release : Ptr) (s : Site) : M α := fun m =>
   | .loc b _ => .threw p (m.modifyBlock b fun bl => { bl with kind := .exn ty, release })
   | .null => .stuck "throwing a null exception" s
 
+/-- The models of the destructors of the program's own exception classes, by the destructor's name. -/
+abbrev Release := String → Option (Ptr → M Unit)
+
 /-- End the life of an exception that nothing handles any more. -/
-def destroy (p : Ptr) (s : Site) : M Unit := do
+def destroy (p : Ptr) (s : Site) (own : Release := fun _ => none) : M Unit := do
   let m ← M.getMem
   match p with
   | .null => M.stuck "destroying a null exception" s
@@ -82,6 +85,8 @@ def destroy (p : Ptr) (s : Site) : M Unit := do
     | some bl => match bl.release with
       | Ptr.null => pure ()
       | Ptr.loc (.code "_ZNSt13runtime_errorD1Ev") 0 => dropRuntimeError p s
+      | Ptr.loc (.code name) 0 => ((own name).getD
+          (fun _ => M.stuck "destroying an exception whose destructor has no rule" s)) p
       | _ => M.stuck "destroying an exception whose destructor has no rule" s
     fun m => .ok () (m.modifyBlock b fun bl => { bl with live := false })
 
@@ -96,7 +101,7 @@ def beginCatch (p : Ptr) (s : Site) : M Ptr := fun m =>
     | [] => .ok p { m with caught := [{ p }] }
 
 /-- `__cxa_end_catch`. The last handler to end destroys the exception, unless it was rethrown. -/
-def endCatch (s : Site) : M Unit := do
+def endCatch (s : Site) (own : Release := fun _ => none) : M Unit := do
   match (← M.getMem).caught with
   | [] => M.stuck "a handler ended, but none was active" s
   | c :: rest =>
@@ -104,7 +109,7 @@ def endCatch (s : Site) : M Unit := do
       fun m => .ok () { m with caught := { c with handlers := c.handlers - 1 } :: rest }
     else do
       fun m => .ok () { m with caught := rest }
-      if c.rethrown then pure () else destroy c.p s
+      if c.rethrown then pure () else destroy c.p s own
 
 /-- `__cxa_rethrow`: throw the exception that is being handled again. -/
 def rethrow (s : Site) : M α := fun m =>
@@ -113,5 +118,68 @@ def rethrow (s : Site) : M α := fun m =>
   | c :: rest =>
     if c.rethrown then .stuck "rethrowing an exception that is already leaving its handler" s
     else .threw c.p { m with caught := { c with rethrown := true } :: rest }
+
+/-! ## Choosing a handler
+
+A handler takes an exception of its own type or of a class derived from it. A library class has its
+C++ name. Any other type has the name of its type information, as the runtime compares names too. -/
+
+/-- Types of the program that can be thrown, each with the classes it is derived from, nearest first. -/
+abbrev Classes := List (String × List String)
+
+/-- What a class of the library is derived from. -/
+def libraryBases : String → Option (List String)
+  | "std::exception" => some []
+  | "std::bad_alloc" | "std::bad_cast" | "std::bad_exception" | "std::bad_function_call"
+  | "std::bad_optional_access" | "std::bad_typeid" | "std::bad_variant_access" | "std::bad_weak_ptr"
+  | "std::logic_error" | "std::runtime_error" => some ["std::exception"]
+  | "std::bad_array_new_length" => some ["std::bad_alloc", "std::exception"]
+  | "std::domain_error" | "std::invalid_argument" | "std::length_error" | "std::out_of_range" =>
+    some ["std::logic_error", "std::exception"]
+  | "std::overflow_error" | "std::range_error" | "std::underflow_error" =>
+    some ["std::runtime_error", "std::exception"]
+  | _ => none
+
+inductive Choice where
+  | takes (handler : Nat)
+  | passes
+  /-- The class is thrown somewhere that the model does not cover, so its bases are not known. -/
+  | unknown
+deriving DecidableEq, Repr
+
+/-- The first handler for the type `ty`. A handler without a type is `catch (...)`. -/
+def choose (own : Classes) (ty : String) : List (Option String × Nat) → Choice
+  | [] => .passes
+  | (none, id) :: _ => .takes id
+  | (some h, id) :: rest =>
+    if h == ty then .takes id
+    else match (libraryBases ty).orElse fun _ => own.lookup ty with
+      | none => .unknown
+      | some bases => if bases.contains h then .takes id else choose own ty rest
+
+/-- The bytes of a library exception. The rules that throw one leave them out, because only a handler
+with a type can read them. What the message pointer leads to is not described, so reading it is `stuck`. -/
+def libraryObject (ty : String) : Array Byte :=
+  let bytes (p : Ptr) := (Array.range 8).map (Byte.frag p)
+  let name := (ty.drop 5).toString
+  let table := bytes (.loc (.glob s!"_ZTVSt{name.length}{name}") 16)
+  let withMessage := ty == "std::logic_error" || ty == "std::runtime_error"
+    || (libraryBases ty).any fun bs => bs.contains "std::logic_error" || bs.contains "std::runtime_error"
+  if withMessage then table ++ bytes (.loc (.glob "the message of an exception") 0) else table
+
+/-- What a landing pad does with an exception: choose a handler, else clean up (0) or let it pass. -/
+def select (p : Ptr) (handlers : List (Option String × Nat)) (cleanup : Bool) (own : Classes) (s : Site) :
+    M (BitVec 32) := fun m =>
+  match p with
+  | .null => .stuck "a landing pad without an exception" s
+  | .loc b _ => match m.block? b with
+    | some { kind := .exn ty, live := true, data, .. } => (match choose own ty handlers with
+      | .takes id =>
+        let m := if data.isEmpty && (libraryBases ty).isSome then
+          m.modifyBlock b fun bl => { bl with data := libraryObject ty } else m
+        .ok (BitVec.ofNat 32 id) m
+      | .passes => if cleanup then .ok 0#32 m else .threw p m
+      | .unknown => .stuck "an exception of a class whose bases are not known" s)
+    | _ => .stuck "a landing pad without an exception" s
 
 end CxxModel.Exn
