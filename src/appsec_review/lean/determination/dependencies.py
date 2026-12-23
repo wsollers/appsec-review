@@ -253,7 +253,23 @@ def model_dependencies(key: str, assumption_ids: tuple[str, ...], contract: Comp
     return _sorted(rows)
 
 
+def _callbacks(function_id: str, state: DecisionState) -> Dependency:
+    """What pointers in the inputs of a comparison can lead to.
+
+    These are the functions that the contract names, with their code. Where it names none that fits, the inputs use
+    functions of the build that have a model. A record does not say whether its inputs had such a pointer, so the
+    functions without a model count for every record.
+    """
+    known = {row.name: row.keys for row in state.manifest.named_functions}
+    named = [[name, [[key, state.graph.digest(K.FUNCTION_CLOSURE, key)] for key in known.get(name, ())]]
+             for name in state.contract.callback_names(function_id)]
+    return Dependency(K.CALLBACKS, function_id, canonical_json_sha256(
+        {"named": named, "without_model": sorted(row.key for row in state.manifest.boundary_functions)}))
+
+
 def correspondence_dependencies(function_id: str, state: DecisionState) -> tuple[Dependency, ...]:
+    """For a comparison of the model with the compiled code. What the contract says about outside functions is not
+    part of it: ``DescriptionTests`` have the result for each description."""
     row = state.manifest.function(function_id)
     if row is None:
         raise ValueError(f"{function_id} is not in the manifest")
@@ -261,6 +277,7 @@ def correspondence_dependencies(function_id: str, state: DecisionState) -> tuple
         state.graph.dependency(K.FUNCTION_CLOSURE, row.key), Dependency(K.MODEL, function_id, row.model_sha256),
         _tool(K.LEAN_TOOLCHAIN, state.manifest.lean_toolchain),
         Dependency(K.ENVIRONMENT, "native-harness", state.native_environment_sha256),
+        _callbacks(function_id, state),
     ])
 
 

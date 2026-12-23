@@ -196,6 +196,7 @@
             "caller_coverage",
             "uncaught_exceptions",
             "other_builds",
+            "callbacks",
             "description_tests",
             "model_disagreement",
             "shared_facts",
