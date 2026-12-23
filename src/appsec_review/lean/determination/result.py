@@ -344,23 +344,50 @@ class VersionEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class RecordedCalls:
+    """What recorded calls of the real function say about a description, in every contract of the run.
+
+    ``checked`` counts the calls that fit or contradict it, and ``undecided`` those that could not be
+    judged. ``contradictions`` and ``not_run`` keep at most 20 texts each. ``missing`` counts the
+    compared functions whose tests of it are gone. All of it empty means that no compared function calls it.
+    """
+
+    checked: int
+    undecided: int
+    contradictions: tuple[str, ...]
+    not_run: tuple[str, ...]
+    missing: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RecordedCalls:
+        read = Fields(raw, where)
+        result = cls(read.integer("checked"), read.integer("undecided"), read.scalars("contradictions", "text", limit=20),
+                     read.scalars("not_run", "text", limit=20), read.integer("missing"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class AssumptionUse:
     """An assumption by ID and content, and what stands behind it besides its text.
 
     ``callers`` are the functions of the target that call what the assumption is about. Any of them
-    could break a ``judged`` one, and only the independent check in ``checks`` read them.
+    could break a ``judged`` one, and only the independent check in ``checks`` read them. ``calls`` is
+    null for an assumption that no recorded call can contradict, and while nobody looked at the calls.
     """
 
     assumption_id: str
     content_sha256: str
     support: AssumptionSupport
     callers: tuple[str, ...]
+    calls: RecordedCalls | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
         read = Fields(raw, where)
         result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
-                     read.enum("support", AssumptionSupport), read.keys("callers"))
+                     read.enum("support", AssumptionSupport), read.keys("callers"),
+                     read.optional("calls", lambda name: RecordedCalls.from_mapping(read.take(name), f"{where}.{name}")))
         read.done()
         if result.callers and result.support is not AssumptionSupport.JUDGED:
             raise ValueError(f"{where} names callers, so it is judged")

@@ -103,6 +103,8 @@
         "internal_fact_not_proved",
         "callers_not_covered",
         "other_build_not_covered",
+        "description_contradicted",
+        "description_tests_missing",
         "waiting_for_recheck",
         "axiom_not_allowed",
         "sensitivity_not_shown",
@@ -497,6 +499,7 @@
             "caller_coverage",
             "uncaught_exceptions",
             "other_builds",
+            "description_tests",
             "shared_facts",
             "checker",
             "settings"
@@ -651,6 +654,66 @@
           },
           "uniqueItems": true,
           "description": "The target's own functions that have to keep to it. Only when it is judged."
+        },
+        "calls": {
+          "$ref": "#/$defs/recorded_calls",
+          "description": "Left out for an assumption that no recorded call can contradict, and while nobody looked at the calls."
+        }
+      }
+    },
+    "recorded_calls": {
+      "type": "object",
+      "description": "What recorded calls of the real function say about a description, in every contract of the run. All of it empty: no compared function calls it.",
+      "additionalProperties": false,
+      "required": [
+        "checked",
+        "undecided",
+        "contradictions",
+        "not_run",
+        "missing"
+      ],
+      "properties": {
+        "checked": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807,
+          "description": "Calls that fit or contradict it."
+        },
+        "undecided": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807,
+          "description": "Calls that could not be judged."
+        },
+        "contradictions": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "description": "At most 20. With any, no refutation may rest on it."
+        },
+        "not_run": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "description": "Why calls were not made. At most 20."
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807,
+          "description": "Compared functions whose tests of it are gone. A contradiction may be lost with them."
         }
       }
     },
