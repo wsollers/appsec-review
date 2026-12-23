@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_claim_intake", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_proposition_freeze"]
+jobs: ["job_lean_claim_intake", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_proposition_freeze", "job_lean_statement_check"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -69,6 +69,19 @@ model chooses a template, a function and expressions, without seeing any opinion
 the model never writes Lean itself. The job publishes a statement only if it compiles, and it never
 searches for a proof or a counterexample. A claim without a statement gets an `undecided` result that
 gives the reason. `upkeep.py` decides which statements from earlier rounds stay unchanged.
+
+## Optional statement check (`job_lean_statement_check`)
+
+[The statement check](../operations/job_lean_statement_check.md) is off by default. Before any proof
+search, a separate model session answers one question about each frozen statement and one about each
+assumption it relies on. Only `yes` lets a later result count. The files in
+`src/appsec_review/jobs/job_lean_statement_check/` split the work:
+
+- `sources.py` chooses the source lines to show and lists what did not fit.
+- `questions.py` builds the questions. An assumption shared by several findings gives one question.
+- `asking.py` makes the model call, and `answers.py` keeps earlier answers that still hold.
+- `job.py` runs this for a review, and `src/appsec_review/lean/statement_check_cli.py` for
+  `appsec-review lean check-statement`. Both send the same requests.
 
 ## Optional metadata branch (`job_lean_history`)
 
@@ -140,6 +153,9 @@ flowchart LR
   claims --> freeze["job_lean_proposition_freeze (opt-in)"]
   models -. "Contract and models" .-> freeze
   freeze --> statements["Frozen statements, no proof search"]
+  statements --> check["job_lean_statement_check (opt-in)"]
+  models -. "Contract and models" .-> check
+  check --> answers["Yes, no or cannot tell, for each statement and assumption"]
   form --> fork
   isr --> rem["job_remediation_planning -> job_remediation_validation"]
   isr --> poc["job_poc_generation"]
