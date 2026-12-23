@@ -415,8 +415,8 @@ def codeql_image(name: str) -> str:
     return str(resolved.image_id)
 
 
-def github_scan(name: str, document: Mapping[str, Any], build_only: bool) -> None:
-    """GitHub's default suite, then its extended suite, over the build in DDNet's own workflow."""
+def github_scan(name: str, document: Mapping[str, Any], build_only: bool, suite: str | None = None) -> None:
+    """GitHub's default suite, then its extended suite, or only one, over the build in DDNet's own workflow."""
     entry, scan, work = document["snapshots"][name], document["github_scan"], STATE / name / "github-scan"
     source = work / "source"
     if not build_only and (active := active_reviews()):
@@ -441,9 +441,9 @@ def github_scan(name: str, document: Mapping[str, Any], build_only: bool) -> Non
         "codeql resolve packs --format=json > /work/codeql-packs.json",
         " ".join(["codeql database create /work/database --overwrite --language=cpp --source-root=/work/source",
                   *limits, "--command='bash /work/build.sh'"]),
-        *(" ".join(["codeql database analyze /work/database", f"codeql/cpp-queries:codeql-suites/{suite}", *limits,
+        *(" ".join(["codeql database analyze /work/database", f"codeql/cpp-queries:codeql-suites/{query_suite}", *limits,
                     f"--format=sarif-latest --output=/work/{label}.sarif --rerun"])
-          for label, suite in scan["suites"].items())]
+          for label, query_suite in scan["suites"].items() if suite in (None, label))]
     # The fixed container name stops a second scan of this snapshot before it touches the build folder.
     run("docker", "run", "--rm", "--name", f"ddnet-github-scan-{name}", "--network", "none",
         "--user", "1000:1000", "--cpus", str(scan["cpus"]), "--memory", f"{scan['memory_gb']}g",
@@ -470,6 +470,7 @@ def main() -> int:
             sub.add_argument("--check", action="store_true", help="validate everything without starting the run")
         elif command == "github-scan":
             sub.add_argument("--build-only", action="store_true", help="test the build without CodeQL")
+            sub.add_argument("--suite", choices=sorted(document["github_scan"]["suites"]), help="run only this suite")
     args = parser.parse_args()
     if args.command == "checkout":
         checkout(args.snapshot, document, args.source)
@@ -481,7 +482,7 @@ def main() -> int:
         only = {"history": HISTORY_JOB, "lean": LEAN_JOB}.get(args.command, getattr(args, "job", None))
         return facts(args.snapshot, document, args.check, only)
     else:
-        github_scan(args.snapshot, document, args.build_only)
+        github_scan(args.snapshot, document, args.build_only, args.suite)
     return 0
 
 
