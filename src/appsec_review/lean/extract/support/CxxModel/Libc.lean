@@ -315,7 +315,7 @@ def tolower (c : BitVec 32) (s : Site) : M (BitVec 32) := do
   else pure c
 
 /-- The number that `strtol` reads at the start of a text: white space, a sign and digits. -/
-def number (l : List (BitVec 8)) : Int :=
+def decimal (l : List (BitVec 8)) : Int :=
   let l := l.dropWhile fun c => c == 32#8 || (9#8).ule c && c.ule 13#8
   let digits (l : List (BitVec 8)) : Nat :=
     (l.takeWhile fun c => (48#8).ule c && c.ule 57#8).foldl (fun n c => 10 * n + (c.toNat - 48)) 0
@@ -325,7 +325,7 @@ def number (l : List (BitVec 8)) : Int :=
 
 /-- C leaves a number open that does not fit an `int`. The installed library cuts off a `long`. -/
 def atoi (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 32) := do
-  let n := number (← cstring p lim s)
+  let n := decimal (← cstring p lim s)
   if (← M.getMem).strict && !(-2 ^ 31 ≤ n && n < 2 ^ 31) then M.ub .libPrecondition s
   else pure (BitVec.ofInt 32 (max (-2 ^ 63) (min (2 ^ 63 - 1) n)))
 
