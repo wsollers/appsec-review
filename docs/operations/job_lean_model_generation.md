@@ -134,11 +134,17 @@ not, and which test programs were left out.
 
 - The image has its own package versions and Clang. The Dockerfiles of Smoke C++ use Debian and older Ubuntu packages
   and `g++`. A difference that only those bring is not found.
-- Clang sometimes writes the same constructor call in two ways. Such a function counts as different.
-- In Smoke C++, most functions of `app` are different, because its own build uses the real `cpp-httplib`, `OpenSSL` and
-  JSON headers and the top folder uses replacements. Findings there can be confirmed but mostly not refuted. The
-  known way out is to make `app` the main build of the `smoke-app-*` contracts, so that the models describe
-  the code that its Dockerfile builds. That is not done yet.
+- Clang sometimes writes the same call in two ways, for example with or without a path for exceptions, depending on
+  what it compiled before in the same file. Such a function counts as different.
+- A function that asks the compiler whether a value is constant, such as `std::advance`, counts as different if that
+  project's build is optimized, because the optimizer gives the answer. In Smoke C++ this affects `sha256` in `gameserver`.
+- Library files are compared by their digest. If the compiler image and the image for the other projects have different
+  versions of libstdc++ or libc, nearly every function counts as different. Update both images together.
+- In Smoke C++, most functions of `app` are different, because its own build uses the real `cpp-httplib`, `OpenSSL`
+  and JSON headers and the top folder uses replacements. Findings there can be confirmed but mostly not refuted.
+  Generated functions of the route handlers can be the same, but a finding on their line stays blocked by the
+  handler. The known way out is to make `app` the main build of the `smoke-app-*` contracts, so that the models
+  describe the code that its Dockerfile builds. That is not done yet.
 
 ## What a model covers
 
