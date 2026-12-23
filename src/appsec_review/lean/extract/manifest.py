@@ -56,7 +56,7 @@ from appsec_review.lean.determination.vocabulary import (
 
 from . import contracts
 from .capture import CAPTURE_FLAGS
-from .debuginfo import parameter_types, variable_text
+from .debuginfo import declared_const, parameter_types, variable_text
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
@@ -696,7 +696,9 @@ class _Builder:
         for _, s in sorted(t.state.items()):
             module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
             name, text = variable_text(module, s.symbol, scope)
-            rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant))
+            guard = s.symbol.startswith("_ZGV")  # made by the compiler, without debug information
+            rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant,
+                                      False if guard else declared_const(module, s.symbol)))
         return tuple(rows)
 
     def row(self, key: str, ids: Mapping[str, str]) -> ModelFunction:

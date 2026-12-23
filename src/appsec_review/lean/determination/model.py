@@ -110,7 +110,9 @@ class ModelVariable:
     """Storage that exists for the whole run and that a model uses without knowing what it holds.
 
     ``name`` is the model's own name for it. ``constant`` storage is never written, but another file
-    says what is in it.
+    says what is in it. ``declared_const`` is whether C++ calls it ``const``, or None if the build does not
+    record that. Such storage is not ``constant`` if the program sets it up while it runs, and then the model
+    does not report a later write to it.
     """
 
     name: str
@@ -118,12 +120,13 @@ class ModelVariable:
     source_type: str
     size: int
     constant: bool
+    declared_const: bool | None = False
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelVariable:
         read = Fields(raw, where)
         result = cls(read.text("name", 5000), read.text("qualified_name", 5000), read.text("source_type", 5000),
-                     read.integer("size", 1), read.boolean("constant"))
+                     read.integer("size", 1), read.boolean("constant"), read.optional("declared_const", read.boolean))
         read.done()
         return result
 

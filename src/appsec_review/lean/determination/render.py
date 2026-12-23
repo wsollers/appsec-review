@@ -703,6 +703,7 @@ _COPIES = frozenset({"fork", "vfork", "_Fork"})
 
 # With more parts than this in all its conditions, a statement helps Lean to see that they are decidable.
 _LONG = 200
+_LATER = frozenset({"library:__cxa_atexit", "library:__cxa_thread_atexit"})
 # Functions with a rule in the model whose real code leaves errno alone. glibc's free restores it.
 _LEAVES_ERRNO = frozenset({
     "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "strcmp", "strcpy", "strchr", "isdigit", "crc32", "free",
@@ -1252,6 +1253,17 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
     if releasing := dict.fromkeys(row.symbol for row in question.outside if row.releases is not None):
         yield (f"Whether an object that {_and(releasing)} releases came from the function that belongs to this one is not "
                "checked. The statement does not answer a finding about that, whatever words the finding uses for it.")
+    late = [row for row in function.variables if not row.constant and row.declared_const is not False]
+    if known := [row.qualified_name for row in late if row.declared_const]:
+        yield (f"Whether something writes to {_and(known)} after {'it was' if len(known) == 1 else 'they were'} set up. C++ "
+               "declares that const, and the program sets it up while it runs, so the model takes it for an ordinary variable "
+               "and does not report such a write. The statement does not answer a finding about that.")
+    if other := [row.qualified_name for row in late if row.declared_const is None]:
+        yield (f"Whether {_and(other)} {'is' if len(other) == 1 else 'are'} declared const. The build does not record it, and "
+               "the model does not report a write to such a variable.")
+    if not {item for row in manifest.closure(function.function_id) for item in row.assumption_ids}.isdisjoint(_LATER):
+        yield ("What this code registers to run when the program or a thread ends, such as the destructors of static "
+               "objects. The model leaves all of that out, so the statement does not answer a finding about it.")
     yield from _handed_on(question)
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
     yield ("Whether memory, files, connections and other objects are released again, also after an error or an exception. "
