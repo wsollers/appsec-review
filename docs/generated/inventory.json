@@ -52981,7 +52981,7 @@
     "src/appsec_review/lean/determination/dependencies.py": "c13fc8bc44cb7738322c506b9a520d24cd407200f8c058dd3bc6df4afdd58f05",
     "src/appsec_review/lean/determination/describing.py": "38129ff2ea69fd4d2e1278510b239872b86afce73d680149c11ed50dee285dd3",
     "src/appsec_review/lean/determination/environment_export.py": "27e6f7c7ba75900dcb875ad4ad467152c349089750b69e9b350c01e21da9d207",
-    "src/appsec_review/lean/determination/expressions.py": "694900f6c08d6467801329ebd40a9f1ffd95d620984ac6d96ee5c0c910a32322",
+    "src/appsec_review/lean/determination/expressions.py": "aca96d1b8b0ae862b312b680153e17fb751a6aa136c3a1d404c5982deede9803",
     "src/appsec_review/lean/determination/facts.py": "12f6852403ea7607b33cae55168d8b2738794c37d0b7a6804ccae44eec4b77b5",
     "src/appsec_review/lean/determination/failures.py": "179eeac5c6dc991a4ad88878df4d429d0743bd3b8a3bdeebf03728f05c834336",
     "src/appsec_review/lean/determination/finding_words.py": "aa796eb4714e5ad570d568b9ae94ef9af93a17a9cf654a769aeb8ef90979bd3f",
