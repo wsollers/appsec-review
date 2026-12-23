@@ -187,6 +187,8 @@ def _unit(repository_root: Path, infer: Infer,
         if not contracts:
             return {"terminal_status": ProducerStatus.NOT_APPLICABLE.value, "sha256": None, "gaps": []}
         claims = load_claims(job)
+        if claims is None:
+            raise ValueError("no lean_claim_set was published")
         components, unmodeled = load_components(job, contracts)
         rounds = load_rounds(repository_root, previous_rounds(resolved_configuration(job.run_root)), claims,
                              components)
@@ -235,7 +237,9 @@ def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> N
                 record.outcome is not Outcome.UNDECIDED or record.proposition is not None):
             raise ValueError(f"{path.name} decides a claim, which this job must not do")
         records[record.ref] = record
-    if sorted(row.claim.id for row in items.claims) != sorted(row.claim_id for row in load_claims(context).claims):
+    claims = load_claims(context)
+    if claims is None or sorted(row.claim.id for row in items.claims) != sorted(
+            row.claim_id for row in claims.claims):
         raise ValueError("the round items do not list every claim exactly once")
     named = {row.record: row for row in items.claims}
     if set(named) != set(records) or len(named) != len(items.claims):
