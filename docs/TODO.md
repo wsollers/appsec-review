@@ -521,6 +521,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5287 | [Report where special compiler options were used or left out](#t-5287-report-where-special-compiler-options-were-used-or-left-out) | native | open |
 | T-5288 | [Give the CodeQL images Node.js for TypeScript](#t-5288-give-the-codeql-images-nodejs-for-typescript) | codeql | open |
 | T-5289 | [Record every option the C++ replay leaves out](#t-5289-record-every-option-the-c-replay-leaves-out) | native | open |
+| T-5290 | [Look up known vulnerabilities of the system libraries that the target links](#t-5290-look-up-known-vulnerabilities-of-the-system-libraries-that-the-target-links) | data | open |
 
 ## Active entries
 
@@ -6904,6 +6905,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Keep the options that affect preprocessing or the language where the analysis compiler supports them. Record every other option that is left out, except those that only name outputs or control messages. Decide for each recorded kind whether it is a gap, and whether `job_lean_model_generation` can still make a model of the file.
 - **Done when:** a test with one command for each option above shows that it is either in the replayed command or recorded as left out.
 - **Refs:** `src/appsec_review/jobs/job_cpp_compiled_analysis/job.py` (`_sanitize_arguments`), `src/appsec_review/jobs/job_lean_model_generation/project.py`
+
+### T-5290 ? Look up known vulnerabilities of the system libraries that the target links
+
+- **State:** open
+- **Area:** data
+- **Why:** `job_dependency_intelligence` looks up the library copies in the target's source. A build can link the package of the build image instead, often in another version. The Lean model manifest records the linked package with its version, but nothing looks it up. The page with the Lean decisions therefore says "not looked up" for each of these libraries.
+- **Scope:** Look up the packages of the build image that the target links, by the package URLs in `linked_libraries` of the model manifest or in the build's own record. A distribution fixes a vulnerability without changing the upstream version, so version ranges from NVD would report fixed packages as vulnerable. Use the distribution's own advisory data, which names the fixed package version. Without that data, keep the answer "not looked up".
+- **Done when:** a test with a package that the distribution has fixed reports no known vulnerability, the same test with the version before the fix reports it, and the page shows both answers.
+- **Refs:** `src/appsec_review/jobs/job_dependency_intelligence/native_advisories.py`, `src/appsec_review/lean/determination/model.py` (`LinkedLibrary`), `src/appsec_review/reporting/suite/library_advisories.py`, `docs/operations/dependency-intelligence.md`
 
 ## Legacy backlog
 

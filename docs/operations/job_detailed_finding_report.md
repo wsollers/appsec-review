@@ -153,6 +153,13 @@ and [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py).
    `jobs/job_detailed_finding_report/default/attempt_<NNNN>/` read-only (`chmod a-w`), and
    atomically flip `current -> attempt_<NNNN>`.
 
+## Lean decisions
+
+If the [Lean determination jobs](job_lean_determination.md) saved a run, the Markdown, HTML and PDF mark
+each finding with its decision. The JSON never has one. Refuted findings stay in their lists unless
+`move_refuted_findings = true` is set for this job. The full page with every decision, and the rules for
+both reports, are in [the final report job](job_final_report_publication.md#lean-decisions).
+
 ## Dataflow
 
 ```mermaid

@@ -382,6 +382,9 @@ verification and deterministic adjudication contract:
 - **Deciding each finding:** [Lean determination](operations/job_lean_determination.md) is opt-in. It
   searches for a failing input and then for a proof, and gives each claim one result with its reason,
   time and model use. Use it for measurement only while some models still disagree with their code.
+- **Reading the decisions:** Open `lean-decisions.html` beside the final report. It has
+  [every finding with its decision](operations/job_final_report_publication.md#lean-decisions), what each
+  decision rests on and why the others are undecided.
 - **Baseline Lean 4 Formalization & Forked Finding Verification (`job_lean_formalization`, `job_lean_finding_verification`):**
   When a target contains a `formalization/` Lake study, `job_lean_formalization` runs asynchronously
   off the indexing critical path, verifying `check-sources.sh` SHA-256 source-excerpt digests in

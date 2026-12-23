@@ -106,6 +106,21 @@ one result: `refuted`, `confirmed`, `code_removed` or `undecided`. The rules are
 - `outcome.py` builds the results and applies the acceptance rules to each one.
 - `measure.py` and `records.py` keep the time, Lean time and model use of every step.
 
+## Decisions in the reports
+
+`job_final_report_publication` and `job_detailed_finding_report` read the saved run and
+[show each finding with its decision](../operations/job_final_report_publication.md#lean-decisions).
+Neither runs Lean or a model. The work is split so that each part can be tested without a run:
+
+- `reporting/suite/lean_determination.py` turns the run record and its bundles into one checked list, with
+  one decision for each finding. It fails if a finding is lost, doubled or changed.
+- `reporting/suite/lean_determination_pages.py` builds the page from that list, and
+  `reporting/linked_page.py` writes it as Markdown and HTML with the same content and links.
+- `reporting/suite/library_advisories.py` finds what the dependency job said about each library.
+- `reporting/lean_marks.py` adds the marks to a copy of a report. The renderers read the copy. The report
+  itself, and with it the JSON and SARIF, is never changed.
+- `jobs/lean_decisions.py` connects these to the inputs of the two jobs.
+
 ## Optional metadata branch (`job_lean_history`)
 
 [Declaration history](../operations/job_lean_history.md) is a separate, disabled-by-default

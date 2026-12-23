@@ -80,6 +80,8 @@ Relevant bounded procedures and design references:
   that each Lean statement says what its finding claims, and the `appsec-review lean check-statement` command.
 - [`operations/job_lean_determination.md`](operations/job_lean_determination.md) — how each claim is refuted,
   confirmed or left undecided, what the proof writer may see, and where the time and cost of each claim are recorded.
+- [`operations/job_final_report_publication.md`](operations/job_final_report_publication.md#lean-decisions) ? how the
+  reports show those decisions, the setting for refuted findings, and which files never carry a decision.
 - [`operations/independent-review-club.md`](operations/independent-review-club.md) — `job_independent_review_club` configuration, profile parity, read-only CLI inspection and telemetry; design in [`architecture/independent-review-club.md`](architecture/independent-review-club.md).
 - [`operations/inference-security-review.md`](operations/inference-security-review.md) — model selection and upgrade, local capacity overlay, and outcomes for the inference security review; design in [`architecture/inference-security-review.md`](architecture/inference-security-review.md).
 - [`operations/lead-severity-triage.md`](operations/lead-severity-triage.md) — deterministic-first severity ordering for scanner leads that reported no severity, its bounded Haiku fallback, audit artifact, and recovery.

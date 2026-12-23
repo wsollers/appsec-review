@@ -251,6 +251,58 @@ The [input contract](../architecture/job-input-contracts.md) confines this job t
 artifacts. Rendering does not grant payload retrieval access or bypass
 [signing enforcement](signing.md).
 
+## Lean decisions
+
+If the [Lean determination jobs](job_lean_determination.md) saved a run, this job writes one more page,
+`lean-decisions.md` and `lean-decisions.html`. It lists every finding that was given to Lean, from every
+source, with its decision. `final-report.{md,html,tex,pdf}` links to it and marks each of the review's own
+findings with its decision. With those jobs off, which is the default, every file stays byte for byte as
+it was.
+
+**On the page:**
+
+- Whether the run is incomplete, and why. An incomplete run says nothing about the findings it missed.
+- Counts by outcome, source, component and reason, and what the run cost. Refutations that rest on a
+  judged assumption are counted apart from the others.
+- Findings undecided for the same reason, in one group with the text of the reason once.
+- For each refuted finding, the statement and what it rests on, in separate groups: proved, judged by an
+  agent, described functions of the target, and libraries that are assumed to work as documented.
+- Links to the records behind each decision. They stay inside the run folder.
+- For each library, whether the run found known vulnerabilities. See below.
+
+**Refuted findings** always have their own section on the page. They also stay in the lists of the final
+report. To list them in a section of their own there, set:
+
+```toml
+[jobs.job_final_report_publication.settings]
+move_refuted_findings = true
+```
+
+`job_detailed_finding_report` has the same setting. It changes only where a finding is listed. Counts,
+ratings and publication status stay the same. A finding that became several claims counts as refuted only
+if all of them are.
+
+**No decision in files that another run can read.** `final-report.json`, `findings.sarif` and the exports
+made from them keep every finding and never mention a decision. They can be the input of a later run,
+whose agents must not see earlier decisions. The executive candidate reports have no decisions either.
+
+**Known vulnerabilities in libraries** are context and change no decision. The answer is one of:
+
+| Answer | Meaning |
+| --- | --- |
+| Known vulnerabilities, with IDs | `job_dependency_intelligence` matched this version. A match is a lead, not a confirmed vulnerability. |
+| None found | It looked this version up completely and nothing matched. |
+| Not looked up | It did not look, the version is unknown, or the lookup is incomplete. The page says which. |
+
+A library is matched only by its folder in the target or by its exact package URL. The copy that the
+build links from the system is not looked up yet ([T-5290](../TODO.md)).
+
+**When the job fails:** It stops if a finding is missing, has two decisions or differs from what the Lean
+jobs were given, or if the findings were read again after the Lean run was saved. In the last case, rerun
+the Lean jobs and then this one. Missing dependency records only make the page say that nothing was
+looked up.
+
+@WIRING@
 ## Gaps
 
 The projection retains the gate's limitation IDs and statements unchanged in report JSON.
