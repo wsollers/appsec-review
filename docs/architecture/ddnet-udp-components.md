@@ -70,7 +70,7 @@ other component uses them.
 | 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 58 | 58 | [published](../../data/lean/components/ddnet-udp-snapshot-20.2.1.json) |
 | 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 79 | 79 | [published](../../data/lean/components/ddnet-udp-connection-20.2.1.json) |
 | 6 | `server`: the server socket and its connections | `network_server` | 41 | 41 | not yet (T2c) |
-| 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 37 | 37 | not yet (T1e) |
+| 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 37 | 37 | [published](../../data/lean/components/ddnet-udp-client-20.2.1.json) |
 | 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 24 | [published](../../data/lean/components/ddnet-udp-console-20.2.1.json) |
 | 9 | `client-buffers`: the copies of the ring buffer template that the client's console, chat and graphs use | part of `ringbuffer.h` | 43 | 43 | not yet |
 
@@ -160,7 +160,7 @@ starts at an entry or at the whole program.
 | `snapshot` | Demo files, snapshots and acknowledged ticks from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotDelta::CreateDelta`, `CSnapshotStorage::Get`, `CSnapshotStorage::PurgeUntil` |
 | `connection` | Unpacked packets, and received data that is kept for later or sent on | `CNetConnection::Feed`. Kept or forwarded data passes through `QueueChunk`, `Flush`, `Update`, `Disconnect` and `ResumeConnection` |
 | `server` | Datagrams | `CNetServer::Recv` |
-| `client` | Datagrams | `CNetClient::Recv` |
+| `client` | Datagrams, the STUN servers in DDNet's info file | `CNetClient::Recv`, `CNetClient::Update`, `CNetClient::FeedStunServer`. What was received also decides what `Send`, `State` and `GetConnectivity` do |
 | `console` | TCP data | `CNetConsole::Update`, `CNetConsole::Recv`, `CNetConsole::Send` |
 
 Nothing is assumed about the values of these bytes. A published contract holds the exact list of entries.
