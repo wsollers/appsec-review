@@ -51,172 +51,353 @@ u8(this_ + {CUnpacker.m_Error}) ≤ 1
 # How many bytes are left to unpack.
 unread = "distance(ptr(this_ + {CUnpacker.m_pCurrent}), ptr(this_ + {CUnpacker.m_pEnd}))"
 
-# ------------------------------------------------------------------ what every component relies on
+# ------------------------------------------------------------- functions outside the UDP code
+#
+# One row for each. `symbol` is DDNet's own wrapper, whose body then gets no model, or with
+# `library = true` a library function that the UDP code calls itself. `system` names what a wrapper calls.
+# `lean` says what a statement may assume about a call, in the clauses of determination/outside.py. A row
+# without it says what no clause can, and a function that needs it stays undecided. `ends` marks a function
+# that stops the process. The generator writes that assumption itself.
+# {texts:} stands for: every pointer argument from the second on is a zero-terminated string.
 
-[[assumption]]
-id = "ASSERTIONS"
-kind = "library_behavior"
-guarantor = "library"
-statement = """`dbg_assert_imp` never returns. It logs the failed condition, calls the registered handler if there is one, and
-stops the process with `__builtin_trap`."""
-why = """src/base/dbg.cpp:21-50. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an
-intended stop and nothing after it runs."""
+[[outside]]
+symbol = "dbg_assert_imp"
+statement = "It logs the failed condition, calls the registered handler if there is one, and stops the process."
+why = """src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so
+a failed check is an intended stop and nothing after it runs."""
 refs = ["src/base/dbg.cpp:21-50", "src/base/dbg.h:27-34"]
-symbols = ["dbg_assert_imp"]
+ends = true
 
-[[assumption]]
-id = "LIBSTDCXX-ASSERTIONS"
-kind = "library_behavior"
+[[outside]]
+symbol = "_ZSt21__glibcxx_assert_failPKciS0_S0_"
+library = true
+statement = "It prints the failed condition and aborts the process."
+why = "Part of libstdc++. The headers call it because the build defines _GLIBCXX_ASSERTIONS."
+ends = true
+
+[[outside]]
+symbol = "_Z7dbg_msgPKcS0_z"
 guarantor = "library"
-statement = "`std::__glibcxx_assert_fail` never returns. It prints the failed condition and aborts the process."
-why = "Part of libstdc++. DDNet does not compile its body, so the build only shows that it is declared noreturn."
-system = ["_ZSt21__glibcxx_assert_failPKciS0_S0_"]
-
-[[assumption]]
-id = "LOGGING"
-kind = "library_behavior"
-guarantor = "library"
-statement = """The logging functions read their format string and arguments, build the line in a local buffer of their own, hand it
-to the installed logger and return nothing. A log call made while another is running on the same thread does nothing."""
-why = "src/base/log.cpp:76-140 and src/base/dbg.cpp:57-63."
-refs = ["src/base/log.cpp:76-140", "src/base/dbg.cpp:57-63"]
-symbols = ["_Z7dbg_msgPKcS0_z", "_Z7log_log5LEVELPKcS1_z", "_Z13log_log_color5LEVEL9LOG_COLORPKcS2_z"]
-
-[[assumption]]
-id = "LOG-REENTRY"
-kind = "environment"
-guarantor = "deployment"
-statement = """No installed logger calls back into the UDP code while a UDP function is logging. The server's own logger does so
-when a remote administrator or a console client receives log lines, so that case is not covered."""
-why = """CServerLogger::Log calls CServer::SendLogLine on the main thread (server_logger.cpp:14-42), which sends the line to
-logged-in administrators over the same UDP socket and to console clients (server.cpp:660-670, 1496-1515)."""
-refs = ["src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515"]
-with = "LOGGING"
+statement = """`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer
+after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected
+console client. With one, the server's logger sends the line on during the call, through the UDP or console code."""
+why = """dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread
+CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
+clients (server.cpp:660-670, 1496-1515). A nested log call does nothing."""
+refs = ["src/base/dbg.cpp:57-63", "src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515"]
 pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage"]
+lean = "returns; requires terminated(arg1) ∧ {texts:}"
 
-[[assumption]]
-id = "TEXT-FORMATTING"
-kind = "library_behavior"
+[[outside]]
+symbol = "_Z7log_log5LEVELPKcS1_z"
+guarantor = "library"
+statement = """`log_log` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer
+after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected
+console client. With one, the server's logger sends the line on during the call, through the UDP or console code."""
+why = """log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread
+CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
+clients (server.cpp:660-670, 1496-1515). A nested log call does nothing."""
+refs = ["src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515"]
+pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage"]
+lean = "returns; requires {texts:}"
+
+[[outside]]
+symbol = "_Z13log_log_color5LEVEL9LOG_COLORPKcS2_z"
+guarantor = "library"
+statement = "`log_log_color` works like `log_log`, with a color for the line."
+why = "src/base/log.cpp:76-140."
+refs = ["src/base/log.cpp:76-140"]
+
+[[outside]]
+symbol = "_Z10str_formatPciPKcz"
+system = ["vsnprintf"]
 guarantor = "library"
 repeated = "same"
-statement = """`str_format` and `str_format_v` write at most `buffer_size` bytes to the buffer, always end the text with a zero
-byte, change nothing else, and return the length of the text."""
+statement = """`str_format` writes to the first `buffer_size` bytes of the buffer and nowhere else, leaves a zero-terminated text there
+and returns its length. The size has to be positive. The format string and every pointer after it have to be
+zero-terminated strings."""
 why = "src/base/str.cpp:57-87 passes the size to vsnprintf and then shortens a cut-off UTF-8 character at the end."
 refs = ["src/base/str.cpp:57-87"]
-symbols = ["_Z10str_formatPciPKcz", "_Z12str_format_vPciPKcP13__va_list_tag"]
-system = ["vsnprintf"]
+lean = """returns; requires 0 < arg2.toInt ∧ {texts:}; changes arg1, arg2.toInt;
+ensures terminated(arg1) ∧ strlen(arg1) < arg2.toInt ∧ result.toInt = strlen(arg1)"""
 
-[[assumption]]
-id = "ADDRESS-TEXT"
-kind = "library_behavior"
+[[outside]]
+symbol = "_Z12str_format_vPciPKcP13__va_list_tag"
+system = ["vsnprintf"]
+guarantor = "library"
+statement = "`str_format_v` works like `str_format` and takes its arguments as a list."
+why = "src/base/str.cpp:57-70."
+refs = ["src/base/str.cpp:57-70"]
+
+[[outside]]
+symbol = "_Z12net_addr_strPK7NETADDRPcib"
 guarantor = "library"
 repeated = "same"
-statement = """`net_addr_str` writes the text of an IPv4 or IPv6 address, zero-terminated and at most `max_length` bytes long, and
-changes nothing else. For any other address type it stops the process."""
-why = "src/base/net.cpp:284-311. The text is written with str_format, and an unknown type fails an assertion."
-refs = ["src/base/net.cpp:284-311"]
-symbols = ["_Z12net_addr_strPK7NETADDRPcib"]
+statement = """`net_addr_str` writes the text of an address to the first `max_length` bytes of the buffer, zero-terminated, and changes
+nothing else. The size has to be positive. The address has to be an IPv4 or IPv6 address, with or without the flag that
+marks Teeworlds 0.7. Any other type would stop the process."""
+why = """src/base/net.cpp:248-311 writes the text with str_format. NETTYPE_IPV4 is 1, NETTYPE_IPV6 is 2 and NETTYPE_TW7 is 32
+(types.h:119-147). An unknown type fails an assertion."""
+refs = ["src/base/net.cpp:248-311", "src/base/types.h:110-176"]
+lean = """returns; requires 0 < arg3.toInt ∧ plain(arg1, {NETADDR.port} + 2)
+∧ (u32(arg1) = 1 ∨ u32(arg1) = 2 ∨ u32(arg1) = 33 ∨ u32(arg1) = 34); changes arg2, arg3.toInt;
+ensures terminated(arg2) ∧ strlen(arg2) < arg3.toInt"""
 
-[[assumption]]
-id = "CLOCK"
-kind = "library_behavior"
-guarantor = "operating_system"
-repeated = "differs"
-statement = """`time_get` returns nanoseconds of the steady clock since the process started. It is never negative and never
-smaller than an earlier result. Once ticks are used, it returns the same value until the next tick starts."""
-why = "src/base/time.cpp:20-45 reads std::chrono::steady_clock, which the C++ standard requires not to go backwards."
-refs = ["src/base/time.cpp:20-45"]
-symbols = ["_Z8time_getv"]
+[[outside]]
+symbol = "_Z8time_getv"
 system = ["_ZNSt6chrono3_V212steady_clock3nowEv"]
-
-[[assumption]]
-id = "RANDOM-SOURCE"
-kind = "library_behavior"
 guarantor = "operating_system"
 repeated = "differs"
-statement = """`secure_random_fill` fills exactly `length` bytes with values that nobody outside the process can predict, or stops
-the process."""
+statement = "`time_get` returns a number that is not negative and changes no memory of the UDP code."
+why = """src/base/time.cpp:20-45 returns nanoseconds of std::chrono::steady_clock since the process started. The result is also
+never smaller than an earlier one, but no condition can say so. Once ticks are used, it stays the same until the next tick
+starts."""
+refs = ["src/base/time.cpp:20-45"]
+lean = "returns; ensures 0 ≤ result.toInt"
+
+[[outside]]
+symbol = "_Z18secure_random_fillPvj"
+guarantor = "operating_system"
+repeated = "differs"
+statement = """`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else, or stops the process.
+Nobody outside the process can predict the values."""
 why = "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete."
 refs = ["src/base/secure.cpp:83-95"]
-symbols = ["_Z18secure_random_fillPvj"]
+lean = "returns; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)"
 
-[[assumption]]
-id = "UDP-RECEIVE"
-kind = "library_behavior"
+[[outside]]
+symbol = "_Z12net_udp_recvP18NETSOCKET_INTERNALP7NETADDRPPh"
+system = ["recvmmsg"]
 guarantor = "operating_system"
 repeated = "differs"
 statement = """`net_udp_recv` returns 0 when no datagram is waiting. Otherwise it returns the size of one datagram, from 1 to 1400,
-points `*data` at that many bytes and stores the sender's address in `*addr` with every unused byte zero. The bytes and
-the address are whatever the sender chose. They may be written, and they stay valid until the next call for the socket."""
-why = """src/base/net.cpp:1163-1240 with buffers of PACKETSIZE = 1400 bytes (net.cpp:49). recvmmsg cuts longer datagrams and
-does not report it. sockaddr_to_netaddr clears the address first (net.cpp:144)."""
-refs = ["src/base/net.cpp:47-60", "src/base/net.cpp:144-167", "src/base/net.cpp:1163-1240"]
-symbols = ["_Z12net_udp_recvP18NETSOCKET_INTERNALP7NETADDRPPh"]
-system = ["recvmmsg"]
+points `*data` at that many bytes inside the socket object, which may be written, and stores the sender's IPv4 or IPv6
+address in `*addr`. The bytes and the address are whatever the sender chose. The call may overwrite the whole socket object,
+`*addr` and `*data`, and changes nothing else."""
+why = """src/base/net.cpp:1163-1240 with buffers of PACKETSIZE = 1400 bytes in the socket (net.cpp:47-75). recvmmsg cuts longer
+datagrams. sockaddr_to_netaddr clears the address first (net.cpp:144-167). The bytes stay valid until
+the next call for the same socket."""
+refs = ["src/base/net.cpp:47-75", "src/base/net.cpp:144-167", "src/base/net.cpp:1163-1240"]
+lean = """returns; changes arg1, {NETSOCKET_INTERNAL}; changes arg2, {NETADDR}; changes arg3, 8;
+ensures 0 ≤ result.toInt ∧ result.toInt ≤ 1400 ∧ (0 < result.toInt → plain(arg2, {NETADDR.port} + 2)
+∧ (u32(arg2) = 1 ∨ u32(arg2) = 2) ∧ plain(ptr(arg3), result.toInt) ∧ writable(ptr(arg3), result.toInt)
+∧ 0 ≤ distance(arg1, ptr(arg3)) ∧ distance(arg1, ptr(arg3)) + result.toInt ≤ {NETSOCKET_INTERNAL})"""
 
-[[assumption]]
-id = "UDP-SEND"
-kind = "library_behavior"
-guarantor = "operating_system"
-repeated = "differs"
-statement = """`net_udp_send` reads `size` bytes from `data`, changes no memory of the UDP code and returns the number of bytes sent
-or -1. A datagram that was sent may be lost, repeated or reordered on the way."""
-why = "src/base/net.cpp:1052-1161 passes the bytes to sendto and only counts statistics. It accepts any size."
-refs = ["src/base/net.cpp:1038-1161"]
-symbols = ["_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi"]
+[[outside]]
+symbol = "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi"
 system = ["sendto"]
-
-[[assumption]]
-id = "SOCKETS"
-kind = "library_behavior"
 guarantor = "operating_system"
 repeated = "differs"
-statement = """Creating a socket returns a socket or null. Closing one releases it. The other socket functions read or change only the
-socket and the error number."""
-why = """src/base/net.cpp:658-734 (error number and blocking mode), 927-1036 (create), 1274-1282 (broken, close). The socket is
-an object of the base layer that the UDP code never looks into."""
-refs = ["src/base/net.cpp:658-734", "src/base/net.cpp:927-1036", "src/base/net.cpp:1274-1282"]
-symbols = [
-  "_Z14net_udp_create7NETADDR", "_Z13net_udp_closeP18NETSOCKET_INTERNAL", "_Z17net_udp_is_brokenP18NETSOCKET_INTERNAL",
-  "_Z20net_set_non_blockingP18NETSOCKET_INTERNAL", "_Z15net_would_blockv", "_Z9net_errnov", "_Z17net_error_messageB5cxx11v",
-]
-system = ["bind", "close", "ioctl", "socket"]
+statement = """`net_udp_send` reads `size` bytes from `data` and the address, changes no memory of the UDP code, and returns -1 or the
+number of bytes sent. The socket has to be a live object. A datagram that was sent may be lost, repeated or reordered on the
+way."""
+why = "src/base/net.cpp:1038-1161 passes the bytes to sendto and counts statistics."
+refs = ["src/base/net.cpp:1038-1161"]
+lean = """returns; requires writable(arg1, 1) ∧ plain(arg2, {NETADDR.port} + 2) ∧ plain(arg3, arg4.toInt);
+ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt"""
 
-[[assumption]]
-id = "TCP-SOCKETS"
-kind = "library_behavior"
+[[outside]]
+symbol = "_Z14net_udp_create7NETADDR"
+system = ["socket", "bind"]
 guarantor = "operating_system"
 repeated = "differs"
-statement = """`net_tcp_recv` returns 0 when the peer closed the connection, -1 on an error, and otherwise the number of bytes, at most
-`maxsize`, that it stored at `data`. The bytes are whatever the peer chose. `net_tcp_send` reads at most `size` bytes.
-The other functions change only sockets, and `net_tcp_accept` also stores the peer's address."""
-why = "src/base/net.cpp:1284-1448 passes everything to the socket calls of the operating system."
-refs = ["src/base/net.cpp:1284-1448"]
-symbols = [
-  "_Z14net_tcp_create7NETADDR", "_Z14net_tcp_listenP18NETSOCKET_INTERNALi", "_Z14net_tcp_acceptP18NETSOCKET_INTERNALPS0_P7NETADDR",
-  "_Z12net_tcp_recvP18NETSOCKET_INTERNALPvi", "_Z12net_tcp_sendP18NETSOCKET_INTERNALPKvi", "_Z13net_tcp_closeP18NETSOCKET_INTERNAL",
-]
-system = ["accept", "listen", "recv", "send"]
+statement = "`net_udp_create` returns a new socket object, or null if the operating system refuses."
+why = "src/base/net.cpp:927-1036."
+refs = ["src/base/net.cpp:927-1036"]
 
-[[assumption]]
-id = "SHA256"
-kind = "library_behavior"
+[[outside]]
+symbol = "_Z13net_udp_closeP18NETSOCKET_INTERNAL"
+system = ["close"]
+guarantor = "operating_system"
+statement = "`net_udp_close` closes the socket and releases its object."
+why = "src/base/net.cpp:1279-1282. No clause can say that a call releases an object, so nothing is assumed formally."
+refs = ["src/base/net.cpp:1279-1282"]
+
+[[outside]]
+symbol = "_Z17net_udp_is_brokenP18NETSOCKET_INTERNAL"
+guarantor = "operating_system"
+repeated = "differs"
+statement = """`net_udp_is_broken` tells whether the operating system has closed the socket. It changes no memory. The socket has to be a
+live object."""
+why = "src/base/net.cpp:1274-1277 returns a flag of the socket object."
+refs = ["src/base/net.cpp:1274-1277"]
+lean = "returns; requires readable(arg1, 1)"
+
+[[outside]]
+symbol = "_Z20net_set_non_blockingP18NETSOCKET_INTERNAL"
+system = ["ioctl"]
+guarantor = "operating_system"
+statement = """`net_set_non_blocking` changes only a setting of the operating system's socket, and returns any number. The socket has to
+be a live object."""
+why = "src/base/net.cpp:688-724. It logs an error if the setting cannot be changed."
+refs = ["src/base/net.cpp:688-724"]
+lean = "returns; requires readable(arg1, 1)"
+
+[[outside]]
+symbol = "_Z15net_would_blockv"
+guarantor = "operating_system"
+repeated = "differs"
+statement = "`net_would_block` returns 0 or 1 and changes no memory."
+why = "src/base/net.cpp:731-738 compares errno with EWOULDBLOCK, so the result depends on the socket call before it."
+refs = ["src/base/net.cpp:731-738"]
+lean = "returns; ensures 0 ≤ result.toInt ∧ result.toInt ≤ 1"
+
+[[outside]]
+symbol = "_Z9net_errnov"
+guarantor = "operating_system"
+repeated = "differs"
+statement = "`net_errno` returns any number and changes no memory."
+why = "src/base/net.cpp:658-665 returns errno."
+refs = ["src/base/net.cpp:658-665"]
+lean = "returns"
+
+[[outside]]
+symbol = "_Z17net_error_messageB5cxx11v"
+guarantor = "operating_system"
+repeated = "differs"
+statement = "`net_error_message` returns a new string that describes errno."
+why = "src/base/net.cpp:667-676."
+refs = ["src/base/net.cpp:667-676"]
+
+[[outside]]
+symbol = "_Z14net_tcp_create7NETADDR"
+system = ["socket", "bind"]
+guarantor = "operating_system"
+repeated = "differs"
+statement = "`net_tcp_create` returns a new socket object, or null if the operating system refuses."
+why = "src/base/net.cpp:1284-1322."
+refs = ["src/base/net.cpp:1284-1322"]
+
+[[outside]]
+symbol = "_Z14net_tcp_listenP18NETSOCKET_INTERNALi"
+system = ["listen"]
+guarantor = "operating_system"
+repeated = "differs"
+statement = "`net_tcp_listen` changes only the operating system's socket and returns 0 or -1. The socket has to be a live object."
+why = "src/base/net.cpp:1324-1336."
+refs = ["src/base/net.cpp:1324-1336"]
+lean = "returns; requires readable(arg1, 1); ensures -1 ≤ result.toInt ∧ result.toInt ≤ 0"
+
+[[outside]]
+symbol = "_Z14net_tcp_acceptP18NETSOCKET_INTERNALPS0_P7NETADDR"
+system = ["accept"]
+guarantor = "operating_system"
+repeated = "differs"
+statement = """`net_tcp_accept` returns -1 and stores null in `*new_sock` if no connection is waiting. Otherwise it returns a number that
+is not negative and stores a new socket object in `*new_sock` and the peer's IPv4 or IPv6 address in `*a`."""
+why = "src/base/net.cpp:1338-1382."
+refs = ["src/base/net.cpp:1338-1382"]
+lean = """returns; requires readable(arg1, 1); changes arg2, 8; changes arg3, {NETADDR}; creates;
+ensures -1 ≤ result.toInt ∧ (result.toInt = -1 → ptr(arg2) = null) ∧ (0 ≤ result.toInt → writable(ptr(arg2), 1)
+∧ plain(arg3, {NETADDR.port} + 2) ∧ (u32(arg3) = 1 ∨ u32(arg3) = 2))"""
+
+[[outside]]
+symbol = "_Z12net_tcp_recvP18NETSOCKET_INTERNALPvi"
+system = ["recv"]
+guarantor = "operating_system"
+repeated = "differs"
+statement = """`net_tcp_recv` returns -1 on an error, 0 when the peer closed the connection, and otherwise the number of bytes, at most
+`maxsize`, that it stored at `data`. The bytes are whatever the peer chose. It changes nothing but the first `maxsize` bytes
+there. The socket has to be a live object."""
+why = "src/base/net.cpp:1427-1441 passes everything to recv."
+refs = ["src/base/net.cpp:1427-1441"]
+lean = """returns; requires readable(arg1, 1); changes arg2, arg3.toInt;
+ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt ∧ (0 < result.toInt → plain(arg2, result.toInt))"""
+
+[[outside]]
+symbol = "_Z12net_tcp_sendP18NETSOCKET_INTERNALPKvi"
+system = ["send"]
+guarantor = "operating_system"
+repeated = "differs"
+statement = """`net_tcp_send` reads `size` bytes from `data`, changes no memory, and returns -1 or the number of bytes that the operating
+system took, at most `size`. The socket has to be a live object."""
+why = "src/base/net.cpp:1411-1425 passes everything to send."
+refs = ["src/base/net.cpp:1411-1425"]
+lean = """returns; requires readable(arg1, 1) ∧ plain(arg2, arg3.toInt);
+ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt"""
+
+[[outside]]
+symbol = "_Z13net_tcp_closeP18NETSOCKET_INTERNAL"
+system = ["close"]
+guarantor = "operating_system"
+statement = "`net_tcp_close` closes the socket and releases its object."
+why = "src/base/net.cpp:1443-1446. No clause can say that a call releases an object, so nothing is assumed formally."
+refs = ["src/base/net.cpp:1443-1446"]
+
+[[outside]]
+symbol = "SHA256_Init"
+library = true
 guarantor = "library"
 repeated = "same"
-statement = """`SHA256_Init`, `SHA256_Update` and `SHA256_Final` compute SHA-256. They read the given bytes, change only the state and
-the 32-byte result, and do not fail."""
-why = "They come from OpenSSL's libcrypto, which this build links. DDNet only wraps them (src/base/hash_openssl.cpp)."
-system = ["SHA256_Init", "SHA256_Update", "SHA256_Final"]
+statement = "`SHA256_Init` sets all 112 bytes of a SHA-256 state and changes nothing else."
+why = "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/base/hash_openssl.cpp)."
+refs = ["src/base/hash_openssl.cpp:1-40"]
+lean = "returns; changes arg1, {SHA256state_st}; ensures plain(arg1, {SHA256state_st})"
 
-[[assumption]]
-id = "STRING-APPEND"
-kind = "library_behavior"
+[[outside]]
+symbol = "SHA256_Update"
+library = true
 guarantor = "library"
 repeated = "same"
-statement = """`strncat` appends at most `n` bytes of the source string and a zero byte to the destination string, and changes nothing
-else."""
-why = "C standard library. The model has no rule for it yet."
-system = ["strncat"]
+statement = "`SHA256_Update` reads `len` bytes of data and changes only the state, which was set before and stays set."
+why = "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/base/hash_openssl.cpp)."
+refs = ["src/base/hash_openssl.cpp:1-40"]
+lean = """returns; requires plain(arg1, {SHA256state_st}) ∧ plain(arg2, arg3.toNat); changes arg1, {SHA256state_st}; ensures plain(arg1, {SHA256state_st})"""
+
+[[outside]]
+symbol = "SHA256_Final"
+library = true
+guarantor = "library"
+repeated = "same"
+statement = "`SHA256_Final` stores the 32 bytes of the result, may change the state, which was set before, and changes nothing else."
+why = "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/base/hash_openssl.cpp)."
+refs = ["src/base/hash_openssl.cpp:1-40"]
+lean = "returns; requires plain(arg2, {SHA256state_st}); changes arg1, 32; changes arg2, {SHA256state_st}; ensures plain(arg1, 32)"
+
+[[outside]]
+symbol = "MD5_Init"
+library = true
+guarantor = "library"
+repeated = "same"
+statement = "`MD5_Init` sets all 92 bytes of an MD5 state and changes nothing else."
+why = "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/base/hash_openssl.cpp)."
+refs = ["src/base/hash_openssl.cpp:1-40"]
+lean = "returns; changes arg1, {MD5state_st}; ensures plain(arg1, {MD5state_st})"
+
+[[outside]]
+symbol = "MD5_Update"
+library = true
+guarantor = "library"
+repeated = "same"
+statement = "`MD5_Update` reads `len` bytes of data and changes only the state, which was set before and stays set."
+why = "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/base/hash_openssl.cpp)."
+refs = ["src/base/hash_openssl.cpp:1-40"]
+lean = """returns; requires plain(arg1, {MD5state_st}) ∧ plain(arg2, arg3.toNat); changes arg1, {MD5state_st};
+ensures plain(arg1, {MD5state_st})"""
+
+[[outside]]
+symbol = "MD5_Final"
+library = true
+guarantor = "library"
+repeated = "same"
+statement = "`MD5_Final` stores the 16 bytes of the result, may change the state, which was set before, and changes nothing else."
+why = "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/base/hash_openssl.cpp)."
+refs = ["src/base/hash_openssl.cpp:1-40"]
+lean = """returns; requires plain(arg2, {MD5state_st}); changes arg1, 16; changes arg2, {MD5state_st};
+ensures plain(arg1, 16)"""
+
+[[outside]]
+symbol = "strncat"
+library = true
+guarantor = "library"
+repeated = "same"
+statement = """`strncat` appends at most `n` bytes of the source string and a zero byte to the destination string, returns the
+destination, and changes nothing else. Both have to be zero-terminated strings that do not overlap, with `n` + 1 writable
+bytes from the end of the destination string."""
+why = "C standard library. str_copy and str_append of the headers call it with the size of the destination."
+lean = """returns; requires terminated(arg1) ∧ terminated(arg2)
+∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1); changes arg1 + strlen(arg1), arg3.toNat + 1;
+ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat"""
 
 [[exclusion]]
 subject = "Calls that only the DDNet client makes"
@@ -300,8 +481,7 @@ kind = "caller_obligation"
 guarantor = "caller"
 statement = "The source of Compress is an array of `int`: it is aligned to 4 bytes, and its size is a multiple of 4."
 why = """CSnapshotDeltaBuffer is alignas(int32_t) (snapshot.h:82), and CreateDelta returns whole integers. Write pads the size to
-a multiple of 4 (demo.cpp:263-276). Its buffer is a plain local char array, which the x86-64 ABI aligns to 16 bytes, so
-its alignment comes from this build and not from the source."""
+a multiple of 4 (demo.cpp:263-276). Its buffer is a local array, which the x86-64 ABI aligns to 16 bytes."""
 refs = ["src/engine/shared/snapshot.h:82-89", "src/engine/server/server.cpp:1121-1132", "src/engine/shared/demo.cpp:258-278"]
 pins = ["direct_callers", "direct_callers:_ZN13CDemoRecorder5WriteEiPKvi"]
 
@@ -310,8 +490,8 @@ id = "DECOMPRESS-INTEGERS"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = "The destination of Decompress is an array of `int`: it is aligned to 4 bytes, and its size is a multiple of 4."
-why = """The only caller in this build passes CDemoPlayer::m_aChunkData, a char array of 64 KiB (demo.cpp:682). It is at offset
-{CDemoPlayer.m_aChunkData} of its class, so its alignment comes from this layout and not from its declaration."""
+why = """The only caller in this build passes CDemoPlayer::m_aChunkData, an array of 64 KiB (demo.cpp:682). In this build it is at
+offset {CDemoPlayer.m_aChunkData} of its class, a multiple of 4."""
 refs = ["src/engine/shared/demo.h:122-133", "src/engine/shared/demo.cpp:666-688"]
 pins = ["direct_callers"]
 
@@ -332,8 +512,8 @@ pins = ["direct_callers", "function_closure:_ZN10CNetServer4RecvEP9CNetChunkPi"]
 id = "NO-ANTIBOT-MODULE"
 kind = "environment"
 guarantor = "deployment"
-statement = """The server is built without an antibot module, so no module hands packets to the unpacker or changes received ones. The
-size that such a module reports for a packet of its own would not be checked by the server's source."""
+statement = """The server is built without an antibot module, so no module hands packets to the unpacker or changes received
+ones."""
 why = """CMakeLists.txt:123 turns the ANTIBOT option off by default, and then CAntibot::OnEngineSimulateClientMessage always
 returns false (antibot.cpp:266). It is the only other source of packets (server.cpp:3140-3153)."""
 refs = ["CMakeLists.txt:123", "src/engine/server/antibot.cpp:202-266", "src/engine/server/server.cpp:3140-3153"]
@@ -427,7 +607,7 @@ pins = ["program"]
 id = "ADDED-STRING"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """AddString gets a zero-terminated string that is not part of the packer. The callers do not check whether it fits."""
+statement = "AddString gets a zero-terminated string that is not part of the packer."
 why = """The callers pass literals, members and configuration strings that are always terminated, and strings that an unpacker
 returned."""
 refs = ["src/engine/server/server.cpp:879-930", "src/engine/server/server.cpp:2742-2805", "src/game/server/teehistorian.cpp:490-500"]
@@ -438,7 +618,7 @@ id = "ADDED-DATA"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = """AddRaw gets `Size` readable bytes that are not part of the packer's buffer, and `Size` is not negative. A null pointer is
-passed only with size 0. The callers do not check whether the data fits."""
+passed only with size 0."""
 why = """The callers pass sizeof of an object, the size of a vector or of another packer, or a chunk that was cut to the size of its
 source (server.cpp:1141-1165, 1442-1466). An empty vector may give a null pointer (server.cpp:2769-2799)."""
 refs = ["src/engine/server/server.cpp:1141-1167", "src/engine/server/server.cpp:1434-1470", "src/engine/server/server.cpp:2742-2805", "src/game/server/teehistorian.cpp:490-500"]
@@ -569,15 +749,13 @@ subject = "Calls of GetUncompressedInt and GetUncompressedIntOrDefault"
 reason = "Nothing in this build calls them, so they are not entries, and no caller supports the conditions on them."
 
 [[component.exclusion]]
-subject = "Pointers formed before they are compared with the end of a buffer"
-reason = """GetUncompressedInt, GetRaw, AddRaw and AddString add the requested size to the current position and compare the result
-with the end afterwards. The C++ standard defines the sum only up to the end of the buffer. The compiled code marks the
-addition as in bounds, and the model checks it, so this contract leaves open whether it counts as a failure."""
+subject = "Pointer arithmetic that leaves a buffer without reading or writing there"
+reason = """The compiled code marks additions to a pointer as in bounds, and the model checks that. This contract leaves open whether
+such an addition alone counts as a failure."""
 
 [[component.exclusion]]
-subject = "Whether AddString is called on a packer whose buffer is completely full"
-reason = """AddString always adds a terminating zero, so it relies on one free byte. The callers do not state how much they have
-added before, so no condition says that a byte is free. Whether a call without one can happen is not settled here."""
+subject = "How much of a packer's buffer is free when something is added"
+reason = "Not established from the source, so no condition mentions it."
 
 [[component]]
 id = "packet"
