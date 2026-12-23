@@ -170,6 +170,8 @@
             "truth",
             "number",
             "pointer",
+            "bits64",
+            "double",
             null
           ]
         },

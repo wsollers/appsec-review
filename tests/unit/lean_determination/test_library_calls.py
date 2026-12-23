@@ -1,6 +1,8 @@
 """How a function of a described library is read, and what is refused."""
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from appsec_review.lean.determination.expressions import ExpressionError, say, show
@@ -114,6 +116,27 @@ def test_a_call_need_not_return_where_the_description_rules_it_out() -> None:
     assert "kind' mem' arg1) = " in ways["Returns3"] and "paper'" in ways["Returns3"] and "wood'" in ways["Throws3"]
     ways = _ways("returns or throws; alters box(arg1); ensures old(kind(arg1)) = paper ∧ kind(arg1) = wood")
     assert "paper'" in ways["Returns3"] and "wood'" not in ways["Returns3"]
+
+
+def test_question_can_have_a_number_of_64_bits_or_a_double_as_its_answer() -> None:
+    def asks(raw: dict[str, Any]) -> None:
+        for name, result in (("serial", "bits64"), ("weight", "double")):
+            raw["terms"]["questions"].append({"name": name, "parameters": [{"name": "b", "type": "box"}],
+                                              "meaning": "A value.", "result": result})
+
+    module = library_module(box(asks)[1])
+    call = LibraryCall.read("external:f", Signature.of("f", "{ i64, double } (ptr)"), ("caller",), (
+        "returns; requires box(arg1) ∧ trunc(weight(arg1)) < 5; "
+        "ensures result.1.toInt = serial(arg1).toInt ∧ serial(arg1).toNat < 9 ∧ result.2 = weight(arg1)"), module.words)
+    text = "\n".join(call.definitions(0))
+    assert "BitVec.toInt (library_box_1'.serial' after' arg1)" in text and "(library_box_1'.weight' mem' arg1)).trunc" in text
+    assert "(serial : BitVec 64)" in module.source and "(weight : CxxModel.Fp 64)" in module.source
+    changed = LibraryCall.read("external:f", Signature.of("f", "void (ptr)"), ("caller",), (
+        "returns; alters box(arg1); ensures serial(arg1).toNat = old(serial(arg1).toNat)"), module.words)
+    assert "serial(arg1).toNat = old(serial(arg1).toNat)" in show(changed.ensures, False)
+    for wrong in ("serial(arg1) = 1", "weight(arg1) < weight(arg1)", "weight(arg1).toInt = 1"):
+        with pytest.raises(ExpressionError):
+            LibraryCall.read("external:f", Signature.of("f", "void (ptr)"), ("caller",), f"returns; requires {wrong}", module.words)
 
 
 def test_text_that_only_has_to_be_there() -> None:
