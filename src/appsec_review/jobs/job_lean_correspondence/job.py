@@ -94,7 +94,7 @@ class _Round:
         self.inventories = context.inputs(LEAN_SNAPSHOT_INVENTORY)
         self.saved = SavedModels(
             {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)},
-            Path(context.run_root), self.shared)
+            Path(context.run_root))
         self.receipts = 0
 
     def component(self, folder: str, contract: ComponentContract) -> Component:
@@ -151,7 +151,7 @@ def _component(work: _Round, item: Component, budget: Budget) -> tuple[Component
 
     def start() -> Comparisons:
         comparisons = start_comparisons(
-            state, harness, saved, work.saved.program(item.contract.contract_id, item.manifest),
+            state, harness, saved, work.saved.program(item.manifest),
             work.saved.compiled(item.folder, Path(work.unit.unit_root) / "no-compiled-models"), scratch,
             work.shared, Path(context.repository_root), Path(context.run_root), work.resolved,
             lambda receipt: work.keep_receipt(item.folder, receipt))

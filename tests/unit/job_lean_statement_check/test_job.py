@@ -128,15 +128,18 @@ def test_an_answer_other_than_yes_is_published_and_the_job_succeeds(tmp_path: Pa
     done = run(tmp_path, inputs(), about(CheckSubject.LEAN_STATEMENT, answer))
     assert (done.unit["terminal_status"], done.unit["gaps"]) == ("SUCCEEDED", [])
     assert sorted((row.subject_id, row.answer.value) for row in done.checks) == [
-        ("caller-length", "yes"), ("proposition:FINDING-1", answer), ("proposition:FINDING-2", answer)]
+        ("caller-length", "yes"), ("caller-length", "yes"),
+        ("proposition:FINDING-1", answer), ("proposition:FINDING-2", answer)]
 
 
 def test_an_assumption_of_two_findings_is_asked_about_once(tmp_path: Path) -> None:
     done = run(tmp_path, inputs())
     (record,) = done.items
-    assert len(done.model.requests) == 3 == len(done.documents(A.LEAN_STATEMENT_CHECK_REQUEST))
-    assert [row.disposition for row in record.items] == [Disposition.GENERATED] * 3
-    assert sum(row.cost.model_calls for row in record.items) == 3
+    assert len(done.model.requests) == 4 == len(done.documents(A.LEAN_STATEMENT_CHECK_REQUEST))
+    assert [row.disposition for row in record.items] == [Disposition.GENERATED] * 4
+    assert sum(row.cost.model_calls for row in record.items) == 4
+    assert {row.subject for row in record.items} == {
+        "proposition:FINDING-1", "proposition:FINDING-2", "caller-length", "assumption_kind:caller-length"}
 
 
 def test_a_failed_call_affects_only_its_own_finding(tmp_path: Path) -> None:
@@ -207,10 +210,10 @@ def test_a_question_that_two_components_need_is_asked_and_paid_for_once(tmp_path
              A.LEAN_MODEL_MANIFEST: {
                  f"{row.manifest_id}/model-manifest.json": row.to_dict() for row in (scene.manifest, manifest)}}
     done = run(tmp_path, files)
-    assert len(done.model.requests) == 3 and len(done.items) == 2
+    assert len(done.model.requests) == 4 and len(done.items) == 2
     shared = [row for record in done.items for row in record.questions if row.subject is CheckSubject.ASSUMPTION]
     assert sorted((row.counted_under, row.cost.model_calls) for row in shared if row.counted_under) == [("other", 0)]
-    assert sum(row.cost.model_calls for record in done.items for row in record.questions) == 3
+    assert sum(row.cost.model_calls for record in done.items for row in record.questions) == 4
 
 
 def test_the_command_asks_the_same_about_the_files_the_job_read(tmp_path: Path) -> None:
@@ -225,7 +228,7 @@ def test_the_command_asks_the_same_about_the_files_the_job_read(tmp_path: Path) 
     add_parser(parser.add_subparsers())
     check_statements(parser.parse_args(["lean", "check-statement", *options]), configuration)
     requests = sorted((tmp_path / "command" / A.LEAN_STATEMENT_CHECK_REQUEST.name).glob("*.json"))
-    assert len(requests) == 3
+    assert len(requests) == 4
     assert done.documents(A.LEAN_STATEMENT_CHECK_REQUEST) == {row.name: json.loads(row.read_bytes()) for row in requests}
 
 

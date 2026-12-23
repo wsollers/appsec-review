@@ -17,7 +17,7 @@ from appsec_review.lean.determination.acceptance import (
     undecided,
 )
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import BuildDifference, Precondition
+from appsec_review.lean.determination.component import BuildDifference, Precondition, Program
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import Cost, SourceLocation
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
@@ -379,7 +379,40 @@ def test_a_decision_names_the_differences_from_the_deployed_program_that_it_rest
     assert check_determination(result, row, proposition, state) == ()
     silent = replace(result, build=replace(result.build, rests_on=()))
     assert check_determination(silent, row, proposition, state) == (
-        "result does not say which build it is about and how the deployed program differs",)
+        "result does not say which build and programs it is about and how the deployed program differs",)
+
+
+SERVER = Program("server", PATH, True, None)
+READER = SourceLocation(PATH, 4, None, None, "read_u16", sha("line"))
+
+
+@pytest.mark.parametrize("programs, subject, problem", [
+    ((), None, "the contract does not say which programs contain this code and whether their callers were checked"),
+    ((SERVER, Program("client", PATH, False, None)), "client",
+     "program client contains this code, but its callers were not checked"),
+    ((SERVER, Program("client", "src/client.cpp", True, ("parse",))), "client",
+     "program client contains this code, but the analysed build has no main function in src/client.cpp"),
+    ((SERVER, Program("reader", PATH, False, ("read_u16",))), None, None),
+], ids=["nothing-listed", "not-checked", "main-not-built", "other-code"])
+def test_a_refutation_that_relies_on_callers_needs_them_checked_in_every_program_with_the_code(
+        programs: tuple[Program, ...], subject: str | None, problem: str | None) -> None:
+    target, row, proposition, state = case(Target(programs=programs))
+    result = refuted(target, row, proposition)
+    assert check_determination(result, row, proposition, state) == ((problem,) if problem else ())
+    assert result.build and set(result.build.programs) == {item.program_id for item in programs} - {"reader"}
+    # A failure that was seen in the native code does not rest on what other callers do.
+    assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()
+    open_ = reopened(result, R.CALLERS_NOT_COVERED, subject, remaining_effects=())
+    assert check_determination(closed(open_), row, proposition, state) == (
+        () if problem else ("nothing shows that None is callers_not_covered",))
+
+
+def test_a_refutation_that_relies_on_no_caller_holds_in_every_program() -> None:
+    target = Target(programs=())
+    row = claim(target, locations=(READER,))
+    proposition = freeze(target, row, function_id="read_u16")
+    state = target.checked(row, proposition)
+    assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
 
 
 def test_a_refutation_that_accepts_an_exception_says_that_one_may_still_happen() -> None:

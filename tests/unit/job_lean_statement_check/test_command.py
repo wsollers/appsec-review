@@ -40,7 +40,7 @@ def test_every_answer_is_written_beside_its_request(tmp_path: Path) -> None:
     report = check_statements(arguments(tmp_path, "--output", str(output)), configuration, infer=model)
     requests, responses = (written(output, f"lean_statement_check_{name}") for name in ("request", "response"))
     checks = [StatementCheck.from_mapping(row) for row in written(output, "lean_statement_check").values()]
-    assert sorted(row.answer.value for row in checks) == ["no", "yes"] and report["unanswered"] == []
+    assert sorted(row.answer.value for row in checks) == ["no", "yes", "yes"] and report["unanswered"] == []
     for row in checks:
         assert StatementCheckRequest.from_mapping(requests[row.request_sha256]).identity_sha256 == row.request_sha256
         assert canonical_json_sha256(responses[row.response_sha256]) == row.response_sha256
@@ -58,9 +58,11 @@ def test_a_failed_call_leaves_only_its_own_question_open(tmp_path: Path) -> None
     output = tmp_path / "out"
     model = Model(lambda request: ProviderError("down") if request["finding"] else says())
     report = check_statements(arguments(tmp_path, "--output", str(output)), configuration, infer=model)
-    assert [row["category"] for row in report["unanswered"]] == ["provider_error"]
-    assert [row["id"] for row in report["answers"]] == ["caller-length"]
-    assert len(written(output, "lean_statement_check_request")) == 2
+    assert [(row["question"], row["category"]) for row in report["unanswered"]] == [
+        ("lean_statement", "provider_error")]
+    assert sorted((row["subject"], row["id"]) for row in report["answers"]) == [
+        ("assumption", "caller-length"), ("assumption_kind", "caller-length")]
+    assert len(written(output, "lean_statement_check_request")) == 3
 
 
 def test_earlier_output_is_kept_instead_of_asked_again(tmp_path: Path) -> None:
@@ -68,7 +70,7 @@ def test_earlier_output_is_kept_instead_of_asked_again(tmp_path: Path) -> None:
     check_statements(arguments(tmp_path, "--output", str(first)), configuration, infer=model)
     report = check_statements(arguments(tmp_path, "--earlier", str(first), "--output", str(second)), configuration,
                               infer=model)
-    assert len(model.requests) == 2 and all(row["kept"] for row in report["answers"])
+    assert len(model.requests) == 3 and all(row["kept"] for row in report["answers"])
     assert written(second, "lean_statement_check") == written(first, "lean_statement_check")
 
 

@@ -1,6 +1,6 @@
 ---
 name: lean-statement-check
-description: Answer whether one formal statement, harness, assumption or list of input limits matches its finding and the supplied source.
+description: Answer one question about a formal statement, harness, assumption or list of input limits by comparing it with its finding and the supplied source.
 metadata:
   audience: runtime-worker
 ---
@@ -14,7 +14,7 @@ metadata:
 - `finding`: what was reported, in its own words, with its lines. It is null when the question is not about one finding.
 - `formal_text` and `formal_context`: the exact statement or harness, and the definitions it uses.
 - `reading`: the same statement in plain sentences, worked out from its parts. For a question about limits, the call in question and what calls it from outside the source.
-- `conditions`: what the statement relies on. For an assumption or a state, the one condition you are asked about. For limits, every limit that is listed.
+- `conditions`: what the statement relies on. For an assumption or a state, the one condition you are asked about. For limits, every limit that is listed. For an assumption's kind, first the condition you are asked about, then facts that you take as true.
 - `excerpts`: source lines with their real line numbers.
 - `omitted`: source that belongs here and was left out.
 
@@ -35,22 +35,49 @@ You are not asked whether the statement is true. A statement that is false, but 
 3. Inputs. Every input the finding describes is allowed by the statement. Allowing more is fine. A limit that leaves out a case the finding describes is a `no`.
 4. Conditions. None of them simply assumes that the reported failure does not happen, or that the input the finding describes never arrives. Whether each condition is true is asked separately, so do not judge that here.
 5. Text. `formal_text` says what `reading` says, as far as the definitions given let you check.
+6. Endings. `reading` says so when the statement also accepts that the function throws, or that the whole program stops. Such a statement rules out only what happens before that. If the finding could mean the exception or the stop itself, in any words, the answer is `no`. A crash, a failed assertion, a service that ends and requests that are no longer served are all ways to say it. For a stop, look at each function that `reading` names as ending the program. If the program can run on after such a stop, because the function jumps away or throws, or ends only its own thread, the answer is `no` too. A call that puts another program in place of this one, such as `execv`, does end it. Some of these functions can also return, for example after an error. That is not a reason for a `no`, unless `reading` says that they never return.
 
 When a finding is vague about one part, use the plainest meaning of its words and say which meaning you used.
 
 ## When the Subject Is `assumption`
 
-The question takes one of three forms.
+The question takes one of four forms.
 
 - Does the source make the condition true? Go through every place the condition covers. For a condition on callers, check each caller shown. One caller that can break it is a `no`. If `omitted` names a caller, or other source that could break the condition, the answer is `cannot_tell`.
 - Is the condition about something outside the source? Library behavior, compiler behavior, the operating system and callers outside this code are outside. If the condition describes what this code itself does, it is a `no`. If something shown contradicts it, it is a `no`. You are not asked to prove that the outside party keeps its promise.
 - Do the source and what it calls outside together make the condition true? This is asked about a function of this code that wraps an outside call. Read the function's body line by line. Take the documented behavior of the outside call as given, and check that everything the function adds before and after the call fits the condition. What the function returns or changes when the outside call fails has to fit too.
+- Is a fact about an object kept by the listed functions alone? `reading` lists the functions that make it true, keep it and end it. Whether each of those really does that is proved separately, so do not judge it. Look for everything else: another function that writes to what the fact speaks of, code that creates, copies or moves the object some other way, and code that uses it after an ending function. Any of these is a `no`. A private member can be written only by the members and friends of its class, so when all of those are listed, code that is not shown cannot break the fact. If a function has its own words for the fact, they must say the same thing about the same object at the moment that function ends.
 
 For a condition about other threads or signal handlers, `omitted` says how this code was searched for them and what was found. Decide for each one found whether it can run at the same time as the function, and whether it changes memory the function uses. One that can do both is a `no`. A thread that has always ended before the function starts does not count, and neither does anything in a different program with its own `main`. The search covered every function that could be compiled, so one that it did not find starts no thread and installs no handler. That its body is not shown is no reason for `cannot_tell`. Libraries were judged by function names only, so if something shown calls a library function that you know runs this code in another thread, count that thread too. A file that `omitted` says could not be compiled was not searched.
 
-If `reading` is given, it is what the condition's `lean_expr` says about an outside function, and it is what the statement uses. Judge that text, not only the words in `statement`. Answer `no` if it promises something that the function's documentation does not, such as a narrower result, less changed memory, or a return where the function can fail to return.
+If `reading` is given, it is what the condition's `lean_expr` says about an outside function, and it is what the statement uses. Judge that text, not only the words in `statement`. Answer `no` if it promises something that the function's documentation does not, such as a narrower result, less changed memory, or a return where the function can fail to return. Two promises are easy to get wrong:
+
+- That the function releases an object. It must release exactly that object, every time it is called, and nothing else.
+- That an object did not exist before the call. A function that returns the same pointer each time, such as one that hands out a static buffer, does not do that.
 
 A condition that no shown code depends on can still be a fair description of something outside. That alone is not a reason for `no` or `cannot_tell`.
+
+## When the Subject Is `assumption_kind`
+
+Two kinds of conditions are treated differently. One that somebody outside the checked functions sees to is settled by reading the source. One that is true because of what the program stored earlier has to be proved. You decide which kind the first condition is. You are not asked whether it is true.
+
+Judge `lean_expr` when it is given, because that is what gets used. The words around it may call something a duty of the caller when the expression speaks about stored values. Take the expression apart. For each part, ask what puts it in place for the call that relies on it.
+
+These are the guarantor's own doing:
+
+- the values of the arguments, and how they relate to each other. How the caller came by a value it passes does not matter, even if it reads the value from a field or a global variable;
+- the memory an argument points to: that it is there, large enough, aligned, alive and apart from other memory;
+- the contents of data that is made ready for this one call, such as a text that was received, copied or terminated and is now passed on, or a variable or struct that the calling function sets itself before it passes the address. It does not matter that the caller used another function or a static buffer for that;
+- that an object exists as memory before its functions run and until they end;
+- the order of calls, when the condition says nothing about what the earlier call left behind;
+- a limit of the operating system, the compiler or the way the program is built and started.
+
+These are stored earlier, and one such part makes the answer `no`. A part belongs here only if the condition itself speaks about the stored value:
+
+- what a constructor or another function put into an object that a later call works on: that a field is initialized, stays below a bound, fits another field, or still holds the pointer it was given. In C such an object is an ordinary argument, for example a struct that one function sets up and others use;
+- what an earlier call put into a global variable, a table or a cache that a later call reads.
+
+The other conditions are facts that you take as true. A part that follows from them is settled and does not make the answer `no`. That an expression mentions the object is not enough for a `no` either: a condition that the passed text does not overlap the object is about the text.
 
 ## When the Subject Is `input_limits` or `harness_limits`
 
@@ -74,6 +101,10 @@ For `harness`, compare place, failure and inputs as for a statement. The harness
 For `harness_condition`, decide whether the one limit, assumption or state holds in every case the source allows. One that leaves out a case the finding describes is a `no`.
 
 For `harness_setup`, the test puts the program in one state before the call. Decide whether the program can get into that state by running its own code. It does not have to be the usual state. A state that the constructors, setters or checks shown rule out is a `no`.
+
+## When the Subject Is `outside_answer`
+
+A test replaced a function outside this program with a stand-in that gave one fixed answer. `reading` lists the function, its arguments, the answer, and what the stand-in wrote to memory. Decide from the function's documentation whether the real function can give exactly that when it is called with those arguments. It does not have to be likely. Check that the result fits what was written, for example that a length matches the bytes, and that an error is one the function can report. If the documentation leaves it open, answer `cannot_tell`.
 
 ## The Reason
 

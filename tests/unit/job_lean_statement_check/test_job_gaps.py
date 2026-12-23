@@ -2,17 +2,22 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from appsec_review.inference import ModelResult, ProviderError
 from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_statement_check.records import QuestionResult
 from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
+from appsec_review.lean.determination.vocabulary import CheckSubject
 from appsec_review.lean.statement_check_cli import add_parser, check_statements
 from tests.unit.job_lean_statement_check import scene, test_job
+from tests.unit.job_lean_statement_check.scene import says
 from tests.unit.job_lean_statement_check.test_job import FINDINGS, inputs, run
 from tests.unit.lean_determination.examples import freeze
 
@@ -56,3 +61,13 @@ def test_the_job_and_the_command_leave_out_the_same_source(
                   for row in (tmp_path / "command" / A.LEAN_STATEMENT_CHECK_REQUEST.name).glob("*.json")}
     assert any("read_u16" in json.dumps(row["omitted"]) for row in by_command.values())
     assert done.documents(A.LEAN_STATEMENT_CHECK_REQUEST) == by_command
+
+
+def test_an_assumption_whose_kind_stays_open_is_named_apart_from_the_assumption_itself(tmp_path: Path) -> None:
+    def choose(request: Mapping[str, Any]) -> ModelResult | Exception:
+        return ProviderError("down") if request["subject"] == CheckSubject.ASSUMPTION_KIND.value else says()
+
+    done = run(tmp_path, inputs(), scene.Model(choose))
+    (gap,) = done.unit["gaps"]
+    assert gap["scope_id"] == "assumption_kind:caller-length" and gap["scope_id"] in gap["reason"]
+    assert ("caller-length", CheckSubject.ASSUMPTION) in {(row.subject_id, row.subject) for row in done.checks}
