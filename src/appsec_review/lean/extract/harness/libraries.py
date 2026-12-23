@@ -13,6 +13,7 @@ import shutil
 import struct
 import subprocess
 from collections import deque
+from itertools import takewhile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -21,6 +22,8 @@ SHARED_OBJECT = 3
 FUNCTIONS = frozenset("TWi")
 IMPORTED = frozenset("Uwv")
 NEEDED = re.compile(r"\(NEEDED\).*\[(.+)\]")
+SEARCHED = re.compile(r"\((RPATH|RUNPATH)\).*\[(.*)\]")
+ORIGIN = re.compile(r"\$(?:ORIGIN\b|\{ORIGIN\})")
 
 
 def run(*argv: str) -> str:
@@ -170,9 +173,23 @@ def located(sonames: list[str], places: list[str]) -> dict[str, str | None]:
     return found
 
 
+def named_folders(dynamic: str, path: str) -> list[str]:
+    """Where a library itself says that the ones it asks for are. ``RPATH`` only counts without a ``RUNPATH``."""
+    said = dict(SEARCHED.findall(dynamic))
+    rows = said.get("RUNPATH", said.get("RPATH", "")).split(":")
+    return [ORIGIN.sub(lambda _: os.path.dirname(path), row) for row in rows if row]
+
+
 def needed(path: str, places: list[str]) -> dict[str, str | None]:
-    """The libraries that a shared library asks for, each with its file if the image has it."""
-    return located(NEEDED.findall(read("/usr/bin/readelf", "--wide", "-d", path)), [os.path.dirname(path), *places])
+    """The libraries that a shared library asks for, each with its file if the image has it.
+
+    The folders that the library names come first, as in the loader. After one that only the loader can work out,
+    such as ``$LIB``, a file found elsewhere could be the wrong one.
+    """
+    dynamic = read("/usr/bin/readelf", "--wide", "-d", path)
+    named = named_folders(dynamic, path)
+    clear = list(takewhile(lambda folder: "$" not in folder, named))
+    return located(NEEDED.findall(dynamic), clear if len(clear) < len(named) else [*named, os.path.dirname(path), *places])
 
 
 def imports(request: dict) -> dict:

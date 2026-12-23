@@ -207,6 +207,28 @@ def test_a_library_of_every_program_comes_before_a_stand_in(monkeypatch: pytest.
 # The job.
 
 
+@pytest.mark.parametrize(("said", "found"), [
+    (("(RUNPATH)  Library runpath: [{0}/other:{0}/deep]",), "deep"),
+    (("(RPATH)  Library rpath: [{0}/deep]",), "deep"),
+    (("(RPATH)  Library rpath: [{0}/deep]", "(RUNPATH)  Library runpath: [{0}/other]"), "system"),
+    (("(RUNPATH)  Library runpath: [$ORIGIN/../deep]",), "deep"),
+    (("(RUNPATH)  Library runpath: [${{ORIGIN}}/../deep]",), "deep"),
+    (("(RUNPATH)  Library runpath: [{0}/deep:/usr/$LIB]",), "deep"),
+    (("(RUNPATH)  Library runpath: [/usr/$LIB:{0}/deep]",), None),
+    ((), "system"),
+], ids=("runpath", "rpath", "runpath-replaces-rpath", "origin", "origin-in-braces", "found-before-unknown", "unknown-folder", "none"))
+def test_a_library_can_name_the_folders_of_those_it_needs(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, said: Sequence[str], found: str | None) -> None:
+    for folder in ("own", "other", "deep", "system"):
+        (tmp_path / folder).mkdir()
+    for folder in ("deep", "system"):
+        (tmp_path / folder / "libdeep.so").touch()
+    rows = [" 0x01 (NEEDED)  Shared library: [libdeep.so]", *(f" 0x1d {row.format(tmp_path)}" for row in said)]
+    monkeypatch.setattr(inside, "read", lambda *argv: "\n".join(rows))
+    got = inside.needed(str(tmp_path / "own" / "libtop.so"), [str(tmp_path / "system")])
+    assert got == {"libdeep.so": found and str((tmp_path / found / "libdeep.so").resolve())}
+
+
 def limited(bench: Bench) -> dict[str, Any]:  # noqa: F811
     """The contract with a shared description of ``puts`` that holds while nothing uses ``setvbuf``."""
     library = LibraryDescriptions(
