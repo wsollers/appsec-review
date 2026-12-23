@@ -130,6 +130,8 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         return CarryDecision(None, "the earlier result never reached a proposition")
     if previous.undecided_reason is UndecidedReason.TOOL_FAILURE:
         return CarryDecision(None, "the earlier attempt failed")
+    if previous.undecided_reason is UndecidedReason.NOT_REACHED:
+        return CarryDecision(None, "the time of the earlier run ended before anyone looked for a proof")
     if previous.undecided_reason is UndecidedReason.WAITING_FOR_RECHECK:
         return CarryDecision(None, "the claim is still waiting to be checked again")
     if previous.undecided_reason is UndecidedReason.INTERNAL_FACT_NOT_PROVED and any(

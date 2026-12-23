@@ -359,6 +359,7 @@ class UndecidedReason(StrEnum):
     CORRESPONDENCE_DISAGREES = "correspondence_disagrees"
     NO_PROOF_OR_COUNTEREXAMPLE = "no_proof_or_counterexample"
     RESOURCE_LIMIT = "resource_limit"
+    NOT_REACHED = "not_reached"
     STATEMENT_NOT_BOUND = "statement_not_bound"
     STATEMENT_NOT_ACCEPTED = "statement_not_accepted"
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
