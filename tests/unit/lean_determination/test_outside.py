@@ -235,7 +235,7 @@ def test_function_that_no_assumption_describes_is_named() -> None:
     assert "external:clock" not in refusal.explanation
 
 
-@pytest.mark.parametrize("compiled", ["i32 (ptr, ...)", "void (ptr, i128)", "double (double)", "{ ptr, i64 } (i32)"])
+@pytest.mark.parametrize("compiled", ["i32 (ptr, ...)", "void (ptr, i128)", "double (double)", "{ ptr, i64, i8 } (i32)", "{ double, i64 } (i32)"])
 def test_value_without_a_meaning_in_the_language_is_refused(compiled: str) -> None:
     refusal = why(calling("returns", compiled))
     assert refusal.reason is R.PROPERTY_NOT_EXPRESSIBLE and f"recv is compiled as {compiled}" in refusal.explanation

@@ -1,0 +1,151 @@
+"""How a function of a described library is read, and what is refused."""
+from __future__ import annotations
+
+import pytest
+
+from appsec_review.lean.determination.expressions import ExpressionError, say, show
+from appsec_review.lean.determination.library_calls import LibraryCall
+from appsec_review.lean.determination.library_module import library_module
+from appsec_review.lean.determination.model import ModelVariable
+from appsec_review.lean.determination.outside import Signature
+from appsec_review.lean.determination.vocabulary import ModelErrorKind as K
+
+from .boxes import RAW, box
+
+WORDS = library_module(box()[1]).words
+TEXTS = {row["entry_id"]: row["lean_expr"] for row in RAW["functions"]}
+
+
+def read(text: str, compiled: str = "void (ptr, ptr)") -> LibraryCall:
+    return LibraryCall.read("external:f", Signature.of("f", compiled), ("caller",), text, WORDS)
+
+
+def test_changed_object_must_be_valid_and_apart_from_every_other_object_of_the_call() -> None:
+    add = read(TEXTS["add"])
+    assert add.covered is not None and add.ensures is not None and add.thrown is not None
+    assert show(add.covered) == "box(arg1) ∧ box(arg2) ∧ apart(box(arg1), box(arg2))"
+    # Whatever it owns afterwards it owned before, or the call allocated it.
+    owned = "owns only memory that is new or that the box at arg1 owned before the call"
+    assert owned in say(add.ensures, False) and say(add.thrown, False).count("valid") == 1 and owned in say(add.thrown, False)
+
+
+def test_objects_that_only_have_to_be_valid_may_be_the_same() -> None:
+    assert "apart" not in show(read("returns; requires box(arg1) ∧ box(arg2)").covered)
+
+
+def test_new_object_needs_free_room_apart_from_what_the_constructor_reads() -> None:
+    covered = show(read("returns; makes box(arg1); requires box(arg2)").covered)
+    assert "writable(arg1, 16)" in covered and "aligned(arg1, 8)" in covered and "apart(arg1, 16, box(arg2))" in covered
+    assert "box(arg1)" not in covered
+
+
+def test_changed_range_may_not_touch_an_object() -> None:
+    assert "apart(arg1, 4, box(arg2))" in show(read("returns; requires box(arg2); changes arg1, 4").covered)
+
+
+def test_condition_of_a_use_is_kept_where_it_must_be_apart() -> None:
+    covered = show(read("returns; alters box(arg1); requires arg3.toNat = 0 → box(arg2)", "void (ptr, ptr, i32)").covered)
+    assert "arg3.toNat = 0 → apart(box(arg1), box(arg2))" in covered
+
+
+ROW = "returns or throws; makes box(arg1); alters box(arg2, arg3.toNat); requires each(i, arg3.toNat, {}); thrown box(arg2, arg3.toNat)"
+
+
+def test_condition_on_each_object_of_a_row_of_unknown_length() -> None:
+    row = read(ROW.format("count(arg2 + size(box) * i) = 0 ∨ box(item(arg2 + size(box) * i, 0))"), "void (ptr, ptr, i64)")
+    covered = show(row.covered)
+    assert "each(i, arg3.toNat, count(arg2 + 16 * i) = 0 ∨ box(item(arg2 + 16 * i, 0)))" in covered
+    # Object number i of the row is part of the row. What it refers to must be apart from the new object, for each i.
+    assert covered.count("apart(arg1, 16, box(arg2, arg3.toNat))") == 1 and "apart(arg1, 16, box(arg2 + 16 * i))" not in covered
+    assert "each(i, arg3.toNat, ¬(count(arg2 + 16 * i) = 0) → apart(arg1, 16, box(item(arg2 + 16 * i, 0))))" in covered
+    assert "for each whole number i from 0 to one less than" in say(row.covered)
+    text = "\n".join(row.definitions(0))
+    assert "∀ i'' : Nat, i'' < Int.toNat" in text and row.unclear == ()
+
+
+def test_what_an_exception_leaves_valid_can_depend_on_the_state_before() -> None:
+    thrown = show(read("returns or throws; alters box(arg1); alters box(arg2); "
+                       "thrown box(arg2) ∧ (old(count(arg1)) ≠ 0 → box(arg1))").thrown, False)
+    assert "old(count(arg1)) ≠ 0 → box(arg1)" in thrown
+    assert "old(count(arg1)) ≠ 0 → apart(box(arg1), box(arg2))" in thrown
+
+
+def test_call_may_change_variables_and_errno_like_every_other_call() -> None:
+    def call(text: str, **more) -> LibraryCall:
+        return LibraryCall.read("external:f", Signature.of("f", "void (ptr, ptr)"), ("caller",), text, WORDS,
+                                (ModelVariable("hits", "hits", "int", 4, False), ModelVariable("LIMIT", "LIMIT", "int const", 4, True)),
+                                **more)
+
+    text = "returns; alters box(arg1)"
+    alone, row = read(text), call(text)
+    assert "varied'" not in "\n".join(alone.definitions(0)) and "variable" not in " ".join(alone.reading())
+    # Compiled by the build, so it may be any code of the project. A constant stays what it is.
+    lean = "\n".join(row.definitions(0))
+    assert lean.count('[("hits", 4)]') == 1 and "LIMIT" not in lean and "errnoFrom'" not in lean
+    assert "varied'" in row.helpers and "every variable of the program that is not constant" in " ".join(row.reading())
+    assert "errnoFrom'" in "\n".join(row.with_errno().definitions(0)) and "errnoFrom'" in row.with_errno().helpers
+    # An installed library cannot name a variable of the project, but it could call back.
+    lean = "\n".join(call(text, library=True).definitions(0))
+    assert "function' [arg1, arg2]" in lean
+    assert "function'" not in "\n".join(call(f"{text}; changes variables", library=True).definitions(0))
+    stays = call(f"{text}; ensures unchanged(variable(hits), 4)")
+    assert stays.ensures is not None and "unchanged(variable(hits), 4)" in show(stays.ensures, False)
+    with pytest.raises(ExpressionError, match="misses"):
+        call(f"{text}; ensures unchanged(variable(misses), 4)")
+
+
+def test_text_that_only_has_to_be_there() -> None:
+    call = read("returns; requires has_text(arg1) ∧ has_c_text(arg2)")
+    assert show(call.covered) == "has_text(arg1) ∧ has_c_text(arg2)" and call.unclear == ()
+    assert "apart(arg1, 16, c_text(arg2))" in show(read("returns; makes box(arg1); requires has_c_text(arg2)").covered)
+
+
+@pytest.mark.parametrize(("text", "message"), [
+    (ROW.format("arg1 = null").replace("arg3.toNat, arg1", "4, arg1"), "write every"),
+    (ROW.format("arg1 = null"), "does not use"),
+    (ROW.format("i = 0").replace("each(i,", "each(arg1,"), "arg1"),
+    ("returns; requires box(arg1) ∧ size(stone) = 0", "stone"),
+    ("returns; releases arg1", "says which object it ends or alters"),
+    ("returns; ends arg1 = null", "is no object"),
+    ("returns; ends box(old(arg1))", "ends"),
+    ("returns; ends box(arg1, 2)", "one object at a time"),
+    ("returns; ends box(arg1); alters box(arg1)", "two of the clauses"),
+    ("returns; ends box(arg1); ends box(arg1)", "two of the clauses"),
+    ("returns; ends box(arg1); thrown count(arg2) = 0", "only a function that 'returns or throws'"),
+    ("returns or throws; makes box(arg1); thrown box(arg1)", "whose construction failed does not exist"),
+    ("returns; changes arg1, 4 if box(arg2)", "says which memory is there"),
+    ("returns; changes arg1, 4 if inside(box(arg1), box(arg2))", "says which memory is there"),
+    ("returns; alters box(arg1); ensures box(arg1) ∧ old(count(arg1)) = 1 ∧ ¬ box(arg1)", "nothing can meet"),
+    ("returns; ensures old(count(arg1)) = 0", "neither the result nor memory after the call"),
+    ("returns; ensures count(arg1) = kind(arg1)", "kind"),
+    ("returns; ensures kind(arg1) = stone", "stone"),
+    ("returns; ensures kind(arg1) < wood", "kind"),
+    ("returns; ensures place_of(arg1, 3) = 1", "place"),
+    ("for some place p; returns", "not a type of objects"),
+    ("for some box o; for some box o; returns", "already has a meaning"),
+    ("for some box o", "has to continue with"),
+    ("returns; for some box o", "is not a clause"),
+])
+def test_text_without_an_exact_or_a_usable_meaning_is_refused(text: str, message: str) -> None:
+    with pytest.raises(ExpressionError, match=message.replace("(", r"\(")):
+        read(text, "void (ptr, ptr, i64)" if "arg3" in text else "void (ptr, ptr)")
+
+
+def test_failures_that_show_as_an_uncovered_call() -> None:
+    found = read(TEXTS["drop"], "void (ptr)").detects
+    assert {K.CALLEE_PRECONDITION, K.DANGLING_POINTER, K.NULL_DEREFERENCE, K.UNINITIALIZED_READ} <= found
+    # The description says nothing about how the library writes, so an overflow in it would not be seen.
+    assert K.OUT_OF_BOUNDS_WRITE not in found
+
+
+def test_reader_is_told_what_stays_open() -> None:
+    lines = " ".join(read("returns or throws; alters box(arg1); requires box(arg2)").reading())
+    assert "How much it allocates is not known" in lines
+    assert "nothing is known about what it may change" in lines
+    assert "there is no box at" in " ".join(read(TEXTS["drop"], "void (ptr)").reading())
+    assert list(read("returns; requires box(arg1)").warnings())
+
+
+def test_pointer_needs_a_word_about_its_memory() -> None:
+    assert read("returns; requires box(arg1)").unclear == ("arg2",)
+    assert read("returns; makes box(arg1); requires box(arg2)").unclear == ()

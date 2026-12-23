@@ -35,9 +35,10 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, optional_field, plain, read_lines
 from .component import ComponentContract, ExternalAssumption, Precondition, split_name
-from .expressions import ERRNO, ExpressionError, Scope, Term, condition, parameters_of, say, show, variables_of
+from .expressions import ERRNO, ExpressionError, Term, condition, parameters_of, say, show, variables_of
 from .identity import Cost, Dependency, DocumentRef, Tool, read_cost, read_dependencies, read_ref
 from .inventory import CallGraph
+from .library_module import described_libraries, scope_with
 from .model import ModelManifest, assumption_index
 from .proposition import LeanStatement, used_assumptions
 from .render import ALLOCATIONS_SUCCEED, NotRendered, fact_question, render_statement
@@ -448,9 +449,13 @@ def misfiled_state(function_ids: Iterable[str], contract: ComponentContract,
         scoped, function = contract.function(item), manifest.function(item)
         if scoped is None or function is None:
             continue
-        scope = Scope(tuple((row.name, row.lean_type.removeprefix("CxxModel.").strip()) for row in function.parameters
-                            if (row.name, row.lean_type) not in (("ext", "Ext"), ("fuel", "Nat"))),
-                      variables=tuple(row.name for row in function.variables))
+        try:
+            scope = scope_with(described_libraries(contract.libraries), tuple(
+                (row.name, row.lean_type.removeprefix("CxxModel.").strip()) for row in function.parameters
+                if (row.name, row.lean_type) not in (("ext", "Ext"), ("fuel", "Nat"))),
+                variables=tuple(row.name for row in function.variables))
+        except ExpressionError:
+            continue
         for row in scoped.required:
             if row.lean_expr is None or row.lean_expr.strip() == ALLOCATIONS_SUCCEED:
                 continue
