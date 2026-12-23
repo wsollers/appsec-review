@@ -34,10 +34,13 @@ def hexDigit (c : Char) : Nat :=
 
 def hexNat (s : String) : Nat := s.toList.foldl (fun a c => 16 * a + hexDigit c) 0
 
-def decodeBytes : List Char → List Byte
-  | '?' :: '?' :: rest => .undef :: decodeBytes rest
-  | a :: b :: rest => .val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b)) :: decodeBytes rest
-  | _ => []
+/-- Reads two characters for each byte, in a loop because a buffer can be large. -/
+def decodeBytes (text : List Char) : List Byte := go text #[]
+where
+  go : List Char → Array Byte → List Byte
+    | '?' :: '?' :: rest, done => go rest (done.push .undef)
+    | a :: b :: rest, done => go rest (done.push (.val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b))))
+    | _, done => done.toList
 
 /-- What a pointer points into: the number of a buffer, or `@` and the name of a constant or function. -/
 def target : P BlockId := do
