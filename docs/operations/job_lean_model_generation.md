@@ -34,6 +34,16 @@ A function that cannot be translated stays in the manifest with its reason and d
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
 `fuel`. The manifest lists the parameters of each model.
 
+`fuel` is a limit that the shipped program does not have. It bounds how often a loop repeats and how
+deep functions that call themselves, directly or through each other, may nest. A model that reaches
+the limit ends with `outOfFuel`, which is neither a return nor an error of the program, so a limit that
+is too low never proves a statement. Functions that call each other in a circle share one Lean module.
+If one of them cannot be translated, none of them has a model.
+
+The model has no stack, so it never says that nested calls fit in the stack of the shipped program.
+Every model that can reach such a function rests on the assumption `model:nested-calls:<function>`,
+which says exactly that. A finding about running out of stack cannot be refuted with a model.
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row
@@ -71,9 +81,9 @@ file could call or replace any of it.
 
 Use `boundary_functions` for a library function that cannot be translated but that contract functions
 call. Its callers can then be modeled, and the assumption `external:<linker name>` records what they
-rely on. For example, `nlohmann::json::dump` in Smoke C++ calls itself, which the translator does not
-support, and `pack_datagram` calls it. A name that the build does not have, or that is a contract
-function, fails the component.
+rely on. For example, `nlohmann::json::dump` in Smoke C++ prints floating-point numbers, which the
+translator does not support, and `pack_datagram` calls it. A name that the build does not have, or that
+is a contract function, fails the component.
 
 `smoke-edge-codec` describes `uncompress` of zlib. Without this setting, `inflate_frame_block` has no
 model.
