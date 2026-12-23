@@ -7,7 +7,7 @@ import re
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import MODEL_LIST_LIMIT, Document, Fields, optional_field, unique_by
+from ._fields import MODEL_LIST_LIMIT, Document, Fields, LargeDocument, optional_field, unique_by
 from .component import ComponentContract, ExternalAssumption, limit_problems
 from .identity import (
     Cost,
@@ -712,7 +712,7 @@ class VariableStart:
 
 
 @dataclass(frozen=True, slots=True)
-class ModelManifest(Document):
+class ModelManifest(LargeDocument):
     """What one translator run produced for one contract, snapshot and build.
 
     ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
@@ -774,8 +774,6 @@ class ModelManifest(Document):
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
-        if named := next((row.assumption_id for row in result.generated_assumptions if row.searched), None):
-            raise ValueError(f"manifest: {named} names functions to search for, which only a contract can do")
         unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
         unique_by(result.searches, lambda row: row.program_id, "manifest.searches")

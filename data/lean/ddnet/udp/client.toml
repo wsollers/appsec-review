@@ -1,1 +1,1845 @@
+title = "DDNet 20.2.1 UDP stack: the network client and its STUN requests"
 code = '/network_(client|stun)\.|/network\.h (CNetClient|CStun)'
+entry = [
+  "CNetClient::Recv", "CNetClient::Update", "CNetClient::Send",
+  "CNetClient::State", "CNetClient::FeedStunServer", "CNetClient::GetConnectivity",
+]
+# Every program is linked with these functions, but only the game client (DDNet) and the tool twping call them.
+every_program = true
+
+[macros]
+# $1 is the pointer to a CStun::CProtocol in every macro here.
+# The flag is 0 or 1 and the server's address has a value. With the flag set, the address is IPv6 (2) for the
+# object with index 0 and IPv4 (1) for the one with index 1.
+stun_server = """
+u8($1 + {CStun::CProtocol.m_HaveStunServer}) ≤ 1 ∧ {address_set:$1 + {CStun::CProtocol.m_StunServer}}
+∧ (u8($1 + {CStun::CProtocol.m_HaveStunServer}) = 1
+→ (i32($1 + {CStun::CProtocol.m_Index}) = 0 ∧ u32($1 + {CStun::CProtocol.m_StunServer}) = 2)
+∨ (i32($1 + {CStun::CProtocol.m_Index}) = 1 ∧ u32($1 + {CStun::CProtocol.m_StunServer}) = 1))"""
+stun_secret = "plain($1 + {CStun::CProtocol.m_Stun}, {CStunData})"
+# The flag is 0 or 1. With the flag set, the address has a value and is IPv4 (1) or IPv6 (2).
+stun_address = """
+u8($1 + {CStun::CProtocol.m_HaveAddr}) ≤ 1
+∧ (u8($1 + {CStun::CProtocol.m_HaveAddr}) = 1 → {address_set:$1 + {CStun::CProtocol.m_Addr}}
+∧ (u32($1 + {CStun::CProtocol.m_Addr}) = 1 ∨ u32($1 + {CStun::CProtocol.m_Addr}) = 2))"""
+stun_progress = """
+-1 ≤ i64($1 + {CStun::CProtocol.m_LastResponse}) ∧ initialized($1 + {CStun::CProtocol.m_NextTry}, 12)"""
+# One of the two objects in a CStun. $2 is its index and $3 the type of its server's address.
+stun_protocol = """
+i32($1 + {CStun::CProtocol.m_Index}) = $2 ∧ u8($1 + {CStun::CProtocol.m_HaveStunServer}) ≤ 1
+∧ {address_set:$1 + {CStun::CProtocol.m_StunServer}}
+∧ (u8($1 + {CStun::CProtocol.m_HaveStunServer}) = 1 → u32($1 + {CStun::CProtocol.m_StunServer}) = $3)
+∧ {stun_secret:$1} ∧ {stun_address:$1} ∧ {stun_progress:$1}"""
+# $1 is the pointer to a CStun, which consists of the two objects.
+stun_protocols = "{stun_protocol:$1|0|2} ∧ {stun_protocol:$1 + {CStun::CProtocol}|1|1}"
+# $1 is the pointer to a NETADDR.
+address_set = "plain($1, {address_bytes:})"
+# $1 is the pointer to a socket and $2 the size of the object that the function works on. net_udp_send may change the socket.
+open_socket = "writable($1, {NETSOCKET_INTERNAL}) ∧ separate($1, {NETSOCKET_INTERNAL}, this_, $2)"
+client_socket = "ptr(this_ + {CNetClient.m_Socket})"
+client_stun = "ptr(this_ + {CNetClient.m_pStun})"
+# The $2 bytes at $1 are no part of the client, its socket or its CStun.
+apart_from_client = """
+separate($1, $2, this_, {CNetClient}) ∧ ({client_socket:} = null ∨ separate($1, $2, {client_socket:}, {NETSOCKET_INTERNAL}))
+∧ ({client_stun:} = null ∨ separate($1, $2, {client_stun:}, {CStun}))"""
+# The packet that the client's connection is building. Its first four bytes are the flags.
+built_packet = "this_ + {CNetClient.m_Connection.m_Construct}"
+built_chunks = "i32({built_packet:} + {CNetPacketConstruct.m_NumChunks})"
+built_size = "i32({built_packet:} + {CNetPacketConstruct.m_DataSize})"
+connection_state = "i32(this_ + {CNetClient.m_Connection.m_State})"
+connection_peer = "this_ + {CNetClient.m_Connection.m_PeerAddr}"
+connection_error = "this_ + {CNetClient.m_Connection.m_aErrorString}"
+# The chunk that Send gets. The flags 2 and 10 are those of a connectionless one, 10 with four extra bytes.
+chunk_flags = "i32(pChunk + {CNetChunk.m_Flags})"
+chunk_size = "i32(pChunk + {CNetChunk.m_DataSize})"
+chunk_data = "ptr(pChunk + {CNetChunk.m_pData})"
+chunk_address = "pChunk + {CNetChunk.m_Address}"
+# Address number $1, $2 bytes into the array that Connect and Connect7 get.
+passed_address = "(NumAddrs.toInt ≤ $1 ∨ {address_set:pAddr + $2})"
+# A ring buffer. $1 is the CRingBufferBase.
+ring_buffer = "ptr($1 + {CRingBufferBase.m_pBuffer})"
+ring_produce = "ptr($1 + {CRingBufferBase.m_pProduce})"
+ring_consume = "ptr($1 + {CRingBufferBase.m_pConsume})"
+ring_first = "ptr($1 + {CRingBufferBase.m_pFirst})"
+ring_last = "ptr($1 + {CRingBufferBase.m_pLast})"
+ring_size = "i32($1 + {CRingBufferBase.m_Size})"
+ring_flags = "i32($1 + {CRingBufferBase.m_Flags})"
+# The resend buffer of a connection. Its memory follows its fields.
+connection_ring = """
+{ring_buffer:$1} = $1 + {CRingBufferBase} ∧ {ring_size:$1} = 32760 ∧ {ring_flags:$1} = 0
+∧ writable($1 + {CRingBufferBase}, 32768)"""
+# $1 is the header of a block, $2 the ring buffer it lies in.
+block_size = "i32($1 + {CRingBufferBase::CItem.m_Size})"
+block_header = """
+writable($1, {CRingBufferBase::CItem}) ∧ initialized($1, {CRingBufferBase::CItem}) ∧ aligned($1, 8) ∧ u32($1 + {CRingBufferBase::CItem.m_Free}) ≤ 1
+∧ {CRingBufferBase::CItem} ≤ {block_size:$1}"""
+block = """
+{block_header:$1} ∧ 0 ≤ distance({ring_buffer:$2}, $1)
+∧ distance({ring_buffer:$2}, $1) + {block_size:$1} ≤ {ring_size:$2}"""
+# The block $3 before block $1, and the block $3 after block $1.
+joined_before = """
+($3 = null → $1 = {ring_first:$2})
+∧ ($3 ≠ null → {block:$3|$2} ∧ ptr($3 + {CRingBufferBase::CItem.m_pNext}) = $1 ∧ $3 + {block_size:$3} = $1)"""
+joined_after = """
+($3 = null → $1 = {ring_last:$2})
+∧ ($3 ≠ null → {block:$3|$2} ∧ ptr($3 + {CRingBufferBase::CItem.m_pPrev}) = $1 ∧ $1 + {block_size:$1} = $3)"""
+before_block = "{joined_before:$1|$2|ptr($1 + {CRingBufferBase::CItem.m_pPrev})}"
+after_block = "{joined_after:$1|$2|ptr($1 + {CRingBufferBase::CItem.m_pNext})}"
+ring_ends = """
+{ring_first:$1} = {ring_buffer:$1} ∧ {block:{ring_first:$1}|$1} ∧ ptr({ring_first:$1} + {CRingBufferBase::CItem.m_pPrev}) = null
+∧ {block_header:{ring_last:$1}} ∧ 0 ≤ distance({ring_buffer:$1}, {ring_last:$1}) ∧ ptr({ring_last:$1} + {CRingBufferBase::CItem.m_pNext}) = null
+∧ {ring_last:$1} + {block_size:{ring_last:$1}} = {ring_buffer:$1} + {ring_size:$1}"""
+ring_positions = "{block:{ring_produce:$1}|$1} ∧ {block:{ring_consume:$1}|$1}"
+first_link = "{after_block:{ring_first:$1}|$1}"
+ring_filling = """
+(u32({ring_consume:$1} + {CRingBufferBase::CItem.m_Free}) = 1
+  → {ring_consume:$1} = {ring_first:$1} ∧ {ring_produce:$1} = {ring_first:$1} ∧ {ring_last:$1} = {ring_first:$1})
+∧ (u32({ring_produce:$1} + {CRingBufferBase::CItem.m_Free}) = 0 → {ring_produce:$1} = {ring_consume:$1})"""
+# libstdc++ marks an empty std::function by a null pointer to its manager.
+no_callback = "ptr($1 + {CRingBufferBase.m_PopCallback} + 16) = null"
+# A chunk that is kept for resending. $1 is the CNetChunkResend, $2 the size of its block. Its data follows it.
+saved_size = "i32($1 + {CNetChunkResend.m_DataSize})"
+saved_chunk = """
+(i32($1 + {CNetChunkResend.m_Flags}) = 1 ∧ 0 ≤ {saved_size:$1} ∧ {saved_size:$1} ≤ 1023
+∧ {CRingBufferBase::CItem} + {CNetChunkResend} + {saved_size:$1} ≤ $2 ∧ ptr($1 + {CNetChunkResend.m_pData}) = $1 + {CNetChunkResend}
+∧ plain($1 + {CNetChunkResend}, {saved_size:$1}))"""
+saved_numbers = """
+(0 ≤ i32($1 + {CNetChunkResend.m_Sequence}) ∧ i32($1 + {CNetChunkResend.m_Sequence}) ≤ 1023
+∧ 0 ≤ i64($1 + {CNetChunkResend.m_LastSendTime}) ∧ 0 ≤ i64($1 + {CNetChunkResend.m_FirstSendTime}))"""
+first_chunk = """
+u32({ring_consume:$1} + {CRingBufferBase::CItem.m_Free}) = 0
+→ {saved_chunk:{ring_consume:$1} + {CRingBufferBase::CItem}|{block_size:{ring_consume:$1}}}"""
+first_numbers = "u32({ring_consume:$1} + {CRingBufferBase::CItem.m_Free}) = 0 → {saved_numbers:{ring_consume:$1} + {CRingBufferBase::CItem}}"
+# Address number $1 / 24 in the connection's array of addresses to connect to.
+client_slot = "plain(this_ + {CNetClient.m_Connection.m_aConnectAddrs} + $1, {address_bytes:})"
+# The client's unpacker holds a packet, and that packet.
+holds_packet = "u8(this_ + {CNetClient.m_PacketChunkUnpacker.m_Valid}) = 1"
+held_packet = "this_ + {CNetClient.m_PacketChunkUnpacker.m_Data}"
+taken_chunks = "i32(this_ + {CNetClient.m_PacketChunkUnpacker.m_CurrentChunk})"
+taken_bytes = "i32(this_ + {CNetClient.m_PacketChunkUnpacker.m_CurrentOffset})"
+# The two lists of the client's token cache.
+known_tokens = "this_ + {CNetClient.m_TokenCache.m_TokenCache}"
+waiting_packets = "this_ + {CNetClient.m_TokenCache.m_ConnlessPackets}"
+# $1 is the pointer to a list, $2 the size of its entries. The list owns no memory, or it has live memory with its
+# entries first and then nothing or room for at least one more.
+token_list = "{token_list_empty:$1} ∨ {token_list_filled:$1|$2}"
+token_list_empty = "(ptr($1) = null ∧ ptr($1 + 8) = null ∧ ptr($1 + 16) = null)"
+token_list_filled = """
+(0 ≤ distance(ptr($1), ptr($1 + 8))
+∧ (distance(ptr($1 + 8), ptr($1 + 16)) = 0 ∨ $2 ≤ distance(ptr($1 + 8), ptr($1 + 16)))
+∧ aligned(ptr($1), 8) ∧ aligned(ptr($1 + 8), 8) ∧ writable(ptr($1), distance(ptr($1), ptr($1 + 16))))"""
+token_list_memory = """
+(ptr($1) = null ∨ (from_new(ptr($1)) ∧ {apart_from_client:ptr($1)|distance(ptr($1), ptr($1 + 16))}))"""
+# The $2 bytes at $1 are no part of the memory of list $3, and of neither list.
+apart_from_list = "(ptr($3) = null ∨ separate($1, $2, ptr($3), distance(ptr($3), ptr($3 + 16))))"
+apart_from_lists = "{apart_from_list:$1|$2|{known_tokens:}} ∧ {apart_from_list:$1|$2|{waiting_packets:}}"
+
+
+[[interface]]
+id = "datagrams"
+description = """UDP datagrams from any sender. The client receives them on its socket. Each is first offered to the STUN code and
+then unpacked for the connection. What was received also decides what the other entries send and return."""
+calls = [
+  "CNetClient::Recv", "CNetClient::Update", "CNetClient::Send", "CNetClient::State",
+  "CNetClient::GetConnectivity",
+]
+
+[[interface]]
+id = "ddnet-info"
+description = "DDNet's info file, which the game client downloads. It has the addresses of the STUN servers."
+calls = ["CNetClient::FeedStunServer"]
+
+# ------------------------------------------------------------------------------ one STUN protocol object
+
+[[assumption]]
+id = "STUN-INDEX"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CStun::CProtocol keeps this fact: m_Index is 0 for the IPv6 object or 1 for the IPv4 object. It holds after
+construction, and no other method changes it."""
+why = "The constructor stores the index it is given (network_stun.cpp:41), and CStun::CStun passes 0 and 1 (network_stun.cpp:144)."
+refs = ["src/engine/shared/network_stun.cpp:40-48", "src/engine/shared/network_stun.cpp:143-146"]
+state = ["CStun::CProtocol.m_Index"]
+established = ["CStun::CProtocol::CProtocol"]
+pins = ["program"]
+
+[[assumption]]
+id = "STUN-SERVER"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CStun::CProtocol keeps this fact: m_HaveStunServer is 0 or 1, and the type, the IP address and the port in
+m_StunServer have values. Once m_HaveStunServer is 1, the address is IPv6 in the object with index 0 and IPv4 in the object
+with index 1. It holds after construction. If it holds before a call of any method, it holds after that call."""
+why = """The flag starts as false (network.h:206), and the constructor clears the address (network_stun.cpp:44). FeedStunServer
+stores both together (56-57). CStun::FeedStunServer chooses the object by the type of the address (150-155)."""
+refs = ["src/engine/shared/network.h:201-221", "src/engine/shared/network_stun.cpp:40-60", "src/engine/shared/network_stun.cpp:148-156"]
+state = ["CStun::CProtocol.m_Index", "CStun::CProtocol.m_HaveStunServer", "CStun::CProtocol.m_StunServer"]
+established = ["CStun::CProtocol::CProtocol"]
+pins = ["program"]
+
+[[assumption]]
+id = "STUN-SECRET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CStun::CProtocol keeps this fact: the 12 bytes of m_Stun have values. It holds after construction. If it
+holds before a call of any method, it holds after that call. Nothing is said about how hard the values are to guess."""
+why = """The constructor and Update call StunMessagePrepare (network_stun.cpp:47, 77), which fills the bytes with
+secure_random_fill (stun.cpp:25)."""
+refs = ["src/engine/shared/network_stun.cpp:40-48", "src/engine/shared/network_stun.cpp:67-83", "src/engine/shared/stun.cpp:22-36"]
+state = ["CStun::CProtocol.m_Stun"]
+established = ["CStun::CProtocol::CProtocol"]
+pins = ["program"]
+
+[[assumption]]
+id = "STUN-ADDRESS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CStun::CProtocol keeps this fact: m_HaveAddr is 0 or 1. If it is 1, the type, the IP address and the port in
+m_Addr have values, and the type is IPv4 (1) or IPv6 (2). It holds after construction. If it holds before a call of any
+method, it holds after that call."""
+why = """The flag starts as false (network.h:208). OnPacket sets it together with the address (network_stun.cpp:106-107).
+StunMessageParse clears the address first and reports success only after it stored one of the two types (stun.cpp:41, 120,
+138, 160)."""
+refs = ["src/engine/shared/network.h:201-221", "src/engine/shared/network_stun.cpp:85-113", "src/engine/shared/stun.cpp:38-161"]
+state = ["CStun::CProtocol.m_HaveAddr", "CStun::CProtocol.m_Addr"]
+established = ["CStun::CProtocol::CProtocol"]
+pins = ["program"]
+
+[[assumption]]
+id = "STUN-PROGRESS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CStun::CProtocol keeps this fact: m_LastResponse is -1 or a time that is not negative, and
+m_NextTry and m_NumUnsuccessfulTries have values. It holds after construction. If it holds before a call of any method, it
+holds after that call. Nothing is said about how large or small the last two are."""
+why = """All three start as -1 (network.h:210-212). m_LastResponse is otherwise only set to the result of time_get
+(network_stun.cpp:97), which is not negative. m_NextTry (64, 74, 104) and m_NumUnsuccessfulTries (58, 75, 105) are
+adjacent and only get complete values."""
+refs = ["src/engine/shared/network.h:201-221", "src/engine/shared/network_stun.cpp:50-113"]
+state = ["CStun::CProtocol.m_LastResponse", "CStun::CProtocol.m_NextTry", "CStun::CProtocol.m_NumUnsuccessfulTries"]
+established = ["CStun::CProtocol::CProtocol"]
+pins = ["program"]
+
+[[assumption]]
+id = "STUN-SOCKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CStun::CProtocol keeps this fact: m_Socket points to an open socket, and the two objects share no memory. The
+constructor stores the open socket it is given, no other method changes m_Socket, and none closes the socket. That nothing
+else closes it while the object exists is the assumption STUN-SOCKET-OPEN."""
+why = "The constructor stores it (network_stun.cpp:42). Update only passes it to net_udp_send (78)."
+refs = ["src/engine/shared/network_stun.cpp:40-48", "src/engine/shared/network_stun.cpp:67-83"]
+state = ["CStun::CProtocol.m_Socket"]
+established = ["CStun::CProtocol::CProtocol"]
+pins = ["program"]
+
+[[assumption]]
+id = "STUN-SOCKET-OPEN"
+kind = "caller_obligation"
+guarantor = "caller"
+ambient = true
+statement = "The socket given to the constructor of a CStun stays open as long as the CStun exists."
+why = """Only CNetClient creates and deletes a CStun. Open creates it with the socket it just opened (network_client.cpp:25-26).
+Close deletes it before it closes that socket (39-45). No other code closes the client's socket."""
+refs = ["src/engine/shared/network_client.cpp:13-46", "src/engine/shared/network.h:612-655"]
+pins = ["program"]
+
+[[assumption]]
+id = "STUN-NEW-INDEX"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The constructor of CStun::CProtocol gets the index 0 or 1."
+why = "CStun::CStun creates both objects, with 0 and 1 (network_stun.cpp:144). Nothing else creates one, because the class is private."
+refs = ["src/engine/shared/network_stun.cpp:143-146", "src/engine/shared/network.h:199-222"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "STUN-LOG-INDEX"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "IndexToSystem gets the index 0 or 1."
+why = "Its callers CStun::CProtocol::Update and OnPacket pass m_Index (network_stun.cpp:80, 101, 111), which STUN-INDEX is about."
+refs = ["src/engine/shared/network_stun.cpp:23-33", "src/engine/shared/network_stun.cpp:67-113"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "STUN-NEW-SOCKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The constructors of CStun and CStun::CProtocol get an open socket."
+why = """CNetClient::Open is the only place that creates a CStun. It passes the socket it just opened and returns before that if
+there is none (network_client.cpp:17-26). CStun::CStun hands it to both of its objects (network_stun.cpp:144)."""
+refs = ["src/engine/shared/network_client.cpp:13-31", "src/engine/shared/network_stun.cpp:143-146"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "STUN-SOCKET-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The socket given to the constructor of CStun shares no memory with the new CStun."
+why = """CNetClient::Open is the only place that creates a CStun. It allocates the CStun with new, while the socket that it got
+from net_udp_create exists (network_client.cpp:17-26)."""
+refs = ["src/engine/shared/network_client.cpp:13-31", "src/base/net.cpp:927-930"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "STUN-PROTOCOL-SOCKET-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The socket given to the constructor of CStun::CProtocol shares no memory with the new object."
+why = """CStun::CStun creates both objects inside the CStun and passes on its own socket (network_stun.cpp:143-146), which
+CNetClient::Open got from net_udp_create (network_client.cpp:17-26)."""
+refs = ["src/engine/shared/network_stun.cpp:143-146", "src/engine/shared/network.h:222", "src/engine/shared/network_client.cpp:13-31"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "STUN-SERVER-TYPE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CStun::CProtocol::FeedStunServer gets an address of its object's own type: IPv6 (2) in the object with index 0 and IPv4
+(1) in the object with index 1."""
+why = """CStun::FeedStunServer is the only caller. It turns the type into the index, returns for any other type and calls the
+object with that index (network_stun.cpp:11-21, 150-155)."""
+refs = ["src/engine/shared/network_stun.cpp:11-21", "src/engine/shared/network_stun.cpp:148-156"]
+pins = ["direct_callers"]
+
+# ------------------------------------------------------------------------------ received datagrams
+
+[[assumption]]
+id = "STUN-DATAGRAM"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The two OnPacket methods get one datagram: `DataSize` initialized bytes, at least 1 and at most 1400. The values of the
+bytes are not limited in any way."""
+why = """CNetClient::Recv passes what net_udp_recv returned and stops before that when it is not positive
+(network_client.cpp:100-106). CStun::OnPacket passes the same bytes on (network_stun.cpp:181)."""
+refs = ["src/engine/shared/network_client.cpp:96-109", "src/engine/shared/network_stun.cpp:174-182"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "STUN-SENDER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The two OnPacket methods get the sender's address with its type, IP address and port set. The type is IPv4 (1) or IPv6
+(2). The IP address and the port may have any value."""
+why = """CNetClient::Recv passes the address that net_udp_recv stored together with a datagram (network_client.cpp:98-106).
+CStun::OnPacket passes it on (network_stun.cpp:181)."""
+refs = ["src/engine/shared/network_client.cpp:96-109", "src/engine/shared/network_stun.cpp:174-182"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "STUN-DATA-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The datagram given to CStun::OnPacket is no part of the CStun object."
+why = """The bytes lie inside the socket object (net_udp_recv, src/base/net.cpp:1163-1240). CNetClient::Open allocates the CStun
+separately (network_client.cpp:26)."""
+refs = ["src/engine/shared/network_client.cpp:13-31", "src/engine/shared/network_client.cpp:96-109", "src/base/net.cpp:1163-1240"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "STUN-PROTOCOL-DATA-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The datagram given to CStun::CProtocol::OnPacket is no part of the object that the method works on."
+why = "CStun::OnPacket passes on its own datagram (network_stun.cpp:181), and the object is one of the two inside the CStun."
+refs = ["src/engine/shared/network_stun.cpp:174-182", "src/engine/shared/network.h:222"]
+pins = ["direct_callers"]
+
+# ------------------------------------------------------------------------------ both STUN protocol objects
+
+[[assumption]]
+id = "STUN-PROTOCOLS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CStun keeps this fact: its first protocol object has the index 0 and its second one the index 1, and for both
+of them the facts STUN-SERVER, STUN-SECRET, STUN-ADDRESS and STUN-PROGRESS hold. It holds after construction. If it holds
+before a call of any method, it holds after that call."""
+why = """The two objects are the only member of CStun and are private (network.h:199-222). The constructor creates them with the
+indices 0 and 1, and the other methods only call theirs (network_stun.cpp:143-189)."""
+refs = ["src/engine/shared/network.h:199-231", "src/engine/shared/network_stun.cpp:143-189"]
+state = [
+  "CStun::CProtocol.m_Index", "CStun::CProtocol.m_HaveStunServer", "CStun::CProtocol.m_StunServer",
+  "CStun::CProtocol.m_Stun", "CStun::CProtocol.m_HaveAddr", "CStun::CProtocol.m_Addr", "CStun::CProtocol.m_LastResponse",
+  "CStun::CProtocol.m_NextTry", "CStun::CProtocol.m_NumUnsuccessfulTries",
+]
+classes = ["CStun"]
+established = ["CStun::CStun"]
+pins = ["program"]
+
+[[assumption]]
+id = "STUN-SOCKETS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CStun keeps this fact: m_Socket of both protocol objects points to an open socket that shares no memory with the
+CStun. The constructor stores the open socket it is given in both, no other method changes them, and none closes the socket.
+That nothing else closes it while the object exists is the assumption STUN-SOCKET-OPEN."""
+why = "CStun::CStun passes its socket to both (network_stun.cpp:144), and each of them keeps it (STUN-SOCKET)."
+refs = ["src/engine/shared/network_stun.cpp:40-48", "src/engine/shared/network_stun.cpp:143-146"]
+state = ["CStun::CProtocol.m_Socket"]
+classes = ["CStun"]
+established = ["CStun::CStun"]
+pins = ["program"]
+
+# ------------------------------------------------------------------------------ the client
+
+[[assumption]]
+id = "CLIENT-SOCKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: m_Socket is null or points to an open socket from net_udp_create, and m_pStun is null
+or points to a CStun of its own from new. If m_pStun is not null, m_Socket is not null either. The client, the socket and the
+CStun are separate objects. It holds after construction, when both are null. If it holds before a call of any method, it
+holds after that call, also if new fails in Open."""
+why = """Both start as null (network.h:619, 622). Open sets the socket and then the CStun after it closed the old ones
+(network_client.cpp:17-26), and Close releases both and clears them (39-45). m_Socket is public, but code outside the class only
+reads it (client.cpp:3526, twping.cpp:64)."""
+refs = ["src/engine/shared/network.h:612-655", "src/engine/shared/network_client.cpp:13-46", "src/engine/client/client.cpp:3526", "src/tools/twping.cpp:64"]
+state = ["CNetClient.m_Socket", "CNetClient.m_pStun"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-STUN-IPV6"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: m_pStun is null, or the CStun it points to has the first of the two protocol
+objects that STUN-PROTOCOLS describes. It holds after construction, when m_pStun is null. If it holds before a call of any
+method, it holds after that call."""
+why = """m_pStun is private and starts as null (network.h:619). Open stores a new CStun (network_client.cpp:26). The other methods
+only call that object's methods, which keep STUN-PROTOCOLS (58, 106, 218, 223, 228)."""
+refs = ["src/engine/shared/network.h:612-655", "src/engine/shared/network_client.cpp:13-60", "src/engine/shared/network_client.cpp:96-109", "src/engine/shared/network_client.cpp:216-229"]
+state = [
+  "CNetClient.m_pStun", "CStun::CProtocol.m_Index", "CStun::CProtocol.m_HaveStunServer", "CStun::CProtocol.m_StunServer",
+  "CStun::CProtocol.m_Stun", "CStun::CProtocol.m_HaveAddr", "CStun::CProtocol.m_Addr", "CStun::CProtocol.m_LastResponse",
+  "CStun::CProtocol.m_NextTry", "CStun::CProtocol.m_NumUnsuccessfulTries",
+]
+classes = ["CNetClient"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-STUN-IPV4"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: m_pStun is null, or the CStun it points to has the second of the two protocol
+objects that STUN-PROTOCOLS describes. It holds after construction, when m_pStun is null. If it holds before a call of any
+method, it holds after that call."""
+why = """m_pStun is private and starts as null (network.h:619). Open stores a new CStun (network_client.cpp:26). The other methods
+only call that object's methods, which keep STUN-PROTOCOLS (58, 106, 218, 223, 228)."""
+refs = ["src/engine/shared/network.h:612-655", "src/engine/shared/network_client.cpp:13-60", "src/engine/shared/network_client.cpp:96-109", "src/engine/shared/network_client.cpp:216-229"]
+state = [
+  "CNetClient.m_pStun", "CStun::CProtocol.m_Index", "CStun::CProtocol.m_HaveStunServer", "CStun::CProtocol.m_StunServer",
+  "CStun::CProtocol.m_Stun", "CStun::CProtocol.m_HaveAddr", "CStun::CProtocol.m_Addr", "CStun::CProtocol.m_LastResponse",
+  "CStun::CProtocol.m_NextTry", "CStun::CProtocol.m_NumUnsuccessfulTries",
+]
+classes = ["CNetClient"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-STUN-SOCKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: m_pStun is null, or both protocol objects of the CStun it points to have the client's
+own socket. It holds after construction, when m_pStun is null. If it holds before a call of any method, it holds after that
+call."""
+why = """Open passes m_Socket to the new CStun (network_client.cpp:25-26), and the CStun keeps it (STUN-SOCKETS). Close clears
+m_pStun before m_Socket (39-45). If new fails in Open, m_pStun is still null."""
+refs = ["src/engine/shared/network.h:612-655", "src/engine/shared/network_client.cpp:13-46"]
+state = ["CNetClient.m_pStun", "CNetClient.m_Socket", "CStun::CProtocol.m_Socket"]
+classes = ["CNetClient"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECTION-STATE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """m_State of the client's connection is OFFLINE (0), WANT_TOKEN (1), CONNECT (2), ONLINE (4) or ERROR (5). This holds after
+construction and when CNetConnection::Init returns, and every other method of the two classes keeps it."""
+why = """The member starts as OFFLINE (network.h:257). CNetConnection stores only these values (network_conn.cpp:62, 262, 290, 341,
+408, 440, 476, 489, 525, 538, 587). It is private there, and CNetClient only reads it through State."""
+refs = ["src/engine/shared/network.h:233-257", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_conn.cpp:337-608"]
+state = ["CNetConnection.m_State"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECTION-TIMES"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The four times m_LastUpdateTime, m_LastRecvTime, m_LastSendTime and m_LastResendTime of the client's connection are not
+negative. The assignment in CNetClient::Open makes this true, and every other method of the two classes keeps it."""
+why = """The assigned client is new and full of zeros (ASSIGNED-CLIENT), and Open calls Init next. In CNetConnection every
+store is 0 or a value of time_get (network_conn.cpp:49, 67-69, 136, 207, 217, 243, 269, 285, 347-349, 439, 475, 488, 497,
+590-592). Only GotProblems needs this fact, and only the HUD calls it, through ConnectionProblems (client.cpp:345-348,
+hud.cpp:583). CClient::Run opens all clients before it creates the graphics, and stops if that fails (client.cpp:3202-3220)."""
+refs = ["src/engine/client/client.cpp:345-348", "src/engine/client/client.cpp:3181-3563", "src/game/client/components/hud.cpp:581-590", "src/engine/shared/network_client.cpp:13-31", "src/engine/shared/network_conn.cpp:45-99", "src/engine/shared/network_conn.cpp:121-141", "src/engine/shared/network_conn.cpp:204-294", "src/engine/shared/network_conn.cpp:337-608"]
+state = ["CNetConnection.m_LastUpdateTime", "CNetConnection.m_LastRecvTime", "CNetConnection.m_LastSendTime", "CNetConnection.m_LastResendTime"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::operator="]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECTION-TIMES-IN-USE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The client's connection is OFFLINE (0), or its m_LastRecvTime, m_LastSendTime and m_LastResendTime are not negative. This
+holds after construction, and every other method of the two classes keeps it."""
+why = """The connection starts as OFFLINE (network.h:257). Connect and Connect7 set the three times before they set another state
+(network_conn.cpp:247-265, 274-294), and so does DirectInit (337-354). After that every store is 0 or a value that time_get
+returned (136, 207, 217, 243, 269, 285, 439, 475, 488, 497, 590-591)."""
+refs = ["src/engine/shared/network.h:233-273", "src/engine/shared/network_conn.cpp:52-99", "src/engine/shared/network_conn.cpp:121-141", "src/engine/shared/network_conn.cpp:204-294", "src/engine/shared/network_conn.cpp:337-608"]
+state = ["CNetConnection.m_State", "CNetConnection.m_LastRecvTime", "CNetConnection.m_LastSendTime", "CNetConnection.m_LastResendTime"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECTION-SOCKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: m_pStun is null, or m_Socket of the client's connection is the client's own
+socket. It holds after construction, when m_pStun is null. If it holds before a call of any method, it holds after that call."""
+why = """Open sets m_pStun and then calls CNetConnection::Init with the client's socket (network_client.cpp:25-27). Init is the
+only method that stores a socket in a connection (network_conn.cpp:96). Close clears m_pStun before m_Socket
+(network_client.cpp:39-45). If new fails in Open, m_pStun is still null."""
+refs = ["src/engine/shared/network.h:233-283", "src/engine/shared/network.h:612-655", "src/engine/shared/network_client.cpp:13-46", "src/engine/shared/network_conn.cpp:91-99"]
+state = ["CNetClient.m_pStun", "CNetClient.m_Socket", "CNetConnection.m_Socket"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECTION-IN-USE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The client's connection is OFFLINE (0), or its security token, its three sequence numbers, m_RemoteClosed,
+m_Token and the flags m_TimeoutSituation, m_Sixup, m_ResendRequested and m_UnknownSeq have values. m_Ack is then at most
+1023, and each of the four flags is 0 or 1. This holds after
+construction, and every other method of the two classes keeps it. CPacketChunkUnpacker::UnpackNextChunk, which stores m_Ack
+too, also keeps it."""
+why = """The connection starts as OFFLINE (network.h:257). Connect and Connect7 call Reset, which sets all of these values,
+before they set another state (network_conn.cpp:52-79, 247-294). After that, only whole values are stored. Feed stores the
+acknowledgement of an unpacked packet in m_PeerAck, at most 1023 (393). UnpackNextChunk stores the number from a chunk header
+in m_Ack, which has 10 bits (network.cpp:103, 465)."""
+refs = ["src/engine/shared/network.h:233-257", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:197-202", "src/engine/shared/network_conn.cpp:247-354", "src/engine/shared/network_conn.cpp:356-608", "src/engine/shared/network.cpp:57-150", "src/engine/shared/network.cpp:458-470"]
+state = [
+  "CNetConnection.m_State", "CNetConnection.m_SecurityToken", "CNetConnection.m_Sequence", "CNetConnection.m_Ack",
+  "CNetConnection.m_PeerAck", "CNetConnection.m_RemoteClosed", "CNetConnection.m_TimeoutSituation", "CNetConnection.m_Sixup",
+  "CNetConnection.m_Token", "CNetConnection.m_ResendRequested", "CNetConnection.m_UnknownSeq",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECTION-PEER"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The client's connection is OFFLINE (0), or m_PeerAddr is an address with values whose type is 0, IPv4 (1) or IPv6
+(2), with 32 added to 1 or 2 for Teeworlds 0.7. This holds after construction, and every other method of the two classes
+keeps it."""
+why = """The connection starts as OFFLINE (network.h:257). Connect clears the address (network_conn.cpp:254), and Connect7 stores
+the first address it gets (287), before they set another state. Feed stores the sender of a packet (460), which
+CNetClient::Recv got from net_udp_recv and to whose type it adds 32 for Teeworlds 0.7 (network_client.cpp:98-117)."""
+refs = ["src/engine/shared/network.h:233-283", "src/engine/shared/network_conn.cpp:31-43", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_conn.cpp:337-502", "src/engine/shared/network_client.cpp:77-157", "src/base/types.h:110-176"]
+state = ["CNetConnection.m_State", "CNetConnection.m_PeerAddr"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECTION-ERROR-TEXT"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The client's connection is OFFLINE (0), or m_aErrorString is a zero-terminated text of at most 255 bytes. This holds
+after construction, and every other method of the two classes keeps it."""
+why = """The connection starts as OFFLINE (network.h:257). Connect and Connect7 store an empty text before they set another state
+(network_conn.cpp:261, 289), and so does DirectInit (344) before it returns. Every other store is an empty text or str_copy
+with the size of the array, which always terminates it (88, 98, 328-330, 589, network.h:335)."""
+refs = ["src/engine/shared/network.h:233-283", "src/engine/shared/network.h:335-336", "src/engine/shared/network_conn.cpp:81-99", "src/engine/shared/network_conn.cpp:247-354", "src/engine/shared/network_conn.cpp:579-608", "src/base/str.h:47-64"]
+state = ["CNetConnection.m_State", "CNetConnection.m_aErrorString"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECTION-PACKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: m_pStun is null, or the client's connection holds a packet that can be sent.
+The packet has 0 to 255 chunks and 0 to 1393 bytes of data, all of them set. Each chunk takes at least two bytes, and without
+chunks there are none. Its only possible flag is the one that asks for a resend (16). The security token, the peer address and
+the sequence numbers have values, m_Ack is at most 1023, and m_Sixup is 0 or 1. It holds after construction, when m_pStun is
+null. If it holds before a call of any method, it holds after that call."""
+why = """Open replaces the connection by a new one full of zeros and calls Init after it has set m_pStun (network_client.cpp:22-27).
+Reset and Flush clear the packet (network_conn.cpp:78, 139), and SignalResend only sets the flag (118). QueueChunkEx flushes
+first if the packet has 255 chunks or if the new chunk with a header of 3 bytes would pass 1397 - 4 bytes (151-155). Then it
+adds one chunk whose header has 2 or 3 bytes. For the numbers see CLIENT-CONNECTION-IN-USE."""
+refs = ["src/engine/shared/network.h:67-117", "src/engine/shared/network.h:179-188", "src/engine/shared/network_client.cpp:13-46", "src/engine/shared/network_conn.cpp:45-99", "src/engine/shared/network_conn.cpp:116-202", "src/engine/shared/network_conn.cpp:247-608", "src/engine/shared/network.cpp:57-150", "src/engine/shared/network.cpp:443-470"]
+state = [
+  "CNetClient.m_pStun", "CNetConnection.m_Construct", "CNetConnection.m_SecurityToken", "CNetConnection.m_Sequence",
+  "CNetConnection.m_Ack", "CNetConnection.m_PeerAck", "CNetConnection.m_PeerAddr", "CNetConnection.m_Sixup",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: m_Buffer uses the 32768 bytes right behind
+its own fields, 32760 of them for blocks, and does not recycle blocks. This holds after construction, and every method of the
+two classes keeps it."""
+why = """Connect and Connect7 call Reset before a client's connection leaves OFFLINE (network_conn.cpp:76, 247-294). Reset calls
+CStaticRingBuffer::Init, which passes this array, its size and flags 0 (ringbuffer.h:79-88, network.h:262).
+CRingBufferBase::Init rounds the size down to a multiple of 24 (ringbuffer.cpp:45-51)."""
+refs = ["src/engine/shared/ringbuffer.h:9-88", "src/engine/shared/ringbuffer.cpp:45-63", "src/engine/shared/network.h:251-283", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = ["CRingBufferBase.m_pBuffer", "CRingBufferBase.m_Size", "CRingBufferBase.m_Flags", "CNetConnection.m_State"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER-ENDS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: The first block of m_Buffer starts where the
+buffer starts, and the last block ends where the buffer ends. Nothing comes before the first or after the last. This holds
+after construction, and every method of the two classes keeps it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). Clear makes one block of the whole buffer (ringbuffer.cpp:53-63). Allocate splits a block in two and moves m_pLast
+if it was the last (112-128). MergeBack joins a block with the one before it and moves m_pLast in the same way (19-43)."""
+refs = ["src/engine/shared/ringbuffer.cpp:19-136", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = [
+  "CRingBufferBase.m_pFirst", "CRingBufferBase.m_pLast", "CRingBufferBase::CItem.m_pPrev",
+  "CRingBufferBase::CItem.m_pNext", "CRingBufferBase::CItem.m_Size", "CNetConnection.m_State",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER-POSITIONS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: m_pProduce and m_pConsume of m_Buffer each
+point to a block inside the buffer. This holds after construction, and every method of the two classes keeps it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). Both start at the first block (ringbuffer.cpp:60-62). Allocate moves m_pProduce to the block after the one it took
+(131). PopFirst moves m_pConsume to the next block or to the first one (159-165). MergeBack moves them if their block joins
+the one before it (35-39)."""
+refs = ["src/engine/shared/ringbuffer.cpp:19-171", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = [
+  "CRingBufferBase.m_pProduce", "CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_Free",
+  "CRingBufferBase::CItem.m_Size", "CNetConnection.m_State",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER-BEFORE-PRODUCE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: The block before the one at m_pProduce of
+m_Buffer lies directly next to it and points back to it with m_pNext. There is none only if the block at m_pProduce is the
+first one. This holds after construction, and every method of the two classes keeps it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
+it joins two (25-33). No other code writes the links after Clear."""
+refs = ["src/engine/shared/ringbuffer.cpp:19-136", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = [
+  "CRingBufferBase.m_pProduce", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext",
+  "CRingBufferBase::CItem.m_Size", "CNetConnection.m_State",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER-AFTER-PRODUCE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: The block after the one at m_pProduce of
+m_Buffer lies directly next to it and points back to it with m_pPrev. There is none only if the block at m_pProduce is the
+last one. This holds after construction, and every method of the two classes keeps it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
+it joins two (25-33). No other code writes the links after Clear."""
+refs = ["src/engine/shared/ringbuffer.cpp:19-136", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = [
+  "CRingBufferBase.m_pProduce", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext",
+  "CRingBufferBase::CItem.m_Size", "CNetConnection.m_State",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER-BEFORE-CONSUME"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: The block before the one at m_pConsume of
+m_Buffer lies directly next to it and points back to it with m_pNext. There is none only if the block at m_pConsume is the
+first one. This holds after construction, and every method of the two classes keeps it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
+it joins two (25-33). No other code writes the links after Clear."""
+refs = ["src/engine/shared/ringbuffer.cpp:19-171", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = [
+  "CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext",
+  "CRingBufferBase::CItem.m_Size", "CNetConnection.m_State",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER-AFTER-CONSUME"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: The block after the one at m_pConsume of
+m_Buffer lies directly next to it and points back to it with m_pPrev. There is none only if the block at m_pConsume is the
+last one. This holds after construction, and every method of the two classes keeps it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
+it joins two (25-33). No other code writes the links after Clear."""
+refs = ["src/engine/shared/ringbuffer.cpp:19-171", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = [
+  "CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext",
+  "CRingBufferBase::CItem.m_Size", "CNetConnection.m_State",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER-FIRST-LINK"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: The block after the first block of m_Buffer
+lies directly behind it and points back to it. There is none only if the first block is also the last. This holds after
+construction, and every method of the two classes keeps it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). Allocate links both parts when it splits a block (ringbuffer.cpp:112-128), and MergeBack links the neighbours when
+it joins two (25-33). No other code writes the links after Clear."""
+refs = ["src/engine/shared/ringbuffer.cpp:19-136", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = [
+  "CRingBufferBase.m_pFirst", "CRingBufferBase::CItem.m_pPrev", "CRingBufferBase::CItem.m_pNext",
+  "CRingBufferBase::CItem.m_Size", "CNetConnection.m_State",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER-FILLING"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: If the block at m_pConsume of m_Buffer is
+free, the buffer is empty and is one single block. If the block at m_pProduce is in use, both pointers are equal. This holds
+after construction, and every method of the two classes keeps it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). Blocks come into use at m_pProduce or at the first block (ringbuffer.cpp:76-89) and become free at m_pConsume.
+PopFirst then moves on to the next block in use, or joins the free ones when it reaches m_pProduce (153-169)."""
+refs = ["src/engine/shared/ringbuffer.cpp:19-171", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = ["CRingBufferBase.m_pProduce", "CRingBufferBase.m_pConsume", "CRingBufferBase::CItem.m_Free", "CNetConnection.m_State"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-RESEND-BUFFER-NO-CALLBACK"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The function object m_PopCallback of m_Buffer of the client's connection is empty. This holds after construction, and every
+method of the two classes keeps it. The assignment copies an empty one."""
+why = """The class initializes it to nullptr (ringbuffer.h:31). Only CRingBufferBase::SetPopCallback stores another function, and only
+the console of the game client calls it, for a ring buffer of its own (console.cpp:250). Assigning a new CNetConnection
+copies an empty one (network_client.cpp:22)."""
+refs = ["src/engine/shared/ringbuffer.h:9-77", "src/engine/shared/ringbuffer.cpp:138-141", "src/engine/shared/network_client.cpp:13-32", "src/game/client/components/console.cpp:250-262"]
+state = ["CRingBufferBase.m_PopCallback"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-OLDEST-CHUNK"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: If the block at m_pConsume of m_Buffer is in
+use, it holds a complete chunk: a CNetChunkResend, directly followed by its 0 to 1023 bytes of data. m_pData points to this
+data, and the only flag is NET_CHUNKFLAG_VITAL (1). This holds after construction, and every method of the two classes keeps
+it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). QueueChunkEx fills a whole chunk right after Allocate (176-186). CNetClient::Send ends the program above 1023 bytes
+and passes no other flag (network.cpp:31-41, network_client.cpp:159-190)."""
+refs = ["src/engine/shared/network.h:167-177", "src/engine/shared/network_conn.cpp:143-225", "src/engine/shared/network.cpp:31-41", "src/engine/shared/network_client.cpp:159-190", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = ["CNetChunkResend.m_Flags", "CNetChunkResend.m_DataSize", "CNetChunkResend.m_pData", "CNetConnection.m_State"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-OLDEST-CHUNK-NUMBERS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """While the client's connection is not OFFLINE (0), this is true of its m_Buffer: If the block at m_pConsume of m_Buffer is in
+use, it holds a chunk whose sequence number is 0 to 1023 and whose times are not negative. This holds after construction, and
+every method of the two classes keeps it."""
+why = """Connect and Connect7 empty the buffer through Reset before a client's connection leaves OFFLINE (network_conn.cpp:76,
+247-294). QueueChunkEx stores the sequence number and the current time right after Allocate (176-186). Only m_LastSendTime
+changes later, to the current time (224)."""
+refs = ["src/engine/shared/network.h:167-177", "src/engine/shared/network_conn.cpp:143-225", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31"]
+state = [
+  "CNetChunkResend.m_Sequence", "CNetChunkResend.m_LastSendTime", "CNetChunkResend.m_FirstSendTime",
+  "CNetConnection.m_State",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECT-ADDRESSES"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The client's connection is OFFLINE (0), or m_NumConnectAddrs is 0 to 16 and all 16 addresses in m_aConnectAddrs have values.
+This holds after construction, and every method of the two classes keeps it."""
+why = """The connection starts as OFFLINE (network.h:257). Reset fills the array with zeros and sets the number to 0
+(network_conn.cpp:72-73). Connect and Connect7 call it and store the addresses that they get, 1 to 16, before they set
+another state (247-294)."""
+refs = ["src/engine/shared/network.h:233-283", "src/engine/shared/network_conn.cpp:13-29", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:204-294"]
+state = ["CNetConnection.m_State", "CNetConnection.m_NumConnectAddrs", "CNetConnection.m_aConnectAddrs"]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-CONNECTION-VALUES"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: m_pStun is null, or m_State, m_RemoteClosed and m_Token of the client's
+connection have values, and each of its flags m_BlockCloseMsg, m_UnknownSeq, m_ResendRequested and m_TimeoutSituation is 0 or 1.
+It holds after construction, when m_pStun is null. If it holds before a call of any method, it holds after that call."""
+why = """Open sets m_pStun and then calls CNetConnection::Init (network_client.cpp:26-27). Init stores m_BlockCloseMsg
+(network_conn.cpp:97) and calls Reset, which sets the other six (52-79). After that, only whole values are stored."""
+refs = ["src/engine/shared/network.h:233-307", "src/engine/shared/network.h:354-355", "src/engine/shared/network_client.cpp:13-31", "src/engine/shared/network_conn.cpp:45-99", "src/engine/shared/network_conn.cpp:116-608"]
+state = [
+  "CNetClient.m_pStun", "CNetConnection.m_State", "CNetConnection.m_RemoteClosed", "CNetConnection.m_BlockCloseMsg",
+  "CNetConnection.m_UnknownSeq", "CNetConnection.m_ResendRequested", "CNetConnection.m_TimeoutSituation", "CNetConnection.m_Token",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-UNPACKER-PACKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: its unpacker holds no packet, or it holds a complete one. The packet then has 1 to 255
+chunks, 1 to 1397 bytes of data with values, and no flags but those for a resend (16) and compression (32). The number of
+chunks taken is between 0 and the number in the packet, and the offset is between 0 and the size of the data. The address has
+values, and the client ID is 0. It holds after construction, and every method keeps it."""
+why = """The flag starts as false (network.h:415), also in the new client that Open assigns. Recv feeds a packet only if the unpacker
+is empty and the packet has chunks, data and no control flag, always with client ID 0 (network_client.cpp:142-150).
+UnpackNextChunk moves the offset only after it checked that the chunk ends inside the data (network.cpp:57-127). Only Recv
+uses the unpacker."""
+refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.h:612-620", "src/engine/shared/network.cpp:43-160", "src/engine/shared/network.cpp:284-404", "src/engine/shared/network_client.cpp:13-31", "src/engine/shared/network_client.cpp:77-157"]
+state = [
+  "CPacketChunkUnpacker.m_Valid", "CPacketChunkUnpacker.m_Addr", "CPacketChunkUnpacker.m_CurrentChunk",
+  "CPacketChunkUnpacker.m_CurrentOffset", "CPacketChunkUnpacker.m_ClientId", "CPacketChunkUnpacker.m_Data",
+]
+classes = ["CNetClient"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-UNPACKER-CONNECTION"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: if its unpacker holds a packet, m_pConnection of the unpacker is the client's own
+connection. m_Ack, m_Sixup, m_UnknownSeq and the flags of the packet being built in that connection then have values. m_Ack
+is at most 1023, and m_Sixup and m_UnknownSeq are 0 or 1. It holds after construction, and every method keeps it."""
+why = """The unpacker starts empty (network.h:415). Recv passes the client's connection, and only while its state is not OFFLINE
+(network_client.cpp:142-150). Reset has set these values by then (network_conn.cpp:52-79), and Disconnect sets them again
+through Reset. UnpackNextChunk stores a number of 10 bits in m_Ack (network.cpp:103, 465)."""
+refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.cpp:43-132", "src/engine/shared/network.cpp:458-470", "src/engine/shared/network_client.cpp:77-157", "src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:311-335"]
+state = [
+  "CPacketChunkUnpacker.m_Valid", "CPacketChunkUnpacker.m_pConnection", "CNetConnection.m_Ack", "CNetConnection.m_Sixup",
+  "CNetConnection.m_UnknownSeq", "CNetConnection.m_Construct",
+]
+classes = ["CNetClient", "CNetConnection"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-TOKEN-CACHE-SOCKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: m_pStun is null, or m_Socket of the client's token cache is the client's own socket. It
+holds after construction, when m_pStun is null. If it holds before a call of any method, it holds after that call."""
+why = """Open sets m_pStun and then calls CNetTokenCache::Init with the client's socket (network_client.cpp:25-28). Only Init stores a
+socket in a cache (network.cpp:549-552). Close clears m_pStun before m_Socket (network_client.cpp:39-45). If new fails in
+Open, m_pStun is still null."""
+refs = ["src/engine/shared/network.h:577-620", "src/engine/shared/network.cpp:549-659", "src/engine/shared/network_client.cpp:13-46"]
+state = ["CNetClient.m_pStun", "CNetClient.m_Socket", "CNetTokenCache.m_Socket"]
+classes = ["CNetClient"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-TOKEN-CACHE-TOKENS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: the list of known tokens in its token cache owns no memory, or it has live, aligned
+memory with its entries first and then nothing or room for at least one more. It holds after construction. If it holds before
+a call of any method, it holds after that call."""
+why = """m_TokenCache is a private vector with the default allocator. It starts empty, and only methods of CNetTokenCache change it
+(network.h:577-610, network.cpp:549-659). The new client that Open assigns has an empty one (network_client.cpp:22)."""
+refs = ["src/engine/shared/network.h:577-620", "src/engine/shared/network.cpp:549-659", "src/engine/shared/network_client.cpp:13-31"]
+state = ["CNetTokenCache.m_TokenCache"]
+classes = ["CNetClient"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-TOKEN-CACHE-PACKETS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: the list of waiting packets in its token cache owns no memory, or it has live, aligned
+memory with its entries first and then nothing or room for at least one more. It holds after construction. If it holds before
+a call of any method, it holds after that call."""
+why = """m_ConnlessPackets is a private vector with the default allocator. It starts empty, and only methods of CNetTokenCache change
+it (network.h:577-610, network.cpp:549-659). The new client that Open assigns has an empty one (network_client.cpp:22)."""
+refs = ["src/engine/shared/network.h:577-620", "src/engine/shared/network.cpp:549-659", "src/engine/shared/network_client.cpp:13-31"]
+state = ["CNetTokenCache.m_ConnlessPackets"]
+classes = ["CNetClient"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "CLIENT-TOKEN-CACHE-MEMORY"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class CNetClient keeps this fact: the memory of each list in its token cache is one block from `operator new` that
+nothing else owns, or the list has none. So it is no part of the client, its socket, its CStun or the other list. It holds
+after construction. If it holds before a call of any method, it holds after that call."""
+why = """std::vector with the default allocator gets its memory from `operator new`, and no code outside CNetTokenCache touches the
+two private members (network.h:577-610). The socket and the CStun are allocations of their own (CLIENT-SOCKET)."""
+refs = ["src/engine/shared/network.h:577-620", "src/engine/shared/network.cpp:549-659", "src/engine/shared/network_client.cpp:13-31"]
+state = ["CNetTokenCache.m_TokenCache", "CNetTokenCache.m_ConnlessPackets", "CNetClient.m_Socket", "CNetClient.m_pStun"]
+classes = ["CNetClient"]
+established = ["CNetClient::CNetClient"]
+pins = ["program"]
+
+[[assumption]]
+id = "ASSIGNED-CLIENT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """A CNetClient is only assigned from a new one, whose memory was filled with zeros before its constructor ran. It is another
+object, all its bytes are set, its m_pStun and m_Socket are null, its connection is OFFLINE (0), and the connection's four
+times are 0. Its unpacker holds no packet, the two lists of its token cache own no memory, and its resend buffer has no function
+to call when it removes a chunk."""
+why = """CNetClient::Open is the only place that assigns one: `*this = CNetClient{};` (network_client.cpp:22). The connection's
+state starts as OFFLINE (network.h:257), and no constructor sets the times. The unpacker, both lists and the function object
+start empty (network.h:415, 577-609, ringbuffer.h:31)."""
+refs = ["src/engine/shared/network_client.cpp:13-31", "src/engine/shared/network.h:233-273", "src/engine/shared/network.h:400-424", "src/engine/shared/network.h:577-655", "src/engine/shared/ringbuffer.h:9-88"]
+pins = ["direct_callers"]
+
+# ------------------------------------------------------------------------------ what the callers of a client guarantee
+
+[[assumption]]
+id = "BIND-ADDRESS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Open gets an address to bind to whose type is NETTYPE_ALL (15). The first four bytes of the IP address and the port have a
+value. The other twelve bytes of the IP address may have none."""
+why = """twping fills the address with zeros and sets the type (twping.cpp:23-28). In the game client, InitNetworkClient and
+ResetSocket fill it with zeros or by net_host_lookup, set the type (client.cpp:1115-1134, 3565-3586) and pass it to
+InitNetworkClientImpl, which sets the port (3616-3632). For the name localhost, net_host_lookup can return an IPv4 address,
+of which it sets only four bytes (net.cpp:553-581)."""
+refs = ["src/tools/twping.cpp:16-40", "src/engine/client/client.cpp:1115-1134", "src/engine/client/client.cpp:3565-3634", "src/base/net.cpp:436-508", "src/base/net.cpp:553-645"]
+pins = ["direct_callers", "direct_callers:_ZN7CClient21InitNetworkClientImplE7NETADDRiPcm"]
+
+[[assumption]]
+id = "CLIENT-OPENED"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Connect, Connect7, Flush, FeedStunServer, RefreshStun and GetConnectivity are called only on a client that Open has
+opened and Close has not closed since, so it has a CStun."""
+why = """Only the game client calls them, and no program calls Flush. CClient::Run opens all its clients before anything else that
+can reach these calls and stops if that fails (client.cpp:3202-3207). It closes them at its end (3558-3559). ResetSocket opens
+them again, and a failed Open leaves the old socket and CStun in place (network_client.cpp:16-20)."""
+refs = ["src/engine/client/client.cpp:3181-3563", "src/engine/client/client.cpp:1115-1134", "src/engine/client/client.cpp:2574-2657", "src/engine/client/client.cpp:622-733", "src/engine/client/client.cpp:816-863", "src/engine/client/client.cpp:5453-5492", "src/engine/shared/network_client.cpp:13-46"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "CLIENT-OPEN-OR-OFFLINE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Disconnect is called only on a client whose connection is OFFLINE (0), or on one that Open has opened and Close has
+not closed since."""
+why = """Only Connect and Connect7 start a connection, and they are called on open clients (CLIENT-OPENED). ResetSocket opens
+only clients whose connection is OFFLINE again (client.cpp:1115-1134, 3609-3613). CClient::Run closes its clients at its end,
+after its last Disconnect (3539, 3558-3559). The console command for the dummy may call Disconnect before Open, when the
+connection is still OFFLINE (3669-3673)."""
+refs = ["src/engine/client/client.cpp:735-768", "src/engine/client/client.cpp:865-868", "src/engine/client/client.cpp:1115-1134", "src/engine/client/client.cpp:3181-3563", "src/engine/client/client.cpp:3588-3634", "src/engine/client/client.cpp:3669-3673", "src/engine/shared/network_client.cpp:13-60"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "CLIENT-HAS-SOCKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "NetType is called only on a client that Open has opened and Close has not closed since, so it has a socket."
+why = """Only the game client calls it, when it connects or asks for servers in the local network (client.cpp:654,
+serverbrowser.cpp:959, 1035, 1056). CClient::Run opens the clients first and stops if that fails (3202-3207). It closes them
+at its end (3558-3559)."""
+refs = ["src/engine/client/client.cpp:3181-3563", "src/engine/client/client.cpp:1115-1134", "src/engine/client/client.cpp:622-733", "src/engine/client/serverbrowser.cpp:923-1086", "src/engine/shared/network_client.cpp:13-46"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "DISCONNECT-REASON"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Disconnect gets a null pointer, the error text stored in the client's own connection, or a zero-terminated text of at most
+639 bytes that is stored outside the client, its socket and its CStun."""
+why = """Update passes the stored error text (network_client.cpp:57). In the game client, DisconnectWithReason and
+DummyDisconnect pass on what they get (client.cpp:735-767, 865-867): null, literals and terminated texts in arrays. The largest
+array has 128 + IO_MAX_PATH_LENGTH = 640 bytes (2518-2520)."""
+refs = ["src/engine/shared/network_client.cpp:48-60", "src/engine/client/client.cpp:735-775", "src/engine/client/client.cpp:865-895", "src/engine/client/client.cpp:2512-2545", "src/base/types.h:26"]
+pins = ["direct_callers", "direct_callers:_ZN7CClient20DisconnectWithReasonEPKc", "direct_callers:_ZN7CClient15DummyDisconnectEPKc"]
+
+[[assumption]]
+id = "SERVER-ADDRESSES"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "Connect and Connect7 get an array of 1 to 16 addresses and their number. The array is stored outside the client."
+why = """CClient::Connect passes a local array of 16 addresses. It stores no more than fit and returns if there is none
+(client.cpp:640-724). CClient::DummyConnect passes one address, the peer address of another client (856-859)."""
+refs = ["src/engine/client/client.cpp:622-733", "src/engine/client/client.cpp:816-863", "src/engine/shared/network.h:612-655"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "SERVER-ADDRESS-VALUES"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "Every address in the array that Connect and Connect7 get has a value in all its members."
+why = """CClient::Connect fills its array with zeros. It copies addresses into it that net_addr_from_url filled with zeros before
+net_host_lookup set them (client.cpp:640-684, net.cpp:371). CClient::DummyConnect passes the peer address of a client that
+is online (818, 856-859), which SetPeerAddr has set (network_conn.cpp:37-43)."""
+refs = ["src/engine/client/client.cpp:622-733", "src/engine/client/client.cpp:816-863", "src/base/net.cpp:367-434", "src/base/net.cpp:553-645", "src/engine/shared/network_conn.cpp:31-43"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "FIRST-SERVER-ADDRESS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The first address that Connect7 gets is IPv4 (1) or IPv6 (2), with 32 added for Teeworlds 0.7."
+why = """CClient::Connect looks up only the types that the client's socket has, which are IPv4 and IPv6 in a build without
+websockets, and adds 32 for 0.7 (client.cpp:654, 668-669). CClient::DummyConnect passes the peer address of the other client,
+which is such an address (856-857)."""
+refs = ["src/engine/client/client.cpp:622-733", "src/engine/client/client.cpp:816-863", "src/base/net.cpp:553-690", "src/engine/shared/network_conn.cpp:274-294"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "RECEIVED-CHUNK"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Recv gets a CNetChunk to fill and a token of four bytes to set. They are separate, live and aligned, and no part of the
+client, its socket, its CStun or the memory of its token cache's lists. They may have no values yet."""
+why = "Both callers pass two local variables: CClient::PumpNetwork (client.cpp:2734-2738) and twping (twping.cpp:51, 68-69)."
+refs = ["src/engine/client/client.cpp:2672-2790", "src/tools/twping.cpp:47-90"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "CHUNK-TO-SEND"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Send gets a live, aligned CNetChunk that is no part of the client, its socket, its CStun or the memory of its token
+cache's lists. Its client ID, flags, size and data pointer are set."""
+why = """All callers pass a local variable: CClient::SendMsg (client.cpp:196-229), CServerBrowser::Refresh
+(serverbrowser.cpp:1031-1067), CServerBrowser::RequestImpl (1125-1151) and twping (twping.cpp:51-58). The first two fill it
+with zeros first, and the others set these members one by one."""
+refs = ["src/engine/client/client.cpp:194-233", "src/engine/client/serverbrowser.cpp:1018-1086", "src/engine/client/serverbrowser.cpp:1088-1156", "src/tools/twping.cpp:43-58"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "CHUNK-LIMITS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The chunk that Send gets is of one of two sorts. For the connected server, the flags are any combination of VITAL (1) and
+FLUSH (4), the client ID is 0 and the size is 1 to 2048. A connectionless one has the flags CONNLESS (2) or CONNLESS and
+EXTENDED (10) and a size of 9 to 13."""
+why = """CClient::SendMsg makes the first sort (client.cpp:206-214). RepackMsg starts every message with an integer (180-188), and
+a packer holds 2048 bytes (packer.h:42). The server browser and twping make the second sort: an 8-byte header and either one
+byte or one packed integer (serverbrowser.cpp:1036-1059, 1120-1149, twping.cpp:47-55)."""
+refs = ["src/engine/client/client.cpp:138-233", "src/engine/shared/packer.h:10-81", "src/engine/client/serverbrowser.cpp:1018-1086", "src/engine/client/serverbrowser.cpp:1088-1156", "src/tools/twping.cpp:43-58", "src/engine/shared/masterserver.h:6-7", "src/engine/shared/network.h:52-58"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "CHUNK-DATA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The data pointer of the chunk that Send gets points to as many initialized bytes as the size says. They are no part of the
+client, its socket, its CStun or the memory of its token cache's lists. Their values are not limited in any way."""
+why = """The data is a local packer or a local array: CClient::SendMsg (client.cpp:202-209), CServerBrowser::Refresh
+(serverbrowser.cpp:1030-1059), CServerBrowser::RequestImpl (1120-1146) and twping (twping.cpp:47-56). A packer's size counts
+only bytes that it wrote."""
+refs = ["src/engine/client/client.cpp:138-233", "src/engine/shared/packer.cpp:10-150", "src/engine/client/serverbrowser.cpp:1018-1086", "src/engine/client/serverbrowser.cpp:1088-1156", "src/tools/twping.cpp:43-58"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "CHUNK-ADDRESS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """A connectionless chunk that Send gets has an address whose type, first four IP bytes and port have a value. If the type is
+not IPv4 (1), all 16 IP bytes have one."""
+why = """CServerBrowser::Refresh fills the address with zeros and sets type and port (serverbrowser.cpp:1034-1066). RequestImpl
+copies the address of a known server (1127, 1143). twping passes what net_host_lookup returned (twping.cpp:36-53), which sets
+only four IP bytes if it falls back to the IPv4 address of localhost (net.cpp:553-581)."""
+refs = ["src/engine/client/serverbrowser.cpp:1018-1086", "src/engine/client/serverbrowser.cpp:1088-1166", "src/engine/client/serverbrowser.cpp:1300-1320", "src/engine/client/client.cpp:2965-3005", "src/tools/twping.cpp:36-58", "src/base/net.cpp:553-645"]
+pins = ["direct_callers", "direct_callers:_ZNK14CServerBrowser11RequestImplERK7NETADDRPN14IServerBrowser12CServerEntryEPiS6_b"]
+
+[[assumption]]
+id = "CHUNK-EXTRA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "If the chunk that Send gets has the flags CONNLESS and EXTENDED (10), its four extra bytes have a value."
+why = """The two callers that set EXTENDED fill the extra bytes with zeros first: CServerBrowser::Refresh
+(serverbrowser.cpp:1034-1036) and CServerBrowser::RequestImpl (1144-1149)."""
+refs = ["src/engine/client/serverbrowser.cpp:1018-1086", "src/engine/client/serverbrowser.cpp:1088-1156"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "ADDRESSES-RESULT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """ConnectAddresses gets room for a pointer and room for a number. Both are live, aligned, separate from each other and no part
+of the client. They may have no values yet."""
+why = "CClient::ConnectNetTypes is the only caller and passes two local variables (client.cpp:2661-2663)."
+refs = ["src/engine/client/client.cpp:2659-2670"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "GIVEN-STUN-SERVER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "FeedStunServer gets an address with a value in all its members. Its type is IPv4 (1) or IPv6 (2)."
+why = """CClient::LoadDDNetInfo passes an address only if net_addr_from_str accepted the text (client.cpp:2628-2641). That function
+fills the address with zeros first and accepts nothing but IPv4 and IPv6 addresses (net.cpp:436-508). CNetClient and CStun
+pass the address on (network_client.cpp:216-219, network_stun.cpp:148-156)."""
+refs = ["src/engine/client/client.cpp:2574-2657", "src/base/net.cpp:436-508", "src/engine/shared/network_client.cpp:216-219", "src/engine/shared/network_stun.cpp:148-156"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "CONNECTIVITY-TYPE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "GetConnectivity is asked for IPv4 (1) or IPv6 (2)."
+why = """CClient::UdpConnectivity takes the type from an array of these two (client.cpp:5455-5465), and CNetClient passes it on
+(network_client.cpp:226-229)."""
+refs = ["src/engine/client/client.cpp:5453-5492", "src/engine/shared/network_client.cpp:226-229"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "CONNECTIVITY-RESULT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CNetClient::GetConnectivity gets room for one address. It is live, aligned and no part of the client, its socket or its
+CStun. It may have no values yet."""
+why = "CClient::UdpConnectivity is the only caller and passes a local variable (client.cpp:5463-5465)."
+refs = ["src/engine/client/client.cpp:5453-5492"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "STUN-CONNECTIVITY-RESULT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CStun::GetConnectivity gets room for one address. It is live, aligned and no part of the CStun object. It may have no values
+yet."""
+why = """CNetClient::GetConnectivity is the only caller and passes on the local variable of CClient::UdpConnectivity
+(network_client.cpp:226-229, client.cpp:5463-5465)."""
+refs = ["src/engine/shared/network_client.cpp:226-229", "src/engine/client/client.cpp:5453-5492"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "STUN-PROTOCOL-CONNECTIVITY-RESULT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CStun::CProtocol::GetConnectivity gets room for one address. It is live, aligned and no part of the object that the method
+works on. It may have no values yet."""
+why = """CStun::GetConnectivity is the only caller and passes on the local variable of CClient::UdpConnectivity
+(network_stun.cpp:184-189, network_client.cpp:226-229, client.cpp:5463-5465)."""
+refs = ["src/engine/shared/network_stun.cpp:184-189", "src/engine/shared/network_client.cpp:226-229", "src/engine/client/client.cpp:5453-5492"]
+pins = ["transitive_callers"]
+
+# ------------------------------------------------------------------------------ conditions
+
+[[require]]
+id = "index"
+of = 'CStun::CProtocol::(Update|OnPacket)'
+text = "The object's index is 0 or 1."
+lean = "i32(this_ + {CStun::CProtocol.m_Index}) = 0 ∨ i32(this_ + {CStun::CProtocol.m_Index}) = 1"
+assumption = "STUN-INDEX"
+
+[[require]]
+id = "server"
+of = 'CStun::CProtocol::(FeedStunServer|Update|OnPacket|GetConnectivity)'
+text = """The flag for the STUN server is 0 or 1, and the server's address has a value. If the flag is set, the address has the type
+that belongs to the object's index."""
+lean = "{stun_server:this_}"
+assumption = "STUN-SERVER"
+
+[[require]]
+id = "secret"
+of = 'CStun::CProtocol::OnPacket'
+text = "The 12 bytes that identify the last request have values."
+lean = "{stun_secret:this_}"
+assumption = "STUN-SECRET"
+
+[[require]]
+id = "public-address"
+of = 'CStun::CProtocol::GetConnectivity'
+text = "The flag for the own public address is 0 or 1. If it is set, that address has a value and is IPv4 or IPv6."
+lean = "{stun_address:this_}"
+assumption = "STUN-ADDRESS"
+
+[[require]]
+id = "progress"
+of = 'CStun::CProtocol::(Update|OnPacket|GetConnectivity)'
+text = "The time of the last answer is -1 or not negative. The time of the next try and the number of tries have values."
+lean = "{stun_progress:this_}"
+assumption = "STUN-PROGRESS"
+
+[[require]]
+id = "socket"
+of = 'CStun::CProtocol::Update'
+text = "The stored socket is open and shares no memory with the object that the method works on."
+lean = "{open_socket:ptr(this_ + {CStun::CProtocol.m_Socket})|{CStun::CProtocol}}"
+assumption = ["STUN-SOCKET", "STUN-SOCKET-OPEN"]
+
+[[require]]
+id = "new-index"
+of = 'CStun::CProtocol::CProtocol'
+text = "`Index` is 0 or 1."
+lean = "Index.toInt = 0 ∨ Index.toInt = 1"
+assumption = "STUN-NEW-INDEX"
+
+[[require]]
+id = "log-index"
+of = 'IndexToSystem'
+text = "`Index` is 0 or 1."
+lean = "Index.toInt = 0 ∨ Index.toInt = 1"
+assumption = "STUN-LOG-INDEX"
+
+[[require]]
+id = "new-socket"
+of = ['CStun::CStun', 'CStun::CProtocol::CProtocol']
+text = "`Socket` is an open socket."
+lean = "writable(Socket, {NETSOCKET_INTERNAL})"
+assumption = "STUN-NEW-SOCKET"
+
+[[require]]
+id = "new-socket-apart"
+of = 'CStun::CStun'
+text = "`Socket` shares no memory with the new object."
+lean = "separate(Socket, {NETSOCKET_INTERNAL}, this_, {CStun})"
+assumption = "STUN-SOCKET-APART"
+
+[[require]]
+id = "new-socket-apart"
+of = 'CStun::CProtocol::CProtocol'
+text = "`Socket` shares no memory with the new object."
+lean = "separate(Socket, {NETSOCKET_INTERNAL}, this_, {CStun::CProtocol})"
+assumption = "STUN-PROTOCOL-SOCKET-APART"
+
+[[require]]
+id = "server-type"
+of = 'CStun::CProtocol::FeedStunServer'
+text = "The type of `StunServer` is IPv6 for the object with index 0 and IPv4 for the object with index 1."
+lean = """
+(i32(this_ + {CStun::CProtocol.m_Index}) = 0 ∧ u32(StunServer) = 2)
+∨ (i32(this_ + {CStun::CProtocol.m_Index}) = 1 ∧ u32(StunServer) = 1)"""
+assumption = "STUN-SERVER-TYPE"
+
+[[require]]
+id = "datagram"
+of = ['CStun::OnPacket', 'CStun::CProtocol::OnPacket']
+text = "`pData` points to `DataSize` initialized bytes with any values, at least 1 and at most 1400."
+lean = "1 ≤ DataSize.toInt ∧ DataSize.toInt ≤ 1400 ∧ plain(pData, DataSize.toInt)"
+assumption = "STUN-DATAGRAM"
+
+[[require]]
+id = "sender"
+of = ['CStun::OnPacket', 'CStun::CProtocol::OnPacket']
+text = "`Addr` has a type, an IP address and a port. The type is IPv4 or IPv6."
+lean = "{address_set:Addr} ∧ (u32(Addr) = 1 ∨ u32(Addr) = 2)"
+assumption = "STUN-SENDER"
+
+[[require]]
+id = "datagram-apart"
+of = 'CStun::OnPacket'
+text = "The datagram is no part of the CStun object."
+lean = "separate(pData, DataSize.toInt, this_, {CStun})"
+assumption = "STUN-DATA-APART"
+
+[[require]]
+id = "datagram-apart"
+of = 'CStun::CProtocol::OnPacket'
+text = "The datagram is no part of the object that the method works on."
+lean = "separate(pData, DataSize.toInt, this_, {CStun::CProtocol})"
+assumption = "STUN-PROTOCOL-DATA-APART"
+
+[[require]]
+id = "protocols"
+of = 'CStun::(FeedStunServer|Update|OnPacket|GetConnectivity)'
+text = """The first protocol object has the index 0 and the second one the index 1. In both, the flags are 0 or 1, the numbers have
+values, and the addresses are those that the flags announce."""
+lean = "{stun_protocols:this_}"
+assumption = "STUN-PROTOCOLS"
+
+[[require]]
+id = "sockets"
+of = 'CStun::Update'
+text = "Both protocol objects have an open socket that shares no memory with the CStun."
+lean = """
+{open_socket:ptr(this_ + {CStun::CProtocol.m_Socket})|{CStun}}
+∧ {open_socket:ptr(this_ + {CStun::CProtocol} + {CStun::CProtocol.m_Socket})|{CStun}}"""
+assumption = ["STUN-SOCKETS", "STUN-SOCKET-OPEN"]
+
+[[require]]
+id = "socket-and-stun"
+of = 'CNetClient::(NetType|Open|Close|Connect|Connect7|Disconnect|Flush|Update|Recv|Send|FeedStunServer|RefreshStun|GetConnectivity)'
+text = """The client has no socket or an open one. It has no CStun, or it has a socket and a CStun of its own. The client, the
+socket and the CStun are separate live objects."""
+lean = """
+({client_socket:} = null ∨ (from_heap({client_socket:}) ∧ writable({client_socket:}, {NETSOCKET_INTERNAL})
+∧ separate({client_socket:}, {NETSOCKET_INTERNAL}, this_, {CNetClient})))
+∧ ({client_stun:} = null ∨ ({client_socket:} ≠ null
+∧ from_new({client_stun:}) ∧ writable({client_stun:}, {CStun}) ∧ aligned({client_stun:}, 8)
+∧ separate({client_socket:}, {NETSOCKET_INTERNAL}, {client_stun:}, {CStun})
+∧ separate({client_stun:}, {CStun}, this_, {CNetClient})))"""
+assumption = "CLIENT-SOCKET"
+
+[[require]]
+id = "stun-ipv6"
+of = 'CNetClient::(Update|Recv|FeedStunServer|GetConnectivity)'
+text = "If the client has a CStun, its first protocol object is the one for IPv6 and its fields hold what their facts say."
+lean = "{client_stun:} = null ∨ ({stun_protocol:{client_stun:}|0|2})"
+assumption = "CLIENT-STUN-IPV6"
+
+[[require]]
+id = "stun-ipv4"
+of = 'CNetClient::(Update|Recv|FeedStunServer|GetConnectivity)'
+text = "If the client has a CStun, its second protocol object is the one for IPv4 and its fields hold what their facts say."
+lean = "{client_stun:} = null ∨ ({stun_protocol:{client_stun:} + {CStun::CProtocol}|1|1})"
+assumption = "CLIENT-STUN-IPV4"
+
+[[require]]
+id = "stun-socket"
+of = 'CNetClient::Update'
+text = "If the client has a CStun, both of its protocol objects have the client's own socket."
+lean = """
+{client_stun:} = null ∨ (ptr({client_stun:} + {CStun::CProtocol.m_Socket}) = {client_socket:}
+∧ ptr({client_stun:} + {CStun::CProtocol} + {CStun::CProtocol.m_Socket}) = {client_socket:})"""
+assumption = "CLIENT-STUN-SOCKET"
+
+[[require]]
+id = "state"
+of = 'CNetClient::(State|Connect|Connect7|Disconnect|Update|Recv|Send)'
+text = "The state of the connection is OFFLINE (0), WANT_TOKEN (1), CONNECT (2), ONLINE (4) or ERROR (5)."
+lean = """
+0 ≤ i32(this_ + {CNetClient.m_Connection.m_State}) ∧ i32(this_ + {CNetClient.m_Connection.m_State}) ≤ 5
+∧ i32(this_ + {CNetClient.m_Connection.m_State}) ≠ 3"""
+assumption = "CLIENT-CONNECTION-STATE"
+
+[[require]]
+id = "times"
+of = 'CNetClient::GotProblems'
+text = "The four times stored in the connection are not negative."
+lean = """
+0 ≤ i64(this_ + {CNetClient.m_Connection.m_LastUpdateTime}) ∧ 0 ≤ i64(this_ + {CNetClient.m_Connection.m_LastRecvTime})
+∧ 0 ≤ i64(this_ + {CNetClient.m_Connection.m_LastSendTime}) ∧ 0 ≤ i64(this_ + {CNetClient.m_Connection.m_LastResendTime})"""
+assumption = "CLIENT-CONNECTION-TIMES"
+
+[[require]]
+id = "times-in-use"
+of = 'CNetClient::(Update|Recv)'
+text = "The connection is OFFLINE, or the times when it last received, sent and resent something are not negative."
+lean = """
+i32(this_ + {CNetClient.m_Connection.m_State}) = 0 ∨ (0 ≤ i64(this_ + {CNetClient.m_Connection.m_LastRecvTime})
+∧ 0 ≤ i64(this_ + {CNetClient.m_Connection.m_LastSendTime})
+∧ 0 ≤ i64(this_ + {CNetClient.m_Connection.m_LastResendTime}))"""
+assumption = "CLIENT-CONNECTION-TIMES-IN-USE"
+
+[[require]]
+id = "connection-socket"
+of = 'CNetClient::(Connect|Connect7|Disconnect|Flush|Update|Recv|Send)'
+text = "If the client has a CStun, its connection has the client's own socket."
+lean = "{client_stun:} = null ∨ ptr(this_ + {CNetClient.m_Connection.m_Socket}) = {client_socket:}"
+assumption = "CLIENT-CONNECTION-SOCKET"
+
+[[require]]
+id = "connection-in-use"
+of = 'CNetClient::(Disconnect|Update|Recv|Send)'
+text = """The connection is OFFLINE, or its two tokens, its numbers and its flags have values. The number to acknowledge is then at
+most 1023, and m_TimeoutSituation, m_Sixup, m_ResendRequested and m_UnknownSeq are 0 or 1."""
+lean = """
+{connection_state:} = 0 ∨ (plain(this_ + {CNetClient.m_Connection.m_SecurityToken}, 10)
+∧ plain(this_ + {CNetClient.m_Connection.m_State}, 8) ∧ u16(this_ + {CNetClient.m_Connection.m_Ack}) ≤ 1023
+∧ u8(this_ + {CNetClient.m_Connection.m_TimeoutSituation}) ≤ 1 ∧ u8(this_ + {CNetClient.m_Connection.m_Sixup}) ≤ 1
+∧ plain(this_ + {CNetClient.m_Connection.m_Token}, 4) ∧ u8(this_ + {CNetClient.m_Connection.m_ResendRequested}) ≤ 1
+∧ u8(this_ + {CNetClient.m_Connection.m_UnknownSeq}) ≤ 1)"""
+assumption = "CLIENT-CONNECTION-IN-USE"
+
+[[require]]
+id = "connection-peer"
+of = 'CNetClient::(Disconnect|Update|Recv|Send)'
+text = "The connection is OFFLINE, or the other side's address has values. Its type is 0, IPv4 or IPv6, or one of these for Teeworlds 0.7."
+lean = """
+{connection_state:} = 0 ∨ ({address_set:{connection_peer:}} ∧ (u32({connection_peer:}) = 0 ∨ u32({connection_peer:}) = 1
+∨ u32({connection_peer:}) = 2 ∨ u32({connection_peer:}) = 33 ∨ u32({connection_peer:}) = 34))"""
+assumption = "CLIENT-CONNECTION-PEER"
+
+[[require]]
+id = "connection-error-text"
+of = 'CNetClient::(Disconnect|Update|Recv)'
+text = "The connection is OFFLINE, or its error text is terminated and has at most 255 bytes."
+lean = "{connection_state:} = 0 ∨ (terminated({connection_error:}) ∧ strlen({connection_error:}) ≤ 255)"
+assumption = "CLIENT-CONNECTION-ERROR-TEXT"
+
+[[require]]
+id = "connection-packet"
+of = 'CNetClient::(Flush|Update|Recv|Send)'
+text = """If the client has a CStun, its connection holds a packet with 0 to 255 chunks and at most 1393 bytes, and everything that is
+sent with it has a value."""
+lean = """
+{client_stun:} = null ∨ ((i32({built_packet:}) = 0 ∨ i32({built_packet:}) = 16) ∧ 0 ≤ {built_chunks:} ∧ {built_chunks:} ≤ 255
+∧ 2 * {built_chunks:} ≤ {built_size:} ∧ {built_size:} ≤ 1393 ∧ ({built_chunks:} = 0 → {built_size:} = 0)
+∧ plain({built_packet:} + {CNetPacketConstruct.m_aChunkData}, {built_size:})
+∧ plain(this_ + {CNetClient.m_Connection.m_SecurityToken}, 10) ∧ u16(this_ + {CNetClient.m_Connection.m_Ack}) ≤ 1023
+∧ {address_set:{connection_peer:}} ∧ u8(this_ + {CNetClient.m_Connection.m_Sixup}) ≤ 1)"""
+assumption = "CLIENT-CONNECTION-PACKET"
+
+[[require]]
+id = "resend-buffer"
+of = 'CNetClient::(Update|Recv|Send)'
+text = """While the connection is not OFFLINE, this is true. The resend buffer uses the 32768 bytes behind its own fields, 32760 of
+them for blocks, and does not recycle blocks."""
+lean = "{connection_state:} = 0 ∨ ({connection_ring:this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-RESEND-BUFFER"
+
+[[require]]
+id = "resend-buffer-ends"
+of = 'CNetClient::(Update|Recv|Send)'
+text = """While the connection is not OFFLINE, this is true. The first block of the resend buffer starts where the buffer starts, and
+the last block ends where the buffer ends."""
+lean = "{connection_state:} = 0 ∨ ({ring_ends:this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-RESEND-BUFFER-ENDS"
+
+[[require]]
+id = "resend-buffer-positions"
+of = 'CNetClient::(Update|Recv|Send)'
+text = "While the connection is not OFFLINE, this is true. Both positions of the resend buffer point to a block inside the buffer."
+lean = "{connection_state:} = 0 ∨ ({ring_positions:this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-RESEND-BUFFER-POSITIONS"
+
+[[require]]
+id = "resend-buffer-before-produce"
+of = 'CNetClient::(Recv|Send)'
+text = """While the connection is not OFFLINE, this is true. The block before the one at m_pProduce lies directly next to it and points
+back to it, or the one at m_pProduce is the first block."""
+lean = "{connection_state:} = 0 ∨ ({before_block:{ring_produce:this_ + {CNetClient.m_Connection.m_Buffer}}|this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-RESEND-BUFFER-BEFORE-PRODUCE"
+
+[[require]]
+id = "resend-buffer-after-produce"
+of = 'CNetClient::(Recv|Send)'
+text = """While the connection is not OFFLINE, this is true. The block after the one at m_pProduce lies directly next to it and points
+back to it, or the one at m_pProduce is the last block."""
+lean = "{connection_state:} = 0 ∨ ({after_block:{ring_produce:this_ + {CNetClient.m_Connection.m_Buffer}}|this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-RESEND-BUFFER-AFTER-PRODUCE"
+
+[[require]]
+id = "resend-buffer-before-consume"
+of = 'CNetClient::(Update|Recv)'
+text = """While the connection is not OFFLINE, this is true. The block before the one at m_pConsume lies directly next to it and points
+back to it, or the one at m_pConsume is the first block."""
+lean = "{connection_state:} = 0 ∨ ({before_block:{ring_consume:this_ + {CNetClient.m_Connection.m_Buffer}}|this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-RESEND-BUFFER-BEFORE-CONSUME"
+
+[[require]]
+id = "resend-buffer-after-consume"
+of = 'CNetClient::(Update|Recv)'
+text = """While the connection is not OFFLINE, this is true. The block after the one at m_pConsume lies directly next to it and points
+back to it, or the one at m_pConsume is the last block."""
+lean = "{connection_state:} = 0 ∨ ({after_block:{ring_consume:this_ + {CNetClient.m_Connection.m_Buffer}}|this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-RESEND-BUFFER-AFTER-CONSUME"
+
+[[require]]
+id = "resend-buffer-first-link"
+of = 'CNetClient::(Recv|Send)'
+text = """While the connection is not OFFLINE, this is true. The block after the first one lies directly behind it and points back to
+it."""
+lean = "{connection_state:} = 0 ∨ ({first_link:this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-RESEND-BUFFER-FIRST-LINK"
+
+[[require]]
+id = "resend-buffer-filling"
+of = 'CNetClient::(Update|Recv|Send)'
+text = """While the connection is not OFFLINE, this is true. If the block at m_pConsume is free, the resend buffer is empty and is one
+single block. If the block at m_pProduce is in use, both positions are equal."""
+lean = "{connection_state:} = 0 ∨ ({ring_filling:this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-RESEND-BUFFER-FILLING"
+
+[[require]]
+id = "resend-buffer-no-callback"
+of = 'CNetClient::(Open|Recv|~CNetClient|operator=)'
+text = "The resend buffer has no function to call when a chunk is removed."
+lean = "{no_callback:this_ + {CNetClient.m_Connection.m_Buffer}}"
+assumption = "CLIENT-RESEND-BUFFER-NO-CALLBACK"
+
+[[require]]
+id = "oldest-chunk"
+of = 'CNetClient::(Update|Recv)'
+text = """While the connection is not OFFLINE, this is true. If the block at m_pConsume is in use, it holds a complete chunk of 0 to
+1023 bytes with flag 1."""
+lean = "{connection_state:} = 0 ∨ ({first_chunk:this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-OLDEST-CHUNK"
+
+[[require]]
+id = "oldest-chunk-numbers"
+of = 'CNetClient::(Update|Recv)'
+text = """While the connection is not OFFLINE, this is true. If the block at m_pConsume is in use, its chunk has a sequence number of 0
+to 1023 and times that are not negative."""
+lean = "{connection_state:} = 0 ∨ ({first_numbers:this_ + {CNetClient.m_Connection.m_Buffer}})"
+assumption = "CLIENT-OLDEST-CHUNK-NUMBERS"
+
+[[require]]
+id = "connect-addresses"
+of = 'CNetClient::(Update|Recv)'
+text = "The connection is OFFLINE, or there are 0 to 16 addresses to connect to and all 16 places of the array have values."
+lean = """
+{connection_state:} = 0 ∨ (0 ≤ i32(this_ + {CNetClient.m_Connection.m_NumConnectAddrs})
+∧ i32(this_ + {CNetClient.m_Connection.m_NumConnectAddrs}) ≤ 16
+∧ {client_slot:0} ∧ {client_slot:24} ∧ {client_slot:48} ∧ {client_slot:72}
+∧ {client_slot:96} ∧ {client_slot:120} ∧ {client_slot:144} ∧ {client_slot:168}
+∧ {client_slot:192} ∧ {client_slot:216} ∧ {client_slot:240} ∧ {client_slot:264}
+∧ {client_slot:288} ∧ {client_slot:312} ∧ {client_slot:336} ∧ {client_slot:360})"""
+assumption = "CLIENT-CONNECT-ADDRESSES"
+
+[[require]]
+id = "connection-values"
+of = 'CNetClient::(Update|Recv|Send)'
+text = """If the client has a CStun, m_State, m_RemoteClosed and m_Token of its connection have values, and m_BlockCloseMsg,
+m_UnknownSeq, m_ResendRequested and m_TimeoutSituation are 0 or 1."""
+lean = """
+{client_stun:} = null ∨ (plain(this_ + {CNetClient.m_Connection.m_State}, 8) ∧ plain(this_ + {CNetClient.m_Connection.m_Token}, 4)
+∧ u8(this_ + {CNetClient.m_Connection.m_BlockCloseMsg}) ≤ 1 ∧ u8(this_ + {CNetClient.m_Connection.m_UnknownSeq}) ≤ 1
+∧ u8(this_ + {CNetClient.m_Connection.m_ResendRequested}) ≤ 1 ∧ u8(this_ + {CNetClient.m_Connection.m_TimeoutSituation}) ≤ 1)"""
+assumption = "CLIENT-CONNECTION-VALUES"
+
+[[require]]
+id = "unpacker-packet"
+of = 'CNetClient::(Recv)'
+text = """The unpacker holds no packet, or a complete one with 1 to 255 chunks, 1 to 1397 initialized bytes of any values and the flags
+0, 16, 32 or 48. The number of chunks taken and the offset lie inside the packet, the address has values, and the client ID
+is 0."""
+lean = """
+initialized(this_ + {CNetClient.m_PacketChunkUnpacker.m_Valid}, 1) ∧ u8(this_ + {CNetClient.m_PacketChunkUnpacker.m_Valid}) ≤ 1
+∧ ({holds_packet:} → {packet_data:{held_packet:}} ∧ 0 < {packet_size:{held_packet:}} ∧ {packet_size:{held_packet:}} ≤ 1397
+∧ 0 < {packet_chunks:{held_packet:}} ∧ {packet_chunks:{held_packet:}} ≤ 255
+∧ ({packet_flags:{held_packet:}} = 0 ∨ {packet_flags:{held_packet:}} = 16
+  ∨ {packet_flags:{held_packet:}} = 32 ∨ {packet_flags:{held_packet:}} = 48)
+∧ 0 ≤ {taken_chunks:} ∧ {taken_chunks:} ≤ {packet_chunks:{held_packet:}}
+∧ 0 ≤ {taken_bytes:} ∧ {taken_bytes:} ≤ {packet_size:{held_packet:}}
+∧ plain(this_ + {CNetClient.m_PacketChunkUnpacker.m_Addr}, {NETADDR.port} + 2)
+∧ i32(this_ + {CNetClient.m_PacketChunkUnpacker.m_ClientId}) = 0)"""
+assumption = "CLIENT-UNPACKER-PACKET"
+
+[[require]]
+id = "unpacker-connection"
+of = 'CNetClient::(Recv)'
+text = """If the unpacker holds a packet, its connection is the client's own. The acknowledged number of that connection is then at
+most 1023, two of its flags are 0 or 1, and the flags of the packet it builds have a value."""
+lean = """
+{holds_packet:} → ptr(this_ + {CNetClient.m_PacketChunkUnpacker.m_pConnection}) = this_ + {CNetClient.m_Connection}
+∧ u16(this_ + {CNetClient.m_Connection.m_Ack}) ≤ 1023 ∧ u8(this_ + {CNetClient.m_Connection.m_Sixup}) ≤ 1
+∧ u8(this_ + {CNetClient.m_Connection.m_UnknownSeq}) ≤ 1 ∧ plain({built_packet:}, 4)"""
+assumption = "CLIENT-UNPACKER-CONNECTION"
+
+[[require]]
+id = "token-cache-socket"
+of = 'CNetClient::(Recv|Send)'
+text = "If the client has a CStun, its token cache has the client's own socket."
+lean = "{client_stun:} = null ∨ ptr(this_ + {CNetClient.m_TokenCache.m_Socket}) = {client_socket:}"
+assumption = "CLIENT-TOKEN-CACHE-SOCKET"
+
+[[require]]
+id = "token-cache-tokens"
+of = 'CNetClient::(Open|Update|Recv|Send|~CNetClient|operator=)'
+text = """The list of known tokens is empty and owns no memory, or it has live, aligned memory with its entries first and then nothing
+or room for at least one more."""
+lean = "{token_list:{known_tokens:}|{CAddressInfo}}"
+assumption = "CLIENT-TOKEN-CACHE-TOKENS"
+
+[[require]]
+id = "token-cache-packets"
+of = 'CNetClient::(Open|Update|Recv|Send|~CNetClient|operator=)'
+text = """The list of waiting packets is empty and owns no memory, or it has live, aligned memory with its entries first and then
+nothing or room for at least one more."""
+lean = "{token_list:{waiting_packets:}|{CConnlessPacketInfo}}"
+assumption = "CLIENT-TOKEN-CACHE-PACKETS"
+
+[[require]]
+id = "token-cache-memory"
+of = 'CNetClient::(Open|Update|Recv|Send|~CNetClient|operator=)'
+text = """The memory of each list of the token cache is a block of its own from `operator new`, or the list has none. It is no part of
+the client, its socket, its CStun or the other list."""
+lean = """
+{token_list_memory:{known_tokens:}} ∧ {token_list_memory:{waiting_packets:}}
+∧ separate(ptr({known_tokens:}), 1, ptr({waiting_packets:}), 1)"""
+assumption = "CLIENT-TOKEN-CACHE-MEMORY"
+
+[[require]]
+id = "assigned"
+of = 'CNetClient::operator='
+text = """`x0` is another CNetClient. All its bytes are set, it has neither a socket nor a CStun, its connection is OFFLINE, and the
+connection's four times are 0. Its unpacker holds no packet, both lists of its token cache are empty and own no memory, and its
+resend buffer has no function to call."""
+lean = """
+initialized(x0, {CNetClient}) ∧ separate(x0, {CNetClient}, this_, {CNetClient})
+∧ ptr(x0 + {CNetClient.m_pStun}) = null ∧ ptr(x0 + {CNetClient.m_Socket}) = null
+∧ i32(x0 + {CNetClient.m_Connection.m_State}) = 0 ∧ i64(x0 + {CNetClient.m_Connection.m_LastUpdateTime}) = 0
+∧ i64(x0 + {CNetClient.m_Connection.m_LastRecvTime}) = 0 ∧ i64(x0 + {CNetClient.m_Connection.m_LastSendTime}) = 0
+∧ i64(x0 + {CNetClient.m_Connection.m_LastResendTime}) = 0 ∧ u8(x0 + {CNetClient.m_PacketChunkUnpacker.m_Valid}) = 0
+∧ {token_list_empty:x0 + {CNetClient.m_TokenCache.m_TokenCache}} ∧ {token_list_empty:x0 + {CNetClient.m_TokenCache.m_ConnlessPackets}}
+∧ {no_callback:x0 + {CNetClient.m_Connection.m_Buffer}}"""
+assumption = "ASSIGNED-CLIENT"
+
+[[require]]
+id = "bind-address"
+of = 'CNetClient::Open'
+text = "`BindAddr` has the type NETTYPE_ALL (15). The first four bytes of its IP address and its port have values."
+lean = """
+u32(BindAddr) = 15 ∧ plain(BindAddr, {NETADDR.ip} + 4) ∧ plain(BindAddr + {NETADDR.port}, 2)"""
+assumption = "BIND-ADDRESS"
+
+[[require]]
+id = "opened"
+of = 'CNetClient::(Connect|Connect7|Flush|FeedStunServer|RefreshStun|GetConnectivity)'
+text = "The client is open, so it has a CStun."
+lean = "{client_stun:} ≠ null"
+assumption = "CLIENT-OPENED"
+confirms_only = true
+
+[[require]]
+id = "open-or-offline"
+of = 'CNetClient::Disconnect'
+text = "The connection is OFFLINE, or the client is open and so has a CStun."
+lean = "{connection_state:} = 0 ∨ {client_stun:} ≠ null"
+assumption = "CLIENT-OPEN-OR-OFFLINE"
+confirms_only = true
+
+[[require]]
+id = "has-socket"
+of = 'CNetClient::NetType'
+text = "The client is open, so it has a socket."
+lean = "{client_socket:} ≠ null"
+assumption = "CLIENT-HAS-SOCKET"
+confirms_only = true
+
+[[require]]
+id = "reason"
+of = 'CNetClient::Disconnect'
+text = """`pReason` is null, or the error text stored in the connection, or it points to a terminated text of at most 639 bytes that
+is no part of the client, its socket or its CStun."""
+lean = """
+pReason = null ∨ pReason = {connection_error:} ∨ (terminated(pReason) ∧ strlen(pReason) ≤ 639
+∧ {apart_from_client:pReason|strlen(pReason) + 1})"""
+assumption = "DISCONNECT-REASON"
+
+[[require]]
+id = "addresses"
+of = 'CNetClient::(Connect|Connect7)'
+text = "`pAddr` points to `NumAddrs` addresses that are separate from the client. There are 1 to 16."
+lean = """
+1 ≤ NumAddrs.toInt ∧ NumAddrs.toInt ≤ 16 ∧ readable(pAddr, NumAddrs.toInt * {NETADDR}) ∧ aligned(pAddr, 4)
+∧ separate(pAddr, NumAddrs.toInt * {NETADDR}, this_, {CNetClient})"""
+assumption = "SERVER-ADDRESSES"
+
+[[require]]
+id = "address-values"
+of = 'CNetClient::(Connect|Connect7)'
+text = "All `NumAddrs` addresses at `pAddr` have values."
+lean = """
+{passed_address:0|0} ∧ {passed_address:1|24} ∧ {passed_address:2|48} ∧ {passed_address:3|72}
+∧ {passed_address:4|96} ∧ {passed_address:5|120} ∧ {passed_address:6|144} ∧ {passed_address:7|168}
+∧ {passed_address:8|192} ∧ {passed_address:9|216} ∧ {passed_address:10|240} ∧ {passed_address:11|264}
+∧ {passed_address:12|288} ∧ {passed_address:13|312} ∧ {passed_address:14|336} ∧ {passed_address:15|360}"""
+assumption = "SERVER-ADDRESS-VALUES"
+
+[[require]]
+id = "first-address"
+of = 'CNetClient::Connect7'
+text = "The type of the first address is IPv4 (1) or IPv6 (2), with or without the 32 for Teeworlds 0.7."
+lean = "u32(pAddr) = 1 ∨ u32(pAddr) = 2 ∨ u32(pAddr) = 33 ∨ u32(pAddr) = 34"
+assumption = "FIRST-SERVER-ADDRESS"
+
+[[require]]
+id = "results"
+of = 'CNetClient::Recv'
+text = """`pChunk` points to a writable CNetChunk and `pResponseToken` to four writable bytes. Both are aligned, separate from each
+other, and no part of the client, its socket, its CStun or the memory of its token cache's lists."""
+lean = """
+writable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ writable(pResponseToken, 4) ∧ aligned(pResponseToken, 4)
+∧ separate(pChunk, {CNetChunk}, pResponseToken, 4) ∧ {apart_from_client:pChunk|{CNetChunk}} ∧ {apart_from_client:pResponseToken|4}
+∧ {apart_from_lists:pChunk|{CNetChunk}} ∧ {apart_from_lists:pResponseToken|4}"""
+assumption = "RECEIVED-CHUNK"
+
+[[require]]
+id = "chunk"
+of = 'CNetClient::Send'
+text = """`pChunk` points to a writable, aligned CNetChunk that is no part of the client, its socket, its CStun or the memory of its
+token cache's lists. Its client ID, flags, size and data pointer are set."""
+lean = """
+writable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ {apart_from_client:pChunk|{CNetChunk}} ∧ {apart_from_lists:pChunk|{CNetChunk}}
+∧ plain(pChunk + {CNetChunk.m_ClientId}, 4) ∧ plain(pChunk + {CNetChunk.m_Flags}, 4) ∧ plain(pChunk + {CNetChunk.m_DataSize}, 4)
+∧ initialized(pChunk + {CNetChunk.m_pData}, 8)"""
+assumption = "CHUNK-TO-SEND"
+
+[[require]]
+id = "chunk-limits"
+of = 'CNetClient::Send'
+text = """The chunk's flags are 0, 1, 4 or 5, its client ID is 0 and its size is 1 to 2048. Or its flags are 2 or 10 and its size is 9
+to 13."""
+lean = """
+(({chunk_flags:} = 0 ∨ {chunk_flags:} = 1 ∨ {chunk_flags:} = 4 ∨ {chunk_flags:} = 5)
+∧ i32(pChunk + {CNetChunk.m_ClientId}) = 0 ∧ 1 ≤ {chunk_size:} ∧ {chunk_size:} ≤ 2048)
+∨ (({chunk_flags:} = 2 ∨ {chunk_flags:} = 10) ∧ 9 ≤ {chunk_size:} ∧ {chunk_size:} ≤ 13)"""
+assumption = "CHUNK-LIMITS"
+
+[[require]]
+id = "chunk-data"
+of = 'CNetClient::Send'
+text = """The chunk's data pointer points to as many initialized bytes with any values as its size says. They are no part of the client,
+its socket, its CStun or the memory of its token cache's lists."""
+lean = """
+plain({chunk_data:}, {chunk_size:}) ∧ {apart_from_client:{chunk_data:}|{chunk_size:}}
+∧ {apart_from_lists:{chunk_data:}|{chunk_size:}}"""
+assumption = "CHUNK-DATA"
+
+[[require]]
+id = "chunk-address"
+of = 'CNetClient::Send'
+text = """If the chunk's flags are 2 or 10, the type, the first four IP bytes and the port of its address have values. If the type is
+not IPv4 (1), all 16 IP bytes have values."""
+lean = """
+({chunk_flags:} ≠ 2 ∧ {chunk_flags:} ≠ 10) ∨ (plain({chunk_address:}, {NETADDR.ip} + 4)
+∧ plain({chunk_address:} + {NETADDR.port}, 2) ∧ (u32({chunk_address:}) = 1 ∨ plain({chunk_address:} + {NETADDR.ip}, 16)))"""
+assumption = "CHUNK-ADDRESS"
+
+[[require]]
+id = "chunk-extra"
+of = 'CNetClient::Send'
+text = "If the chunk's flags are 10, its four extra bytes have values."
+lean = "{chunk_flags:} = 10 → plain(pChunk + {CNetChunk.m_aExtraData}, 4)"
+assumption = "CHUNK-EXTRA"
+
+[[require]]
+id = "results"
+of = 'CNetClient::ConnectAddresses'
+text = """`ppAddrs` points to eight writable bytes and `pNumAddrs` to four. Both are aligned, separate from each other and no part of
+the client."""
+lean = """
+writable(ppAddrs, 8) ∧ aligned(ppAddrs, 8) ∧ writable(pNumAddrs, 4) ∧ aligned(pNumAddrs, 4)
+∧ separate(ppAddrs, 8, pNumAddrs, 4) ∧ separate(ppAddrs, 8, this_, {CNetClient}) ∧ separate(pNumAddrs, 4, this_, {CNetClient})"""
+assumption = "ADDRESSES-RESULT"
+
+[[require]]
+id = "given-server"
+of = '(CNetClient|CStun|CStun::CProtocol)::FeedStunServer'
+text = "All members of `StunServer` have values, and its type is IPv4 or IPv6."
+lean = "{address_set:StunServer} ∧ (u32(StunServer) = 1 ∨ u32(StunServer) = 2)"
+assumption = "GIVEN-STUN-SERVER"
+
+[[require]]
+id = "type"
+of = '(CNetClient|CStun)::GetConnectivity'
+text = "`NetType` is IPv4 (1) or IPv6 (2)."
+lean = "NetType.toInt = 1 ∨ NetType.toInt = 2"
+assumption = "CONNECTIVITY-TYPE"
+
+[[require]]
+id = "result"
+of = 'CNetClient::GetConnectivity'
+text = "`pGlobalAddr` points to a writable, aligned address that is no part of the client, its socket or its CStun."
+lean = "writable(pGlobalAddr, {NETADDR}) ∧ aligned(pGlobalAddr, 4) ∧ {apart_from_client:pGlobalAddr|{NETADDR}}"
+assumption = "CONNECTIVITY-RESULT"
+
+[[require]]
+id = "result"
+of = 'CStun::GetConnectivity'
+text = "`pGlobalAddr` points to a writable, aligned address that is no part of the CStun object."
+lean = "writable(pGlobalAddr, {NETADDR}) ∧ aligned(pGlobalAddr, 4) ∧ separate(pGlobalAddr, {NETADDR}, this_, {CStun})"
+assumption = "STUN-CONNECTIVITY-RESULT"
+
+[[require]]
+id = "result"
+of = 'CStun::CProtocol::GetConnectivity'
+text = "`pGlobalAddr` points to a writable, aligned address that is no part of the object that the method works on."
+lean = """
+writable(pGlobalAddr, {NETADDR}) ∧ aligned(pGlobalAddr, 4) ∧ separate(pGlobalAddr, {NETADDR}, this_, {CStun::CProtocol})"""
+assumption = "STUN-PROTOCOL-CONNECTIVITY-RESULT"
+
+# ------------------------------------------------------------------------------ what happens after a log line
+
+[[outside_use]]
+symbol = "_Z7dbg_msgPKcS0_z"
+statement = """Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal,
+to a log file or to memory of their own, and send it nowhere. So after the call, the client with its
+connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it."""
+refs = ["src/engine/client/client.cpp:4846-4877", "src/engine/client/client.cpp:5075-5101", "src/engine/client/client.cpp:5214-5236", "src/game/client/components/console.cpp:1810-1818", "src/tools/twping.cpp:16-20", "src/base/log.cpp:54-57", "src/base/log.cpp:217-225"]
+
+[[outside_use]]
+symbol = "_Z7log_log5LEVELPKcS1_z"
+statement = """Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal,
+to a log file or to memory of their own, and send it nowhere. So after the call, the STUN objects, the
+client with its connection, resend buffer, unpacker and token cache, its socket and the network log are what they were before it."""
+refs = ["src/engine/client/client.cpp:4846-4877", "src/engine/client/client.cpp:5075-5101", "src/engine/client/client.cpp:5214-5236", "src/game/client/components/console.cpp:1810-1818", "src/tools/twping.cpp:16-20", "src/base/log.cpp:54-57", "src/base/log.cpp:217-225"]
+
+[[outside_use]]
+symbol = "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi"
+statement = """Only the game client and the tool `twping` run functions of this contract. Their loggers write a line to the terminal,
+to a log file or to memory of their own, and send it nowhere. So a line that the call logs changes neither the
+client with its connection, resend buffer, unpacker and token cache nor the network log. The flag `broken` is the only memory of the UDP code that a send changes there."""
+refs = ["src/engine/client/client.cpp:4846-4877", "src/engine/client/client.cpp:5075-5101", "src/engine/client/client.cpp:5214-5236", "src/game/client/components/console.cpp:1810-1818", "src/tools/twping.cpp:16-20", "src/base/log.cpp:54-57", "src/base/log.cpp:217-225"]
+
+# ------------------------------------------------------------------------------ exclusions
+
+[[exclusion]]
+subject = "What m_RecvBuffer of a client holds before Recv fills it"
+reason = "Recv lets UnpackPacket fill the buffer before it reads from it, so no fact about the old bytes is needed."
+
+[[exclusion]]
+subject = "Blocks of the resend buffer beyond those at its ends and positions, and chunks kept for resending after the oldest one"
+reason = """A condition cannot speak about every element of a list. To reach such a block, a proof has to start from an empty buffer
+and fill it with the class's own functions."""
+
+[[exclusion]]
+subject = "What single entries of the token cache's lists hold, and how many whole entries fit into them"
+reason = """A condition cannot speak about every entry of a list. To reach such an entry, a proof has to start from an empty list and
+fill it with the class's own functions."""
+
+[[exclusion]]
+subject = "What the Huffman coder of CNetBase holds when its functions run"
+reason = "It is a global variable, so the conditions on CHuffman's own functions do not carry over to CNetBase."
+
+[[exclusion]]
+subject = "How hard it is for a sender to guess the random bytes of a STUN request"
+reason = "The conditions say only that these bytes have values."

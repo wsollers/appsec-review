@@ -18,7 +18,7 @@ from appsec_review.lean.determination.mapping import templates_for
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered
 from appsec_review.lean.determination.rules import CODEQL_RULES, CWE_HINTS
-from appsec_review.lean.determination.unmodeled import may_wait, names_fault, never_ends, not_modeled
+from appsec_review.lean.determination.unmodeled import may_wait, never_ends, not_modeled
 from tests.unit.lean_determination.examples import (
     Target,
     claim,
@@ -33,7 +33,7 @@ from tests.unit.lean_determination.scenes import NO_UB, Scene
 from tests.unit.lean_determination.test_acceptance import case, reopened
 from tests.unit.lean_determination.test_mapping import refused
 
-R, K = V.UndecidedReason, V.ModelErrorKind
+F, R, K = V.FailureClass, V.UndecidedReason, V.ModelErrorKind
 NEEDS = ("plain(p, n.toNat)",)
 RELEASE, OTHERS, COST = R.RELEASE_NOT_MODELED, R.CONCURRENCY_NOT_MODELED, R.COST_NOT_MODELED
 ENDLESS = "A record of length zero makes the loop run forever."
@@ -234,39 +234,30 @@ def test_words_about_another_failure_do_not_count() -> None:
     assert {row: found for row in rows if (found := not_modeled(about(*row)))} == {}
 
 
-def test_without_a_rule_the_words_have_to_name_a_fault() -> None:
-    kinds = tuple(sorted(K))
+def test_words_that_no_list_has_are_left_to_the_kinds_that_the_author_names() -> None:
     assert [text for text in UNUSUAL if not_modeled(about(text))] == []
-    assert [text for text in UNUSUAL if names_fault(about(text), kinds)] == []
-    named = {text for text in ANSWERABLE if names_fault(about(text), kinds)}
-    assert {*ANSWERABLE} - named == {"A crafted packet crashes the server.",
-                                     "The account is locked after three bad passwords."}
-    text = "The map lookup returns null and is dereferenced."
-    assert names_fault(about(text), (K.NULL_DEREFERENCE,)) and not names_fault(about(text), (K.OUT_OF_BOUNDS_READ,))
-    assert names_fault(about(text), (K.CALLEE_PRECONDITION,)) and names_fault(about(UNUSUAL[0], "CWE-125"), ())
-
-
-def test_a_claim_that_names_no_fault_gets_no_statement() -> None:
-    scene, row, kinds = Scene.of(*NEEDS), about(UNUSUAL[0]), (K.OUT_OF_BOUNDS_READ,)
-    refused(scene.freeze(row, NO_UB, claimed_error_kinds=kinds), R.PROPERTY_NOT_EXPRESSIBLE, "name none of the chosen faults")
-    refused(scene.freeze(replace(lead(Target()), title="A problem in parse"), NO_UB, claimed_error_kinds=kinds,
-                         derived_failure=UNUSUAL[0]), R.PROPERTY_NOT_EXPRESSIBLE, "name none of the chosen faults")
+    scene, row = Scene.of(*NEEDS), about(UNUSUAL[0])
+    vague = replace(lead(Target()), title="A problem in parse")
+    for classes, reason in (((), R.NO_CLAIMED_FAILURE), ((F.OUT_OF_BOUNDS, F.RESOURCE_NOT_RELEASED), RELEASE)):
+        chosen: dict[str, Any] = {"claimed_error_kinds": (K.OUT_OF_BOUNDS_READ,), "failure_classes": classes}
+        refused(scene.freeze(row, NO_UB, **chosen), reason)
+        refused(scene.freeze(vague, NO_UB, derived_failure=UNUSUAL[0], **chosen), reason)
     _, _, proposition, state = case()
     assert [(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)] == [
-        (R.PROPERTY_NOT_EXPRESSIBLE, None)]
+        (R.NO_CLAIMED_FAILURE, "finding")]
 
 
 @pytest.mark.parametrize("rule", ["CWE-685", "CWE-686", "CWE-688"])
-def test_a_wrong_argument_is_answered_only_if_the_words_say_what_goes_wrong(rule: str) -> None:
+def test_a_wrong_argument_is_answered_only_as_a_call_that_is_not_allowed(rule: str) -> None:
     """The wrong variable can give a wrong result and nothing more, which no proof of defined behaviour rules out."""
     scene = Scene.of(*NEEDS, outside={"printf": ("i32 (ptr)", "returns; format arg1")})
     named = scene.freeze(about("printf gets a length where its format asks for a string.", rule), NO_UB)
     assert isinstance(named, FrozenProposition) and named.claimed_error_kinds == (K.CALLEE_PRECONDITION,)
     wrong = about("has_access is asked about the owner instead of the user.", rule)
-    refused(scene.freeze(wrong, NO_UB), R.PROPERTY_NOT_EXPRESSIBLE, "name none of the chosen faults")
+    refused(scene.freeze(wrong, NO_UB, failure_classes=(F.WRONG_VALUE,)), R.FAILURE_NOT_COVERED, "no statement covers")
     _, _, proposition, state = case()
     assert [(item.reason, item.subject) for item in refutation_obstacles(wrong, proposition, state)] == [
-        (R.PROPERTY_NOT_EXPRESSIBLE, None)]
+        (R.NO_CLAIMED_FAILURE, "finding")]
 
 
 def test_words_about_a_call_that_never_ends() -> None:
@@ -351,8 +342,8 @@ def test_an_endless_loop_can_be_dismissed_but_not_confirmed(row: Claim) -> None:
     target, given, proposition, _ = case()
     example = confirmed(target, given, proposition).counterexample
     assert example is not None and example.model_error is K.OUT_OF_BOUNDS_READ
-    assert counterexample_matches(row, proposition, example)
-    assert not counterexample_matches(row, replace(proposition, claimed_error_kinds=()), example)
+    assert counterexample_matches(row, proposition, example, ())
+    assert not counterexample_matches(row, replace(proposition, claimed_error_kinds=()), example, ())
 
 
 def test_a_statement_without_a_fault_answers_only_a_claim_about_an_endless_loop() -> None:
@@ -367,7 +358,7 @@ def test_a_statement_without_a_fault_answers_only_a_claim_about_an_endless_loop(
 
 def test_only_a_variant_that_was_still_running_shows_that_an_endless_loop_would_be_noticed() -> None:
     target, missing = Target(), "the statement was not shown to fail where the claimed issue is real"
-    endless, overrun = about(ENDLESS), claim(target)
+    endless, overrun = about("A problem with records.", "CWE-835"), claim(target)
 
     def problems(row: Claim, kinds: tuple[V.ModelErrorKind, ...], **changes: Any) -> tuple[str, ...]:
         proposition = freeze(target, row, claimed_error_kinds=kinds, claimed_endings=() if kinds else (V.RunEnding.NEVER_ENDS,))
@@ -384,8 +375,7 @@ def test_only_a_variant_that_was_still_running_shows_that_an_endless_loop_would_
     assert problems(endless, ()) == (missing,)
     assert problems(endless, (), **ran_on, native=native(reproduced=False)) == (missing,)
     assert problems(overrun, (K.OUT_OF_BOUNDS_READ,), **ran_on) == (missing,)
-    assert problems(about("parse has a problem."), (), **ran_on) == (
-        "neither the rule nor the words of the claim say that a call never ends, and the statement names no fault",)
+    assert missing in problems(about("parse has a problem."), (), **ran_on)
 
 
 @pytest.mark.parametrize(("symbol", "waits"), [

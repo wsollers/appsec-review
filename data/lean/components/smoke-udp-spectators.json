@@ -717,7 +717,7 @@
         {
           "precondition_id": "texts",
           "statement": "The name and the frame are live texts that the feed owns.",
-          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 80, ptr(this_), u64(this_ + 16) + 1))) ∧ u64(this_ + 40) < 513 ∧ plain(ptr(this_ + 32), u64(this_ + 40) + 1) ∧ ((ptr(this_ + 32) = this_ + 48 ∧ u64(this_ + 40) ≤ 15) ∨ (from_new(ptr(this_ + 32)) ∧ writable(ptr(this_ + 32), u64(this_ + 48) + 1) ∧ ¬ writable(ptr(this_ + 32), u64(this_ + 48) + 2) ∧ separate(this_, 80, ptr(this_ + 32), u64(this_ + 48) + 1))) ∧ ptr(this_) ≠ ptr(this_ + 32)",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 80, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ u64(this_ + 40) < 513 ∧ plain(ptr(this_ + 32), u64(this_ + 40) + 1) ∧ ((ptr(this_ + 32) = this_ + 48 ∧ u64(this_ + 40) ≤ 15) ∨ (from_new(ptr(this_ + 32)) ∧ writable(ptr(this_ + 32), u64(this_ + 48) + 1) ∧ ¬ writable(ptr(this_ + 32), u64(this_ + 48) + 2) ∧ separate(this_, 80, ptr(this_ + 32), u64(this_ + 48) + 1) ∧ different_objects(this_, ptr(this_ + 32)))) ∧ ptr(this_) ≠ ptr(this_ + 32)",
           "assumption_ids": [
             "feed-texts"
           ]
@@ -1815,7 +1815,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SpectatorHub::publish, which writes the members of a feed",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 80, ptr(this_), u64(this_ + 16) + 1))) ∧ u64(this_ + 40) < 513 ∧ plain(ptr(this_ + 32), u64(this_ + 40) + 1) ∧ ((ptr(this_ + 32) = this_ + 48 ∧ u64(this_ + 40) ≤ 15) ∨ (from_new(ptr(this_ + 32)) ∧ writable(ptr(this_ + 32), u64(this_ + 48) + 1) ∧ ¬ writable(ptr(this_ + 32), u64(this_ + 48) + 2) ∧ separate(this_, 80, ptr(this_ + 32), u64(this_ + 48) + 1))) ∧ ptr(this_) ≠ ptr(this_ + 32)",
+      "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 80, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ u64(this_ + 40) < 513 ∧ plain(ptr(this_ + 32), u64(this_ + 40) + 1) ∧ ((ptr(this_ + 32) = this_ + 48 ∧ u64(this_ + 40) ≤ 15) ∨ (from_new(ptr(this_ + 32)) ∧ writable(ptr(this_ + 32), u64(this_ + 48) + 1) ∧ ¬ writable(ptr(this_ + 32), u64(this_ + 48) + 2) ∧ separate(this_, 80, ptr(this_ + 32), u64(this_ + 48) + 1) ∧ different_objects(this_, ptr(this_ + 32)))) ∧ ptr(this_) ≠ ptr(this_ + 32)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/spectator.hpp: struct SpectatorFeed, SpectatorHub::publish",
