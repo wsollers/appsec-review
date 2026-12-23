@@ -75,6 +75,7 @@ from appsec_review.observability.findings.target_identity import ResolvedTargetI
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
+from appsec_review.storage.atomic import atomic_json
 
 from .functions import Comparison, FunctionRow, counted, function_rows, new_elsewhere
 from .named import doubts
@@ -89,8 +90,7 @@ from .project import (
     compile_project,
     files_all_missing,
     folder_identity,
-    imported_names,
-    library_files,
+    library_record,
     open_project,
     origins_of,
     run_commit,
@@ -98,7 +98,7 @@ from .project import (
     snapshot_of,
     target_names,
 )
-from .rounds import outside_digests, round_items
+from .rounds import measured_digests, never_called, outside_digests, round_items
 from .settings import JOB_ID, ModelGenerationSettings
 
 CONSUMES = (REVIEW_INTAKE, HISTORY_DOCUMENTS, ANALYSIS_PLAN_DOCUMENTS, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
@@ -354,11 +354,13 @@ class _Generation:
         graph = CallGraph(inventory)
         libraries: list[LinkedLibrary] = []
         self.attempt(f"finding the library files for build profile {name}", (),
-                     lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
+                     lambda: libraries.extend(native.libraries(project, program, work / "libraries")))
         imports: list[LibraryImports | str] = []
         if names := names_to_search(row for contract in contracts for row in contract.assumptions):
             self.attempt(f"reading what the libraries of build profile {name} use", (),
-                         lambda: imports.append(imported_names(native, project, program, names, work / "imports")))
+                         lambda: imports.append(native.imports(project, program, names, work / "imports")))
+        atomic_json(saved / "libraries.json",
+                    library_record(project, native.image, libraries, imports[0] if imports else None))
         exceptions = Exceptions(program, graph, origins)
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image), exceptions,
                          tuple(libraries), NamesUsed(exceptions, imports[0] if imports else "they could not be read"),
@@ -434,7 +436,8 @@ class _Generation:
             if text := doubt(row):
                 self.gap(f"Component {name}: {text}", name)
         for text in (*caught(rebound.contract, manifest), *doubts(rebound.contract, program, profile.graph),
-                     *unmet(rebound.contract, manifest), *blocked(manifest.other_builds or ())):
+                     *unmet(rebound.contract, manifest), *never_called(rebound.contract, profile.graph),
+                     *blocked(manifest.other_builds or ())):
             self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
@@ -478,7 +481,8 @@ class _Generation:
         # pinned after it.
         described = pin_descriptions(contract, package.manifest)
         check_sizes(described, (unit.module for unit in program.project.units.values()))
-        pinned = rebind_contract(described, profile.graph, outside_digests(package.manifest))
+        pinned = rebind_contract(described, profile.graph, measured_digests(
+            described, package.manifest, profile.graph, profile.chain.image.sha256))
         if pinned.contract != rebound.contract:
             rebound, package = pinned, make(pinned.contract)
         if new := sorted({row.key for row in package.manifest.functions if row.modeled} - compared):
@@ -527,7 +531,7 @@ class _Generation:
                 previous = load_bundle(self.repository / configured.path, configured.sha256)
                 plan = tuple(plan_upkeep(previous, DecisionState(
                     contract, manifest, profile.graph, {}, self.lean.tool, NOT_A_DECISION, NOT_A_DECISION),
-                    outside_digests(manifest)).items)
+                    outside_digests(contract, manifest)).items)
                 functions = function_rows(profile.since(previous.inventory), previous.manifest, manifest)
             except (OSError, ValueError) as error:
                 self.gap(f"the previous round of component {contract.contract_id} cannot be used, so there is no "

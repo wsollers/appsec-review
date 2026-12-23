@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.lean.compare.inputs import Buffer, Case
 from appsec_review.lean.compare.judge import OTHER_PATH, UNOBSERVED, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
@@ -407,6 +409,18 @@ def native(comparer: Comparer) -> dict[str, list[Run]]:
     folder.mkdir(parents=True)
     runs, _ = comparer.native(UNIT, kept, folder, lines, signs=True)
     return {name: [runs[f"{n}.{i}"] for i in range(60)] for n, name in enumerate(NAMES)}
+
+
+def test_a_number_is_not_taken_for_the_address_of_a_variable(comparer: Comparer) -> None:
+    """Variables of 64 KB and more anywhere in the first 48 MB would be found, such as those of the harness itself."""
+    plan = comparer.plan((UNIT, "copy_text"), 1, 1, 0)
+    assert not isinstance(plan, Comparison)
+    numbers = b"".join(n.to_bytes(8, "little") for n in range(0x10000, 0x3000000, 0x10000))
+    case = Case([Buffer("m", 8, list(bytes(8) + numbers)), Buffer("m", 8, list(b"a\0"))], [("p", 0, 0), ("p", 1, 0)])
+    folder = comparer.work / "numbers"
+    folder.mkdir(parents=True)
+    run = comparer.native(UNIT, [replace(plan, cases=[case])], folder, [case.line("0.0", 0)])[0]["0.0"]
+    assert (run.status, sorted(run.regions)) == ("ok", ["0", "1"])
 
 
 @pytest.mark.parametrize("name", [n for n in NAMES if n not in PLACES], ids=[i for i in IDS if i not in PLACES])

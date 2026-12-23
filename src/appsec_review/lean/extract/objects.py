@@ -451,6 +451,8 @@ class Objects:
             n = thing.readers[at] = self.node()
             if thing.kind == "library":
                 self.edge(self.known(thing, ANYWHERE), n)
+                if not thing.name.startswith(("_ZTV", "_ZTI")):  # tables that nobody changes
+                    self.edge(self.unknown, n)
             for c, cell in list(thing.cells.items()):
                 if c.meets(WORD, at, WORD):
                     self.edge(cell, n)
@@ -936,7 +938,8 @@ class Objects:
             if first is not None:
                 self.edge(first, self.exceptions if e.what == "exception" else self.unknown)
         elif op == "recall":
-            self.edge(self.exceptions if e.what == "exception" else self.known(self.library, ANYWHERE), dst)  # type: ignore[arg-type]
+            kept = {"exception": self.exceptions, "kept": self.unknown}.get(e.what)
+            self.edge(self.known(self.library, ANYWHERE) if kept is None else kept, dst)  # type: ignore[arg-type]
         elif op == "call":
             self.call(i, e, dst, src)
         elif op == "lost":

@@ -52,6 +52,26 @@ class ProjectImage:
     preparation_receipt: Mapping[str, Any] | None = None
 
 
+def receipt_build_image(receipt: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The image that a build receipt records, with its tag, ID, family and user. ``None`` if it names none."""
+    if not isinstance(receipt, Mapping):
+        return None
+    merged: dict[str, Any] = {}
+    for key in ("accepted_image", "image"):
+        candidate = receipt.get(key)
+        if isinstance(candidate, Mapping):
+            merged.update(candidate)
+    tag = merged.get("image_tag") or merged.get("tag")
+    image_id = merged.get("image_id")
+    if not isinstance(tag, str) or not tag or not isinstance(image_id, str) or not image_id:
+        return None
+    merged["tag"] = tag
+    merged["image_tag"] = tag
+    merged.setdefault("family", receipt.get("family") or merged.get("profile") or "native")
+    merged.setdefault("user", "1000:1000")
+    return merged
+
+
 def derived_base_image_id(image: Mapping[str, Any] | None) -> str | None:
     """Return the pinned base image ID when ``image`` records an image ProjectImageResolver built.
 
