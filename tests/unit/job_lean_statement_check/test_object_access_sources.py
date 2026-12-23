@@ -47,7 +47,7 @@ def shown(root: Path, limit: int = 60_000, inventory: DocumentRef | None = None,
         scene.contract.contract_id, fact.assumption_id, fact.content_sha256, LISTED, ("src/main.cpp",), (BUFFER,),
         (FunctionAccess("buffer_add", (AccessWay.WRITE,), ()), FunctionAccess("set", (AccessWay.WRITE,), ())),
         ("fill",), (), ()), **changes)
-    excerpts, omitted = for_assumption(with_access(code, record, inventory), fact)
+    excerpts, omitted, _ = for_assumption(with_access(code, record, inventory), fact)
     return "\n".join(row.text for row in excerpts), omitted
 
 
@@ -119,7 +119,7 @@ def test_a_static_member_that_no_list_has_is_shown_or_named_until_it_cannot_chan
         code = with_access(code, FactAccess(
             scene.contract.contract_id, fact.assumption_id, fact.content_sha256, LISTED, ("src/main.cpp",), (BUFFER,),
             tuple(found), (), (), ()))
-    excerpts, omitted = for_assumption(code, fact)
+    excerpts, omitted, _ = for_assumption(code, fact)
     assert ("other->count = 9;" in "\n".join(row.text for row in excerpts)) is source
     headings = ("NOT SHOWN, BUT THEY MAY CHANGE IT", "THE ONLY FUNCTIONS THAT CAN CHANGE IT")
     assert tuple(heading for heading in headings if any(

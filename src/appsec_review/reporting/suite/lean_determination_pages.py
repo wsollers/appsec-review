@@ -13,7 +13,7 @@ from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
-from appsec_review.lean.determination.result import NamedValue, NativeReproduction
+from appsec_review.lean.determination.result import NamedValue, NativeReproduction, RecordedCalls
 from appsec_review.lean.determination.reuse import UNFINISHED
 from appsec_review.lean.determination.statement_check import map_problem, start_problem
 from appsec_review.lean.determination.vocabulary import (
@@ -48,6 +48,7 @@ from ..linked_page import (
 )
 from ._common import fmt_int, fmt_ms
 from .lean_determination import (
+    CheckAnswerRow,
     FindingDecision,
     Ground,
     LeanDecisions,
@@ -456,11 +457,25 @@ def _reliance_line(item: Reliance) -> Line:
         out.append(" Calls that throw are left out, because an exception that nothing catches ends the program.")
     if item.ground is Ground.SEARCHED and item.use.support is not AssumptionSupport.SEARCHED:
         out.append(" The search of the programs did not confirm this.")
+    if item.use.calls is not None:
+        out.append(" " + _calls_line(item.use.calls))
     if item.callers:
         out += [" Asked about these callers: ", *codes(item.callers), "."]
     if item.contract_id:
         out += [" From contract ", Code(item.contract_id), "."]
     return out
+
+
+def _calls_line(calls: RecordedCalls) -> str:
+    """What real calls said about a description of an outside function."""
+    if calls.contradictions:
+        return f"A real call contradicts it: {calls.contradictions[0]}."
+    if calls.missing:
+        return f"The records of real calls are missing for {many(calls.missing, 'compared function')}."
+    if calls.checked:
+        more = f", and {calls.undecided} could not be decided" if calls.undecided else ""
+        return f"{many(calls.checked, 'recorded real call')} agreed with it{more}."
+    return "No real call was checked against it" + (f": {calls.not_run[0]}." if calls.not_run else ".")
 
 
 _GROUND_WORDS = {
@@ -508,6 +523,16 @@ def _answer(answer: CheckAnswer | None) -> str:
     return "not asked" if answer is None else words(answer)
 
 
+def _reason(item: CheckAnswerRow) -> str:
+    """Why the checking agent answered this, and which source it did not get to see."""
+    if item.record is None:
+        return "" if item.use.record is None else "Its record is not in this run."
+    said = "" if item.record.said is None else (
+        f"It said {words(item.record.said)}, which does not count, because source that decides this was not shown to it.")
+    missing = "; ".join(row.words for row in item.use.missing)
+    return " ".join(filter(None, (item.record.reason, said, missing and f"Not shown to it: {missing}.")))
+
+
 def _checks(row: FindingDecision, places: Places, *, only_open: bool = False) -> Iterator[Block]:
     """What the checking agent answered. ``only_open`` leaves out what it agreed with."""
     checks = [item for item in row.checks if not only_open or item.use.answer is not CheckAnswer.YES]
@@ -517,16 +542,14 @@ def _checks(row: FindingDecision, places: Places, *, only_open: bool = False) ->
     for item in checks:
         subject: list[Span] = [_SUBJECTS.get(item.use.subject) or words(item.use.subject), ": ", Code(item.use.subject_id)]
         if item.record is None:
-            table.append((subject, _answer(item.use.answer),
-                          "" if item.use.record is None else "Its record is not in this run.", ""))
+            table.append((subject, _answer(item.use.answer), _reason(item), ""))
             continue
         author, checker = item.record.author, item.record.checker
         agents = f"written by {author.model or author.name}, checked by {checker.model or checker.name}"
         if item.record.same_model:
             agents += " (the same model)"
         where = item.contract_id or row.contract_id
-        table.append((subject, places.document(where, item.record.ref, _answer(item.use.answer)), item.record.reason,
-                      agents))
+        table.append((subject, places.document(where, item.record.ref, _answer(item.use.answer)), _reason(item), agents))
     title = "Answers of the checking agent" + (" other than yes" if only_open else "")
     yield Details(f"{title} ({len(table)})", (Table(("Question", "Answer", "Its reason", "Agents"), tuple(table)),))
 

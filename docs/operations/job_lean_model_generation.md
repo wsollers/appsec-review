@@ -394,7 +394,11 @@ Each entry of `bodies` has the details:
 
 If the assumption is contradicted, the job reports a gap that starts with `Contradiction:`. If the code can
 do neither (a loop, an exception, something unknown), the gap starts with `Nothing confirms`. The models are
-published in both cases, but no decision may rest on a contradicted assumption.
+published in both cases, but [no refutation may rest on the assumption](job_lean_determination.md#functions-that-are-said-never-to-return).
+A confirmation still can, because the native code fails as well.
+
+A compiled function of the target that ends through `exit` also counts as `unknown`: `exit` first runs the
+functions registered with `atexit`, and nothing shows that they end.
 
 Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
 check also leaves out the traps that the job itself adds to find undefined behavior.
@@ -984,7 +988,7 @@ full error.
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
 | `producer_reported_gap` with `that the previous round did not have` | The target has new functions that no component names. | Read `new_functions_outside_components` in `summary.json`. Add those that matter to a contract. |
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
-| `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
+| `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Findings in its callers can be confirmed, but not refuted. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
 | `producer_reported_gap` with `are not on the list` | A `caller_obligation` names the functions that a pointer can hold. The program uses the address of other functions of the same type. A function without debug information is not noticed. | Look at the callers. Add the functions that they can pass, or leave the list if they pass only the listed ones. |
@@ -1069,7 +1073,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L685) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L684) |
 
 ### Accepted input declarations
 

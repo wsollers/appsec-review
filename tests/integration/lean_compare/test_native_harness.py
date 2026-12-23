@@ -15,7 +15,7 @@ import pytest
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.lean.compare.inputs import Buffer, Case
-from appsec_review.lean.compare.judge import OTHER_PATH, UNOBSERVED, Run, same_path
+from appsec_review.lean.compare.judge import ANOTHER_ERROR, OTHER_PATH, UNOBSERVED, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.extract.capture import CompileUnit, capture
@@ -355,6 +355,8 @@ UNDECIDED = {
     "extend": "the model does not describe this step: strncat from the text that it extends",
     # A step from the end of an empty map never finishes.
     "key_after": "neither side finished within its limit",
+    # With the length of a string that nobody set, the build that checks addresses reads on and stops later.
+    "ends_with": ANOTHER_ERROR,
 }
 #: Structures in a register, with three bytes that belong to no member.
 HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")

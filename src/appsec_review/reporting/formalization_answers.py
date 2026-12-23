@@ -15,10 +15,11 @@ import re
 from typing import Any
 
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
-from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load_bundle
+from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load_bundle, recorded_tests
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.description_tests import DescriptionRecord
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED, index_facts
 from appsec_review.lean.determination.identity import Agent, Cost, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
@@ -279,6 +280,7 @@ class _Run:
     graphs: Mapping[str, CallGraph]
     checks: Mapping[str, Mapping[str, StatementCheck]]
     failures: Mapping[str, Mapping[str, tuple[StatementCheck, ...]]]
+    tested: Mapping[str, DescriptionRecord]
     problems: tuple[str, ...]
 
     @classmethod
@@ -297,7 +299,7 @@ class _Run:
         return cls(tuple(parts), bundles, {name: CallGraph(part.inventory) for name, part in bundles.items()},
                    {name: index_checks(part.statement_checks, checkers) for name, part in bundles.items()},
                    {name: index_failures(part.statement_checks, checkers) for name, part in bundles.items()},
-                   shared_problems(bundles.values()))
+                   recorded_tests(bundles.values()), shared_problems(bundles.values()))
 
     def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:
         """The run's own records, with the settings and environment that the result says it used.
@@ -322,7 +324,7 @@ class _Run:
             part.contract, part.manifest, self.graphs[name], {row.function_id: row for row in part.correspondences},
             checker, digests.get(DependencyKind.SETTINGS, ""), digests.get(DependencyKind.ENVIRONMENT, ""),
             self.checks[name], index_facts(part.fact_proofs, checker, library), proof_library_sha256=library,
-            failures=self.failures[name])
+            failures=self.failures[name], description_tests=self.tested)
             for name, part in self.bundles.items()}
         return replace(states.pop(contract_id), others=states)
 
@@ -548,19 +550,25 @@ def answers_from_parts(list_id: str, runs: Iterable[Sequence[SavedPart]], lists:
                    add_costs((*(row.cost for row in rows.values()), *unshared)), add_costs(build))
 
 
-def who_answered(checks: Iterable[StatementCheck]) -> dict[str, Any]:
-    """Who wrote the statements and who checked them.
+def _versions(checks: Iterable[StatementCheck]) -> list[dict[str, str]]:
+    return [dict(zip(CHECKER, row, strict=True)) for row in sorted({
+        (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "")
+        for row in checks if row.subject is not CheckSubject.FAILURE_CLASS})]
+
+
+def who_answered(checks: Iterable[StatementCheck], results: Iterable[DeterminationResult] = ()) -> dict[str, Any]:
+    """Who wrote the statements, who checked them, and on whose yes the refutations among ``results`` rest.
 
     The agent that names the failures in a finding has instructions of its own, so it is not the checking agent.
     """
     rows = tuple(checks)
     readers = {row.checker for row in rows if row.subject is CheckSubject.FAILURE_CLASS}
+    relied = {use.record for result in results if result.outcome is Outcome.REFUTED
+              for part in (result, *result.shared) for use in part.checks if use.answer is CheckAnswer.YES}
     return {
         "written_by": sorted({row.author.model for row in rows
                               if row.subject is CheckSubject.LEAN_STATEMENT and row.author.model}),
-        "checked_by": [dict(zip(CHECKER, row, strict=True)) for row in sorted({
-            (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "")
-            for row in rows if row.subject is not CheckSubject.FAILURE_CLASS})],
+        "checked_by": _versions(rows), "refutations_rest_on": _versions(row for row in rows if row.ref in relied),
         "failures_read_by": sorted({row.model or "" for row in readers})}
 
 
@@ -584,7 +592,8 @@ class _Saved:
         """How the run went. It finished if every job ended, also if a job reported gaps or claims were cut off."""
         unfinished = [row.job_id for row in self.record.jobs if row.status not in ENDED]
         return {
-            **who_answered(row for part in self.parts for row in part.statement_checks),
+            **who_answered((row for part in self.parts for row in part.statement_checks),
+                           (row for part in self.parts for row in part.results)),
             "run_id": self.record.run_id, "attempt": self.attempt.name if self.attempt else None,
             "follows": self.record.previous_run.id if self.record.previous_run else None,
             "finished": not unfinished, "unfinished_jobs": unfinished,

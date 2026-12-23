@@ -1,0 +1,223 @@
+"""A description that a real call contradicts supports no refutation, in any contract and until it changes."""
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from appsec_review.lean.compare.descriptions import CallChecks
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles, undecided
+from appsec_review.lean.determination.bundle import RoundBundle, contradicting, load_bundle, save_bundle
+from appsec_review.lean.determination.description_tests import index_tests, still_counting
+from appsec_review.lean.determination.model import Contradiction, DescriptionTests
+from appsec_review.lean.determination.upkeep import UpkeepAction as A
+from appsec_review.lean.determination.upkeep import plan_upkeep
+from tests.unit.lean_determination import examples
+from tests.unit.lean_determination.examples import (
+    RECV,
+    Target,
+    claim,
+    closed,
+    confirmed,
+    describing,
+    finished,
+    follows,
+    freeze,
+    function,
+    refuted,
+    shared,
+)
+
+CONTRADICTED, LOST = V.UndecidedReason.DESCRIPTION_CONTRADICTED, V.UndecidedReason.DESCRIPTION_TESTS_MISSING
+WRONG = examples.contradicting("parse")
+SCOPE = ("parse", "read_u16", "serve")
+SILENT = {"native_build": None, "generator": None, "seed": None, "transcript_sha256": None, "checked": 0,
+          "not_covered": 0, "not_run": "The function needs a terminal."}
+
+
+def reasons(target: Target) -> list[tuple[V.UndecidedReason, str]]:
+    """What stands against a refutation of a finding in ``parse``. The check of a finished one has to agree."""
+    row = claim(target)
+    proposition = freeze(target, row)
+    state = target.checked(row, proposition)
+    found = refutation_obstacles(row, proposition, state)
+    problems = check_determination(refuted(target, row, proposition, state=state), row, proposition, state)
+    assert bool(found) == bool(problems)
+    return [(item.reason, item.subject) for item in found]
+
+
+def decided(target: Target, make: Any = refuted, previous: RoundBundle | None = None) -> RoundBundle:
+    row = claim(target)
+    proposition = freeze(target, row)
+    return finished(target, (row,), (proposition,), (make(target, row, proposition),), previous)
+
+
+def stopped(target: Target, previous: RoundBundle | None = None) -> RoundBundle:
+    """A round that compares everything but decides nothing."""
+    row = claim(target)
+    result = undecided(row, V.UndecidedReason.TOOL_FAILURE, "The prover stopped.")
+    return finished(target, (row,), (), (follows(result, previous) if previous else result,), previous)
+
+
+def plan(previous: RoundBundle, target: Target) -> Any:
+    libraries = {(V.DependencyKind.LIBRARY, "recv"): RECV.describes[0].sha256}
+    return plan_upkeep(previous, replace(target.state, correspondences={}, facts={}), libraries).claims[0]
+
+
+def packet(name: str, **changes: Any) -> Target:
+    """``parse`` and ``serve`` in one contract, where only the first is what the finding is about."""
+    return Target(name=name, scope=SCOPE, **describing("parse", "serve"), **changes)
+
+
+@pytest.mark.parametrize("target", [
+    Target(**describing("parse"), recorded=(WRONG,)),
+    Target(**describing("read_u16"), recorded=(examples.contradicting("read_u16"),)),
+    packet("one", recorded=(examples.contradicting("serve"),)),
+], ids=["in the claimed function", "in a function that it calls", "in an unrelated function"])
+def test_nothing_is_refuted_with_a_description_that_a_real_call_contradicts(target: Target) -> None:
+    assert reasons(target) == [(CONTRADICTED, RECV.assumption_id)]
+
+
+def test_a_contradicted_description_that_the_claim_does_not_use_changes_nothing() -> None:
+    target = Target(scope=SCOPE, **describing("serve"), recorded=(examples.contradicting("serve"),))
+    assert reasons(target) == []
+
+
+def test_calls_that_were_not_checked_do_not_stand_against_a_refutation_and_are_shown() -> None:
+    target = Target(**describing("parse"), recorded=(("parse", SILENT),))
+    assert reasons(target) == []
+    row = claim(target)
+    result = closed(refuted(target, row, freeze(target, row)))
+    calls = {item.assumption_id: item.calls for item in result.assumptions}
+    assert calls[RECV.assumption_id].not_run == ("The function needs a terminal.",)
+    assert calls["caller-length"] is None
+
+
+@pytest.mark.parametrize("lost", [None, {"basis": None}], ids=["missing", "older format"])
+def test_a_comparison_without_its_tests_may_have_lost_a_contradiction(lost: dict[str, Any] | None) -> None:
+    target = Target(**describing("parse"), recorded=(("parse", lost),))
+    assert reasons(target) == [(LOST, RECV.assumption_id)]
+
+
+def test_tests_that_nobody_looked_for_count_as_lost() -> None:
+    target = Target(**describing("parse"))
+    row = claim(target)
+    proposition = freeze(target, row)
+    found = refutation_obstacles(row, proposition, replace(target.checked(row, proposition), description_tests=None))
+    assert [(item.reason, item.subject) for item in found] == [(LOST, RECV.assumption_id)]
+
+
+def test_a_fact_whose_proof_rests_on_a_contradicted_description_supports_no_refutation() -> None:
+    usual = describing("buffer_add")
+    theirs = {**usual, "facts": (*shared().beside[0].facts, *usual["facts"])}
+    assert reasons(shared(buffers=theirs)) == []
+    wrong = shared(buffers={**theirs, "recorded": (examples.contradicting("buffer_add"),)})
+    assert reasons(wrong) == [(CONTRADICTED, RECV.assumption_id)]
+
+
+@pytest.mark.parametrize("changes, expected", [
+    ({"statement": "Whatever happens, recv comes back."}, [(CONTRADICTED, RECV.assumption_id)]),
+    ({"lean_expr": "result.toNat <= 1500"}, []),
+], ids=["same Lean text", "other Lean text"])
+def test_a_contradiction_counts_in_every_contract_that_says_the_same(
+        changes: dict[str, Any], expected: list[Any]) -> None:
+    usual = describing("serve")
+    other = Target(component="server", scope=("serve",), called=("serve",), recorded=(examples.contradicting("serve"),),
+                   **{**usual, "facts": (replace(usual["facts"][0], **changes),)})
+    assert reasons(Target(**describing("parse"), beside=(other,))) == expected
+
+
+def test_a_contradiction_found_after_the_decision_reopens_a_refutation_that_rests_on_unchanged_code() -> None:
+    one = packet("one")
+    assert plan(decided(one), one.changed("two")).decision.action is A.KEEP
+    reopened = plan(decided(one), one.changed("two", recorded=(examples.contradicting("serve"),)))
+    assert reopened.decision.action is not A.KEEP
+    assert [(row.kind, row.subject) for row in reopened.decision.changes] == [
+        (V.DependencyKind.DESCRIPTION_TESTS, RECV.assumption_id)]
+
+
+def test_a_confirmation_does_not_rest_on_descriptions_that_real_calls_can_contradict() -> None:
+    one = packet("one", recorded=(WRONG,))
+    row = claim(one)
+    proposition = freeze(one, row)
+    result = closed(confirmed(one, row, proposition))
+    assert check_determination(result, row, proposition, one.checked(row, proposition)) == ()
+    assert V.DependencyKind.DESCRIPTION_TESTS not in {item.kind for item in result.depends_on}
+    for recorded in ((), (WRONG, examples.contradicting("serve"))):
+        assert plan(decided(one, confirmed), one.changed("two", recorded=recorded)).decision.action is A.KEEP
+
+
+def document(**changes: Any) -> DescriptionTests:
+    (row,) = Target(**describing("parse"), **changes).documents
+    return row
+
+
+@pytest.mark.parametrize("before, after", [
+    ([("n = 1", 0, "contradicted")], [("n = 1", 0, "kept"), ("n = 2", 0, "kept")]),
+    ([("n = 1", 0, "contradicted"), ("n = 2", 0, "undecided")], [("n = 1", 0, "undecided"), ("n = 2", 0, "kept")]),
+    ([("n = 1", 1, "contradicted")], [("n = 3", 0, "kept"), ("n = 4", 0, "kept")]),
+], ids=["more calls passed", "could not be checked", "was not made"])
+def test_a_later_comparison_that_passes_does_not_end_a_contradiction(
+        before: list[tuple[str, int, str]], after: list[tuple[str, int, str]]) -> None:
+    """The tests give only numbers of calls, so they can't show that the call in question was checked and fits."""
+    old, now = compared("first", *before), compared("repaired", *after)
+    assert old.contradictions and now.passed and now.checked >= old.checked
+    assert still_counting((old,), (now,)) == (old,)
+
+
+def compared(environment: str, *calls: tuple[str, int, str]) -> DescriptionTests:
+    """The document of a comparison that made these calls, each given as its input, its number and the answer."""
+    checks, usual = CallChecks(), document()
+    for case, number, answer in calls:
+        checks.add(case, number, answer, "returns", "ends the program" if answer == "contradicted" else "time limit")
+    return replace(
+        usual, checked=checks.checked, undecided=sum(checks.undecided.values()), not_covered=checks.not_covered,
+        contradictions=tuple(Contradiction("parse", row.case, row.call, row.clause, row.seen)
+                             for row in checks.contradictions),
+        basis=replace(usual.basis, environment_sha256=examples.sha(environment)))
+
+
+def test_what_is_known_does_not_depend_on_the_order_of_the_contracts() -> None:
+    usual = describing("serve")
+    other = Target(component="server", scope=("serve",), called=("serve",), recorded=(examples.contradicting("serve"),),
+                   **usual)
+    first = Target(**describing("parse"), recorded=(WRONG,))
+    found = index_tests((first.part, other.part))
+    assert found == index_tests((other.part, first.part))
+    (row,) = found.values()
+    assert [item.contract_id for item in row.contradictions] == ["packet", "server"] and row.checked == 80
+
+
+def test_a_contradiction_stays_in_every_later_round(tmp_path: Any) -> None:
+    one = packet("one", recorded=(examples.contradicting("serve"),))
+    rounds = [stopped(one)]
+    without = one.changed("two", function("serve", 21, "other", ("parse",)), recorded=())
+    for number, target in enumerate((without, without.changed("three"))):
+        rounds.append(stopped(target, rounds[-1]))
+        assert [row.basis.function_id for row in contradicting(rounds[-1])] == ["serve"]
+        assert not any(row.contradictions for row in rounds[-1].description_tests)
+        saved = save_bundle(tmp_path / str(number), rounds[-1])
+        assert load_bundle(tmp_path / str(number), saved.sha256) == rounds[-1]
+        assert reasons(target) == [(CONTRADICTED, RECV.assumption_id)]
+    repaired = one.changed("two", harness="repaired", recorded=())
+    assert [row.basis.function_id for row in contradicting(stopped(repaired, rounds[0]))] == ["serve"]
+    assert reasons(repaired) == [(CONTRADICTED, RECV.assumption_id)]
+
+
+@pytest.mark.parametrize("meanwhile", [
+    {"generated": ()},
+    {"facts": (replace(describing("serve")["facts"][0], lean_expr="result.toNat <= 1500"),)},
+], ids=["nothing calls it", "described differently"])
+def test_a_contradiction_outlasts_a_round_that_does_not_use_the_description(
+        tmp_path: Any, meanwhile: dict[str, Any]) -> None:
+    usual = describing("serve")
+    one = Target(name="one", scope=SCOPE, recorded=(examples.contradicting("serve"),), **usual)
+    two = one.changed("two", function("serve", 21, "other", ("parse",)), recorded=(), **meanwhile)
+    middle = stopped(two, stopped(one))
+    saved = save_bundle(tmp_path, middle)
+    assert load_bundle(tmp_path, saved.sha256) == middle
+    three = Target(name="three", scope=SCOPE, **describing("parse"))
+    (known,) = index_tests((three.part,), contradicting(middle)).values()
+    assert [row.found.function_id for row in known.contradictions] == ["serve"]

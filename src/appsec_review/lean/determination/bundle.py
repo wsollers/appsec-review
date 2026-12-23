@@ -21,6 +21,12 @@ from ._fields import Document, Fields, optional_field, unique_by
 from .acceptance import check_complete, check_removal
 from .claims import Claim, ClaimSet
 from .component import ComponentContract
+from .description_tests import (
+    ComparedPart,
+    DescriptionRecord,
+    index_tests,
+    still_counting,
+)
 from .facts import FactProof, FactStatement
 from .identity import DocumentRef, read_ref
 from .inventory import CallGraph, SnapshotInventory
@@ -147,6 +153,7 @@ class BundleIndex(Document):
     kept_results: tuple[DocumentRef, ...]
     sources: tuple[str, ...]
     description_tests: tuple[DocumentRef, ...] = optional_field(())
+    kept_description_tests: tuple[DocumentRef, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> BundleIndex:
@@ -164,6 +171,7 @@ class BundleIndex(Document):
             read.items("history", ClaimHistory.from_mapping, limit=_LIMIT), refs("kept_inventories"),
             refs("kept_correspondences"), refs("kept_results"), read.scalars("sources", "sha256", limit=_LIMIT),
             read.optional("description_tests", refs) or (),
+            read.optional("kept_description_tests", refs) or (),
         )
         read.done()
         unique_by(result.history, lambda row: row.claim_id, "bundle.history")
@@ -173,7 +181,8 @@ class BundleIndex(Document):
     def documents(self) -> tuple[DocumentRef, ...]:
         return (self.record, self.contract, self.inventory, self.manifest, self.claims, *self.correspondences,
                 *self.propositions, *self.results, *self.statement_checks, *self.fact_statements, *self.fact_proofs,
-                *self.kept_inventories, *self.kept_correspondences, *self.kept_results, *self.description_tests)
+                *self.kept_inventories, *self.kept_correspondences, *self.kept_results, *self.description_tests,
+                *self.kept_description_tests)
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +194,8 @@ class RoundBundle:
     ``fact_proofs`` includes older ones that the decisions in ``kept_results`` name. The
     ``kept_`` records belong to earlier rounds and are named by ``history``. ``sources`` holds proof
     source by digest; without it an earlier proof cannot be run again. ``description_tests`` has those
-    that count for this round, also when they were run in an earlier one.
+    that count for this round, also when they were run in an earlier one. ``kept_description_tests`` has
+    older ones, of any contract, whose contradiction still counts, also if no function here uses the description.
     """
 
     record: MaintenanceRound
@@ -205,6 +215,7 @@ class RoundBundle:
     kept_results: tuple[DeterminationResult, ...] = ()
     sources: Mapping[str, bytes] = field(default_factory=dict)
     description_tests: tuple[DescriptionTests, ...] = ()
+    kept_description_tests: tuple[DescriptionTests, ...] = ()
 
     @property
     def round_id(self) -> str:
@@ -230,7 +241,7 @@ class RoundBundle:
             refs_of(self.statement_checks), refs_of(self.fact_statements), refs_of(self.fact_proofs), self.history,
             refs_of(self.kept_inventories),
             refs_of(self.kept_correspondences), refs_of(self.kept_results), tuple(sorted(self.sources)),
-            refs_of(self.description_tests))
+            refs_of(self.description_tests), refs_of(self.kept_description_tests))
 
     @property
     def ref(self) -> DocumentRef:
@@ -274,6 +285,10 @@ def _link_problems(bundle: RoundBundle) -> Iterable[str]:
     # The ID stands for one description and one function, and either answer could hide a contradiction in the other.
     if len({row.tests_id for row in bundle.description_tests}) != len(bundle.description_tests):
         yield "a description was tested twice for the same function"
+    if any(not row.contradictions or row.basis is None for row in bundle.kept_description_tests):
+        yield "an earlier description test was kept that says nothing against a description"
+    if {row.ref for row in bundle.description_tests} & {row.ref for row in bundle.kept_description_tests}:
+        yield "a description test of this round was also kept as an earlier one"
     contract, model = bundle.contract.ref, bundle.manifest.ref
     for row in bundle.results:
         if row.contract not in (None, contract) or row.model not in (None, model):
@@ -427,6 +442,31 @@ def _kept_checks(part: SavedPart, moved: set[str], named: set[DocumentRef]) -> l
     return [row for row in part.statement_checks if row.ref in named or row.claim is not None and row.claim.id in moved]
 
 
+def _contradicted(current: RoundBundle, parts: Iterable[SavedPart],
+                  compared: Iterable[DescriptionTests]) -> tuple[DescriptionTests, ...]:
+    """The earlier tests that still speak against a description, also if nothing uses it in this round.
+
+    A later round can use the same description again, in any contract, and only knows what this one kept.
+    """
+    return still_counting((row for part in parts for row in contradicting(part)),
+                          (*current.description_tests, *compared))
+
+
+def contradicting(part: SavedPart) -> tuple[DescriptionTests, ...]:
+    """The tests with a contradiction that a saved part has. Claims that no contract covers have none."""
+    return tuple(row for name in ("kept_description_tests", "description_tests")
+                 for row in getattr(part, name, ()) if row.contradictions)
+
+
+def recorded_tests(bundles: Iterable[RoundBundle]) -> dict[str, DescriptionRecord]:
+    """What the recorded calls of a run say about each description. ``bundles`` has all contracts of the run."""
+    rows = tuple(bundles)
+    return index_tests(
+        (ComparedPart(row.contract, row.manifest, {item.function_id: item for item in row.correspondences},
+                      row.description_tests) for row in rows),
+        (item for row in rows for item in row.kept_description_tests))
+
+
 def keep_earlier(current: P, previous: SavedPart | None, elsewhere: Iterable[SavedPart] = ()) -> P:
     """``current`` with the older records that later rounds need, taken from the parts it follows.
 
@@ -505,18 +545,23 @@ def keep_earlier(current: P, previous: SavedPart | None, elsewhere: Iterable[Sav
 
 
 def complete_bundle(current: RoundBundle, previous: RoundBundle | None,
-                    elsewhere: Iterable[SavedPart] = ()) -> RoundBundle:
+                    elsewhere: Iterable[SavedPart] = (),
+                    compared: Iterable[DescriptionTests] = ()) -> RoundBundle:
     """Add what later rounds need from earlier ones, and refuse a round that lost or misused it.
 
     ``current`` holds what this round made. ``previous`` is the last round of the same contract and
     ``elsewhere`` the other parts of the previous run that claims came from, as its moves say.
+    ``compared`` has the description tests that this round made for other contracts.
     """
     others = tuple(elsewhere)
     require(_round_problems(current, previous, others), "the round cannot follow the previous one")
     if previous is None and not others:
-        done = replace(current, history=(), kept_inventories=(), kept_correspondences=(), kept_results=())
+        done = replace(current, history=(), kept_inventories=(), kept_correspondences=(), kept_results=(),
+                       kept_description_tests=())
     else:
-        done = keep_earlier(current, previous, others)
+        parts = (*((previous,) if previous is not None else ()), *others)
+        done = replace(keep_earlier(current, previous, others),
+                       kept_description_tests=_contradicted(current, parts, compared))
     require(check_bundle(done), "the round is not complete")
     return done
 
@@ -563,7 +608,7 @@ def save_bundle(directory: Path, bundle: RoundBundle) -> DocumentRef:
         bundle.record, bundle.contract, bundle.inventory, bundle.manifest, bundle.claims, *bundle.correspondences,
         *bundle.propositions, *bundle.results, *bundle.statement_checks, *bundle.fact_statements,
         *bundle.fact_proofs, *bundle.kept_inventories, *bundle.kept_correspondences, *bundle.kept_results,
-        *bundle.description_tests), bundle.sources)
+        *bundle.description_tests, *bundle.kept_description_tests), bundle.sources)
     ref = bundle.ref
     load_bundle(directory, ref.sha256)
     return ref
@@ -644,7 +689,8 @@ def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
         many(FactStatement, index.fact_statements), many(FactProof, index.fact_proofs), index.history,
         many(SnapshotInventory, index.kept_inventories),
         many(FunctionCorrespondence, index.kept_correspondences), many(DeterminationResult, index.kept_results),
-        saved.sources, many(DescriptionTests, index.description_tests))
+        saved.sources, many(DescriptionTests, index.description_tests),
+        many(DescriptionTests, index.kept_description_tests))
     if bundle.ref != DocumentRef(index.round_id, expected_sha256):
         raise ValueError("bundle list is not in the form it was saved in")
     require(check_bundle(bundle), "the bundle is not consistent")

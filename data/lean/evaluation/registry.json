@@ -151,6 +151,24 @@
       "commit": "5a77a44433846c4ff4d2ec132475e97b2d07cbfa"
     },
     {
+      "commit": "91296253a130cc80c4e99128bc431775bdf6d246"
+    },
+    {
+      "commit": "1401fc0de4bdafb8b266685d4d59e0ea60cdf3b4"
+    },
+    {
+      "commit": "d3e3aaec0184b06460208f6d91988d4c2a0ee2b0"
+    },
+    {
+      "commit": "df1ba8e2469e19ed068c3c30dcb31b8e7aaef8cc"
+    },
+    {
+      "commit": "957f7d37eb2c6f7e1893be51185cacbd28f38b2f"
+    },
+    {
+      "commit": "5096e72707875a72413c0be673493021dcd936d5"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -171,6 +189,14 @@
       "target": "ddnet"
     },
     {
+      "commit": "db63c7f02d603738b8d62b98717d5f9d41d9c9ad",
+      "target": "ddnet"
+    },
+    {
+      "commit": "5c5a38d862d752fa6f022038add821dd588aaa8f",
+      "target": "ddnet"
+    },
+    {
       "commit": "7b5b2ff234eecfdf8b344395d1e60d258f3713b5",
       "target": "appsec-review-smoke-cpp"
     },
@@ -180,7 +206,11 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that no refutation rests on a description of an outside function that a real call contradicted"
+      "still_missing": "the coordinator's check of 957f7d37e and 5096e7270, about functions said never to return and contradicted descriptions, with files that were not compiled"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix so that a yes of a model that stepped in for the checking agent supports no refutation"
     },
     {
       "commit": null,
@@ -196,15 +226,22 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a yes of the checking agent does not count if source was missing from the question"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix so that no refutation rests on a function never returning if its compiled code can return"
-    },
-    {
-      "commit": null,
       "still_missing": "the fix so that a refutation needs a conclusively compared input that reached the claimed place"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the design session's comparison of the models that the two builds give, for the precompiled header fix f7f21112f"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the contract conditions for memory that lines of the log change"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix for the limit of the object analysis that DDNet-Server reaches"
     }
   ],
   "other_projects_image": {

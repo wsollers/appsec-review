@@ -76,6 +76,46 @@ refutation: such an error is a finding of its own.
 Two kernels must accept each proof. A proof that adds axioms or uses `sorry`,
 `native_decide` or `bv_decide` is refused.
 
+### Descriptions that a real call contradicted
+
+The [model comparison](job_lean_correspondence.md#whether-a-description-fits) checks real calls of outside
+functions against what the contracts say about them. No refutation may rest on a description that such a call
+contradicted. The claim is then undecided with `description_contradicted`.
+
+- **What counts as resting on it:** The claimed function uses the description itself, through a function it calls,
+  or through a fact about an object, also one from another contract.
+- **It counts against the description** and not only against the function that made the call. It therefore applies
+  in every contract that describes the same function with the same Lean text. The English words don't matter. A
+  description with another Lean text starts without contradictions.
+- **How long it counts:** In all later rounds that continue this one, until the Lean text changes.
+  `kept_description_tests` of the round keeps it. A later comparison that passes doesn't end it, because the
+  records don't show whether the same call was checked again ([T-5294](../TODO.md)). If the comparison itself was
+  at fault, start a run that continues no earlier round.
+- **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
+  description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
+  contract.
+- **Calls that were not checked** don't stop a refutation. The result shows them.
+- **A confirmation** never depends on these records, because the native code failed as well.
+
+Each result lists the calls for each description it uses, under `calls`. A contradiction found in a later round
+reopens an earlier refutation even if none of its own code changed.
+
+### Functions that are said never to return
+
+A model stops at the call of such a function, so everything after the call counts as never reached. If the
+function does return, the proof has missed that code. The
+[model generation job](job_lean_model_generation.md) therefore reads its compiled code, and a refutation may
+only rest on the assumption if that code confirms it. Otherwise the claim is undecided:
+
+| Reason | Compiled code |
+| --- | --- |
+| `description_contradicted` | It can return. |
+| `assumption_unconfirmed` | Nothing shows that it can return, but nothing shows either that it ends the program: a loop with no way out, an exception, a jump, or a call that nothing is known about. |
+
+This also applies to functions that the claimed function calls and to facts about an object, including those
+of another contract. A function without compiled code in the build, such as `abort` from the C library, has no
+such check. The independent check judges its assumption.
+
 ### How a proof is made
 
 A proof consists of groups of lemmas. Each group is about one function and is a Lean module of its own.
@@ -218,6 +258,8 @@ The job ends with gaps that name each claim that a failure or a limit left open.
   published placeholders for it. All other claims are decided as usual.
 - **Unproved facts were searched for with other settings:** The gap says that only running
   `job_lean_fact_proof` again tries them with the current ones.
+- **Records about descriptions are missing:** The gap gives their number for each contract. Claims that rest on
+  such a description can't be refuted. They can still be confirmed.
 - **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
   claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
   cut off because of `resource_limit`. The next run continues with both. The order in which claims get
@@ -281,6 +323,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_model_generation` | `lean_model_generation_tool_io` | `appsec-review/container-execution/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_function_correspondence` | `appsec-review/lean-function-correspondence/1` | current_out | optional | gap |
 | `job_lean_correspondence` | `lean_correspondence_round_items` | `appsec-review/lean-correspondence-round-items/1` | current_out | optional | gap |
+| `job_lean_correspondence` | `lean_description_tests` | `appsec-review/lean-description-tests/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_frozen_proposition` | `appsec-review/lean-frozen-proposition/1` | current_out | optional | gap |
 | `job_lean_proposition_freeze` | `lean_unfrozen_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
 | `job_lean_statement_check` | `lean_statement_check` | `appsec-review/lean-statement-check/1` | current_out | optional | gap |
@@ -391,36 +434,41 @@ flowchart LR
   input_schema7["appsec-review/lean-correspondence-round-items/1"]
   producer7 --> input7 --> job
   input7 -. schema .-> input_schema7
-  producer8["job_lean_proposition_freeze"]
-  input8["lean_frozen_proposition"]
-  input_schema8["appsec-review/lean-frozen-proposition/1"]
+  producer8["job_lean_correspondence"]
+  input8["lean_description_tests"]
+  input_schema8["appsec-review/lean-description-tests/1"]
   producer8 --> input8 --> job
   input8 -. schema .-> input_schema8
   producer9["job_lean_proposition_freeze"]
-  input9["lean_unfrozen_result"]
-  input_schema9["appsec-review/lean-determination-result/1"]
+  input9["lean_frozen_proposition"]
+  input_schema9["appsec-review/lean-frozen-proposition/1"]
   producer9 --> input9 --> job
   input9 -. schema .-> input_schema9
-  producer10["job_lean_statement_check"]
-  input10["lean_statement_check"]
-  input_schema10["appsec-review/lean-statement-check/1"]
+  producer10["job_lean_proposition_freeze"]
+  input10["lean_unfrozen_result"]
+  input_schema10["appsec-review/lean-determination-result/1"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
-  producer11["job_lean_fact_proof"]
-  input11["lean_fact_round_items"]
-  input_schema11["appsec-review/lean-fact-round-items/1"]
+  producer11["job_lean_statement_check"]
+  input11["lean_statement_check"]
+  input_schema11["appsec-review/lean-statement-check/1"]
   producer11 --> input11 --> job
   input11 -. schema .-> input_schema11
   producer12["job_lean_fact_proof"]
-  input12["lean_fact_proof"]
-  input_schema12["appsec-review/lean-fact-proof/1"]
+  input12["lean_fact_round_items"]
+  input_schema12["appsec-review/lean-fact-round-items/1"]
   producer12 --> input12 --> job
   input12 -. schema .-> input_schema12
   producer13["job_lean_fact_proof"]
-  input13["lean_fact_lemmas"]
-  input_schema13["appsec-review/lean-fact-lemmas/1"]
+  input13["lean_fact_proof"]
+  input_schema13["appsec-review/lean-fact-proof/1"]
   producer13 --> input13 --> job
   input13 -. schema .-> input_schema13
+  producer14["job_lean_fact_proof"]
+  input14["lean_fact_lemmas"]
+  input_schema14["appsec-review/lean-fact-lemmas/1"]
+  producer14 --> input14 --> job
+  input14 -. schema .-> input_schema14
   output0["lean_determination_result"]
   output_schema0["appsec-review/lean-determination-result/1"]
   job --> output0

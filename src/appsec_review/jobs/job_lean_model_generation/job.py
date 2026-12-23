@@ -70,7 +70,6 @@ from appsec_review.lean.extract.manifest import (
     scoped_functions,
 )
 from appsec_review.lean.extract.names_used import LibraryImports, NamesUsed, unmet
-from appsec_review.lean.extract.returning import doubt
 from appsec_review.lean.extract.thread_access import program_access
 from appsec_review.lean.extract.uncaught import Exceptions, caught
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
@@ -481,7 +480,7 @@ class _Generation:
             self.gap(f"{len(blocking)} functions of component {name} have no model only because they need compiled "
                      f"functions outside its contract: {', '.join(named)}", name)
         for row in manifest.boundary_functions:
-            if text := doubt(row):
+            if text := row.doubt:
                 self.gap(f"Component {name}: {text}", name)
         for text in (*caught(rebound.contract, manifest), *doubts(rebound.contract, program, profile.graph),
                      *unmet(rebound.contract, manifest), *never_called(rebound.contract, profile.graph),

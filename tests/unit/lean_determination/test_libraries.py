@@ -30,6 +30,7 @@ from appsec_review.lean.determination.libraries import (
 )
 from appsec_review.lean.determination.model import (
     Contradiction,
+    DescriptionBasis,
     DescriptionTests,
     LinkedLibrary,
     ModelManifest,
@@ -329,6 +330,8 @@ def test_calls_that_were_not_run_never_count_as_tests_of_a_description():
     seen = Contradiction("parse", "p = 00 01", 3, "result = has(o, key)", "result = 0")
     assert ran.passed and not closed(replace(ran, contradictions=(seen,))).passed
     assert "undecided" not in ran.to_dict()
+    basis = DescriptionBasis(sha("has(o, key)"), "packet", "parse", sha("code"), None)
+    assert closed(replace(ran, basis=basis)).basis == basis
     assert closed(replace(ran, undecided=9)).passed and not closed(replace(ran, checked=0, undecided=9)).passed
     skipped = replace(ran, native_build=None, generator=None, seed=None, checked=0, not_covered=0,
                       not_run="It opens a connection.", transcript_sha256=None)
