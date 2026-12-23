@@ -33,7 +33,7 @@ from typing import Any, NamedTuple
 from appsec_review.lean.compare.inputs import Case as Input
 from appsec_review.lean.compare.inputs import parameters
 from appsec_review.lean.compare.judge import Case, Run, judge, parse
-from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, FUEL, Comparer, Comparison
+from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, step_limit
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library, support_digest
 from appsec_review.lean.extract.llir import Function, IRSyntaxError
@@ -300,7 +300,7 @@ class Answer:
         return not self.holds and self.run.status in ANSWERED
 
 
-def driver(statement: LeanStatement, space: str, translated: Translated, imports: Iterable[str],
+def driver(statement: LeanStatement, space: str, translated: Translated, imports: Iterable[str], fuel: int,
            limited: bool = False) -> str:
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
@@ -326,10 +326,10 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         f"  | [{', '.join(names)}] => some {{",
         f"      allowed := decide ({space}.Allowed {on})",
         *([f"      within := some (decide ({space}.Limits {on}))"] if limited else []),
-        f"      holds := decide ({space}.Holds {FUEL} {on})",
-        f"      occurs := (List.range {space}.situations).map fun k => decide ({space}.Occurs k {FUEL} {on})",
+        f"      holds := decide ({space}.Holds {fuel} {on})",
+        f"      occurs := (List.range {space}.situations).map fun k => decide ({space}.Occurs k {fuel} {on})",
         f"      outcome := Counterexample.showResult (fun {'r' if parts else '_'} => [{', '.join(shown)}])",
-        f"        ({space}.outcome {FUEL} {on}) }}",
+        f"        ({space}.outcome {fuel} {on}) }}",
         "  | _ => none", "",
         "def constants : List (String × Block) :=",
         "  " + (" ++ ".join(f"{m}.globals" for m in modules) or "[]"), "",
@@ -379,8 +379,9 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
         raise NotRun("rejected by Lean", f"{name}: {why[:1500]}")
     translated = library.translated(start.key)
     assert isinstance(translated, Translated)
+    fuel = step_limit(library, start.key)
     (build.folder / "CounterexampleDriver.lean").write_text(
-        driver(statement, start.space, translated, closure, limited))
+        driver(statement, start.space, translated, closure, fuel, limited))
     rows = [case.line(cid, 0) for cid, case in cases.items()]
     half = (len(rows) + 1) // 2
     commands, files = [], []
