@@ -244,6 +244,26 @@ A description that knows more says so in its formal text, for example
 `ensures unchanged(variable(<name>), 4)`. Only the job's own analysis can say that a variable stays without
 such a text.
 
+### What variables hold when the program starts
+
+A model never says what a variable holds, because other code may have run before. What it holds before any
+code of the program has run is known, though. `variable_starts` in the manifest has a row for each variable of
+the models that is not constant, and for each variable that one of these leads to:
+
+- `module` is a Lean module with the start contents, for example `ModelStart.g_requests`. Its `block` is what
+  the compiler put there: zeros, numbers, addresses of variables and functions, and bytes without a value.
+- If the contents are not known, `module` is null and `reason` says why: the variable is only declared, each
+  thread has its own, the linker may take another definition, or the files disagree. More than 4096 bytes are
+  given only if all of them are zero.
+- `refers_to` lists the variables whose addresses are in the contents. An address in a constant is not
+  followed, so what is behind it stays unknown.
+- `written_before_main` lists the functions that can change the variable before `main` runs, such as
+  constructors of global objects. It names the function that writes the variable or passes its address on,
+  and the functions that call it. If that cannot be told, it is null and `writers_reason` says why.
+
+No model depends on these modules, and no assumption mentions them. A statement about the start of the program
+imports the ones it needs. The job writes them next to the models, and does not compile them.
+
 ### Functions that are said to end the program
 
 A model stops at the call of a function that never returns, such as DDNet's `dbg_assert_imp`, so nothing
@@ -625,7 +645,7 @@ folder name.
 | `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
 | `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
-| `lean_model_package` | `<component>/**/*.lean`: the models and the `CxxModel` library they import |
+| `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
 | `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
 | `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
 | `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |

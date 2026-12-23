@@ -5,7 +5,7 @@ and ``appsec-review lean check-statement`` both ask through here.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 import time
@@ -53,14 +53,31 @@ class Checker:
     bundle: Mapping[str, Any]
     prompt: str
     repository_root: Path
+    worker_id: str = WORKER_ID
 
     @classmethod
-    def configured(cls, settings: StatementCheckSettings, repository_root: Path) -> Checker:
+    def configured(cls, settings: StatementCheckSettings, repository_root: Path, *,
+                   worker_id: str = WORKER_ID, name: str = CHECKER_NAME) -> Checker:
         model = settings.model
-        bundle = worker_bundle(repository_root, WORKER_ID, model={
+        bundle = worker_bundle(repository_root, worker_id, model={
             "provider": model.provider, "model": model.model, "reasoning": model.reasoning})
-        agent = Agent(AuthorKind.MODEL, CHECKER_NAME, model.provider, model.model, bundle["sha256"])
-        return cls(agent, model, settings.retry, bundle, render_prompt(bundle), repository_root)
+        agent = Agent(AuthorKind.MODEL, name, model.provider, model.model, bundle["sha256"])
+        return cls(agent, model, settings.retry, bundle, render_prompt(bundle), repository_root, worker_id)
+
+    def request(self, content: Mapping[str, Any], *, paths: tuple[str, ...] = ()) -> ModelRequest:
+        """One question to this agent. ``content`` is all it learns besides its guidance."""
+        worker, model = SPECIALIZED_WORKERS[self.worker_id], self.model
+        return ModelRequest(
+            schema=worker.response, persona="", role=worker.role, guidance=self.prompt,
+            summary={
+                "task": worker.task, "guidance_bundle_sha256": self.bundle["sha256"], **content,
+                "response_contract": compile_response_contract(worker.response, role=worker.role),
+            },
+            allowed_scanners=(), allowed_build_systems=(), allowed_components=(),
+            allowed_paths=paths, allowed_build_units=(),
+            provider=model.provider, model=model.model, reasoning=model.reasoning,
+            max_input_tokens=model.max_input_tokens, max_output_tokens=model.max_output_tokens,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,20 +93,8 @@ class Reply:
 
 
 def model_request(checker: Checker, task: CheckTask) -> ModelRequest:
-    role, model = SPECIALIZED_WORKERS[WORKER_ID].role, checker.model
-    return ModelRequest(
-        schema=ANSWER_SCHEMA, persona="", role=role, guidance=checker.prompt,
-        summary={
-            "task": SPECIALIZED_WORKERS[WORKER_ID].task,
-            "guidance_bundle_sha256": checker.bundle["sha256"],
-            "check": _numbered(task.request.to_dict()),
-            "response_contract": compile_response_contract(ANSWER_SCHEMA, role=role),
-        },
-        allowed_scanners=(), allowed_build_systems=(), allowed_components=(),
-        allowed_paths=tuple(sorted({row.path for row in task.request.excerpts})), allowed_build_units=(),
-        provider=model.provider, model=model.model, reasoning=model.reasoning,
-        max_input_tokens=model.max_input_tokens, max_output_tokens=model.max_output_tokens,
-    )
+    return checker.request({"check": _numbered(task.request.to_dict())},
+                           paths=tuple(sorted({row.path for row in task.request.excerpts})))
 
 
 def _numbered(request: dict[str, Any]) -> dict[str, Any]:
@@ -120,13 +125,40 @@ class _Rejected(ValueError):
         self.errors = errors
 
 
+@dataclass(frozen=True, slots=True)
+class Asked:
+    """Either the ``proposal`` in the required format and the ``response`` behind it, or the ``problem``."""
+
+    cost: Cost
+    proposal: Mapping[str, Any] | None = None
+    response: Mapping[str, Any] | None = None
+    problem: str | None = None
+    category: str | None = None
+
+    @property
+    def response_sha256(self) -> str:
+        return canonical_json_sha256(self.response)
+
+
 def ask(checker: Checker, task: CheckTask, *, attempt: int = 1, infer: Infer = default_infer,
         run_root: Path | None = None) -> Reply:
     """Ask until there is a readable answer or the configured tries are used up."""
-    base = model_request(checker, task)
+    asked = put(checker, model_request(checker, task), lambda proposal: validate_lean_document(
+        "statement-check-answer.schema.json", proposal, checker.repository_root),
+        subject_id=task.subject_id, request_sha256=task.request.identity_sha256, infer=infer, run_root=run_root)
+    if asked.proposal is None:
+        return Reply(task, asked.cost, problem=asked.problem, category=asked.category)
+    check = task.answered(checker.agent, CheckAnswer(asked.proposal["answer"]), asked.proposal["reason"],
+                          response_sha256=asked.response_sha256, cost=asked.cost, attempt=attempt)
+    return Reply(task, asked.cost, check, asked.response)
+
+
+def put(checker: Checker, base: ModelRequest, errors_in: Callable[[Any], Iterable[str]], *, subject_id: str,
+        request_sha256: str, infer: Infer = default_infer, run_root: Path | None = None) -> Asked:
+    """Send ``base`` until ``errors_in`` finds nothing wrong with the answer or the tries are used up."""
     request, spent, repairs, fault, problems = base, _Spent(), 0, "", []
     about: dict[str, Any] = {
-        "schema": ANSWER_SCHEMA, "role": base.role, "cell_id": task.subject_id, "provider": base.provider,
+        "schema": base.schema, "role": base.role, "cell_id": subject_id, "provider": base.provider,
         "model": base.model, "run_root": run_root, "job_id": JOB_ID}
 
     def may_retry(allowed: bool) -> bool:
@@ -140,9 +172,8 @@ def ask(checker: Checker, task: CheckTask, *, attempt: int = 1, infer: Infer = d
             result = infer(request, timeout_seconds=checker.model.timeout_seconds)
             raw, proposal = result.raw_response, result.proposal
             spent.add(result.input_tokens, result.output_tokens)
-            errors = validate_lean_document("statement-check-answer.schema.json", proposal, checker.repository_root)
-            if errors:
-                raise _Rejected(list(errors))
+            if errors := list(errors_in(proposal)):
+                raise _Rejected(errors)
         except (_Rejected, ModelOutputError) as problem:
             rejected = isinstance(problem, _Rejected)
             if not rejected:
@@ -150,7 +181,7 @@ def ask(checker: Checker, task: CheckTask, *, attempt: int = 1, infer: Infer = d
                 spent.add(usage.get("input_tokens"), usage.get("output_tokens"))
             found = extract_output_fault_diagnostics(
                 problem.errors if rejected else problem, raw_output=raw, parsed_proposal=proposal,
-                expected_schema=ANSWER_SCHEMA)
+                expected_schema=base.schema)
             problems.extend(found.fault_reasons[:4])
             repairable = rejected or is_remediable_output_failure(problem, raw_output=raw, parsed_proposal=proposal)
             if repairable and may_retry(checker.retry.retry_on_invalid_output):
@@ -162,27 +193,25 @@ def ask(checker: Checker, task: CheckTask, *, attempt: int = 1, infer: Infer = d
                 continue
             if repairs:
                 emit_remediation_exhausted(attempts_tried=repairs, last_fault_cause=fault, **about)
-            return Reply(task, spent.cost, problem=_told(problems), category="model_output_invalid")
+            return Asked(spent.cost, problem=_told(problems), category="model_output_invalid")
         except ExecutionLimit as problem:
-            return Reply(task, spent.cost, problem=_told([*problems, str(problem)]), category="provider_error")
+            return Asked(spent.cost, problem=_told([*problems, str(problem)]), category="provider_error")
         except (ProviderError, TimeoutError, OSError) as problem:
             timeout = isinstance(problem, TimeoutError)
             problems.append(f"{type(problem).__name__}: {problem}")
             if may_retry(checker.retry.retry_on_timeout if timeout else checker.retry.retry_on_provider_error):
                 continue
-            return Reply(task, spent.cost, problem=_told(problems),
+            return Asked(spent.cost, problem=_told(problems),
                          category="timeout" if timeout else "provider_error")
         if repairs:
             emit_remediation_succeeded(attempt=repairs, max_attempts=checker.retry.max_attempts - 1,
                                        fault_cause_resolved=fault, **about)
         response = {
-            "schema": RESPONSE_SCHEMA, "request_sha256": task.request.identity_sha256, "answer": dict(proposal),
+            "schema": RESPONSE_SCHEMA, "request_sha256": request_sha256, "answer": dict(proposal),
             "raw_response": raw, "served_provider": result.served_provider, "served_model": result.served_model,
             "earlier_problems": [text[:2000] for text in problems],
         }
-        check = task.answered(checker.agent, CheckAnswer(proposal["answer"]), proposal["reason"],
-                              response_sha256=canonical_json_sha256(response), cost=spent.cost, attempt=attempt)
-        return Reply(task, spent.cost, check, response)
+        return Asked(spent.cost, dict(proposal), response)
 
 
 def _told(problems: list[str]) -> str:
