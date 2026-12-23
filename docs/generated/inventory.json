@@ -52853,7 +52853,7 @@
     "src/appsec_review/lean/coverage/programs.py": "746a6186dde67dd570a20e1fa4407d4a2be810ab0abcf4b6a94347ecda574235",
     "src/appsec_review/lean/coverage/publish.py": "080a2c2500f2e61ab32153e98b3f9397421a763d14d28deda2d2ac8cd84b779c",
     "src/appsec_review/lean/coverage/query.py": "96aef31265ef8bc7d9036c2f1fbb12a2b66929f2a6f392eda52c1646a5d989ac",
-    "src/appsec_review/lean/coverage/records.py": "76a525c9d1c0dc37500fb4d1b650dfd33b7462a4583de675c7b388aca3825acd",
+    "src/appsec_review/lean/coverage/records.py": "e47ee48366e5926d41f25db5ad794227fe28137676d0cd220a572ebd0d65bb04",
     "src/appsec_review/lean/coverage/report.py": "c0b42e78b75ba9799ce2b67adcc9f0c8a7c59614a7f9bc2e8a700b61b9db8cc9",
     "src/appsec_review/lean/determination/__init__.py": "4f25689079eca5f068a2348a65db6286ce3487b52a02ef602c47cd3130eb4b88",
     "src/appsec_review/lean/determination/_fields.py": "2fd88004ac3377288259df008af32696bcedeb97b562fe20779fa8793396aa48",
