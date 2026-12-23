@@ -191,6 +191,9 @@ Every decision that rests on such an assumption has to carry a label that says s
   which is part of the target and so belongs in this contract or in another one. `blocked_by` in
   `summary.json` lists the same functions with their `bodies`.
 - A function without a compiled body never stops a model. The job writes an assumption about it.
+- An outside function can also return a structure in two registers, such as the iterator and the `bool` of
+  `std::map::insert`. Its assumption then reads `compiled as {ptr, i8} (...)`, and a description gives both
+  parts with `Val.pair`. If a structure has more or fewer than two parts, the call is refused.
 - A name that the build does not define has no body to leave out. It stays an ordinary outside function.
 
 Several files can each have their own function of one name if it is not exported, such as a `static`
@@ -300,6 +303,40 @@ build in that image would link, and no reading of the shipped program. The rule 
 
 A project with its own system root gets no rows, because it was built in another image. If the
 libraries cannot be read, a gap says so and the models are published without this list.
+
+## Calls through pointers
+
+A function pointer, a virtual function and a `std::function` lead to a function that the calling code does
+not name. The model never guesses which one it is. It looks at the address in the pointer:
+
+| What the pointer holds | What the model does |
+| --- | --- |
+| The address of a function in the table | Runs the model of that function, or the library rule for it |
+| The address of a function in the table that has no model | Ends as `stuck`, with the reason |
+| The address of any other function | Calls `ext` with that function's name, like a call to outside code |
+| Null | Undefined behavior: `nullDeref` at the call |
+| Anything else | Ends as `stuck` |
+
+Without an assumption about it, an outside function is `stuck` as well. A statement about a function is false
+if a run ends as `stuck`, so a missing table entry can leave a finding undecided but cannot refute it.
+
+The table belongs to one modeled function. It lists the functions whose type fits one of its calls through
+pointers and whose address appears in code or constants that the function can reach. For virtual calls these
+are the entries of the vtables that this code uses.
+
+- **Which name to use:** A function with calls through pointers has two definitions. `<Module>.run` leaves
+  these calls open. `<Module>.Closed.run` includes the table, and `model_symbol` in the manifest names this
+  one. Its hash, callees, assumptions and possible errors cover the functions in the table too.
+- **Endless chains:** Each call through the table uses up one unit of depth. A chain that is too long ends as
+  `outOfFuel`, like a loop, and never counts as safe.
+- **Refused:** calls with variable arguments, calls that pass or return a structure in registers or on the
+  stack, and pointers to member functions.
+- **Pointer of a different type:** Calling a function through a pointer of another C++ type is undefined. If
+  the number or size of the arguments differs, the model never runs that function. If only the C++ types
+  differ, it runs the function and reports nothing.
+- **Handlers from outside the function:** If a caller hands over a callback or an object, nothing in the
+  function says what it can be. The table is then often empty, and every such call goes to `ext`. The library
+  accepts names of possible functions (`Library.given`), but no contract field or setting supplies them yet.
 
 ## What is kept from an earlier round
 

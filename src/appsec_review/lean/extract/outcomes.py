@@ -128,7 +128,7 @@ PLAIN: dict[str, str] = {
     "comparison ": "compares values in a way that the model does not cover ({1})",
     "signed pointer comparison": "compares addresses as signed numbers",
     "inline assembly": "contains assembly code",
-    "indirect call": "calls a function through a pointer or a virtual method, so the model cannot tell which one",
+    "indirect call": "makes a call through a pointer {0}, which the model does not cover",
     "result that the model leaves out": "uses the result of {0}, which the model does not cover",
     "call to a function with several different definitions": "calls {0}, which the build defines in several different ways",
     "call to a function that is not modeled": "calls {0}, which is not modeled",

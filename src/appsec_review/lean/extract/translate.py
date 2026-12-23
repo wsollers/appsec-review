@@ -32,7 +32,7 @@ RESERVED = {
     *"Type Sort Prop Unit Bool List String Option Except break continue repeat assert matches nofun local".split(),
     *"scoped nonrec noncomputable meta public omit include export prelude initialize elab infixl infixr".split(),
     *"macro_rules elab_rules decreasing_by nat_lit dbg_trace coinductive hiding renaming constant".split(),
-    *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none".split(),
+    *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none Ext".split(),
     *"Fp loadFp storeFp fpBits fpToSigned fpToUnsigned fpMulAdd".split(),
     *"checkBool throwPtr openAnswer decide".split(),
 }
@@ -84,6 +84,9 @@ class Translated:
     releases: dict[str, tuple[str, str]] = field(default_factory=dict)
     #: Rules that need the classes of arriving exceptions.
     handling: list[str] = field(default_factory=list)
+    #: The types of the functions it calls through pointers, and the functions whose address it takes.
+    through: set[str] = field(default_factory=set)
+    code: set[str] = field(default_factory=set)
     #: Whether the function itself does floating-point arithmetic that depends on the rounding mode.
     rounds: bool = False
     #: Variables that the function can reach in the same way. The model does not know what they hold.
@@ -171,6 +174,11 @@ class Project:
         instance = symbol.startswith("_ZN") or symbol == "__clang_call_terminate"
         return "available_externally" not in words and not (instance and {"linkonce_odr", "weak_odr"} & {*words})
 
+    def rule(self, unit: str, symbol: str) -> contracts.Contract | None:
+        """The library rule that stands for ``symbol``, unless the program defines the function itself."""
+        own = symbol not in contracts.OWN_COPY and self.written(unit, symbol)
+        return None if own else contracts.lookup(symbol)
+
     def reached(self, symbols: Iterable[tuple[str, str]]) -> set[str]:
         """The units needed to run the compiled bodies of ``symbols``, given as (calling unit, name) pairs."""
         return {unit for unit, _ in self._walk(symbols)[0]}
@@ -246,6 +254,12 @@ def scalar(ty: Type) -> str:
     raise Refuse(f"value of type {type_text(ty)}")
 
 
+def call_type(ins: Instr) -> str:
+    """The type of the function that an instruction calls, as text."""
+    assert ins.args is not None and ins.ty is not None
+    return f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
+
+
 def nat(n: int) -> E:
     return E("nat", "N", (), n)
 
@@ -279,8 +293,7 @@ def is_reference(attrs: dict[str, Any]) -> bool:
 
 def called(table: dict[str, tuple[str, ...]], name: str, ins: Instr) -> str:
     """Record a call of ``name`` with the types of this instruction."""
-    assert ins.args is not None and ins.ty is not None
-    text = f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
+    text = call_type(ins)
     table[name] = tuple(dict.fromkeys((*table.get(name, ()), text)))
     return text
 
@@ -546,7 +559,10 @@ class _Translator:
                 self.out.globals[x.name] = x
             else:
                 self.out.state[x.name] = x
-        return E("code", "p", (), at.name) if at.code else E("glob", "p", (), (at.name, at.offset))
+        if at.code:
+            self.out.code.add(at.name)
+            return E("code", "p", (), at.name)
+        return E("glob", "p", (), (at.name, at.offset))
 
     def extent(self, name: str) -> int | None:
         """The size of whole-run storage, if the model describes it."""
@@ -960,7 +976,9 @@ class _Translator:
         if ins.flags:
             raise Refuse("floating point", detail=f"call with {', '.join(sorted(ins.flags))}")
         if not name:
-            raise Refuse("inline assembly" if ins.info["callee"].kind == "asm" else "indirect call")
+            if ins.info["callee"].kind == "asm":
+                raise Refuse("inline assembly")
+            return self.through(ins)
         if name.startswith("llvm."):
             return self.intrinsic(name, ins)
         if name == "__cxa_throw":
@@ -975,8 +993,8 @@ class _Translator:
             raise Refuse("jump out of the function", detail=name)
         if "returns_twice" in self.words(name, ins):
             raise Refuse("call that can return twice", detail=name)
-        c = contracts.lookup(name)
-        if c is not None and not (name not in contracts.OWN_COPY and self.p.written(self.u.name, name)):
+        c = self.p.rule(self.u.name, name)
+        if c is not None:
             return self.contract(name, c, ins)
         args: list[E] = []
         target = self.p.find(self.u.name, name)
@@ -1019,6 +1037,26 @@ class _Translator:
         one = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool", "f32": "ext.fp", "f64": "ext.fp"}
         op = "ext.pair" if isinstance(ret, tuple) else one.get(ret, "ext.int")
         return self.result(ins, S(op, None, ret, (raw(outside), *args), ins.dbg))
+
+    def through(self, ins: Instr) -> S:
+        """A call through a pointer. Which function it reaches is decided by the table of the closed model."""
+        assert ins.args is not None and ins.ty is not None
+        if "returns_twice" in self.m.attribute_words(ins.info["words"]):
+            raise Refuse("call that can return twice", detail="a function through a pointer")
+        if ins.info.get("vararg"):
+            raise Refuse("indirect call", detail="with a variable number of arguments")
+        ret = self.result_type(ins.ty)
+        if isinstance(ret, tuple):
+            raise Refuse("indirect call", detail="that returns a struct in registers")
+        args = [self.val(ins.info["callee"])]
+        for v, at in zip(ins.args, ins.info["attrs"], strict=True):
+            if "byval" in at:
+                raise Refuse("indirect call", detail="that passes a struct on the stack")
+            args.append(self.argument(v, at, ins.dbg))
+            if isinstance(args[-1].ty, tuple):
+                raise Refuse("indirect call", detail="that passes a struct in registers")
+        self.out.through.add(call_type(ins))
+        return self.result(ins, S("ext.through", None, ret, tuple(args), ins.dbg))
 
     def words(self, name: str, ins: Instr) -> set[str]:
         """The attributes of a called function, from its declaration, this call and its body."""

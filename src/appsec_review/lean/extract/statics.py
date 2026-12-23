@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from . import floats
@@ -289,6 +289,17 @@ class Statics:
             return out
         raise Refuse("constant that contains an address", detail=type_text(ty))
 
+    def starts_with(self, s: Storage) -> set[str]:
+        """The functions whose address the program file puts into a variable.
+
+        The variable can hold any other address when a function runs, so this only says what is worth
+        describing. It is empty if the build does not show the contents."""
+        gv = self.units[s.unit].module.global_var(s.symbol) if s.defined else None
+        try:
+            return functions_in(self.contents(s.unit, gv)) if gv is not None and gv.init is not None else set()
+        except (Refuse, IRSyntaxError):
+            return set()
+
     def address(self, unit: str, v: Value) -> Address:
         """The place that a constant pointer inside a constant refers to."""
         if v.kind == "global":
@@ -301,6 +312,10 @@ class Statics:
         if at.code and off:
             raise Refuse("constant address expression")
         return replace(at, offset=at.offset + off)
+
+
+def functions_in(data: Iterable[Item]) -> set[str]:
+    return {x[0].name for x in data if isinstance(x, tuple) and x[0].code}
 
 
 def _agree(found: list[GlobalData | Storage] | list[Storage]) -> bool:

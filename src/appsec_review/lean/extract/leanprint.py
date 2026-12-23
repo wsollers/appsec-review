@@ -78,6 +78,7 @@ PURE: dict[str, str] = {
 OPS: dict[str, str] = {
     "ub": "M.ub",
     "ptrRel": "ptrRel",
+    "ext.through": "Ext.through",
 }
 
 REL = {"ult": "(fun i j => decide (i < j))", "ule": "(fun i j => decide (i ≤ j))"}
@@ -378,6 +379,9 @@ class FunctionPrinter:
             return " ".join([f"{m.name}.run", *extra, *args])
         if s.op.startswith("ext."):
             vals = ", ".join(self.passed(a) for a in s.args[1:])
+            if s.op == "ext.through":
+                call = f"{self.pr.ops[s.op]} ext {argument_type(s.ty)} {self.expr(s.args[0])}"
+                return f"{call} [{vals}] {self.site(s)}"
             w = f" {s.ty[1:]}" if s.op in ("ext.int", "ext.fp") else ""
             if s.op == "ext.pair":
                 w = "".join(f" {part_of(t)}" for t in s.ty)
