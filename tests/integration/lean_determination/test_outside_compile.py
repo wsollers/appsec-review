@@ -688,8 +688,9 @@ example : ¬ MARRED.statement := by
   intro h
   obtain ⟨f, h⟩ := h (leaves fun m p => filled m p 1 .undef)
     (fun m p hc => by
-      show filled m p 1 .undef = { MARRED.taken' m (filled m p 1 .undef) p 1 with calls := _ }
-      rw [show MARRED.taken' = TAKEN.taken' from rfl, taken_filled _ hc]) owned P (by decide)
+      show filled m p 1 .undef = { MARRED.taken' m (filled m p 1 .undef) p 1 with
+        calls := (filled m p 1 .undef).calls }
+      rw [show MARRED.taken' = TAKEN.taken' from rfl, taken_filled _ hc] <;> rfl) owned P (by decide)
   revert h
   simp only [MARRED.Holds, MARRED.outcome]
   decide
