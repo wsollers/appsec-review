@@ -157,6 +157,7 @@
             "statement_check",
             "fact_proof",
             "caller_coverage",
+            "shared_facts",
             "checker",
             "settings"
           ]
@@ -530,9 +531,46 @@
                 "minLength": 1,
                 "maxLength": 2000,
                 "pattern": "\\S"
+              },
+              "object": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*$",
+                "description": "What lean_expr calls the object, for a function that does not receive it. Set together with apart_by."
+              },
+              "apart_by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+                "description": "The caller_obligation that says the function's own memory is not part of the object."
               }
             }
           }
+        },
+        "contracts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The other contracts whose functions keep the same fact. Each states it with the same ID, words, expression and classes."
+        },
+        "starts_by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+          "description": "The caller_obligation that says who outside every contract creates the object with the fact already true."
         }
       }
     },
