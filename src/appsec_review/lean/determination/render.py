@@ -41,6 +41,11 @@ A model that calls functions outside itself takes their behaviour as ``ext'``, w
 first argument of ``outcome`` and ``Holds`` and follows ``n`` in ``Occurs``. ``Outside ext'`` is
 everything the contract assumes about them, and ``outside.py`` says how a contract does that. The
 statement is about every ``ext'`` with ``Outside ext'``, and ``exercised`` asks for one of them.
+
+If a condition or one of these functions is about objects of a described library (``library_module.py``), the
+statement is also about every meaning that such objects can have. ``library_<name>'`` comes before ``ext'`` and
+``mem'`` in each definition except ``outcome`` and ``Place``, and ``Outside`` says too that it is ``Lawful``.
+``satisfiable`` then asks for one meaning, one behaviour and one input that fit together.
 """
 from __future__ import annotations
 
@@ -90,6 +95,9 @@ from .expressions import (
 )
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
+from .library_calls import LibraryCall
+from .library_module import LibraryModule, described_libraries, lean_modules, scope_with
+from .library_words import shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
@@ -171,6 +179,7 @@ def _stoppable(throws: bool) -> tuple[str, str]:
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _FUEL, _EXT, _BY, _ALL = "fuel'", "ext'", "by'", "Outside"
+Called = Outside | LibraryCall
 
 
 class NotRendered(ValueError):
@@ -207,7 +216,7 @@ class Question:
     template: PropertyTemplate
     may_throw: bool
     terms: tuple[tuple[str, Term], ...]
-    outside: tuple[Outside, ...]
+    outside: tuple[Called, ...]
     stops: tuple[tuple[str, tuple[str, ...]], ...]
     """The names of the places where the program may end, each with the functions that call it. Empty without
     ``may_abort``."""
@@ -217,6 +226,8 @@ class Question:
     """Whether the postcondition is a fact about an object, which has to hold after an exception too."""
     named: str | None = None
     """The object of that fact when the function does not receive it. The statement is about every pointer."""
+    libraries: tuple[LibraryModule, ...] = ()
+    """The described libraries whose objects the conditions or the functions in ``outside`` are about."""
 
     def term(self, name: str) -> Term:
         return dict(self.terms)[name]
@@ -420,14 +431,18 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
     ``named`` is a pointer that the function does not receive. Only the property and ``given`` can use it.
     """
     module, parameters, takes_ext, takes_fuel, result = _signature(function, manifest)
-    own = before = Scope(parameters)
+    known = parameters
     if named is not None:
         if named in dict(parameters) or named in KEYWORDS or _NAME.fullmatch(named) is None:
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                               f"the object that {function.qualified_name} does not receive cannot be called {named}, "
                               "because that name already has a meaning there")
-        before = Scope((*parameters, (named, "Ptr")))
-    after = Scope(before.parameters, result)
+        known = (*parameters, (named, "Ptr"))
+    try:
+        libraries = described_libraries(contract.libraries)
+        own, before, after = (scope_with(libraries, *row) for row in ((parameters,), (known,), (known, result)))
+    except ExpressionError as error:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
     scoped = contract.function(function.function_id)
     if scoped is None:
         raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
@@ -457,10 +472,13 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                               f"{name}: {show(term, False)} mentions neither the result nor memory after the call")
         terms.append((name, term))
-    outside = _outside(function, contract, manifest) if takes_ext else ()
+    outside = _outside(function, contract, manifest, libraries) if takes_ext else ()
+    said = [*allowed, *(term for _, term in (*limits, *terms))]
+    libraries = tuple(row for row in libraries if any(map(row.words.named_in, said)) or any(
+        isinstance(called, LibraryCall) and called.words.library_id == row.words.library_id for called in outside))
     question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template,
                         chosen.may_throw, tuple(terms), outside,
-                        _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps, named)
+                        _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps, named, libraries)
     if not question.only_returns and not keeps:
         _check_unreturned(question)
     if question.claimed is not None:
@@ -510,7 +528,8 @@ def _signature(function: ModelFunction,
     return module, tuple(parameters), takes_ext, takes_fuel, result
 
 
-def _outside(function: ModelFunction, contract: ComponentContract, manifest: ModelManifest) -> tuple[Outside, ...]:
+def _outside(function: ModelFunction, contract: ComponentContract, manifest: ModelManifest,
+             libraries: tuple[LibraryModule, ...]) -> tuple[Called, ...]:
     """What the contract assumes about every function outside the model that this one can reach."""
     generated = {row.assumption_id: row for row in manifest.generated_assumptions
                  if row.assumption_id.startswith(PREFIX) and not ends_program(row.statement)}
@@ -530,10 +549,10 @@ def _outside(function: ModelFunction, contract: ComponentContract, manifest: Mod
             f"contract as a hypothesis, with formal text such as '{EXAMPLE}'", silent[0])
     for item in reached:
         try:
-            rows.append(_outside_function(known[item], generated[item], covered))
+            rows.append(_outside_function(known[item], generated[item], covered, libraries))
         except ExpressionError as error:
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"assumption {item}: {error}", item) from error
-    first: dict[tuple[str, tuple[str, ...]], Outside] = {}
+    first: dict[tuple[str, tuple[str, ...]], Called] = {}
     for row in rows:
         same = first.setdefault((row.symbol, tuple(kind for _, kind in row.signature.parameters)), row)
         if same is not row:
@@ -545,31 +564,43 @@ def _outside(function: ModelFunction, contract: ComponentContract, manifest: Mod
 
 
 def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumption,
-                      functions: Iterable[ModelFunction]) -> Outside:
+                      functions: Iterable[ModelFunction], libraries: tuple[LibraryModule, ...]) -> Called:
     callers = tuple(sorted({row.qualified_name for row in functions if generated.assumption_id in row.assumption_ids}))
-    return Outside.read(assumption.assumption_id, Signature.read(generated.statement), callers,
-                        str(assumption.lean_expr))
+    signature, text = Signature.read(generated.statement), str(assumption.lean_expr)
+    for row in libraries:
+        if assumption.library is not None and row.words.library_id == assumption.library.library_id:
+            return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words)
+    return Outside.read(assumption.assumption_id, signature, callers, text)
 
 
-def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest) -> tuple[str, ...]:
+def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,
+                     contract: ComponentContract | None = None) -> tuple[str, ...]:
     """What a statement takes from this assumption about a function outside the model, in words.
 
-    Empty for every other assumption. Raises ``NotRendered`` if its formal text has no exact meaning.
+    Empty for every other assumption. Raises ``NotRendered`` if its formal text has no exact meaning. One that was
+    copied from a library's descriptions needs the contract, which has the words of that library.
     """
     generated = next((row for row in manifest.generated_assumptions if row.assumption_id == assumption.assumption_id
                       and row.assumption_id.startswith(PREFIX) and not ends_program(row.statement)), None)
     if generated is None or assumption.lean_expr is None:
         return ()
+    if assumption.library is not None and contract is None:
+        raise ValueError(f"assumption {assumption.assumption_id} is from a library, so its contract is needed to read it")
     try:
-        found = _outside_function(assumption, generated, manifest.functions)
+        libraries = described_libraries(contract.libraries) if contract is not None else ()
+        found = _outside_function(assumption, generated, manifest.functions, libraries)
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"assumption {assumption.assumption_id}: {error}", assumption.assumption_id) from error
-    return (*found.reading(), *found.warnings())
+    if not isinstance(found, LibraryCall):
+        return (*found.reading(), *found.warnings())
+    home = next(row for row in libraries if row.words.library_id == found.words.library_id)
+    return (home.reading(), *found.reading(), *found.warnings(), *home.words.glossary(found.terms),
+            *shared_glossary(found.terms))
 
 
 def _places_to_stop(function: ModelFunction, manifest: ModelManifest,
-                    outside: Iterable[Outside]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+                    outside: Iterable[Called]) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Every place where the program can end while this function runs, by the name the model gives it."""
     written = {row.assumption_id: row.statement for row in manifest.generated_assumptions}
     found: dict[str, set[str]] = {}
@@ -585,7 +616,7 @@ def _places_to_stop(function: ModelFunction, manifest: ModelManifest,
 
 
 def _stops(function: ModelFunction, manifest: ModelManifest,
-           outside: Iterable[Outside]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+           outside: Iterable[Called]) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """The same places for a statement that is to accept a stop, which needs at least one."""
     found = _places_to_stop(function, manifest, outside)
     if not found:
@@ -652,14 +683,20 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
-        return LeanStatement(name, f"{name}.statement", ("CxxModel", *_modules(questions)), _source(questions, name))
+        return LeanStatement(name, f"{name}.statement", _imports(questions), _source(questions, name),
+                             lean_modules(_libraries(questions)))
     except ValueError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"the statement cannot be written down; use a shorter property ({error})") from error
 
 
-def _modules(questions: Iterable[Question]) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(row.module for row in questions))
+def _libraries(questions: Iterable[Question]) -> tuple[LibraryModule, ...]:
+    return tuple({row.name: row for question in questions for row in question.libraries}.values())
+
+
+def _imports(questions: tuple[Question, ...]) -> tuple[str, ...]:
+    libraries = [row.name for question in questions for row in question.libraries]
+    return tuple(dict.fromkeys(("CxxModel", *(row.module for row in questions), *libraries)))
 
 
 def _terms(question: Question) -> tuple[Term, ...]:
@@ -671,7 +708,7 @@ def _terms(question: Question) -> tuple[Term, ...]:
 
 def _source(questions: tuple[Question, ...], name: str) -> str:
     head = [
-        "\n".join(f"import {row}" for row in ("CxxModel", *_modules(questions))),
+        "\n".join(f"import {row}" for row in _imports(questions)),
         "/-! Written by code from a chosen property and the component contract. Do not edit. -/",
         "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option maxRecDepth 10000\n"
         "set_option synthInstance.maxSize 10000\nset_option synthInstance.maxHeartbeats 200000",
@@ -706,6 +743,9 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
     returned = f" ({RESULT} : {_ptr(question.result)}) ({AFTER} : {MEM})"
     memory = f"({_NO_FAILED_ALLOCATION})" if question.allocations_succeed else BEFORE
     ext, given_ext = (f" {_EXT}", f" ({_EXT} : {EXT})") if question.outside else ("", "")
+    libs = "".join(f" {row.words.variable}" for row in question.libraries)
+    given_libs = "".join(f" ({row.words.variable} : {row.name}.Meaning)" for row in question.libraries)
+    world, given_world, on, given = libs + ext, given_libs + given_ext, f"{libs} {BEFORE}{args}", given_libs + inputs
     run = f"{question.function.model_symbol}{ext}{f' {_FUEL}' if question.takes_fuel else ''}{passed} {memory}"
     claimed, cases = question.claimed, question.situations
     after, by, which = f" ({AFTER} : {MEM})", f" ({_BY} : String)", " which'"
@@ -724,7 +764,7 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
 
     def ends(what: str, first: str = "") -> str:
         """That the model ends as ``what`` says, or in another accepted way as its counterpart says."""
-        applied, rest = f"{first} {BEFORE}{args}", what.removeprefix("Claimed")
+        applied, rest = first + on, what.removeprefix("Claimed")
         return (f"{'returned' if question.only_returns else 'ended'}' ({use('outcome')}{ext} {_FUEL} {BEFORE}{args}) "
                 f"({use(what)}{applied})"
                 + (f" ({use(f'Thrown{rest}')}{applied})" if throws else "")
@@ -733,66 +773,71 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
     def chosen(rows: Iterable[tuple[int, str]]) -> str:
         return " ∨\n  ".join(f"(which' = {number} ∧ {text})" for number, text in rows) or "False"
 
-    counts = f"(which' : Nat){given_ext} ({_FUEL} : Nat){inputs}" if ext else f"(which' {_FUEL} : Nat){inputs}"
+    counts = f"(which' : Nat){given_world} ({_FUEL} : Nat){inputs}" if world else f"(which' {_FUEL} : Nat){inputs}"
     limits, terms = [term for _, term in question.limits], _terms(question)
     variables = question.function.variables
     long = sum(1 for term in terms for _ in term.walk()) > _LONG
     needs = list(map(lean_condition, question.allowed))
     allowed = [_STRICT, f"constants' {BEFORE} = true", *([f"variables' {BEFORE} = true"] if variables else []),
-               *([f"{use(f'Allowed{number}')} {BEFORE}{args}" for number, _ in enumerate(needs)] if long else needs)]
-    assumed = " ∧ ".join(f"Outside{number}{ext}" for number, _ in enumerate(question.outside))
+               *([f"{use(f'Allowed{number}')}{on}" for number, _ in enumerate(needs)] if long else needs)]
+    assumed = " ∧ ".join((
+        *(f"{row.name}.Lawful {row.words.variable}" for row in question.libraries),
+        *(f"Outside{number}{f' {row.words.variable}' if isinstance(row, LibraryCall) else ''}{ext}"
+          for number, row in enumerate(question.outside))))
+    about = "functions outside the model" if not libs else (
+        "objects of the described libraries" + " and functions outside the model" * bool(ext))
     return (
         *(_stoppable(throws) if stops else _ENDED if throws else _RETURNED),
         *(block for number, need in enumerate(needs if long else ()) for block in (
-            f"/-- Precondition {number + 1}. -/\ndef Allowed{number}{inputs} : Prop :=\n  {need}",
-            decidable(f"Allowed{number}", inputs, f" {BEFORE}{args}"))),
-        f"/-- The inputs the contract allows. -/\ndef Allowed{inputs} : Prop :=\n  " + " ∧\n  ".join(allowed),
-        decidable("Allowed", inputs, f" {BEFORE}{args}"),
+            f"/-- Precondition {number + 1}. -/\ndef Allowed{number}{given} : Prop :=\n  {need}",
+            decidable(f"Allowed{number}", given, on))),
+        f"/-- The inputs the contract allows. -/\ndef Allowed{given} : Prop :=\n  " + " ∧\n  ".join(allowed),
+        decidable("Allowed", given, on),
         *((f"/-- What else the contract says about calls that can happen. The statement does not assume it. -/\n"
-           f"def Limits{inputs} : Prop :=\n  " + " ∧\n  ".join(map(lean_condition, limits)),
-           decidable("Limits", inputs, f" {BEFORE}{args}")) if limits else ()),
+           f"def Limits{given} : Prop :=\n  " + " ∧\n  ".join(map(lean_condition, limits)),
+           decidable("Limits", given, on)) if limits else ()),
         *(block for number, row in enumerate(question.outside) for block in row.definitions(number, long)),
-        *((f"/-- Everything assumed about functions outside the model. -/\ndef Outside{given_ext} : Prop :=\n"
-           f"  {assumed}",) if question.outside else ()),
+        *((f"/-- Everything assumed about {about}. -/\ndef Outside{given_world} : Prop :=\n"
+           f"  {assumed}",) if world else ()),
         f"/-- What the model does on an input. -/\ndef outcome{given_ext} ({_FUEL} : Nat){inputs} : "
         f"{_OUTCOME} {result} :=\n  {run}",
-        f"/-- What has to hold after a normal return. -/\ndef Claimed{inputs}{returned} : Prop :=\n  "
+        f"/-- What has to hold after a normal return. -/\ndef Claimed{given}{returned} : Prop :=\n  "
         + (lean_condition(claimed) if claimed is not None else "True"),
-        decidable("Claimed", inputs + returned, f" {BEFORE}{args} {RESULT} {AFTER}"),
-        *((f"/-- What has to hold when an exception leaves the function. -/\ndef Thrown{inputs}{after} : Prop :=\n  "
-           + left, decidable("Thrown", inputs + after, f" {BEFORE}{args} {AFTER}")) if throws else ()),
+        decidable("Claimed", given + returned, f"{on} {RESULT} {AFTER}"),
+        *((f"/-- What has to hold when an exception leaves the function. -/\ndef Thrown{given}{after} : Prop :=\n  "
+           + left, decidable("Thrown", given + after, f"{on} {AFTER}")) if throws else ()),
         *((f"/-- The places where the program may end. -/\ndef Place ({_BY} : String) : Prop :=\n  "
            + " ∨ ".join(f'{_BY} = "{place}"' for place, _ in question.stops),
            decidable("Place", f" ({_BY} : String)", f" {_BY}"),
-           f"/-- What has to hold when the program ends. -/\ndef Stopped{inputs}{by}{after} : Prop :=\n  "
+           f"/-- What has to hold when the program ends. -/\ndef Stopped{given}{by}{after} : Prop :=\n  "
            f"{use('Place')} {_BY}" + ("" if question.keeps else f" ∧ {left}"),
-           decidable("Stopped", inputs + by + after, f" {BEFORE}{args} {_BY} {AFTER}")) if stops else ()),
-        f"/-- The input is handled as claimed. -/\ndef Holds{given_ext} ({_FUEL} : Nat){inputs} : Prop :=\n"
+           decidable("Stopped", given + by + after, f"{on} {_BY} {AFTER}")) if stops else ()),
+        f"/-- The input is handled as claimed. -/\ndef Holds{given_world} ({_FUEL} : Nat){inputs} : Prop :=\n"
         f"  {ends('Claimed')}",
-        decidable("Holds", f"{given_ext} ({_FUEL} : Nat){inputs}", f"{ext} {_FUEL} {BEFORE}{args}"),
+        decidable("Holds", f"{given_world} ({_FUEL} : Nat){inputs}", f"{world} {_FUEL} {BEFORE}{args}"),
         "/-- How many situations have to happen for the statement to say something. -/\n"
         f"def situations : Nat := {len(situations)}",
-        f"def Situation (which' : Nat){inputs}{returned} : Prop :=\n  {chosen(enumerate(situations))}",
-        decidable("Situation", f" (which' : Nat){inputs}{returned}", f" which' {BEFORE}{args} {RESULT} {AFTER}"),
-        *((f"/-- The situations that an exception can show too. -/\ndef ThrownSituation (which' : Nat){inputs}{after} "
+        f"def Situation (which' : Nat){given}{returned} : Prop :=\n  {chosen(enumerate(situations))}",
+        decidable("Situation", f" (which' : Nat){given}{returned}", f" which'{on} {RESULT} {AFTER}"),
+        *((f"/-- The situations that an exception can show too. -/\ndef ThrownSituation (which' : Nat){given}{after} "
            f": Prop :=\n  {chosen((number, lean_condition(row)) for number, row in rejected)}",
-           decidable("ThrownSituation", f" (which' : Nat){inputs}{after}", f" which' {BEFORE}{args} {AFTER}"))
+           decidable("ThrownSituation", f" (which' : Nat){given}{after}", f" which'{on} {AFTER}"))
           if throws else ()),
-        *((f"/-- The situations that a stop can show too. -/\ndef StoppedSituation (which' : Nat){inputs}{by}{after} "
+        *((f"/-- The situations that a stop can show too. -/\ndef StoppedSituation (which' : Nat){given}{by}{after} "
            f": Prop :=\n  {use('Place')} {_BY} ∧ ({chosen((number, lean_condition(row)) for number, row in rejected)})",
-           decidable("StoppedSituation", f" (which' : Nat){inputs}{by}{after}",
-                     f" which' {BEFORE}{args} {_BY} {AFTER}"))
+           decidable("StoppedSituation", f" (which' : Nat){given}{by}{after}", f" which'{on} {_BY} {AFTER}"))
           if stops else ()),
         f"def Occurs {counts} : Prop :=\n"
         f"  {ends('Situation', which)}",
-        decidable("Occurs", f" {counts}", f" which'{ext} {_FUEL} {BEFORE}{args}"),
-        f"def satisfiable : Prop :=\n  ∃{inputs}, {use('Allowed')} {BEFORE}{args}",
-        f"def exercised : Prop :=\n  ∀ which' : Nat, which' < situations → ∃{given_ext} ({_FUEL} : Nat){inputs},\n"
-        f"    {f'{use(_ALL)}{ext} ∧ ' if ext else ''}{use('Allowed')} {BEFORE}{args} ∧ "
-        f"{use('Occurs')} which'{ext} {_FUEL} {BEFORE}{args}",
+        decidable("Occurs", f" {counts}", f" which'{world} {_FUEL} {BEFORE}{args}"),
+        f"def satisfiable : Prop :=\n  ∃{given_world if libs else ''}{inputs}, "
+        f"{f'{use(_ALL)}{world} ∧ ' if libs else ''}{use('Allowed')}{on}",
+        f"def exercised : Prop :=\n  ∀ which' : Nat, which' < situations → ∃{given_world} ({_FUEL} : Nat){inputs},\n"
+        f"    {f'{use(_ALL)}{world} ∧ ' if world else ''}{use('Allowed')}{on} ∧ "
+        f"{use('Occurs')} which'{world} {_FUEL} {BEFORE}{args}",
         "/-- The statement to decide. -/\ndef statement : Prop :=\n  "
-        f"{f'∀{given_ext}, Outside{ext} → ' if ext else ''}∀{inputs}, {use('Allowed')} {BEFORE}{args} →\n"
-        f"    ∃ {_FUEL} : Nat, {use('Holds')}{ext} {_FUEL} {BEFORE}{args}",
+        f"{f'∀{given_world}, Outside{world} → ' if world else ''}∀{inputs}, {use('Allowed')}{on} →\n"
+        f"    ∃ {_FUEL} : Nat, {use('Holds')}{world} {_FUEL} {BEFORE}{args}",
     )
 
 
@@ -890,16 +935,20 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
     unset = ModelErrorKind.UNINITIALIZED_READ in proposition.claimed_error_kinds or why_unset(claim, failure) is not None
     leaves_array = why_out_of_bounds(claim, proposition.claimed_error_kinds, failure) is not None
     past_end = leaves_array and only_past_the_end(claim, failure)
+    libraries = tuple(row.words for row in _libraries(questions))
+    fitting = (f", together with objects of {_and(row.terms.title for row in libraries)} and a behaviour of the functions "
+               "outside the model that meet everything assumed about them" if libraries else "")
     return Reading(
         proposition.statement_sha256,
         (*_covers(questions), *each(lambda row: _claimed(row, proposition, claim, manifest))),
         each(lambda row: _assumed(row, proposition, contract, manifest)),
         (*("Each of these for every version on its own.",) * several,
-         "At least one input is allowed. In the Lean text: satisfiable.", *each(_must_occur)),
+         f"At least one input is allowed{fitting}. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
          *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
         each(lambda row: _warnings(row, proposition, unset, leaves_array)),
-        each(lambda row: _gaps(row, proposition, contract, manifest)), glossary(terms))
+        each(lambda row: _gaps(row, proposition, contract, manifest)),
+        (*glossary(terms), *(line for row in libraries for line in row.glossary(terms)), *shared_glossary(terms)))
 
 
 def _unit(function: ModelFunction) -> str:
@@ -1096,6 +1145,8 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
                           for row in question.function.variables)
         yield ("The code uses storage that exists for the whole run. It may hold anything, also undefined bytes, "
                f"wherever no precondition rules it out: {shown}.")
+    for library in question.libraries:
+        yield library.reading()
     for outside in question.outside:
         yield from outside.reading()
     known, disputed = assumption_index(contract, manifest), proposition.disputed_assumption_ids
@@ -1144,6 +1195,9 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
         yield (f"What {_symbols(question)} may do outside the program's memory, such as to "
                "files, the network or a clock. Whether the assumptions about this are true, also for code that calls "
                "back into the program or keeps a pointer for later, is checked separately.")
+        if question.template is PropertyTemplate.BOUNDED_OUTPUT:
+            yield (f"Memory that {_symbols(question)} may use and release again before the call ends. If the finding is about "
+                   "how much memory is used, a proof does not dismiss it.")
     if releasing := dict.fromkeys(row.symbol for row in question.outside if row.releases is not None):
         yield (f"Whether an object that {_and(releasing)} releases came from the function that belongs to this one is not "
                "checked. The statement does not answer a finding about that, whatever words the finding uses for it.")

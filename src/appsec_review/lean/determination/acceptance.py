@@ -7,11 +7,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+import re
 from typing import Any
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from .blind_spots import STACK_ASSUMPTION, about_a_stop, out_of_stack
+from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack
 from .claims import Claim, ClaimSet
 from .component import ExternalAssumption
 from .dependencies import (
@@ -35,6 +36,7 @@ from .dependencies import (
 from .facts import entry_problems, misfiled_state
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
+from .library_module import libraries_behind
 from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
@@ -324,6 +326,8 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     found.extend(_left_out_stops(claim, proposition, ground, state))
     found.extend(_unseen_callers(claim, proposition, ground, state))
     found.extend(_blind_spots(claim, proposition, state))
+    found.extend(Obstacle(R.ASSUMPTION_UNCONFIRMED, name, text)
+                 for name, text in _not_shown_possible(proposition, ground, state))
     if not claim.locations:
         found.append(Obstacle(R.CODE_NOT_TRACEABLE, None,
                               "the claim names no location, so nothing shows the proof covers it"))
@@ -352,7 +356,8 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
             claim, kinds, failure):
         yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, f"{NOT_NAMED}: {', '.join(kinds)}")
     why, endless = why_out_of_bounds(claim, kinds, failure), never_ends(claim, failure)
-    if why is None and not endless:
+    counted = _counts_memory(claim, proposition)
+    if why is None and not endless and not counted:
         return
     try:
         questions = stated_questions(proposition, state.contract, state.manifest)
@@ -367,6 +372,34 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
         waiting = {part.assumption_id: part.symbol for row in questions for part in row.outside if may_wait(part.symbol)}
         for name, symbol in waiting.items():
             yield Obstacle(UndecidedReason.CONCURRENCY_NOT_MODELED, name, why_may_wait(symbol))
+    if counted:
+        for name, symbol in {part.assumption_id: part.symbol for row in questions for part in row.outside}.items():
+            yield Obstacle(UndecidedReason.COST_NOT_MODELED, name, (
+                f"the claim is about how much memory is used, and the call can reach {symbol}, which is outside the model. "
+                "The contract does not say how much memory it uses until it returns, so a proof would not count that"))
+
+
+def _counts_memory(claim: Claim, proposition: FrozenProposition) -> bool:
+    """Whether an answer needs the amount of memory that is used, by the rule or by what the property measures."""
+    hint = hint_of(claim)
+    return hint is not None and PropertyTemplate.BOUNDED_OUTPUT in hint.templates or re.search(
+        r"\ballocated\b", proposition.property.measure or "") is not None
+
+
+def _not_shown_possible(proposition: FrozenProposition, ground: Grounds,
+                        state: DecisionState) -> Iterable[tuple[str, str]]:
+    """Libraries whose descriptions the statement or a proof it rests on assumes together.
+
+    Descriptions that contradict each other would make everything true, so each such library needs a
+    stand-in that is proved to behave as described. No record of such a proof exists yet, so nothing
+    counts as shown.
+    """
+    for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
+        statements = [row.statement.statement for row in used.needs if row.statement is not None]
+        if used is ground:
+            statements.append(proposition.statement)
+        for name in dict.fromkeys(item for row in statements for item in libraries_behind(row, where.contract.libraries)):
+            yield name, f"nothing shows that a library can behave as everything said about {name} requires"
 
 
 def _may_be_caught(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
@@ -492,6 +525,7 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim, propositio
                              CheckSubject.OUTSIDE_ANSWER)
     if example.proposition_sha256 != proposition.ref.sha256:
         yield "the counterexample is for a different statement"
+    yield from (text for _, text in _not_shown_possible(proposition, Grounds.of(proposition, state), state))
     if not example.satisfies_preconditions:
         yield "the counterexample breaks a precondition"
     if example.version is not None and example.version not in proposition.other_versions:
