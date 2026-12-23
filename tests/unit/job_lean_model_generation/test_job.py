@@ -178,7 +178,7 @@ def test_a_contract_assumption_about_a_library_is_unchanged_while_the_library_is
 def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_file(bench: Bench) -> None:
     shared = LibraryDescriptions(
         "libc-2.39", "https://www.gnu.org/software/libc/manual", AuthorKind.MODEL, (),
-        LibraryTerms("C library", "2.39"), tuple(
+        LibraryTerms("C library", "2.39", (), (), None), tuple(
             LibraryFunction(name, (name,), "returns", "True", f"chapter 12, {name}") for name in ("puts", "fopen")))
     folder = bench.folder / LIBRARIES_DIR
     folder.mkdir(parents=True)
