@@ -1,3 +1,4 @@
+import CxxModel.Float
 /-!
 # CxxModel.Core
 
@@ -39,11 +40,13 @@ inductive Ptr where
   | loc (b : BlockId) (off : Int)
 deriving DecidableEq, Repr, Inhabited
 
-/-- One byte of storage: indeterminate, a value, or byte `i` of a stored pointer. -/
+/-- One byte of storage: indeterminate, a value, byte `i` of a stored pointer, or byte `i` of a stored
+`n`-byte NaN whose bits are open. -/
 inductive Byte where
   | undef
   | val (v : BitVec 8)
   | frag (p : Ptr) (i : Nat)
+  | nan (n i : Nat)
 deriving DecidableEq, Repr, Inhabited
 
 inductive Kind where
@@ -309,6 +312,7 @@ def leNat : List Byte → Except Mem.Fault Nat
     | .error e => .error e
   | .undef :: _ => .error (.ub .uninitRead)
   | .frag _ _ :: _ => .error (.stuck "pointer representation read as an integer")
+  | .nan _ _ :: _ => .error (.stuck "bits of a NaN that an operation produced")
 
 def leBytes (n : Nat) (v : BitVec w) : List Byte :=
   (List.range n).map fun i => .val ((v >>> (8 * i)).setWidth 8)
@@ -464,6 +468,7 @@ def Block.ofNats (align : Nat) (vs : List Nat) : Block :=
 
 inductive Val where
   | int (w : Nat) (v : BitVec w)
+  | fp (w : Nat) (x : Fp w)
   | ptr (p : Ptr)
   | unit
 deriving Repr, Inhabited
@@ -490,6 +495,11 @@ def Ext.call (e : Ext) (f : String) (args : List Val) : M Val := fun m =>
 def Ext.int (e : Ext) (w : Nat) (f : String) (args : List Val) (s : Site) : M (BitVec w) := do
   match ← e.call f args with
   | .int w' v => if h : w' = w then pure (h ▸ v) else M.stuck ("result width of " ++ f) s
+  | _ => M.stuck ("result type of " ++ f) s
+
+def Ext.fp (e : Ext) (w : Nat) (f : String) (args : List Val) (s : Site) : M (Fp w) := do
+  match ← e.call f args with
+  | .fp w' x => if h : w' = w then pure (h ▸ x) else M.stuck ("result width of " ++ f) s
   | _ => M.stuck ("result type of " ++ f) s
 
 def Ext.bool (e : Ext) (f : String) (args : List Val) (s : Site) : M Bool := do

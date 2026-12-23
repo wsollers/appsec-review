@@ -138,6 +138,13 @@ def construct (t : Ptr) (bs : List Byte) (s : Site) : M Unit := do
     writeBytes (← ptrAdd t 16 s) 1 bs s
     setSize t bs.length s
 
+/-- `__gnu_cxx::__to_xstring`, behind `std::to_string` of a number with a fraction: the text goes
+through a buffer of `n` bytes on the stack. The library passes a size that is always enough. -/
+def toText (t : Ptr) (n : BitVec 64) (fs : List Fmt) (s : Site) : M Unit := do
+  let (out, _) ← renderAll s fs
+  if n.toNat ≤ out.length then M.stuck "text longer than the buffer of __to_xstring" s
+  else construct t (out.map .val) s
+
 def ctorCopy (t o : Ptr) (s : Site) : M Unit := do construct t (← contents o s) s
 
 def ctorCstr (t src : Ptr) (s : Site) : M Unit := do

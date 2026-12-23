@@ -34,6 +34,23 @@ A function that cannot be translated stays in the manifest with its reason and d
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
 `fuel`. The manifest lists the parameters of each model.
 
+### Numbers with a fraction, atomic accesses and printed text
+
+These follow the compiled code exactly. A case without an exact rule leaves the function listed with
+its reason.
+
+| Feature | In the model | Not covered |
+| --- | --- | --- |
+| `float`, `double` | A bit pattern of type `CxxModel.Fp`, with IEEE 754 results rounded to nearest, ties to even. The proof checker can compute them, unlike Lean's `Float`. | `long double`, vectors and code compiled with `-ffast-math`. A function such as `sin` is outside the model |
+| NaN | One value `nan` without bits, because LLVM leaves its sign and payload open. A model stops where these bits would matter, such as in `memcmp`. | |
+| Number to integer | Undefined behavior `floatCast` when the result does not fit. | |
+| `a * b + c` | The compiler may round once or twice. The model stops when the two results differ. | |
+| Atomic accesses, fences and `volatile` | Ordinary accesses. This rests on `model:one-thread:<function>`, which every model has. | `compare_exchange_weak`, because it may fail for no reason |
+| `printf` formats | `%s` with an optional precision, `%c`, `%d %i %u %x %X` with a width and zero padding, and `%e %f %g` with all three. `std::to_string` of such a number uses the same rule. A format that is not a constant is read from memory when the model runs. | Other flags and letters, and the text of a NaN |
+
+A model that rounds or prints such a number also rests on `model:float-environment`: nothing has
+changed the processor's rounding mode or made it drop very small numbers.
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row
