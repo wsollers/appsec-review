@@ -219,13 +219,16 @@ def substr (r t : Ptr) (pos n : BitVec 64) (s : Site) : M Unit := do
   if pos.toNat > bs.length then throwStd "std::out_of_range" s
   else construct r ((bs.drop pos.toNat).take n.toNat) s
 
-def findFrom (c : BitVec 8) : Nat → List Byte → Option Nat
-  | _, [] => none
-  | i, b :: bs => if b == .val c then some i else findFrom c (i + 1) bs
+def findFrom (c : BitVec 8) : Nat → List Byte → Except Mem.Fault (Option Nat)
+  | _, [] => .ok none
+  | i, .val v :: bs => if v == c then .ok (some i) else findFrom c (i + 1) bs
+  | _, .undef :: _ => .error (.ub .uninitRead)
+  | _, .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
+  | _, .nan _ _ :: _ => .error (.stuck "bits of a NaN read as text")
 
 def findChar (t : Ptr) (c : BitVec 8) (pos : BitVec 64) (s : Site) : M (BitVec 64) := do
   let bs ← contents t s
-  match findFrom c pos.toNat (bs.drop pos.toNat) with
+  match ← liftFault (findFrom c pos.toNat (bs.drop pos.toNat)) s with
   | some i => pure (BitVec.ofNat 64 i)
   | none => pure (BitVec.allOnes 64)
 
