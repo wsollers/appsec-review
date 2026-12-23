@@ -436,6 +436,11 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The check did not accept the statement", "The checking agent did not agree that the statement answers the finding."),
     _R.ASSUMPTION_NOT_SUPPORTED: ReasonText(
         "The check did not accept an assumption", "The checking agent did not find support for it in the source."),
+    _R.CALLER_WITHOUT_SOURCE: ReasonText(
+        "A direct caller has no source here",
+        "The proof needs every direct caller of a function to keep a condition. One of them was made by the compiler or "
+        "belongs to a library, for example because the function is called through a std::function. Nobody can read that "
+        "call, so the check cannot say that the condition always holds."),
     _R.ASSUMPTION_UNCONFIRMED: ReasonText(
         "Nothing confirms a condition of the proof",
         "The proof rests on something that is checked in the compiled code, such as that a function never returns or "

@@ -23,6 +23,7 @@ from appsec_review.lean.determination.counterexample import Assumptions, SearchR
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ProgramExceptions, UncaughtException, UncaughtReason
 from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.source_lists import SourceList
 from appsec_review.lean.determination.statement_check import index_failures
 from appsec_review.observability.events import PipelineLog
 from tests.unit.job_lean_determination.run import (
@@ -139,6 +140,18 @@ def test_a_failure_has_to_keep_to_the_limits_of_its_entry_function(tmp_path: Pat
     done = run(tmp_path, one(target(facts=(order,), on_entry=(limit,))),
                searched=lambda _, statement: fails(statement, satisfies_limits=within))
     assert done.decided == {"V-1": decided} and not done.writer.requests
+
+
+@pytest.mark.parametrize("missing, reason", [((), "assumption_not_supported"), (("invoke",), "caller_without_source")],
+                         ids=["all-shown", "without-source"])
+def test_a_failure_from_a_state_that_no_yes_supports_confirms_nothing(tmp_path: Path, missing: tuple[str, ...],
+                                                                      reason: str) -> None:
+    given = one(assumption=UNSURE)
+    lists = (SourceList.of(V.SourceListKind.CALLER_WITHOUT_SOURCE, missing),)
+    given = replace(given, checks=tuple(replace(row, lists=lists) if row.subject is V.CheckSubject.ASSUMPTION else row
+                                        for row in given.checks))
+    done = run(tmp_path, given, searched=lambda _, statement: fails(statement, native(setup=("caller-length",))))
+    assert done.decided == {"V-1": ("undecided", reason)} and not done.writer.requests
 
 
 @pytest.mark.parametrize("said, decided", [("p \u2260 null", ("confirmed", None)),

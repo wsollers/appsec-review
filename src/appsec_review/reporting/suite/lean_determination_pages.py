@@ -533,10 +533,9 @@ def _answer(answer: CheckAnswer | None) -> str:
 def _why_not_counted(record: StatementCheck) -> str:
     if rules_out_yes(record.lists):
         return "source that decides this was not shown to it"
-    about = ("it also said that a direct caller hands on something this depends on"
-             if record.passes_on is CheckAnswer.YES else
-             "it did not rule out that a direct caller hands on something this depends on")
-    return f"{about}, and the code that calls the direct callers was not shown to it"
+    return ("it also said that a direct caller hands on something this depends on"
+            if record.passes_on is CheckAnswer.YES else
+            "it did not rule out that a direct caller hands on something this depends on")
 
 
 def _reason(item: CheckAnswerRow) -> str:
