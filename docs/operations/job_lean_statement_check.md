@@ -135,6 +135,11 @@ output, or the reasoning of the model that wrote the statement. The job does not
 Choose a different model from the one in `job_lean_proposition_freeze`. The same model is allowed, and
 each record names both.
 
+`claude-sonnet-5.5` and `gemini-4-hydrogen` were compared on seven questions, five of them made up, each
+asked twice. Neither accepted anything wrong. `claude-sonnet-5.5` was right in all 14 answers.
+`gemini-4-hydrogen` was right in 12 and twice refused a correct description of an outside function, mainly
+because its formal text leaves out changes to `errno`. The published descriptions do that on purpose.
+
 ## Settings
 
 | Setting | Meaning |

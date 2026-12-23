@@ -848,21 +848,6 @@ def class_name(function: Function) -> str:
     return plain_name(function.row.qualified_name).rpartition("::")[0].replace("::", ".")
 
 
-TEXTS = "{texts:}"
-
-
-def outside_text(text: str, calls: list[outside.Signature]) -> tuple[str, bool]:
-    """The clauses about an outside function, with ``{texts:}`` read against the compiled calls.
-
-    One text has to fit every call, so it names only the pointers that all of them pass at the same place.
-    Also says whether that leaves some pointer out.
-    """
-    pointers = [{name for name, kind in call.parameters[1:] if kind == "Ptr"} for call in calls]
-    shared = sorted(set.intersection(*pointers), key=lambda name: int(name[3:]))
-    text = text.replace(TEXTS, " ∧ ".join(f"terminated({name})" for name in shared))
-    return " ".join(text.split()), any(names != set(shared) for names in pointers)
-
-
 #: What an assumption about an outside function says about calling it again.
 REPEATED = {
     None: "",
@@ -1110,20 +1095,16 @@ class ContractWriter:
             item = rows[symbol]
             if item.get("ends") and item.get("library"):
                 continue
-            key, text, statement = outside_id("external", symbol), item.get("lean"), item["statement"]
+            key, text = outside_id("external", symbol), item.get("lean")
             if text is not None:
-                calls = [outside.Signature.read(f"{symbol}, compiled as {types}, is not modeled.")
-                         for types in sorted(reached[symbol])]
-                text, partial = outside_text(MEMBER.sub(self.d.members.value, text), calls)
-                if TEXTS in item["lean"] and partial:
-                    statement += (" The formal text covers only the pointers that every call in this component passes at the "
-                                  "same place, because the calls have different argument lists.")
-                for call in calls:
+                text = " ".join(MEMBER.sub(self.d.members.value, text).split())
+                for types in sorted(reached[symbol]):
+                    call = outside.Signature.read(f"{symbol}, compiled as {types}, is not modeled.")
                     try:
                         outside.Outside.read(key, call, (), text)
                     except expressions.ExpressionError as error:
                         raise SystemExit(f"{self.component['id']}, {symbol} as {call.compiled}: {error}\n  {text}") from error
-            yield {**item, "id": key, "kind": "library_behavior", "lean": text, "statement": statement}
+            yield {**item, "id": key, "kind": "library_behavior", "lean": text}
 
     def formal_text(self, key: str, item: Mapping[str, Any]) -> str | None:
         """The one expression that the preconditions resting on an assumption use.
