@@ -237,6 +237,10 @@ void right_allocated(size_t n) {
     p[n - 1] = 1;
 }
 void right_cleared_base() { Cleared c; }
+void right_library_result() {
+    const char *s = getenv("HOME");
+    if (s != nullptr && strlen(s) > 1 && s[1] == '/') puts(s);
+}
 
 // -- a type without a definition here: a base class or first member of it would leave no trace
 

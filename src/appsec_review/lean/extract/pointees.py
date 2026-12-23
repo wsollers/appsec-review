@@ -12,11 +12,12 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import cache, cached_property
 from typing import Any
 
 from . import contracts
 from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, unquote
+from .pointers import RESULT, outside
 from .ssa import Graph, callee_name
 
 QUALIFIERS = ("DW_TAG_const_type", "DW_TAG_volatile_type", "DW_TAG_restrict_type", "DW_TAG_atomic_type", "DW_TAG_typedef")
@@ -32,6 +33,17 @@ OWN_FIELD = re.compile(rf"getelementptr inbounds ({NAME}), ptr %this1,")
 #: The compiler's names for what it loads to find a virtual function or base class. It names no other load.
 VTABLE = re.compile(r"(?:vtable|vtt)\d*")
 VIRTUAL = re.compile(r"vbase\.offset\d*")
+
+
+@cache
+def returns_memory(name: str) -> bool:
+    """Whether a function of the C library returns the address of memory of its own.
+
+    The debug information does not describe these functions. What they return has no base classes."""
+    rule = None if name.startswith("_Z") else outside(name)
+    return contracts.lookup(name) is not None or (
+        rule is not None and any(s.dst == RESULT and s.op in ("new", "recall") for s in rule.steps)
+    )
 
 
 @dataclass(frozen=True)
@@ -440,8 +452,7 @@ class Pointees:
             return self.of(a[0], seen)
         if i.op in ("call", "invoke"):
             result = self.types.returned(self.m, callee_name(i))
-            # The C library is not described, and what it returns is memory without a type.
-            return self.types.pointed(result) if result or not contracts.lookup(callee_name(i)) else Declared(self.m, None)
+            return self.types.pointed(result) if result or not returns_memory(callee_name(i)) else Declared(self.m, None)
         if i.op == "extractvalue":
             return self.extracted(i)
         return None
