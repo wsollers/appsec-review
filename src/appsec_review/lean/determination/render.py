@@ -285,9 +285,10 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                               f"{name}: {show(term, False)} mentions neither the result nor memory after the call")
         terms.append((name, term))
+    outside = _outside(function, contract, manifest) if takes_ext else ()
     question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template,
-                        chosen.may_throw, tuple(terms), _outside(function, contract, manifest) if takes_ext else (),
-                        _stops(function, manifest) if chosen.may_abort else ())
+                        chosen.may_throw, tuple(terms), outside,
+                        _stops(function, manifest, outside) if chosen.may_abort else ())
     if not question.only_returns:
         _check_unreturned(question)
     if question.claimed is not None:
@@ -313,8 +314,9 @@ def _signature(function: ModelFunction,
 
     if not function.modeled or function.model_symbol is None:
         raise NotRendered(UndecidedReason.FUNCTION_NOT_MODELED, f"{function.qualified_name} has no model")
-    module = function.model_symbol.removesuffix(".run")
-    if module not in {row.module for row in manifest.modules}:
+    module = max((row.module for row in manifest.modules if function.model_symbol.startswith(f"{row.module}.")),
+                 key=len, default=None)
+    if module is None:
         raise broken(f"names {function.model_symbol}, which is in none of its modules")
     parameters = [(row.name, row.lean_type.removeprefix("CxxModel.").strip()) for row in function.parameters]
     takes_ext = parameters[:1] == [("ext", "Ext")]
@@ -392,10 +394,14 @@ def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest) ->
     return (*found.reading(), *found.warnings())
 
 
-def _stops(function: ModelFunction, manifest: ModelManifest) -> tuple[tuple[str, tuple[str, ...]], ...]:
+def _stops(function: ModelFunction, manifest: ModelManifest,
+           outside: Iterable[Outside]) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Every place where the program can end while this function runs, by the name the model gives it."""
     written = {row.assumption_id: row.statement for row in manifest.generated_assumptions}
     found: dict[str, set[str]] = {}
+    for called in outside:
+        if called.ends:
+            found.setdefault(called.symbol, set()).update(called.callers)
     for row in manifest.closure(function.function_id):
         for item in row.assumption_ids:
             name = stop_name(item, written.get(item, ""))
@@ -444,6 +450,10 @@ def _precondition(row: Precondition, scope: Scope) -> Term | None:
     return term
 
 
+# After one of these calls, two copies of the program run.
+_COPIES = frozenset({"fork", "vfork", "_Fork"})
+
+
 # The Lean file
 
 # With more parts than this in all its conditions, a statement helps Lean to see that they are decidable.
@@ -470,7 +480,7 @@ def _source(question: Question, name: str) -> str:
     returned = f" ({RESULT} : {_ptr(question.result)}) ({AFTER} : {MEM})"
     memory = f"({_NO_FAILED_ALLOCATION})" if question.allocations_succeed else BEFORE
     ext, given_ext = (f" {_EXT}", f" ({_EXT} : {EXT})") if question.outside else ("", "")
-    run = f"{question.module}.run{ext}{f' {_FUEL}' if question.takes_fuel else ''}{args} {memory}"
+    run = f"{question.function.model_symbol}{ext}{f' {_FUEL}' if question.takes_fuel else ''}{args} {memory}"
     claimed, cases = question.claimed, question.situations
     after, by, which = f" ({AFTER} : {MEM})", f" ({_BY} : String)", " which'"
     throws, stops = question.may_throw, bool(question.stops)
@@ -708,6 +718,10 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
                "stop like that can be a denial of service, and the statement does not say whether an allowed input "
                "causes one. If it is true, it rules out the failure named below. It does not show that the code is "
                "safe.")
+        if copies := sorted({row.symbol for row in question.outside} & _COPIES):
+            yield (f"After {_or(copies).removeprefix(' or ')}, two copies of the program run, each with its own memory. "
+                   "A stop then ends only one of them, which can be the new one, so it does not mean that the "
+                   "original program or a server stops.")
         if any(name == TERMINATE for name, _ in question.stops):
             yield f"The program ends in {TERMINATE} also when an exception reaches code that must not throw."
     if question.may_throw:
@@ -780,6 +794,8 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
     if question.stops:
         calls |= {row.assumption_id: "enters the statement as a place where the program may stop"
                   for row in manifest.generated_assumptions if stop_name(row.assumption_id, row.statement)}
+        calls |= {row.assumption_id: f"{calls[row.assumption_id]} and as a place where the program may stop"
+                  for row in question.outside if row.ends}
     for item, name in names.items():
         assumption = known[item]
         users = [str(number) for number, (need, _) in enumerate(question.preconditions, 1)
@@ -808,6 +824,8 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
         yield (f"What happens in {_and(name for name, _ in question.stops)} before the program is gone, such as "
                "writing a log or running handlers, whether what is passed there is valid, and what a stop means for "
                "users, for other programs and for data that was not saved.")
+        if replaced := [row.symbol for row in question.outside if row.ends]:
+            yield f"What takes the place of the program in {_and(dict.fromkeys(replaced))}, if anything, and what that does."
     yield (f"Calls to {function.qualified_name} that break a precondition above, and calls to other functions, "
            "including direct calls to functions that it also uses.")
     if question.outside:
@@ -872,9 +890,14 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
         yield ("Stopping the program counts as avoiding the failure. If the finding is about a crash, a failed "
                "assertion, an unhandled exception, exhaustion or a denial of service, or if what it reports would "
                "itself only stop the program, this statement does not answer it.")
-        yield ("That the whole program ends in the functions named above is assumed. The code only says that they "
-               "never return. If one of them jumps back to an earlier call, or ends only a thread, the program runs on, "
-               "and this statement does not cover what follows.")
+        described = {row.symbol for row in question.outside if row.ends}
+        if never := [name for name, _ in question.stops if name not in described]:
+            yield (f"That the whole program ends in {_and(never)} is assumed. The code only says that a call there never "
+                   "returns. If it jumps back to an earlier call, or ends only a thread, the program runs on, and this "
+                   "statement does not cover what follows.")
+        if described:
+            yield (f"That a call to {_and(sorted(described))} which does not return ends the program is what the "
+                   "contract says. If the program can run on in another way, this statement does not cover it.")
         yield from _unchecked(question, "the program stops")
     if claimed is None:
         return
