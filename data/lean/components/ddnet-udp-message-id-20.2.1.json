@@ -1643,7 +1643,9 @@
         "ended_by": [
           "CUuidManager.-CUuidManager:fe1f182c5a"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -1687,7 +1689,9 @@
         "ended_by": [
           "CUuidManager.-CUuidManager:fe1f182c5a"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -1731,7 +1735,9 @@
         "ended_by": [
           "CUuidManager.-CUuidManager:fe1f182c5a"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -1775,7 +1781,9 @@
         "ended_by": [
           "CUuidManager.-CUuidManager:fe1f182c5a"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -2054,7 +2062,7 @@
     {
       "assumption_id": "external:_Z18secure_random_fillPvj",
       "kind": "library_behavior",
-      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else, or stops the process. Nobody outside the process can predict the values. Two calls with the same arguments and the same memory behind them can have different results.",
+      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process can predict the values. This covers calls for which the operating system delivers the bytes. If it does not, DDNet stops the process. Two calls with the same arguments and the same memory behind them can have different results.",
       "guarantor": "operating_system",
       "guarantor_detail": "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete.",
       "formal_role": "hypothesis",
@@ -2080,9 +2088,9 @@
     {
       "assumption_id": "external:_Z7dbg_msgPKcS0_z",
       "kind": "library_behavior",
-      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code. The formal text covers only the pointers that every call in this component passes at the same place, because the calls have different argument lists.",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code. The formal text covers only the pointers that every call in this component passes at the same place, because the calls have different argument lists.",
       "guarantor": "library",
-      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
       "formal_role": "hypothesis",
       "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2) ∧ terminated(arg3)",
       "origin": "model",
@@ -2091,7 +2099,10 @@
         "src/base/log.cpp:76-140",
         "src/engine/server/server_logger.cpp:14-42",
         "src/engine/server/server.cpp:660-670",
-        "src/engine/server/server.cpp:1496-1515"
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
       ],
       "describes": [
         {
@@ -2105,6 +2116,16 @@
           "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
           "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
@@ -2115,9 +2136,9 @@
     {
       "assumption_id": "external:dbg_assert_imp",
       "kind": "library_behavior",
-      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process.",
+      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process. It never returns.",
       "guarantor": "library",
-      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop and nothing after it runs.",
+      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before that (dbg.cpp:32-39).",
       "formal_role": "ambient",
       "lean_expr": null,
       "origin": "model",

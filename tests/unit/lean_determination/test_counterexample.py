@@ -363,16 +363,13 @@ def test_a_read_no_build_can_check_is_not_counted_as_a_disagreement(tmp_path: Pa
         allowed, holds, outcome = careful(far, room, n)
         return allowed, holds and n > 0, outcome if n else "ub uninitRead {tag} {site}"
 
-    def quiet(symbol: str, room: int, n: int) -> Run:
-        return replace(native(symbol, room, n), memory=Run("ok"))
-
     seen = []
-    for name, inside in (("target", False), ("library", True)):
-        asked = question(tmp_path / name, lean=undefined, native=quiet)
-        module = asked.comparer.library.module((UNIT, "item"))
-        if inside:
-            object.__setattr__(module, "inside_library", frozenset(range(len(module.sites))))
-        result = search(asked, FEW)
+    for name, memory in (("checked", Run("ok")), ("unchecked", Run("harness", "the build failed"))):
+
+        def quiet(symbol: str, room: int, n: int, memory: Run = memory) -> Run:
+            return replace(native(symbol, room, n), memory=memory)
+
+        result = search(question(tmp_path / name, lean=undefined, native=quiet), FEW)
         assert result.failing and not result.as_claimed
         seen.append(bool(result.disagreements))
     assert seen == [True, False]
@@ -407,7 +404,24 @@ def test_a_failure_that_needs_another_open_result_is_found_and_native_code_decid
         assert (result.as_claimed, example.native.reproduced) == (reproduced, reproduced)
         assert "Mem.pick returns 255" in next(v.value for v in example.inputs if v.name == "open results")
         # Each input counts once. What the native code does with it is one of the possible results.
-        assert result.cases <= FEW.cases and not result.disagreements
+        assert result.cases <= FEW.cases and not result.disagreements and not result.unmatched
+
+
+def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_results(tmp_path: Path) -> None:
+    def returns(value: int) -> Lean:
+        return lambda far, room, n: (lean(far, room, n)[0], True, f"ok i {value}")
+
+    def without_answer(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+        return lean(far, room, n)[0], False, "stuck {tag} {site} no model"
+
+    found = {}
+    for name, other in (("wrong", returns(2)), ("right", returns(0)), ("unanswered", without_answer)):
+        found[name] = search(question(tmp_path / name, lean=returns(1), another_pick=other,
+                                      native=lambda *_: Run("ok", values=[("i", 0)])), FEW)
+        assert not found[name].failing and not found[name].disagreements
+    assert len(found["wrong"].unmatched) == found["wrong"].allowed
+    assert "native matches none of 2 tried runs" in found["wrong"].unmatched[0]
+    assert not found["right"].unmatched and not found["unanswered"].unmatched
 
 
 def test_an_input_outside_the_assumptions_is_never_a_confirmation(tmp_path: Path) -> None:

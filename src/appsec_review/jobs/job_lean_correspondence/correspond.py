@@ -262,21 +262,23 @@ def update_component(state: DecisionState, harness: Harness, start: Callable[[],
 
 
 def round_gaps(contract_id: str, out: ComponentRound, unit_id: str) -> list[dict[str, Any]]:
-    """What the comparison left open. A disagreement is a result and not a gap."""
-    def gap(code: GapCode, reason: str, scope: str, retryable: bool) -> dict[str, Any]:
-        return producer_gap(code, printable(reason, 2000), unit_id=unit_id, scope_id=scope, retryable=retryable)
+    """What the comparison left open. A disagreement is a result and not a gap.
 
-    gaps = [gap(GapCode.PRODUCER_FAILED, why, name, True) for name, why in sorted(out.failed.items())]
-    gaps += [gap(GapCode.PROVENANCE_UNAVAILABLE, why, name, False) for name, why in sorted(out.mismatched.items())]
+    None is retryable: a retryable gap makes every resume repeat the whole job and all jobs after it."""
+    def gap(code: GapCode, reason: str, scope: str) -> dict[str, Any]:
+        return producer_gap(code, printable(reason, 2000), unit_id=unit_id, scope_id=scope)
+
+    gaps = [gap(GapCode.PRODUCER_FAILED, why, name) for name, why in sorted(out.failed.items())]
+    gaps += [gap(GapCode.PROVENANCE_UNAVAILABLE, why, name) for name, why in sorted(out.mismatched.items())]
     if out.blocked:
         gaps.append(gap(GapCode.PRODUCER_BLOCKED, f"{len(out.unfinished)} functions were not compared: {out.blocked}",
-                        contract_id, True))
+                        contract_id))
     if out.not_reached:
         gaps.append(gap(GapCode.TRUNCATED, f"{len(out.not_reached)} functions were not reached within the time limit",
-                        contract_id, True))
+                        contract_id))
     refused = sum(r.level is CorrespondenceLevel.NONE and r.tested is None and name not in out.unfinished
                   for name, r in out.records.items())
     if refused:
         gaps.append(gap(GapCode.PRODUCER_REPORTED_GAP, f"modeled functions that could not be compared: {refused}; "
-                        "each record says why", contract_id, False))
+                        "each record says why", contract_id))
     return gaps

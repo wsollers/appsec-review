@@ -1,0 +1,261 @@
+"""The job from published inputs to checked output: what is run for a claim, and what is decided."""
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from appsec_review.inference import ModelOutputError
+from appsec_review.jobs import artifacts as A
+from appsec_review.jobs.job_lean_determination import decide
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.component import Precondition
+from appsec_review.lean.determination.counterexample import Assumptions, SearchResult, SensitivityResult
+from appsec_review.lean.determination.identity import SourceLocation
+from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.observability.events import PipelineLog
+from tests.unit.job_lean_determination.run import (
+    PROOF,
+    TOOLS,
+    CompiledTwice,
+    Given,
+    Writer,
+    broken,
+    fails,
+    finding,
+    gives_up,
+    passes,
+    proves,
+    run,
+    satisfiable,
+    target,
+    varies,
+)
+from tests.unit.lean_determination.examples import CLAIM_PLACE, FACT, PATH, Target, freeze, native
+from tests.unit.lean_determination.scenes import Scene
+
+NO, UNSURE = V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
+SEARCH, VARIANT, PROVE = "counterexample", "sensitivity", "proof"
+
+
+def two(place: Target) -> Given:
+    return Given.of(place, finding(place), finding(place, 2, statement="Another one."))
+
+
+def one(place: Target | None = None, **answers: V.CheckAnswer) -> Given:
+    place = place or target()
+    return Given.of(place, finding(place), **answers)
+
+
+def test_an_accepted_proof_refutes_and_a_failing_input_confirms(tmp_path: Path) -> None:
+    done = run(tmp_path, two(target()),
+               searched=lambda row, statement: fails(statement) if row.claim_id == "V-2" else passes(statement))
+    assert done.decided == {"V-1": ("refuted", None), "V-2": ("confirmed", None)}
+    assert done.unit["terminal_status"] == "SUCCEEDED"
+    assert done.steps("V-1") == [(SEARCH, "not_found"), (VARIANT, "found"), (PROVE, "found")]
+    assert done.steps("V-2") == [(SEARCH, "found")]
+    (source,) = done.sources.values()
+    assert source.decode().endswith(f"{PROOF}\n")
+
+
+def test_every_claim_records_what_it_cost(tmp_path: Path) -> None:
+    answers = iter(("unsolved goals", None, None))
+    done = run(tmp_path, two(target()), refuses=lambda _: next(answers), settings={"workers": 1})
+    first, second = done.row("V-1"), done.row("V-2")
+    assert (first.cost.model_calls, first.lean.runs) == (2, 4) and min(first.cost.output_tokens, first.cost.container_ms) > 0
+    assert (second.cost.model_calls, second.lean.runs) == (0, 3), "the accepted proof of the same statement is checked again"
+    assert done.steps("V-2") == [(SEARCH, "not_found"), (VARIANT, "found"), ("rerun", "found")]
+    assert done.items.preparation_lean.runs > 0, "compiling the models is no single claim's cost"
+
+
+@pytest.mark.parametrize("answers, reason, searched", [
+    ({"statement": NO}, "statement_not_accepted", False),
+    ({"assumption": NO}, "assumption_not_supported", True),
+    ({"assumption": UNSURE}, "assumption_not_supported", True),
+    ({"assumption": NO, "limits": NO}, "assumption_not_supported", False),
+], ids=["statement", "assumption", "unsure", "nothing-left"])
+def test_without_a_yes_there_is_no_proof_search(tmp_path: Path, answers: dict[str, V.CheckAnswer], reason: str,
+                                                searched: bool) -> None:
+    done = run(tmp_path, one(**answers))
+    assert done.decided == {"V-1": ("undecided", reason)}
+    assert (done.used("search"), done.writer.requests) == (["V-1"] if searched else [], [])
+    assert done.row().obstacles
+
+
+def test_a_failure_on_inputs_that_may_be_impossible_confirms_nothing(tmp_path: Path) -> None:
+    done = run(tmp_path, one(limits=NO), searched=lambda _, statement: fails(statement))
+    assert done.decided == {"V-1": ("undecided", "input_limits_not_accepted")} and not done.writer.requests
+
+
+@pytest.mark.parametrize("within, decided", [(True, ("confirmed", None)), (False, ("undecided", "counterexample_outside_claim"))],
+                         ids=["within", "outside"])
+def test_a_failure_has_to_keep_to_the_limits_of_its_entry_function(tmp_path: Path, within: bool,
+                                                                   decided: tuple[str, str | None]) -> None:
+    order = replace(FACT, assumption_id="call-order", kind=V.AssumptionKind.CALLER_OBLIGATION,
+                    guarantor=V.Guarantor.CALLER, keepers=None)
+    limit = Precondition("ready", "serve fills the buffer first.", "u32(p) ≤ 4", ("call-order",), True)
+    done = run(tmp_path, one(target(facts=(order,), on_entry=(limit,))),
+               searched=lambda _, statement: fails(statement, satisfies_limits=within))
+    assert done.decided == {"V-1": decided} and not done.writer.requests
+
+
+@pytest.mark.parametrize("start, decided", [("parse", ("confirmed", None)),
+                                            ("read_u16", ("undecided", "counterexample_not_from_entry"))])
+def test_a_failure_in_an_internal_function_has_to_be_reached_from_an_entry_function(
+        tmp_path: Path, start: str, decided: tuple[str, str | None]) -> None:
+    place = target()
+    row = finding(place, locations=(SourceLocation(PATH, 4, 4),))
+    given = Given.of(place, row, freezes=partial(freeze, function_id="read_u16"))
+    done = run(tmp_path, given, searched=lambda _, statement: fails(
+        statement, native(start), site=replace(CLAIM_PLACE, start_line=4, function="read_u16")))
+    assert done.bench.entries == {"V-1": ("parse",)}
+    assert done.decided == {"V-1": decided}
+
+
+def test_an_assumption_that_was_rejected_does_not_hide_a_failure(tmp_path: Path) -> None:
+    done = run(tmp_path, one(assumption=NO), searched=lambda _, statement: fails(statement))
+    assert done.decided == {"V-1": ("confirmed", None)}
+
+
+def test_without_a_comparison_a_proof_would_not_count(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), without=[A.LEAN_FUNCTION_CORRESPONDENCE, A.LEAN_CORRESPONDENCE_ROUND_ITEMS])
+    assert done.decided == {"V-1": ("undecided", "correspondence_missing")} and not done.writer.requests
+
+
+@pytest.mark.parametrize("found, reason", [
+    ({"assumptions": Assumptions.CONTRADICTORY, "satisfiability": None}, "assumptions_not_satisfiable"),
+    ({"assumptions": Assumptions.SITUATION_NOT_REACHED}, "assumptions_not_satisfiable"),
+    ({"disagreements": ("n = 3: the model returned 0 and the code 7",)}, "correspondence_disagrees"),
+    ({"reason": "not modeled: memcpy", "satisfiability": None}, "function_not_modeled"),
+    ({"reason": "timeout", "satisfiability": None}, "tool_failure"),
+], ids=["contradictory", "not-reached", "disagrees", "not-modeled", "timeout"])
+def test_a_search_that_casts_doubt_ends_the_claim(tmp_path: Path, found: dict[str, Any], reason: str) -> None:
+    done = run(tmp_path, one(), searched=lambda _, statement: passes(statement, **found))
+    assert done.decided == {"V-1": ("undecided", reason)}
+    assert not done.used("sensitivity") and not done.writer.requests
+
+
+def test_a_statement_that_no_changed_copy_breaks_is_not_proved(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), varied=lambda *_: SensitivityResult(None, ()))
+    assert done.decided == {"V-1": ("undecided", "sensitivity_not_shown")} and not done.writer.requests
+
+
+# -- failures stay with one claim
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_a_tool_failure_affects_one_claim(tmp_path: Path, tool: str) -> None:
+    def frozen(place: Target, row: Claim) -> FrozenProposition:
+        return freeze(place, row, function_id="read_u16" if row.claim_id == "V-1" else "parse")
+
+    place = target()
+    claims = finding(place, locations=(SourceLocation(PATH, 4, 4),)), finding(place, 2)
+    done = run(tmp_path, Given.of(place, *claims, freezes=frozen), **broken(tool, "read_u16", "read_u16"))
+    assert done.decided == {"V-1": ("undecided", "tool_failure"), "V-2": ("refuted", None)}
+    assert f"the {tool} is gone" in done.results["V-1"].explanation
+    assert (done.unit["terminal_status"], len(done.unit["gaps"])) == ("COMPLETED_WITH_GAPS", 1)
+    assert done.steps("V-1")[-1] == (SEARCH if tool == "container" else PROVE, "failed")
+    assert done.row("V-1").cost.model_calls == {"container": 0, "model": 3, "proof check": 1}[tool]
+
+
+def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None:
+    rejected = ModelOutputError("cut off", usage={"input_tokens": 70, "output_tokens": 9})
+    done = run(tmp_path, one(), Writer.in_turn(rejected, proves()))
+    assert done.decided == {"V-1": ("refuted", None)}
+    records, _ = PipelineLog(done.context.run_root).read()
+    calls = [row["details"] | {"job_id": row["job_id"]} for row in records if row["event_type"] == "MODEL_CALL_COMPLETED"]
+    assert [(row["job_id"], row["attempt_id"], row["retry_count"]) for row in calls] == [
+        (done.context.config.job_id, "attempt_0001", 0), (done.context.config.job_id, "attempt_0001", 1)]
+    cost = done.row("V-1").cost
+    assert sum(row["input_tokens"] for row in calls) == cost.input_tokens
+    assert sum(row["output_tokens"] for row in calls) == cost.output_tokens
+
+
+def test_tries_run_out(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), refuses=lambda _: "unsolved goals: n < 2", settings={"max_proof_tries": 2})
+    assert done.decided == {"V-1": ("undecided", "no_proof_or_counterexample")}
+    assert done.steps()[-1] == (PROVE, "spent") and len(done.writer.requests) == 2
+    assert "unsolved goals: n < 2" in json.dumps(done.writer.requests[1].summary)
+    assert done.unit["terminal_status"] == "SUCCEEDED", "an undecided claim is an answer"
+
+
+def test_what_a_proof_would_have_needed_is_reported(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), Writer(lambda _: gives_up("Nothing says that n is at least 2.")))
+    assert done.decided == {"V-1": ("undecided", "no_proof_or_counterexample")}
+    assert "Nothing says that n is at least 2." in done.results["V-1"].explanation
+
+
+def test_when_the_time_is_over_no_claim_is_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(decide, "time", SimpleNamespace(monotonic=lambda: float("inf")))
+    done = run(tmp_path, one())
+    assert done.decided == {"V-1": ("undecided", "resource_limit")} and not done.bench.used
+    assert done.unit["terminal_status"] == "COMPLETED_WITH_GAPS"
+
+
+# -- who sees what
+
+def test_the_proof_writer_sees_no_hint_of_what_others_think(tmp_path: Path) -> None:
+    place, secret = target(), "MARKER"
+    row = replace(finding(place), title=f"{secret} title", statement=f"{secret} text", upstream_state=f"{secret}-closed",
+                  source_finding_id=f"{secret}-7", cwe="CWE-787").with_gaps()
+    answers = iter(("unsolved goals", None))
+    done = run(tmp_path, Given.of(place, row), refuses=lambda _: next(answers))
+    assert done.decided == {"V-1": ("refuted", None)} and len(done.writer.requests) == 2
+    for request in done.writer.requests:
+        shown = str(request)
+        assert not [word for word in (secret, "CWE-787", "V-1", "See the source.", "parse reads") if word in shown]
+
+
+# -- several compiled versions
+
+def _of_both(place: Target, row: Claim) -> FrozenProposition:
+    return Scene(place.contract, place.manifest, place.graph).frozen(row)
+
+
+@pytest.mark.parametrize("second", [True, False], ids=["both", "one"])
+def test_every_compiled_version_needs_its_own_evidence(tmp_path: Path, second: bool) -> None:
+    place = CompiledTwice.of(target())
+    given = Given.of(place, finding(place), freezes=_of_both)
+
+    def vary(_: Any, statement: FrozenProposition) -> SensitivityResult:
+        shown = varies(statement)
+        return replace(shown, versions={"parse_b": shown.check if second else None})
+
+    done = run(tmp_path, given, varied=vary, searched=lambda _, statement: passes(
+        statement, versions={"parse_b": SearchResult(satisfiability=satisfiable(statement))}))
+    if second:
+        assert done.decided == {"V-1": ("refuted", None)}
+        assert [row.function_id for row in done.results["V-1"].other_versions] == ["parse_b"]
+    else:
+        assert done.decided == {"V-1": ("undecided", "sensitivity_not_shown")}
+        assert "parse_b" in done.results["V-1"].explanation
+
+
+# -- the job as a whole
+
+def test_without_a_contract_it_does_not_apply(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), without=[A.LEAN_COMPONENT_CONTRACT, A.LEAN_MODEL_MANIFEST, A.LEAN_FROZEN_PROPOSITION])
+    assert done.unit["terminal_status"] == "NOT_APPLICABLE" and not done.bench.used
+
+
+def test_without_a_claim_set_it_reports_a_gap(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), without=[A.LEAN_CLAIM_SET])
+    assert (done.unit["terminal_status"], len(done.unit["gaps"])) == ("COMPLETED_WITH_GAPS", 1)
+
+
+@pytest.mark.parametrize("artifact, old, new", [
+    (A.LEAN_DETERMINATION_RESULT, '"refuted"', '"confirmed"'),
+    (A.LEAN_DETERMINATION_ROUND_ITEMS, '"refuted"', '"confirmed"'),
+], ids=["result", "items"])
+def test_a_decision_changed_after_it_was_written_is_refused(tmp_path: Path, artifact: Any, old: str, new: str) -> None:
+    done = run(tmp_path, one())
+    (path,) = done.context.output_dir(artifact).glob("*.json")
+    assert old in path.read_text()
+    path.write_text(path.read_text().replace(old, new))
+    with pytest.raises(ValueError):
+        done.check_output()
