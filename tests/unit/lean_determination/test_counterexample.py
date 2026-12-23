@@ -691,7 +691,7 @@ def test_a_function_that_calls_code_outside_the_model_gives_only_reasons(tmp_pat
     assert varied.attempts and all("calls peer" in a.detail for a in varied.attempts)
 
 
-@pytest.mark.parametrize("rule", ("boundary", "ambiguous"))
+@pytest.mark.parametrize("rule", ("boundary", "local", "ambiguous"))
 def test_a_variant_leaves_the_same_calls_outside_the_model(tmp_path: Path, compiled: Any, rule: str) -> None:
     compiled(PEER)
     asked = question(tmp_path, lean=careful, native=lambda *_: OVERREAD)
@@ -699,6 +699,9 @@ def test_a_variant_leaves_the_same_calls_outside_the_model(tmp_path: Path, compi
     project.add_unit("src/peer.c", IR.partition("define")[0] + "define i32 @peer(ptr %row, i32 %n) {\nentry:\n  ret i32 %n\n}\n")
     if rule == "boundary":
         project.boundary = frozenset({"peer"})
+    elif rule == "local":
+        project.boundary = frozenset({"peer@src/peer.c"})
+        project.know(project.ambiguous, {("src/peer.c", "peer"): "peer@src/peer.c"})
     else:
         project.ambiguous = lambda _, symbol: symbol == "peer"
     result = sensitivity(asked, replace(FEW, edits=1))

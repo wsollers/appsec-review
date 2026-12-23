@@ -277,6 +277,11 @@ def nested_calls(name: str, qualified_name: str, nested: list[str], code: Depend
     )
 
 
+def assumption_name(symbol: str) -> str:
+    """The ID of the assumption that describes a function outside the model. Long names are shortened."""
+    return _external_id("external", symbol)
+
+
 def _external_id(prefix: str, symbol: str) -> str:
     if len(symbol) > 150 or re.search(r"[^A-Za-z0-9._:@/+-]", symbol):
         symbol = f"{re.sub(r'[^A-Za-z0-9_]+', '-', symbol)[:120]}-{hashlib.sha256(symbol.encode()).hexdigest()[:10]}"
@@ -291,9 +296,13 @@ def compiled_bodies(program: Program, graph: CallGraph, bodies: Iterable[Key]) -
 
 @dataclass(frozen=True)
 class BlockingFunction:
-    """A compiled function outside a contract that alone keeps a function of the contract from a model."""
+    """A compiled function outside a contract that alone keeps a function of the contract from a model.
+
+    An assumption with ``assumption_id`` would leave it out.
+    """
 
     symbol: str
+    assumption_id: str
     name: str
     bodies: tuple[CompiledBody, ...]
 
@@ -332,10 +341,21 @@ def exports(program: Program) -> dict[str, list[tuple[str, str]]]:
     return result
 
 
+def boundary_names(program: Program) -> dict[str, list[tuple[str, str]]]:
+    """The names of all compiled functions that an assumption can describe, each with its bodies.
+
+    A function that only its own unit can call goes by its key in the inventory.
+    """
+    result = exports(program)
+    for body, name in program.project.local.items():
+        result.setdefault(name, []).append(body)
+    return result
+
+
 def described_functions(contract: ComponentContract, program: Program) -> frozenset[str]:
     """The compiled functions that the contract describes with an assumption ``external:<symbol>``."""
     ids = _described_ids(contract)
-    return frozenset(symbol for symbol in exports(program) if _external_id("external", symbol) in ids)
+    return frozenset(symbol for symbol in boundary_names(program) if assumption_name(symbol) in ids)
 
 
 def boundary_sources(
@@ -345,21 +365,28 @@ def boundary_sources(
 
     Raises ``ManifestError`` if the contract does not allow it.
     """
-    chosen, ids, bodies = program.project.boundary, _described_ids(contract), exports(program)
+    chosen, ids, bodies = program.project.boundary, _described_ids(contract), boundary_names(program)
     for item in contract.functions:
-        own = {item.linkage_name} if item.linkage_name else set()
-        if item.function_id in scoped:
-            own.add(program.by_key[scoped[item.function_id]][1])
-        named = {symbol for symbol in own if symbol in chosen or _external_id("external", symbol) in ids}
-        named |= {symbol for symbol in chosen if own.intersection(name for _, name in bodies.get(symbol, ()))}
+        key = scoped.get(item.function_id)
+        own = {name for name in (item.linkage_name, key, program.by_key[key][1] if key else None) if name}
+
+        def is_own(body: Key) -> bool:
+            # Another unit can have a function of the same name that only it can call.
+            return program.keys[body] == key if key and body in program.project.local else body[1] in own  # noqa: B023
+
+        named = {symbol for symbol in own if symbol in chosen or assumption_name(symbol) in ids}
+        named |= {symbol for symbol in chosen if any(map(is_own, bodies.get(symbol, ())))}
         if named:
             raise ManifestError(
                 f"{item.function_id} is a function of the contract, so no assumption can replace its code; "
-                f"remove {_external_id('external', min(named))} or the boundary function of that name"
+                f"remove {assumption_name(min(named))} or the boundary function of that name"
             )
     if unknown := sorted(chosen - {*bodies, *(s for unit in program.digests.values() for s in unit.m.declares)}):
-        raise ManifestError(f"the build has no such functions that other files can call: {', '.join(unknown[:10])}")
-    described = {symbol for symbol in bodies if _external_id("external", symbol) in ids}
+        raise ManifestError(
+            f"the build has no such functions: {', '.join(unknown[:10])}. The name of a function that only its own "
+            "file can call ends with @ and the file"
+        )
+    described = {symbol for symbol in bodies if assumption_name(symbol) in ids}
     if modeled := sorted(described - chosen):
         raise ManifestError(f"the contract describes these functions, but they are modeled: {', '.join(modeled[:10])}")
     return {
@@ -379,7 +406,8 @@ class _Outside:
     origins: Origins
 
     def pins(self, unit: str, symbol: str) -> tuple[list[Dependency], str]:
-        keys = sorted({self.program.keys[k] for k in self.program.resolve(unit, symbol)})
+        home = self.program.project.homes.get(symbol)
+        keys = sorted({self.program.keys[k] for k in ([home] if home else self.program.resolve(unit, symbol))})
         if keys:
             rows = [Dependency(DependencyKind.LIBRARY, k, self.graph.digest(DependencyKind.FUNCTION_CLOSURE, k)) for k in keys]
             paths = sorted({self.graph.rows[k].source_path or "generated code" for k in keys})
@@ -576,14 +604,15 @@ class _Builder:
         about: dict[str, set[str]] = {}
         for name in {*used, *(row.assumption_id for row in self.contract.assumptions)}:
             about.setdefault(_stem(name), set()).add(name)
-        bodies = exports(self.program) if sources else {}
+        bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
         rows = []
-        for symbol, source in sources.items():
-            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(_external_id(kind, symbol), ())))
-            never = code.declared(bodies[symbol])
+        for name, source in sources.items():
+            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(_external_id(kind, name), ())))
+            never, first = code.declared(bodies[name]), bodies[name][0]
             ending = (x for x in ids if never or x in self.assumptions and ends_program(self.assumptions[x].statement))
-            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[symbol]), tuple(ending)))
+            symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
+            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit))
         return tuple(rows)
 
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
