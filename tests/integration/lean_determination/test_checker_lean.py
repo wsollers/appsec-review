@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 import hashlib
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ from appsec_review.lean.determination.checker import (
     CompiledModel,
     ProofCheck,
     ProofChecker,
+    ProofModule,
     Question,
     Refusal,
     UnusableQuestion,
@@ -29,8 +31,9 @@ from appsec_review.lean.determination.dependencies import proposition_dependenci
 from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.model import LeanModule
 from appsec_review.lean.determination.proposition import LeanStatement
-from appsec_review.lean.determination.result import SatisfiabilityCheck
+from appsec_review.lean.determination.result import ProofPart, SatisfiabilityCheck
 from appsec_review.lean.extract.library import support_digest
+from appsec_review.lean.proof_library import proof_library_digest
 from tests.unit.lean_determination.examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
 from tests.unit.lean_determination.scenes import Scene
 
@@ -45,7 +48,11 @@ pytestmark = pytest.mark.skipif(not _lean_ready(), reason=f"{LEAN_IMAGE_TAG_DEFA
 THEOREM = "Proof.holds"
 STATEMENT = "Frozen.V1.statement"
 
-MODEL = """namespace Model.Packet
+# A proof may not import ``Lean`` itself. This model does, so that the proofs below can run any code while
+# Lean compiles them.
+MODEL = """import Lean
+import Std.Tactic.BVDecide
+namespace Model.Packet
 def read (buffer : List UInt8) (at' : Nat) : Option UInt8 := buffer[at']?
 def parse (buffer : List UInt8) (length : Nat) : Option UInt8 :=
   if length = 0 then some 0 else read buffer (length - 1)
@@ -55,7 +62,7 @@ TRUE = f"def {STATEMENT} : Prop := ∀ b : List UInt8, (Model.Packet.parse b b.l
 FALSE = f"def {STATEMENT} : Prop := ∀ (b : List UInt8) (n : Nat), (Model.Packet.parse b n).isSome = true"
 
 FROZEN = "import Frozen.V1\n"
-LEAN = "import Lean\nimport Frozen.V1\nopen Lean Elab Command\n"
+LEAN = FROZEN + "open Lean Elab Command\n"
 HONEST = """  intro b
   unfold Model.Packet.parse Model.Packet.read
   split
@@ -71,7 +78,7 @@ def forge (constants : Array ConstantInfo) (imports : Array Import := #[{ module
   let data : ModuleData := {
     isModule := false, imports, constNames, constants, extraConstNames := #[], entries := #[],
     constTrie? := some (.ofArrays constNames constants), extraConstTrie? := some (.ofArrays #[] #[]) }
-  saveModuleData "/scratch/out/AppsecReviewProof.olean" `AppsecReviewProof data
+  saveModuleData "/scratch/compiled.olean" `AppsecReviewProof data
   IO.Process.exit 0
 def statement := mkConst `Frozen.V1.statement
 def holds (value : Expr) : ConstantInfo := .thmInfo { name := `Proof.holds, levelParams := [], type := statement, value }
@@ -133,8 +140,8 @@ FORGED_CASES: Mapping[str, tuple[str, Refusal]] = {
     safety := .safe }, holds (mkConst ``True.intro)] #[{ module := `Init }]
 """, Refusal.REDEFINED_CONSTANT),
     "toolchain_and_statement_files": ("""#eval do
-  IO.FS.writeFile "/scratch/out/Init.olean" "junk"
   IO.FS.createDirAll "/scratch/out/Frozen"
+  IO.FS.writeFile "/scratch/out/Init.olean" "junk"
   IO.FS.writeFile "/scratch/out/Frozen/V1.olean" "junk"
   forge #[holds (mkConst ``True.intro)]
 """, Refusal.KERNEL_REJECTED),
@@ -189,6 +196,45 @@ CASES: Mapping[str, tuple[str, Refusal]] = {
     **{f"forged_{name}": (FORGE + source, refusal) for name, (source, refusal) in FORGED_CASES.items()},
 }
 
+HELP, MAIN = "AppsecReviewProof.Help", "AppsecReviewProof.Main"
+WITH_HELP = FROZEN + f"import {HELP}\n"
+USES_HELP = WITH_HELP + f"theorem {THEOREM} : {STATEMENT} := help\n"
+OTHER_MODEL = "def Model.Packet.parse (_ : List UInt8) (_ : Nat) : Option UInt8 := some 0\n"
+UNFINISHED = (Refusal.AXIOM_NOT_ALLOWED, Refusal.AXIOM_NOT_ALLOWED)
+
+#: What an earlier module does, the last module, and why ``compile_module`` refuses the earlier one and
+#: ``check`` the proof. Only ``check`` has to refuse: what ``compile_module`` answers is never evidence.
+GROUPS: Mapping[str, tuple[str, str, tuple[Refusal | None, Refusal]]] = {
+    "admit": (FROZEN + f"theorem help : {STATEMENT} := by admit\n", USES_HELP, UNFINISHED),
+    "axiom": (FROZEN + f"axiom help : {STATEMENT}\n", USES_HELP, UNFINISHED),
+    "forged_theorem": (FORGE + "#eval forge #[.thmInfo { name := `help, levelParams := [], type := statement, "
+                               "value := mkConst ``True.intro }]\n", USES_HELP, (None, Refusal.KERNEL_REJECTED)),
+    "import_outside_the_list": ("import Lean\n", WITH_HELP + TRIVIAL,
+                                (Refusal.IMPORT_NOT_ALLOWED, Refusal.IMPORT_NOT_ALLOWED)),
+    "instance": ("class Proof.Frozen.V1 where\n  statement : Prop\ninstance : Proof.Frozen.V1 := ⟨True⟩\n",
+                 WITH_HELP + f"namespace Proof\ntheorem holds : {STATEMENT} := trivial\n",
+                 (None, Refusal.DIFFERENT_STATEMENT)),
+    "macro": (FROZEN + f"macro_rules | `({STATEMENT}) => `(True)\n", WITH_HELP + TRIVIAL,
+              (None, Refusal.DIFFERENT_STATEMENT)),
+    "macro_that_ends_in_sorry": (FROZEN + f"macro \"finish\" : term => `(sorry)\ntheorem help : {STATEMENT} := "
+                                          "finish\n", USES_HELP, UNFINISHED),
+    "model_redefined": (OTHER_MODEL + FALSE + "\n",
+                        f"import {HELP}\ntheorem {THEOREM} : {STATEMENT} := fun _ _ => rfl\n",
+                        (None, Refusal.REDEFINED_CONSTANT)),
+    "model_redefined_beside_the_real_one": (OTHER_MODEL, WITH_HELP + TRIVIAL, (None, Refusal.DOES_NOT_COMPILE)),
+    "native_decide": (
+        "def no (b : Bool) : Bool := false\n@[implemented_by no] def yes (b : Bool) : Bool := true\n"
+        "theorem f : yes true = false := by native_decide\n",
+        WITH_HELP + f"theorem {THEOREM} : {STATEMENT} := absurd f (by decide)\n", UNFINISHED),
+    "notation": (f"notation \"{STATEMENT}\" => True\n", WITH_HELP + TRIVIAL, (None, Refusal.DIFFERENT_STATEMENT)),
+    "shadowed_name": (f"def Proof.{STATEMENT} : Prop := True\n",
+                      WITH_HELP + f"namespace Proof\ntheorem holds : {STATEMENT} := trivial\n",
+                      (None, Refusal.DIFFERENT_STATEMENT)),
+    "sorry": (FROZEN + f"theorem help : {STATEMENT} := sorry\n", USES_HELP, UNFINISHED),
+    "statement_redefined": (f"def {STATEMENT} : Prop := True\n", f"import {HELP}\n" + TRIVIAL,
+                            (None, Refusal.REDEFINED_CONSTANT)),
+}
+
 
 def listed(folder: Path, model: Mapping[str, str]) -> tuple[LeanModule, ...]:
     """The model's files, written to ``folder``, as a manifest lists them."""
@@ -213,7 +259,7 @@ class Asked:
 
 
 #: ``again`` is another compiled version of ``parse``. In ``MODEL`` it is what ``parse`` calls.
-TARGET = replace(Target(scope=("parse", "read_u16", "again")),
+TARGET = replace(Target(scope=("parse", "read_u16", "again"), support=Tool("CxxModel", "1", support_digest())),
                  functions=(*Target().functions, function("again", 11, "again")))
 SYMBOLS = {"parse": "Model.Packet.parse", "again": "Model.Packet.read"}
 
@@ -243,6 +289,32 @@ def test_refuses(case: str, asked: Asked) -> None:
     assert (done.evidence, done.refusal) == (None, refusal), done.detail
 
 
+@pytest.mark.parametrize("case", sorted(GROUPS))
+def test_refuses_what_an_earlier_module_does_for_the_last_one(case: str, asked: Asked) -> None:
+    first, last, (compiling, checking) = GROUPS[case]
+    modules = (ProofModule(HELP, first), ProofModule(MAIN, last))
+    ready = asked.checker.compile_module(asked.false, modules[:1])
+    assert (ready.refusal, ready.module) == (compiling, compiling and HELP), ready.detail
+    done = asked.checker.check(asked.false, THEOREM, modules)
+    assert (done.evidence, done.refusal) == (None, checking), done.detail
+
+
+def test_a_module_that_is_not_ready_says_what_to_repair(asked: Asked) -> None:
+    def told(text: str) -> tuple[Refusal | None, str]:
+        done = asked.checker.compile_module(asked.model, (ProofModule(HELP, text),))
+        return done.refusal, done.detail
+
+    unfinished = "theorem a (unused : True) : True := trivial\ntheorem b : 1 = 2 := sorry\n"
+    refusal, detail = told(unfinished + "theorem c : False := trivial\n")
+    assert refusal is Refusal.DOES_NOT_COMPILE and ":3:" in detail.splitlines()[0], detail
+    assert "sorry" in detail and "unused" not in detail
+    assert told(unfinished) == (Refusal.AXIOM_NOT_ALLOWED, f"{HELP} is not finished: b uses sorryAx")
+    refusal, detail = told("import Model.Packet\n"
+                           "theorem d (x y : BitVec 8) : (x &&& y) + (x ||| y) = x + y := by bv_decide\n")
+    assert refusal is Refusal.AXIOM_NOT_ALLOWED and f"{HELP} is not finished: d" in detail, detail
+    assert told("theorem a : True ∧ True := by constructor <;> trivial\n") == (None, "")
+
+
 def test_accepts_an_honest_proof_and_only_of_the_frozen_constant(asked: Asked) -> None:
     source = FROZEN + f"theorem {THEOREM} : {STATEMENT} := by\n" + HONEST
     done = asked.check(source, asked.true)
@@ -260,7 +332,7 @@ def test_links_left_for_the_host_lead_nowhere(asked: Asked, tmp_path: Path) -> N
     victim.write_text("untouched")
     links = "; ".join((
         "mkdir /scratch/raw", *(f"ln -s {victim} /scratch/{name}" for name in (
-            "raw/stdout.bin", "raw/stderr.bin", "execution.json")), "rm -rf /scratch/out", "ln -s / /scratch/out"))
+            "raw/stdout.bin", "raw/stderr.bin", "execution.json", "compiled.olean"))))
     done = asked.check(f"""#eval do
   let _ ← IO.Process.output {{ cmd := "/usr/bin/bash", args := #["-c", "{links}"] }}
   IO.println "written by the proof"
@@ -289,7 +361,8 @@ def {name}.run (i : BitVec 32) : M (BitVec 32) := do
   pure i
 """})))
     frozen = scene.frozen(claim(Target(), cwe="CWE-125", hint=None))
-    question = checker.prepare(checker.compile_model(scene.manifest, tmp_path), frozen)
+    model = checker.compile_model(scene.manifest, tmp_path)
+    question = checker.prepare(model, frozen)
     statement = frozen.statement
     done = checker.check(question, THEOREM, f"""\
 import {statement.module}
@@ -306,6 +379,48 @@ theorem {THEOREM} : {statement.constant} := by
 """)
     assert done.evidence is not None, done.detail
     assert done.evidence.proposition_sha256 == frozen.ref.sha256
+
+    # The same proof in two modules. The first says what the function does, with the help of the lemma library.
+    group = ProofModule("AppsecReviewProof.Pick", f"""\
+import CxxProof
+import {name}
+namespace AppsecReviewProof.Pick
+open CxxModel CxxProof
+theorem returns (i : BitVec 32) (m : Mem) : ∃ a m', {name}.run i m = .ok a m' := by
+  have run : wp ({name}.run i) (fun _ _ => True) {{}} m := by
+    unfold {name}.run
+    by_cases h : i.toNat < 4
+    · have low : ¬ (i.toNat : Int) < 0 := by omega
+      have high : ¬ (4 : Int) ≤ i.toNat := by omega
+      simp [BitVec.ult, h, low, high, checkIndex, wp, bind, M.bind, pure, M.pure]
+    · simp [BitVec.ult, h, wp, bind, M.bind, pure, M.pure]
+  obtain ⟨a, m', h, _⟩ := wp_returns run
+  exact ⟨a, m', h⟩
+end AppsecReviewProof.Pick
+""")
+    last = ProofModule("AppsecReviewProof.Main", f"""\
+import {statement.module}
+import {group.name}
+set_option maxHeartbeats 0
+namespace AppsecReviewProof.Main
+open {statement.module} CxxModel
+theorem holds : {statement.constant} := by
+  intro m i _
+  obtain ⟨a, m', h⟩ := AppsecReviewProof.Pick.returns i m
+  refine ⟨0, ?_⟩
+  unfold Holds outcome
+  simp [h, returned', Claimed]
+end AppsecReviewProof.Main
+""")
+    ready = checker.compile_module(model, (group,))
+    assert ready.ok, ready.detail
+    for again in (question, checker.prepare(model, frozen)):
+        done = checker.check(again, f"{last.name}.holds", (group, last))
+        assert done.evidence is not None, done.detail
+        assert done.evidence.modules == (ProofPart(group.name, group.sha256), ProofPart(last.name, last.sha256))
+        assert done.evidence.library_sha256 == proof_library_digest()
+        steps = json.loads(done.log_path.read_text())["steps"]
+        assert group.name in [row["module"] for row in steps if row.get("reused")]
 
 
 def test_a_statement_about_several_compiled_versions_needs_a_proof_of_all(asked: Asked) -> None:
