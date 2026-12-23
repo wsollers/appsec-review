@@ -38,7 +38,7 @@ def test_a_command_that_already_lost_an_option_is_refused() -> None:
 
 def test_ordinary_options_are_kept_as_they_are() -> None:
     options = ("-O2", "-g", "-std=c++20", "-Wall", "-DA=@b", "-DB=-fplugin=x", "-I", "/target/inc", "-isystem",
-               "/target/third_party", "-include", "/target/config.h", "-fno-exceptions", "-mavx2", "-pthread")
+               "/target/third_party", "-imacros", "/target/config.h", "-fno-exceptions", "-mavx2", "-pthread")
     assert base_arguments(unit(*options), {}) == ("clang++-18", *options, "/target/a.cpp")
 
 
@@ -47,34 +47,33 @@ def forced(*options: str) -> tuple[str, ...]:
 
 
 HEADER = "/target/build/app.dir/cmake_pch.hxx"
-PRECOMPILED = forced("-include-pch", f"{HEADER}.pch")
-
-
-def test_a_precompiled_header_is_included_as_text_with_the_options_of_the_file() -> None:
-    options = ("-DA=1", "-O2", "-Winvalid-pch", *PRECOMPILED, *forced("-include", HEADER), "-O0")
-    found = base_arguments(unit(*options), {"/target": "/moved"})
-    assert found == ("clang++-18", "-DA=1", "-O2", "-Winvalid-pch", "-O0", "/moved/a.cpp",
-                     *forced("-include", HEADER.replace("/target", "/moved")))
 
 
 @pytest.mark.parametrize("options", [
-    PRECOMPILED,
-    ("-include-pch", f"{HEADER}.pch"),
-    ("-include-pch", f"{HEADER}.pch", "-include", HEADER),
-    (*PRECOMPILED, *forced("-include", "/target/build/other.hxx")),
-], ids=["alone", "driver option", "driver include", "another header"])
-def test_a_precompiled_header_without_its_text_is_refused(options: tuple[str, ...]) -> None:
-    with pytest.raises(CaptureError, match="a.cpp: .*doesn't include the header"):
+    ("-include", HEADER), (f"-include{HEADER}",), ("--include", HEADER), (f"--include={HEADER}",),
+    forced("-include", HEADER),
+], ids=["include", "joined", "long", "long joined", "frontend"])
+def test_an_included_header_is_never_replaced_by_the_precompiled_file_next_to_it(options: tuple[str, ...]) -> None:
+    """Clang's driver looks for that file, its front end doesn't."""
+    found = base_arguments(unit(*options, "-O0"), {"/target": "/moved"})
+    assert sorted(found) == sorted(("clang++-18", *forced("-include", "/moved/build/app.dir/cmake_pch.hxx"), "-O0",
+                                    "/moved/a.cpp"))
+
+
+def test_included_headers_keep_their_order() -> None:
+    options = ("-include", "one.h", "-DA=1", *forced("-include", "three.h"), "--include=two.h", "-imacros", "none.h")
+    assert base_arguments(unit(*options), {}) == (
+        "clang++-18", *forced("-include", "one.h", "-include", "two.h"), "-DA=1", *forced("-include", "three.h"),
+        "-imacros", "none.h", "/target/a.cpp")
+
+
+@pytest.mark.parametrize("options", [
+    ("-include-pch", f"{HEADER}.pch"), forced("-include-pch", f"{HEADER}.pch"),
+    (*forced("-include-pch", f"{HEADER}.pch"), *forced("-include", HEADER)),
+], ids=["driver", "frontend", "with a header"])
+def test_a_command_that_loads_a_precompiled_header_is_refused(options: tuple[str, ...]) -> None:
+    with pytest.raises(CaptureError, match="a.cpp: .*not used here: -include-pch$"):
         base_arguments(unit(*options), {})
-
-
-@pytest.mark.parametrize("other", [
-    ("-include", "/target/config.h"), ("-include/target/config.h",), ("--include=/target/config.h",),
-    ("-imacros", "/target/config.h"), forced("-include", "/target/config.h"),
-], ids=["include", "joined", "long", "macros", "frontend"])
-def test_a_precompiled_header_among_other_forced_headers_is_refused(other: tuple[str, ...]) -> None:
-    with pytest.raises(CaptureError, match="a.cpp: .*order isn't known"):
-        base_arguments(unit(*other, *PRECOMPILED, *forced("-include", HEADER)), {})
 
 
 def test_a_refused_file_is_never_given_to_the_compiler(tmp_path: Path) -> None:

@@ -163,15 +163,16 @@ of the build has an option that loads code into the compiler or takes more optio
 that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
 if the build capture saved its contents, so a build that uses response files gets no models for those files.
 
-A header that CMake precompiled is included as text, with the file's own options. The precompiled file itself
-fits only the build's options: Clang refuses one made with `-O2` in a compile without optimization. The text
-is known if the command also includes the header that the precompiled file is named after, as CMake writes it
-(`cmake_pch.hxx` for `cmake_pch.hxx.pch`). A file counts as not compiled, with the reason in the gap, if
+A file that CMake built with a precompiled header is compiled with the text of the headers that this was made
+from, in the same order and with the file's own options. The precompiled file itself fits only the build's
+options: Clang refuses one made with `-O2` in a compile without optimization. `job_cpp_compiled_analysis` puts
+the headers into the command ([C++ compiled analysis](cpp-compiled-analysis.md)). A command that it published
+before it did so names CMake's wrapper, whose headers can't be found here, and the file then counts as not
+compiled. Repeating `job_cpp_compiled_analysis` corrects that. A file also counts as not compiled, with the
+reason in the gap, if its command loads a precompiled header without naming the header it was made from.
 
-- its command names a precompiled header without including that header,
-- the text of the header is missing, or
-- its command includes other headers as well. Clang loads the precompiled file before all of them, so their
-  order would not be the same.
+For every other header that a command includes with `-include`, Clang gets the text too, even if a precompiled
+file (`.pch` or `.gch`) lies next to it.
 
 ### Whether the build has the same code
 

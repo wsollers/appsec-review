@@ -18,7 +18,7 @@ from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
 from appsec_review.jobs.compiler_options import split_code_loading_options
-from appsec_review.jobs.precompiled_headers import frontend_headers, split_forced_headers
+from appsec_review.jobs.precompiled_headers import frontend_headers
 from appsec_review.lean.left_files import read_left_file
 
 HARNESS = Path(__file__).resolve().parent / "harness"
@@ -41,7 +41,8 @@ CAPTURE_FLAGS = (
 COMPILERS = {"clang": "clang-18", "clang++": "clang++-18", "clang-18": "clang-18", "clang++-18": "clang++-18"}
 WITH_VALUE = {"-o", "-MF", "-MT", "-MQ"}
 DROPPED = {"-c", "-MD", "-MMD", "-MP", "-S", "-emit-llvm"}
-FORCED_HEADER = re.compile(r"--?(?:include|imacros).*")
+INCLUDED_HEADER = re.compile(r"(?:-include(?!-pch$)|--include=)(.+)", re.S)
+PRECOMPILED = "-include-pch"
 SHOWN_OPTIONS = 5
 
 
@@ -119,42 +120,46 @@ def remap(text: str, roots: Mapping[str, str]) -> str:
     return text
 
 
-def header_as_text(unit: CompileUnit) -> list[str]:
-    """The options of the unit's command, with a header that the build precompiled included as text.
+def past_the_driver(arguments: Sequence[str]) -> list[str]:
+    """The same options, with each header that they include handed to Clang's front end directly.
 
-    The precompiled file fits only the build's own options, for example its optimization level. Its text is
-    known if the command also includes the header it is named after, as CMake writes it. Clang loads the
-    precompiled file before every other forced header, so with another one the order would not be the same.
+    For ``-include H``, Clang's driver loads ``H.pch`` or ``H.gch`` instead if there is one next to ``H``. That fits
+    only the options it was made with, for example the build's optimization level. The front end includes the text.
+    The headers go first, because the front end handles them in order and the driver's own would have preceded them.
     """
-    arguments = list(unit.argv[1:])
-    if not any("-include-pch" in argument for argument in arguments):
-        return arguments
-    rest, headers = split_forced_headers(arguments)
-    if any("-include-pch" in argument for argument in rest):
-        raise CaptureError(f"{unit.path}: the build compiles it with a precompiled header, and its command doesn't "
-                           "include the header that this was made from")
-    if len(headers) > 1 or any(FORCED_HEADER.fullmatch(argument) for argument in rest):
-        raise CaptureError(f"{unit.path}: the build compiles it with a precompiled header and with other headers "
-                           "that its command includes, and their order isn't known")
-    return [*rest, *frontend_headers(headers)]
+    headers: list[str] = []
+    rest: list[str] = []
+    given = iter(arguments)
+    for argument in given:
+        if argument in ("-include", "--include"):
+            headers += [value for value in (next(given, None),) if value is not None]
+        elif (found := INCLUDED_HEADER.fullmatch(argument)) is not None:
+            headers.append(found[1])
+        else:
+            rest.append(argument)
+            if argument == "-Xclang":
+                rest += [value for value in (next(given, None),) if value is not None]
+    return [*frontend_headers(headers), *rest]
 
 
 def base_arguments(unit: CompileUnit, roots: Mapping[str, str]) -> tuple[str, ...]:
     """The unit's own compile command, with output options removed and host paths remapped.
 
     A command with an option that loads code or reads more options from a file is refused. Such an option
-    can change the program, so IR made without it might describe another one.
+    can change the program, so IR made without it might describe another one. So is one that loads a
+    precompiled header: the C++ job includes its text instead wherever the command names that.
     """
     name = PurePosixPath(unit.argv[0]).name
     if name not in COMPILERS:
         raise CaptureError(f"{unit.path}: compiler {name} is not available in the tool image")
-    refused = sorted({*unit.removed, *split_code_loading_options(unit.argv[1:])[1]})
+    refused = sorted({*unit.removed, *split_code_loading_options(unit.argv[1:])[1],
+                      *(option for option in unit.argv[1:] if PRECOMPILED in option)})
     if refused:
         shown = [option[:200] for option in refused[:SHOWN_OPTIONS]] + ["..."] * (len(refused) > SHOWN_OPTIONS)
         raise CaptureError(f"{unit.path}: the build compiles it with options that can change the program and are "
                            f"not used here: {', '.join(shown)}")
     out = [COMPILERS[name]]
-    args = iter(header_as_text(unit))
+    args = iter(past_the_driver(unit.argv[1:]))
     for a in args:
         if a in WITH_VALUE:
             next(args, None)
