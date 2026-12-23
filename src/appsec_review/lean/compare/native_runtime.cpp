@@ -246,6 +246,10 @@ extern "C" RAW void __sanitizer_cov_load8(uint64_t *p) { loaded(p, 8, __builtin_
 extern "C" RAW void __sanitizer_cov_load16(__uint128_t *p) { loaded(p, 16, __builtin_return_address(0)); }
 #endif
 
+// ---- the trees under std::map and std::set
+
+#include "native_tree.h"
+
 // ---- output
 
 struct Shared {
