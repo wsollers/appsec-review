@@ -345,4 +345,4 @@ def test_a_call_that_native_did_not_make_is_no_agreement(results: dict[str, Comp
 def test_a_call_that_ended_the_program_is_no_agreement(results: dict[str, Comparison]) -> None:
     r = results["use_leave"]
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
-    assert r.inconclusive["the answer of leave is not recorded"] > 0 and r.agreed > 0
+    assert r.inconclusive["leave did not come back from the call"] > 0 and r.agreed > 0
