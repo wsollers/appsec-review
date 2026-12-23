@@ -279,7 +279,7 @@ def _plan_fact(proof: FactProof, stated: FactStatement, sources: Mapping[str, by
         return item(UpkeepAction.REMOVED, "the contract does not ask for it any more")
     if need.statement is None:
         return item(UpkeepAction.REDO, f"it cannot be stated now: {need.problem}")
-    problem = proof.problem(current.checker)
+    problem = proof.problem(current.checker, current.proof_library_sha256)
     changes = compare_dependencies(stated.depends_on, need.statement.depends_on)
     if need.statement.ref == proof.statement:
         if problem is None:
@@ -288,7 +288,7 @@ def _plan_fact(proof: FactProof, stated: FactStatement, sources: Mapping[str, by
             return item(UpkeepAction.KEEP, "the same search failed on exactly this statement")
     reason = _describe(changes) or (
         problem if need.statement.ref == proof.statement and problem else "the statement is different")
-    again = proof.proof is not None and proof.proof.proof_source_sha256 in sources
+    again = proof.proof is not None and sources.keys() >= {*proof.proof.source_sha256s}
     return item(UpkeepAction.RECHECK if again else UpkeepAction.REDO, reason, changes)
 
 
@@ -458,7 +458,7 @@ def uncovered_cases(previous: SavedPart, graphs: Iterable[CallGraph]) -> dict[st
 
 def _can_run_again(result: DeterminationResult, sources: Mapping[str, bytes]) -> bool:
     if result.outcome is Outcome.REFUTED:
-        return result.proof is not None and result.proof.proof_source_sha256 in sources
+        return result.proof is not None and sources.keys() >= {*result.proof.source_sha256s}
     return result.outcome is Outcome.CONFIRMED and result.counterexample is not None
 
 
@@ -640,7 +640,7 @@ def _plan_records(previous: RoundBundle, code: _Code, current: DecisionState,
         (*previous.correspondences, *previous.kept_correspondences), code, current)
     facts, proved = _plan_facts(previous, current)
     return _Records(records, facts, proved, replace(
-        current, correspondences=kept, facts=index_facts(proved, current.checker),
+        current, correspondences=kept, facts=index_facts(proved, current.checker, current.proof_library_sha256),
         checks=index_checks(previous.statement_checks, statement_checker)))
 
 

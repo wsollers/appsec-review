@@ -335,10 +335,10 @@ def test_starting_another_program_is_not_a_proper_end_when_it_could_be_the_failu
 
 
 def test_starting_another_program_is_not_a_proper_end_for_a_rule_about_it() -> None:
-    row = replace(about("CWE-78", statement="A packet is used without a check."),
+    row = replace(about("CWE-426", statement="A packet is used without a check."),
                   hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
     asked = replace(GRANTS, may_throw=False, may_abort=True)
-    refused(STARTING.freeze(row, asked), R.STOP_NOT_ACCEPTED, "may_abort: CWE-78 is about what a program starts")
+    refused(STARTING.freeze(row, asked), R.STOP_NOT_ACCEPTED, "may_abort: CWE-426 is about what a program starts")
 
 
 def releasing(needs: str = "") -> Scene:

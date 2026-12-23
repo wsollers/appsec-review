@@ -90,6 +90,10 @@ int use_note(short v) {
   return seen + (v > 3);
 }
 int use_system(const char *p) { return system(p); }
+int use_pointer(const char *p, unsigned char n) {
+  int (*f)(const char *) = n % 4 ? atoi : system;
+  return n % 4 == 3 ? n : f(p);
+}
 }
 """
 BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "note")
@@ -182,7 +186,8 @@ def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
 @pytest.fixture(scope="module")
 def native(comparer: Comparer) -> dict[str, list[Run]]:
     """The native half on its own. It does not wait for Lean."""
-    plans = [comparer.plan((UNIT, name), 40, 1, 1, answers=True) for name in NAMES]
+    names = (*NAMES, "use_pointer")
+    plans = [comparer.plan((UNIT, name), 40, 1, 1, answers=True) for name in names]
     assert [p.reason for p in plans if isinstance(p, Comparison)] == []
     kept = [p for p in plans if not isinstance(p, Comparison)]
     folder = comparer.work / "alone"
@@ -190,7 +195,7 @@ def native(comparer: Comparer) -> dict[str, list[Run]]:
     lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(kept) for i, c in enumerate(p.cases)]
     runs, _ = comparer.native(UNIT, kept, folder, lines, signs=True)
     assert comparer.notes == []
-    return {name: [runs[f"{n}.{i}"] for i in range(40)] for n, name in enumerate(NAMES)}
+    return {name: [runs[f"{n}.{i}"] for i in range(40)] for n, name in enumerate(names)}
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -213,9 +218,18 @@ def test_code_outside_the_model_may_load_the_unused_bytes_of_a_struct(native: di
     assert len([m for m in found if m.status == "ok"]) > 20
 
 
+def test_native_stops_where_a_pointer_leads_to_a_function_that_must_not_run(native: dict[str, list[Run]]) -> None:
+    runs = native["use_pointer"]
+    stopped = [run for run in runs if run.status == "refused"]
+    assert {run.detail for run in stopped} == {"system"} and len(stopped) > 4
+    assert {run.memory.status for run in stopped if run.memory} == {"refused"}
+    assert {c.detail.split()[0] for run in runs for c in run.calls} == {"atoi"}
+    assert [run for run in runs if run.status == "ok" and not run.calls]
+
+
 @pytest.fixture(scope="module")
 def results(comparer: Comparer) -> dict[str, Comparison]:
-    found = comparer.compare(UNIT, [*NAMES, "use_system"], count=40, seed=1, controls=12)
+    found = comparer.compare(UNIT, [*NAMES, "use_system", "use_pointer"], count=40, seed=1, controls=12)
     return {r.key[1]: r for r in found}
 
 
@@ -272,3 +286,10 @@ def test_a_description_that_leaves_out_exceptions_is_neither_kept_nor_broken_by_
 
 def test_a_function_that_must_not_run_is_refused(results: dict[str, Comparison]) -> None:
     assert "system" in results["use_system"].reason
+
+
+def test_a_call_that_native_did_not_make_is_no_agreement(results: dict[str, Comparison]) -> None:
+    r = results["use_pointer"]
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert r.inconclusive["the answer of system is not recorded"] > 0
+    assert r.agreed > 0 and set(r.recorded) == {"atoi"}

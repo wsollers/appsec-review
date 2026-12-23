@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 
+from appsec_review.lean.extract.held import Registers
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.llir import Function, Layout, Type
 from appsec_review.lean.extract.translate import Translated
@@ -13,7 +15,7 @@ from . import floats
 from .inputs import NoGenerator
 
 REGISTER_ARGUMENTS = 6
-#: Types that fill a returned register, so that a plain structure of them is returned the same way.
+#: Types that fill a returned register. Two values share none if one of them does, also in a plain structure.
 WHOLE = (("ptr",), ("int", 64), ("float", "double"))
 
 #: Loop iterations that a wrong model gets on a case which the right model finishes within as many.
@@ -31,6 +33,7 @@ class Entry:
     fuel: int
     #: The right model, when ``module`` is a deliberately wrong one.
     right: LeanModule | None = None
+    registers: Registers = Registers()
 
 
 def c_type(ty: Type, signed: bool) -> str:
@@ -55,16 +58,19 @@ def results(ret: Type, module_expand: Callable[[Type], Type]) -> list[Type]:
         return []
     if ty[0] == "struct":
         pieces = [module_expand(t) for t in ty[2]]
-        if not 1 <= len(pieces) <= 2 or any(p not in WHOLE for p in pieces):
-            raise NoGenerator("result is returned in several registers of mixed size")
+        if not 1 <= len(pieces) <= 2 or all(p not in WHOLE for p in pieces):
+            raise NoGenerator("result is returned in registers that a plain structure would not use")
         return pieces
     return [ty]
 
 
-def native_shim(n: int, fn: Function, layout: Layout) -> tuple[str, str]:
-    """C++ text of shim ``n`` and its table row."""
+def native_shim(n: int, fn: Function, layout: Layout, registers: Registers = Registers()) -> tuple[str, str]:
+    """C++ text of shim ``n`` and its table row.
+
+    A register that holds a structure is passed as a structure. Clang promises that a plain integer has
+    a value, so the memory build would no longer know which bytes were never set."""
     expand = layout.m.expand
-    params, args = [], []
+    params, args, before = [], [], []
     integer_registers = 0
     for i, p in enumerate(fn.params):
         ty = expand(p.ty)
@@ -78,6 +84,11 @@ def native_shim(n: int, fn: Function, layout: Layout) -> tuple[str, str]:
         integer_registers += ty not in floats.TYPES
         if p.name and ".coerce" in p.name and integer_registers > REGISTER_ARGUMENTS:
             raise NoGenerator("structure passed partly on the stack")
+        if spec := registers.params[i] if registers.params else None:
+            params.append(f"LxHeld{spec.size}")
+            args.append(f"h{i}")
+            before.append(f"  LxHeld{spec.size} h{i};\n  __builtin_memcpy(&h{i}, &a[{i}], {spec.size});")
+            continue
         c = c_type(ty, "signext" in p.attrs)
         params.append(c)
         args.append(f"a[{i}].{member(ty)}" if member(ty) != "i" else f"(a[{i}].i & 1) != 0" if c == "bool" else f"{c}(a[{i}].i)")
@@ -91,38 +102,43 @@ def native_shim(n: int, fn: Function, layout: Layout) -> tuple[str, str]:
         fields = " ".join(f"{c_type(t, False)} v{k};" for k, t in enumerate(out))
         lines.append(f"struct LxR{n} {{ {fields} }};")
         ret = f"LxR{n}"
+    elif registers.result:
+        ret = f"LxHeld{registers.result.size}"
     else:
         ret = c_type(out[0], False) if out else "void"
     symbol = fn.name.replace("\\", "\\\\").replace('"', '\\"')
     lines.append(f'extern "C" __attribute__((weak)) {ret} lx_t{n}({", ".join(params) or "void"}) __asm__("{symbol}");')
     lines.append(f"static void lx_c{n}(const LxValue *a, LxValue *r) {{")
     lines.append(f'  if (!&lx_t{n}) lx_bad("the native build has no code for this function");')
+    lines += before
     call = f"lx_t{n}({', '.join(args)})"
     if not out:
         lines.append(f"  {call};")
+    elif registers.result:
+        lines.append(f"  {ret} v = {call};\n  __builtin_memcpy(&r[0], &v, sizeof v);")
     elif len(out) == 1:
         lines.append(f"  r[0].{member(out[0])} = {call};")
     else:
         lines.append(f"  LxR{n} v = {call};")
         lines += [f"  r[{k}].{member(t)} = v.v{k};" for k, t in enumerate(out)]
     lines.append("}")
-    shape = "".join(map(member, out))
+    shape = str(registers.result.size) if registers.result else "".join(map(member, out))
     return "\n".join(lines), f'{{"{symbol}", lx_c{n}, "{shape}"}}'
 
 
-def native_shims(entries: Sequence[tuple[Function, Layout]]) -> str:
+def native_shims(entries: Sequence[tuple[Function, Layout] | tuple[Function, Layout, Registers]]) -> str:
     """A C++ file with one call per function. It is compiled apart from the harness and sees no definition
     of any of them, so each call reaches the target's own code."""
     texts, rows = ['#include "native_case.h"'], []
-    for n, (fn, layout) in enumerate(entries):
-        text, row = native_shim(n, fn, layout)
+    for n, entry in enumerate(entries):
+        text, row = native_shim(n, *entry)
         texts.append(text)
         rows.append(row)
     table = ["const LxFunction lx_functions[] = {", ",\n".join(rows), "};"]
     return "\n".join([*texts, *table, f"const int lx_function_count = {len(rows)};", ""])
 
 
-def native_symbols(names: Mapping[str, str], wrapped: Mapping[str, int]) -> str:
+def native_symbols(names: Mapping[str, str], wrapped: Mapping[str, int] = MappingProxyType({})) -> str:
     """C++ text of the table with the address of each symbol, by the name a model prints for it.
 
     A symbol that the native build lacks has address 0. The target only sees the wrapper of a function that
@@ -142,7 +158,12 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int, de
     descriptions of functions outside the models, against which it checks their calls."""
     used = [*sorted(set(imports)), *described]
     out = ["import CxxModel.Answers", *(f"import {m}" for m in used), "", "open CxxModel", ""]
-    out.append("def table (ext : Ext) : Nat → List Val → M (List Val)")
+    def open_calls(m: LeanModule | None) -> bool:
+        return m is not None and m.needs_ext
+
+    # Lean refuses a name that nothing uses.
+    ext = "ext" if any(open_calls(e.module) or open_calls(e.right) for e in entries) else "_"
+    out.append(f"def table ({ext} : Ext) : Nat → List Val → M (List Val)")
     for n, e in enumerate(entries):
         names, args = [], []
         for i, (_, ty) in enumerate(e.translated.program.params):
@@ -152,6 +173,9 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int, de
             elif ty[0] == "f":
                 names.append(f".fp {ty[1:]} x{i}")
                 args.append(f"x{i}")
+            elif spec := e.registers.params[i] if ty[0] == "h" else None:
+                names.append(f".held x{i}")
+                args.append(f"(Held.ofBytes {spec.size} [{', '.join(map(str, spec.ranges))}] x{i})")
             else:
                 names.append(f".int _ x{i}")
                 args.append(f"(BitVec.getLsbD x{i} 0)" if ty == "b" else f"(BitVec.setWidth {ty[1:]} x{i})")
@@ -163,6 +187,9 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int, de
         shown = []
         for k, ty in enumerate(parts):
             v = "r" if len(parts) == 1 else f"r.{k + 1}"
+            if ty[0] == "h":
+                shown.append(f".held {v}.bytes.toList")
+                continue
             shown.append(f".ptr {v}" if ty == "p" else f".fp {ty[1:]} {v}" if ty[0] == "f" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
         body = [f"    let {'r' if parts else '_'} ← {' '.join([head, *args])}", f"    pure [{', '.join(shown)}]"]
         if right:

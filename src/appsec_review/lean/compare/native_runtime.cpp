@@ -265,21 +265,42 @@ RAW static bool outside() {
   return false;
 }
 
-// MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there.
-// Code outside the model may load what nobody set, such as the unused bytes of a struct.
-RAW static void loaded(const void *p, size_t n) {
-  if (!g_active || __msan_test_shadow(p, n) < 0 || outside()) return;
+// MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there. The
+// load of a structure can include bytes that belong to no member. The driver lists the addresses that the
+// checks of such loads return to, each with a bit for every byte that the model checks. That is none if the
+// load only moves the structure into a register. MemorySanitizer keeps all other bytes marked, so their
+// first use is still reported.
+struct Copy {
+  uintptr_t back;
+  unsigned long needed;
+};
+static Copy *g_copies;
+static size_t g_ncopies;
+
+RAW static bool allowed(const void *p, size_t n, const void *from) {
+  for (size_t i = 0; i < g_ncopies; i++) {
+    if (g_copies[i].back != reinterpret_cast<uintptr_t>(from)) continue;
+    for (size_t at = 0; at < n; at++)
+      if (g_copies[i].needed >> at & 1 && __msan_test_shadow(static_cast<const char *>(p) + at, 1) >= 0) return false;
+    return true;
+  }
+  return false;
+}
+
+// Code outside the model may load what nobody set, such as the unused bytes of a structure.
+RAW static void loaded(const void *p, size_t n, const void *from) {
+  if (!g_active || __msan_test_shadow(p, n) < 0 || allowed(p, n, from) || outside()) return;
   g_active = false;
   static const char text[] = "==1==ERROR: MemorySanitizer: load of an indeterminate value\n";
   if (write(2, text, sizeof text - 1) < 0) _exit(76);
   __sanitizer_print_stack_trace();
   _exit(77);
 }
-extern "C" RAW void __sanitizer_cov_load1(uint8_t *p) { loaded(p, 1); }
-extern "C" RAW void __sanitizer_cov_load2(uint16_t *p) { loaded(p, 2); }
-extern "C" RAW void __sanitizer_cov_load4(uint32_t *p) { loaded(p, 4); }
-extern "C" RAW void __sanitizer_cov_load8(uint64_t *p) { loaded(p, 8); }
-extern "C" RAW void __sanitizer_cov_load16(__uint128_t *p) { loaded(p, 16); }
+extern "C" RAW void __sanitizer_cov_load1(uint8_t *p) { loaded(p, 1, __builtin_return_address(0)); }
+extern "C" RAW void __sanitizer_cov_load2(uint16_t *p) { loaded(p, 2, __builtin_return_address(0)); }
+extern "C" RAW void __sanitizer_cov_load4(uint32_t *p) { loaded(p, 4, __builtin_return_address(0)); }
+extern "C" RAW void __sanitizer_cov_load8(uint64_t *p) { loaded(p, 8, __builtin_return_address(0)); }
+extern "C" RAW void __sanitizer_cov_load16(__uint128_t *p) { loaded(p, 16, __builtin_return_address(0)); }
 #endif
 
 // ---- output
@@ -316,6 +337,21 @@ RAW static void put_hex(const uint8_t *p, size_t n) {
     t[2 * i + 1] = digit[p[i] & 15];
   }
   g_out->used += 2 * n;
+}
+
+/// A register that holds a structure. The memory build knows which of its bytes were never set.
+RAW static void put_held(const LxValue *r, size_t n) {
+  const uint8_t *p = reinterpret_cast<const uint8_t *>(r);
+  put(" h ");
+  for (size_t i = 0; i < n; i++) {
+#if LX_MEMORY
+    if (__msan_test_shadow(p + i, 1) >= 0) {
+      put("??");
+      continue;
+    }
+#endif
+    put_hex(p + i, 1);
+  }
 }
 
 // ---- cases
@@ -376,9 +412,19 @@ static void *allocate(char kind, size_t align, size_t n) {
 
 static int nibble(char c) { return c <= '9' ? c - '0' : c - 'a' + 10; }
 
-static void *reference(uint64_t b, int64_t off) {
-  if (b >= uint64_t(g_nbuf)) bad("reference to a missing buffer");
-  return reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(g_buf[b].base) + off);
+/// `to` is the number of a buffer, or `@` and the name a model uses for a constant or function.
+static void *reference(const char *to, int64_t off) {
+  uintptr_t base = 0;
+  if (*to == '@') {
+    for (const LxSymbol *s = lx_symbols; s->name; s++)
+      if (!strcmp(s->name, to + 1)) base = reinterpret_cast<uintptr_t>(s->at);
+    if (!base) bad("reference to a symbol that the build lacks");
+  } else {
+    uint64_t b = strtoull(to, nullptr, 10);
+    if (b >= uint64_t(g_nbuf)) bad("reference to a missing buffer");
+    base = reinterpret_cast<uintptr_t>(g_buf[b].base);
+  }
+  return reinterpret_cast<void *>(base + off);
 }
 
 /// Index of the region that holds `v`, or -1 when it is not the address of an object.
@@ -500,6 +546,13 @@ static void leave_call() {
   g_inside = false;
 }
 
+void lx_refuse(const char *symbol) {
+  if (!g_active) return;
+  g_active = g_log = false;
+  put("refused %s", symbol);
+  finish();
+}
+
 /// Write down the memory of a target that ended the program itself, for example in a failed assertion.
 RAW static void stopped() {
   if (!g_active) return;
@@ -536,7 +589,7 @@ static void run_case() {
   struct Link {
     int buf;
     size_t at;
-    uint64_t to;
+    const char *to;
     int64_t off;
   };
   static Link links[4096];
@@ -556,7 +609,7 @@ static void run_case() {
       Link &l = links[nlinks++];
       l.buf = i;
       l.at = number();
-      l.to = number();
+      l.to = word();
       l.off = integer();
     }
   }
@@ -590,8 +643,16 @@ static void run_case() {
     if (kind == 'f') number();
     if (kind == 'i' || kind == 'f') args[i].i = number(16);
     else if (kind == 'p') {
-      uint64_t b = number();
-      args[i].p = reference(b, integer());
+      const char *to = word();
+      args[i].p = reference(to, integer());
+    } else if (kind == 'h') {
+      uint8_t *to = reinterpret_cast<uint8_t *>(&args[i]);
+      for (const char *t = word(); *t; t += 2, to++) {
+        *to = *t == '?' ? 0xbe : uint8_t(nibble(t[0]) << 4 | nibble(t[1]));
+#if LX_MEMORY
+        if (*t == '?') __msan_poison(to, 1);
+#endif
+      }
     }
   }
 
@@ -616,8 +677,12 @@ static void run_case() {
     put("ok");
 #if LX_MEMORY
     // Enough to see whether this build ran the same code: storage and other values may differ here.
-    __msan_unpoison(result, sizeof result);
     for (int k = 0; f.result[k]; k++) {
+      if (f.result[k] < 'a') {
+        put_held(&result[k], f.result[k] - '0');
+        continue;
+      }
+      __msan_unpoison(&result[k], sizeof result[k]);
       if (f.result[k] == 'p') put(result[k].p ? " x" : " n");
       else put(" i %d", result[k].i != 0);
     }
@@ -626,7 +691,8 @@ static void run_case() {
     if (!*f.result) put(" u");
     for (int k = 0; f.result[k]; k++) {
       int64_t off = 0;
-      if (f.result[k] == 'i') put(" i %llx", static_cast<unsigned long long>(result[k].i));
+      if (f.result[k] < 'a') put_held(&result[k], f.result[k] - '0');
+      else if (f.result[k] == 'i') put(" i %llx", static_cast<unsigned long long>(result[k].i));
       else if (f.result[k] == 'p') put_pointer(result[k].i, &off);
       else put(" f %d %llx", f.result[k] == 'd' ? 64 : 32, static_cast<unsigned long long>(result[k].i));
     }
@@ -643,12 +709,21 @@ static void run_case() {
 }
 
 int main(int argc, char **argv) {
-  if (argc != 6 || !read_code(argv[5])) return 2;
+  if (argc != 7 || !read_code(argv[6])) return 2;
   FILE *in = fopen(argv[1], "r");
   FILE *out = fopen(argv[2], "w");
   FILE *cov = fopen(argv[3], "w");
   int err = open(argv[4], O_RDWR | O_CREAT | O_TRUNC, 0600);
   if (!in || !out || !cov || err < 0) return 2;
+#if LX_MEMORY
+  FILE *copies = fopen(argv[5], "r");
+  if (!copies || fscanf(copies, "%zu", &g_ncopies) != 1) return 2;
+  g_copies = static_cast<Copy *>(calloc(g_ncopies + 1, sizeof *g_copies));
+  if (!g_copies) return 2;
+  for (size_t i = 0; i < g_ncopies; i++)
+    if (fscanf(copies, "%lx %lx", &g_copies[i].back, &g_copies[i].needed) != 2) return 2;
+  fclose(copies);
+#endif
   int prot = PROT_READ | PROT_WRITE, flags = MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE;
   g_out = static_cast<Shared *>(mmap(nullptr, sizeof(Shared), prot, flags, -1, 0));
   g_hits = static_cast<uint8_t *>(mmap(nullptr, MAX_GUARDS, prot, flags, -1, 0));

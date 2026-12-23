@@ -81,6 +81,13 @@ def test_a_declared_argument_that_must_not_be_null_belongs_to_the_description(tm
     assert list(check_calls(there, here, CASE)) == []
 
 
+def test_a_function_that_calls_what_no_run_may_call_leaves_the_call_open(tmp_path: Path) -> None:
+    there = read(tmp_path, f"0@0 {CALL}", "0 refused system")
+    here = read(tmp_path, f"0@0 {CALL}", "0@0! 0 open ends", "0 aborted call:fill")
+    ((*_, verdict, clause, why),) = check_calls(there, here, CASE)
+    assert (verdict, clause, "it calls system" in why) == ("undecided", "", True)
+
+
 def test_calls_after_the_two_sides_part_are_not_evidence(tmp_path: Path) -> None:
     other = CALL.replace("i 4", "i 5")
     there = read(tmp_path, *(x for n in range(3) for x in (f"0@{n} {CALL}", f"0@{n}= {ANSWER}")), "0 ok")

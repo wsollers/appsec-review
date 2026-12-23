@@ -57,6 +57,23 @@ def test_a_call_runs_the_copy_of_the_target(tmp_path: Path) -> None:
     assert subprocess.run([tmp_path / "check"], check=False).returncode == 0
 
 
+def shims(result: str) -> str:
+    unit = project(f"define {result} @f() {{\n  ret {result} zeroinitializer\n}}\n").units["0.cpp"]
+    return native_shims([(unit.module.function("f"), unit.layout)])
+
+
+@pytest.mark.parametrize(
+    ("result", "fields"),
+    [
+        ("{ ptr, i32 }", "void * v0; uint32_t v1;"),
+        ("{ i8, i64 }", "uint8_t v0; uint64_t v1;"),
+        ("{ ptr, ptr }", "void * v0; void * v1;"),
+    ],
+)
+def test_a_result_in_two_registers_is_a_structure_that_uses_both(result: str, fields: str) -> None:
+    assert f"struct LxR0 {{ {fields} }};" in shims(result)
+
+
 #: Headers that define no function template of the C++ library, which this code would keep a copy of.
 PLAIN = re.compile(r"c[a-z]+|new|typeinfo|(?:sys/|sanitizer/)?\w+\.h")
 

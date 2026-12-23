@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from appsec_review.lean.compare.calls import Entry, lean_driver
 from appsec_review.lean.compare.judge import Case, Run, judge, parse, same_outcome, visible
 from appsec_review.lean.compare.outside_calls import (
     NotRecorded,
@@ -13,15 +14,17 @@ from appsec_review.lean.compare.outside_calls import (
     letters,
     native_outside,
     outside_calls,
+    refused,
+    wrappers,
 )
 from appsec_review.lean.compare.run import read_runs, recorded
 from appsec_review.lean.extract.library import Library
-from appsec_review.lean.extract.translate import Project
+from appsec_review.lean.extract.translate import Project, Translated
 
 HEAD = """target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"
 target triple = "x86_64-pc-linux-gnu"
 """
-CASE = Case(1, frozenset(), frozenset(), lambda site: site)
+CASE = Case(1, frozenset(), frozenset(), lambda site: site, outside=frozenset({"fill", "wipe", "find"}))
 
 
 def library(body: str, declared: str = "", boundary: tuple[str, ...] = ()) -> Library:
@@ -56,6 +59,100 @@ def test_a_function_of_the_target_runs_only_if_all_it_reaches_is_harmless(inner:
     else:
         with pytest.raises(NotRecorded, match="calls own, which reaches system"):
             outside_calls(found, ("a.c", "start"))
+
+
+BEHIND = """declare i32 @atoi(ptr)
+declare i32 @system(ptr)
+declare double @atof(ptr)
+"""
+
+
+@pytest.mark.parametrize(
+    ("other", "called", "found"),
+    [
+        ("system", "", ["atoi"]),
+        ("null", "atoi", ["atoi"]),
+        ("null", "getenv", ["atoi", "getenv"]),
+    ],
+)
+def test_a_function_behind_a_pointer_that_must_not_run_does_not_stop_the_others(
+    other: str, called: str, found: list[str]
+) -> None:
+    body = f"""  %b = icmp eq ptr %p, null
+  %f = select i1 %b, ptr @atoi, ptr {other if other == "null" else "@" + other}
+  %r = call i32 %f(ptr %p)
+"""
+    if called:
+        body += f"  %x = call {'i32' if called == 'atoi' else 'ptr'} @{called}(ptr %p)\n"
+    lib = library(body + "  ret i32 %r", BEHIND + ("declare ptr @getenv(ptr)" if called == "getenv" else ""))
+    assert [c.name for c in outside_calls(lib, ("a.c", "start"))] == found
+
+
+OTHERS = """declare i32 @atoi(ptr)
+declare i32 @system(ptr)
+declare i32 @unlink(ptr)
+@_ZSt4cout = external global i64
+@table = internal constant [1 x ptr] [ptr @system]
+define i32 @cleanup(ptr %p) {
+  %t = va_arg ptr %p, i32
+  %n = load i64, ptr @_ZSt4cout
+  %r = call i32 @unlink(ptr %p)
+  ret i32 %r
+}
+define i32 @apply(ptr %f, ptr %p) {
+  %r = call i32 %f(ptr %p)
+  ret i32 %r
+}
+"""
+THROUGH = "  %b = icmp eq ptr %p, null\n  %f = select i1 %b, ptr @atoi, ptr {}\n  %r = call i32 %f(ptr %p)\n  ret i32 %r"
+
+
+@pytest.mark.parametrize(
+    ("body", "found"),
+    [
+        (THROUGH.format("null"), []),
+        (THROUGH.format("@system"), ["system"]),
+        (THROUGH.format("@cleanup"), ["unlink"]),
+        ("  %r = call i32 @apply(ptr @atoi, ptr %p)\n  ret i32 %r", []),
+        ("  %r = call i32 @apply(ptr @system, ptr %p)\n  ret i32 %r", ["system"]),
+        ("  %f = load ptr, ptr @table\n  %r = call i32 @apply(ptr %f, ptr %p)\n  ret i32 %r", ["system"]),
+    ],
+    ids=["harmless", "library", "not-modeled", "handed-on-harmless", "handed-on", "constant"],
+)
+def test_no_run_calls_a_function_that_only_a_pointer_leads_to(body: str, found: list[str]) -> None:
+    lib = library(body, OTHERS, ("apply",))
+    assert sorted(refused(lib, ("a.c", "start"))) == found
+
+
+def test_a_call_that_no_run_may_make_ends_the_case_first() -> None:
+    calls = [(Outside("atoi", "atoi", "p", "i"),)]
+    assert wrappers(calls, {"system", "close"}) == {"atoi": 0, "close": 1, "system": 2}
+    text = native_outside(calls, [["start"]], {"system", "close"})
+    recorded, _, last = (x.split("extern", 1)[0] for x in text.split("LX_PLAIN LxRegisters lx_out_")[1:])
+    assert "lx_refuse" not in recorded and "lx_before" in recorded
+    assert last.index('lx_refuse("system")') < last.index("lx_bad") < last.index("return lx_real_2(")
+    assert '{2, "system"' not in text
+
+
+def test_only_a_driver_with_outside_calls_names_what_answers_them() -> None:
+    lib, plain = calling("atoi"), library("  ret i32 0")
+    texts = []
+    for x in (lib, plain):
+        t = x.translated(("a.c", "start"))
+        assert isinstance(t, Translated)
+        texts.append(lean_driver([Entry(t, x.module(("a.c", "start")), 9)], [], 1))
+    assert "def table (ext : Ext)" in texts[0] and ".run ext" in texts[0]
+    assert "def table (_ : Ext)" in texts[1] and ".run ext" not in texts[1]
+
+
+def test_a_function_called_by_name_and_behind_a_pointer_with_other_types_is_not_recorded() -> None:
+    body = """  %b = icmp eq ptr %p, null
+  %f = select i1 %b, ptr @atoi, ptr null
+  %r = call i32 %f(ptr %p)
+  %x = call i64 @atoi(ptr %p, i32 3)
+  ret i32 %r"""
+    with pytest.raises(NotRecorded, match="calls atoi with different numbers or types"):
+        outside_calls(library(body, BEHIND), ("a.c", "start"))
 
 
 def test_types_no_answer_can_hold_are_a_reason() -> None:
@@ -130,6 +227,36 @@ def test_calls_are_compared_before_the_results(
         "0"
     ]
     verdict = judge(there, here, here, CASE)
+    assert (verdict.result, why in verdict.why) == (result, True), verdict
+
+
+@pytest.mark.parametrize("before", [0, 1])
+def test_nothing_after_a_call_that_is_not_recorded_can_be_compared(tmp_path: Path, before: int) -> None:
+    """A pointer led to a function that the native build ran without recording it."""
+    known, there = CALL.format("00"), []
+    for n in range(before):
+        there += [f"0@{n} {known}", f"0@{n}= {ANSWER}"]
+    left = known.replace("fill", "beep")
+    native = write(tmp_path, *there, f"0@{before} {known}", f"0@{before}= {ANSWER}", f"0 {END}")["0"]
+    quiet = write(tmp_path, *there, f"0 {END}")["0"]
+    here = write(tmp_path, *(f"0@{n} {known}" for n in range(before)), f"0@{before} {left}", "0 aborted call:beep")["0"]
+    for run in (native, quiet):
+        verdict = judge(run, here, here, CASE)
+        assert (verdict.result, verdict.why) == ("inconclusive", "the answer of beep is not recorded")
+
+
+@pytest.mark.parametrize(
+    ("model", "result", "why"),
+    [
+        ([CALL.format("00").replace("fill", "system"), "aborted call:system"], "inconclusive", "of system is not recorded"),
+        (["stuck f 3 no rule"], "inconclusive", "does not describe this step"),
+        ([END], "mismatch", "native calls system, the model does not"),
+    ],
+)
+def test_a_case_that_native_stopped_is_never_an_agreement(tmp_path: Path, model: list[str], result: str, why: str) -> None:
+    there = write(tmp_path, "0 refused system")["0"]
+    here = write(tmp_path, *(f"{n} {x}" for n, x in zip(["0@0", "0"][-len(model) :], model, strict=True)))["0"]
+    verdict = judge(there, here, None, CASE)
     assert (verdict.result, why in verdict.why) == (result, True), verdict
 
 

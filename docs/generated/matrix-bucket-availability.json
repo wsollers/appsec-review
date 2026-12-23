@@ -8941,7 +8941,7 @@
       "authority": "producer_evidence",
       "bucket": "review_products",
       "dataset": "lean_proof_source",
-      "description": "Lean source of every proof that a result or fact proof of this round names, named after its SHA-256.",
+      "description": "Lean source of every module of a proof that a result or fact proof of this round names, named after its SHA-256.",
       "family": "formal_verification",
       "gap": [
         "T-157"

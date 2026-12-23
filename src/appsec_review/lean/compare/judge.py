@@ -42,7 +42,8 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "doubleFree": ("attempting double-free",),
     "freeMismatch": ("alloc-dealloc-mismatch", "new-delete-type-mismatch"),
     "overlap": ("param-overlap",),
-    "nonnullArg": ("null pointer passed as argument", "null pointer returned", "SEGV"),
+    # A call of a member function or a constructor passes the object as an argument.
+    "nonnullArg": ("null pointer passed as argument", "null pointer returned", "call on null pointer", "SEGV"),
     "badBool": ("is not a valid value for type",),
     "badEnum": ("is not a valid value for type",),
     "floatCast": ("outside the range of representable values",),
@@ -52,7 +53,7 @@ REPORTS: dict[str, tuple[str, ...]] = {
     # ``__builtin_trap``. AddressSanitizer names the signal it raises.
     "trap": ("ILL ", "TRAP "),
     # libstdc++ marks what cannot happen in a valid std::string this way.
-    "libPrecondition": ("execution reached an unreachable program point",),
+    "libPrecondition": ("execution reached an unreachable program point", "which is not a valid argument"),
 }
 #: Kinds that no address or undefined-behaviour check reports, with why.
 UNOBSERVED = {
@@ -106,13 +107,14 @@ class Region:
 @dataclass
 class Run:
     """One parsed result line. ``values`` holds ``("i", value)``, ``("p", (region, offset))``...
+    A register that holds a structure is ``("h", bytes)``, where ``??`` stands for a byte without a value.
 
     A program that ended itself has a ``report`` natively. Its ``regions`` are what it left in memory,
     and the report has a ``state`` only if that could be read."""
 
     status: str
     detail: str = ""
-    values: list[tuple[str, int | tuple[str, int] | None]] = field(default_factory=list)
+    values: list[tuple[str, int | str | tuple[str, int] | None]] = field(default_factory=list)
     regions: dict[str, Region] = field(default_factory=dict)
     kind: str = ""
     site: tuple[str, int] | None = None
@@ -138,7 +140,8 @@ class Case:
     ``variables`` holds the native number of each variable that the case sets, by its name in the
     model. Their numbers follow those of the ``buffers`` other buffers. ``unwatched`` tells why the
     memory build does not check a site; empty if it does. ``prints`` tells whether a site is a call
-    of the ``printf`` family."""
+    of the ``printf`` family. ``used`` are the bytes that members use, for a function that returns a
+    structure with other bytes in a register."""
 
     buffers: int
     private: frozenset[int]
@@ -147,7 +150,8 @@ class Case:
     variables: Mapping[str, int] = field(default_factory=dict)
     unwatched: Callable[[tuple[str, int]], str] = lambda site: ""
     prints: Callable[[tuple[str, int]], bool] = lambda site: False
-    #: Functions that the model leaves outside.
+    used: frozenset[int] = frozenset()
+    #: Functions outside the model whose calls the native build records.
     outside: Set[str] = frozenset()
 
 
@@ -213,6 +217,9 @@ def parse(line: str) -> tuple[str, Run]:
         elif k == "p":
             run.values.append(("p", (words[at + 1], int(words[at + 2]))))
             at += 3
+        elif k == "h":
+            run.values.append(("h", words[at + 1]))
+            at += 2
         elif k[0] == "@":
             run.held[len(run.values) - 1] = int(k[1:], 16)
             at += 1
@@ -228,8 +235,39 @@ class NotLinked(Exception):
     """The model names a function or constant that is not part of the native build."""
 
 
+def same_register(native: str, memory: str | None, model: str, used: Set[int]) -> str | None:
+    """The first difference between two returned structures, or None. ``used`` are the bytes of members.
+
+    ``memory`` is the same register in the native build that knows which bytes were never set. The model
+    must agree on that for every byte of a member. The other bytes have no value in the model, whatever
+    the compiled code leaves there."""
+    if len(native) != len(model):
+        return "result of a different size"
+    skip = 0
+    for k in range(len(model) // 2):
+        m, n = model[2 * k : 2 * k + 2], native[2 * k : 2 * k + 2]
+        unset = None if memory is None else memory[2 * k : 2 * k + 2] == "??"
+        where = f"result byte {k}"
+        if k not in used:
+            if m != "??":
+                return f"{where} belongs to no member, but is {m} in the model"
+        elif m == "??":
+            if unset is False:
+                return f"{where} was never set in the model, but it was in native"
+        elif unset:
+            return f"{where} is {m} in the model, but was never set in native"
+        elif size := floats.nan_bytes(model, k):
+            if not floats.is_nan(int.from_bytes(bytes.fromhex(native[2 * k : 2 * (k + size)]), "little"), 8 * size):
+                return f"{where} starts a NaN in the model, but not in native"
+            skip = k + size
+        elif k >= skip and m != n:
+            return f"{where} is {m} in the model, {n} in native"
+    return None
+
+
 def same_memory(
-    native: Run, model: Run, buffers: int, private: Set[int], variables: Mapping[str, int] = MappingProxyType({})
+    native: Run, model: Run, buffers: int, private: Set[int],
+    variables: Mapping[str, int] = MappingProxyType({}), used: Set[int] = frozenset(),
 ) -> str | None:
     """The first difference between the two results, or None. ``private`` buffers are skipped.
 
@@ -265,8 +303,15 @@ def same_memory(
 
     if len(native.values) != len(model.values):
         return "different number of results"
+    memory = native.memory
+    if memory is None or memory.status != "ok" or not same_path(native, memory):
+        memory = None  # Another path says nothing about this one, and judge_quiet names the problem.
     for i, ((nk, nv), (mk, mv)) in enumerate(zip(native.values, model.values, strict=True)):
-        if mk == nk and mk in ("f32", "f64") and mv is None:
+        if mk == nk == "h":
+            why = same_register(str(nv), str(memory.values[i][1]) if memory else None, str(mv), used)
+            if why:
+                return why
+        elif mk == nk and mk in ("f32", "f64") and mv is None:
             if not floats.is_nan(nv, int(mk[1:])):
                 return f"result is a NaN in the model, {nv:#x} in native"
         elif mk[0] == "f" and (nk, nv) != (mk, mv):
@@ -431,6 +476,8 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         return Verdict("inconclusive", f"the model does not describe this step: {model.detail[:200]}")
     if model.status == "ub":
         return judge_error(native, model, relaxed, case)
+    if native.status == "refused":
+        return Verdict("mismatch", f"native calls {native.detail}, the model does not")
     if native.status == "report":
         if model.status == "aborted" and ended_itself(native.report):
             return judge_stop(native, model, case)
@@ -441,7 +488,7 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         return Verdict("mismatch", f"model {model.status}, native {native.status}")
     if model.status == "threw" and model.detail != native.detail:
         return Verdict("mismatch", f"model throws {model.detail}, native {native.detail}")
-    why = same_memory(native, model, case.buffers, case.private, case.variables)
+    why = same_memory(native, model, case.buffers, case.private, case.variables, case.used)
     if why:
         return Verdict("mismatch", why)
     return judge_quiet(native, case) or Verdict("value")
@@ -450,8 +497,11 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
 def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
     """Compare the calls that leave the model: the function, its arguments, and memory at that point.
 
-    None if they agree and every answer is known, so that the rest of the two runs can be compared."""
+    None if they agree and every answer is known, so that the rest of the two runs can be compared. A call
+    through a pointer can lead to a function that is not recorded, so nothing after it can be compared."""
     for n, there in enumerate(native.calls):
+        if unknown := unrecorded(model, n, case):
+            return unknown
         name = there.detail.split()[0]
         if n >= len(model.calls):
             if model.status in ("ub", "stuck"):
@@ -464,6 +514,8 @@ def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
             return Verdict("inconclusive", f"{name} did not come back from the call")
         if there.answer.status == "lost":
             return Verdict("inconclusive", f"no answer can hold what {name} did: {there.answer.detail}")
+    if unknown := unrecorded(model, len(native.calls), case):
+        return unknown
     if len(model.calls) > len(native.calls) and model.status not in ("ub", "stuck"):
         extra = model.calls[len(native.calls)]
         name = extra.detail.split()[0]
@@ -471,6 +523,14 @@ def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
             return Verdict("inconclusive", f"{name} must not get this null pointer, which only the assumption about it can say")
         return Verdict("mismatch", f"the model calls {name} (call {len(native.calls)}), native does not")
     return None
+
+
+def unrecorded(model: Run, n: int, case: Case) -> Verdict | None:
+    """The verdict if the model's call number ``n`` leads to a function whose calls are not recorded."""
+    name = model.calls[n].detail.split()[0] if n < len(model.calls) else ""
+    if not name or name in case.outside:
+        return None
+    return Verdict("inconclusive", f"the answer of {name} is not recorded")
 
 
 def call_difference(n: int, native: Run, model: Run, case: Case) -> str | None:
@@ -496,11 +556,18 @@ def same_path(native: Run, memory: Run) -> bool:
 
     It reuses freed storage, so where C++ leaves the comparison of two pointers open it can get another
     answer. Only the end and the results are compared, because storage differs for the same reason. Of a
-    result it only matters whether it is 0 or null: ``std::string::compare`` is free in the rest."""
+    result it only matters whether it is 0 or null: ``std::string::compare`` is free in the rest. A
+    structure in a register must be the same, apart from the bytes that were never set."""
     def seen(run: Run) -> list[bool]:
         return [kind == "n" or value == 0 for kind, value in run.values]
 
-    return (native.status, native.detail, seen(native)) == (memory.status, memory.detail, seen(memory))
+    def alike(a: str, b: str) -> bool:
+        return len(a) == len(b) and all("??" in (x, y) or x == y for x, y in zip(re.findall("..", a), re.findall("..", b)))
+
+    structures = [str(v) for k, v in native.values if k == "h"], [str(v) for k, v in memory.values if k == "h"]
+    return (native.status, native.detail, seen(native)) == (memory.status, memory.detail, seen(memory)) and (
+        len(structures[0]) == len(structures[1]) and all(map(alike, *structures))
+    )
 
 
 def judge_quiet(native: Run, case: Case, stops: bool = False) -> Verdict | None:
@@ -526,7 +593,7 @@ def judge_stop(native: Run, model: Run, case: Case) -> Verdict:
     """Both programs ended themselves. What they did until then must agree too."""
     if "state" not in native.report:
         return Verdict("inconclusive", UNREADABLE)
-    why = same_memory(native, model, case.buffers, case.private, case.variables)
+    why = same_memory(native, model, case.buffers, case.private, case.variables, case.used)
     if why:
         return Verdict("mismatch", f"when the program stops, {why}")
     memory = native.memory

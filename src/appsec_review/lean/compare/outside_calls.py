@@ -8,12 +8,13 @@ that the model then gets for the same call.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from appsec_review.lean.extract import contracts
 from appsec_review.lean.extract.library import Key, Library
-from appsec_review.lean.extract.translate import Translated
+from appsec_review.lean.extract.statics import Storage, functions_in
+from appsec_review.lean.extract.translate import Project, Translated
 
 LETTERS = {"ptr": "p", "i1": "b", "i8": "c", "i16": "s", "i32": "i", "i64": "l"}
 #: Library functions that may run on made-up arguments: they only touch memory they are given, their own
@@ -68,50 +69,114 @@ def letters(types: str) -> tuple[str, str]:
     return "".join(LETTERS[t] for t in names), "".join(LETTERS[t] for t in parts)
 
 
+def _outside(project: Project, unit: str, name: str, text: str, variadic: bool) -> Outside:
+    """The real function that answers one kind of call, made by code of ``unit``."""
+    if "@" in name:
+        raise NotRecorded(f"calls {name}, which other files cannot call")
+    body = project.body(unit, name)
+    reached = project.outside([(unit, name)]) if body else {name}
+    unsafe = sorted(s for s in reached if not _harmless(s))
+    if unsafe:
+        what = f"which reaches {unsafe[0]}, " if body else "which "
+        raise NotRecorded(f"calls {name}, {what}no run may call with made-up arguments")
+    return Outside(name, name, *letters(text), KEEPS.get(name, 0), variadic)
+
+
 def outside_calls(library: Library, key: Key) -> tuple[Outside, ...]:
-    """The calls that the model of ``key`` leaves outside, each with the real function that may answer it."""
-    project = library.project
-    found: dict[str, Outside] = {}
+    """The calls that the model of ``key`` leaves outside, each with the real function that may answer it.
+
+    Every function that ``key`` calls by name needs one. Behind a pointer there can be functions that no
+    case reaches, so those without an answer are left out here, and a case that calls one proves nothing."""
+    named = {*library.direct(key)}
+    calls = []
     for k in library.closure(key):
         t = library.translated(k)
         assert isinstance(t, Translated)
-        for name, texts in t.externals.items():
-            if "@" in name:
-                raise NotRecorded(f"calls {name}, which other files cannot call")
-            body = project.body(k[0], name)
-            reached = project.outside([(k[0], name)]) if body else {name}
-            unsafe = sorted(s for s in reached if not _harmless(s))
-            if unsafe:
-                what = f"which reaches {unsafe[0]}, " if body else "which "
-                raise NotRecorded(f"calls {name}, {what}no run may call with made-up arguments")
-            for text in texts:
-                arguments, results = letters(text)
-                variadic = (name, text) in t.variadic
-                new = Outside(name, name, arguments, results, KEEPS.get(name, 0), variadic)
-                if found.setdefault(name, new) != new:
-                    raise NotRecorded(f"calls {name} with different numbers or types of arguments")
-    return tuple(found[name] for name in sorted(found))
+        calls += [
+            (k in named, k[0], name, text, (name, text) in t.variadic)
+            for name, texts in t.externals.items() for text in texts
+        ]
+    table = library.table(key)
+    calls += [(False, unit, name, text, False) for name, (unit, text) in table.outside.items()] if table else []
+    found: dict[str, set[Outside | None]] = {}
+    for needed, unit, name, text, variadic in calls:
+        try:
+            row = _outside(library.project, unit, name, text, variadic)
+        except NotRecorded:
+            if needed:
+                raise
+            row = None
+        found.setdefault(name, set()).add(row)
+    out = []
+    for name, (row, *others) in sorted(found.items()):
+        # The recorder knows a call only by the function and its caller.
+        if row and not others:
+            out.append(row)
+        elif any(needed and name == called for needed, _, called, *_ in calls):
+            raise NotRecorded(f"calls {name} with different numbers or types of arguments")
+    return tuple(out)
 
 
-def wrappers(calls: Sequence[Sequence[Outside]]) -> dict[str, int]:
-    """The number of the wrapper for each symbol."""
-    return {s: n for n, s in enumerate(sorted({c.symbol for row in calls for c in row}))}
+def refused(library: Library, key: Key) -> frozenset[str]:
+    """The functions that only pointers can lead ``key`` to, and that no run may call with made-up arguments.
+
+    The model stops at a call of one. The native build would run it, so it must stop there as well."""
+    project, statics = library.project, library.project.statics
+    covered = {library.canonical(k) for k in library.closure(key)}
+    names: set[str] = set()
+    held = []
+    for k in covered:
+        t = library.translated(k)
+        assert isinstance(t, Translated)
+        names.update(t.externals, t.code)
+        held += [*t.globals.values(), *t.state.values()]
+    if table := library.table(key):
+        names.update(table.outside, (e.name for e in table.entries))
+        held += [*table.constants.values(), *table.state.values()]
+    for g in held:
+        names.update(statics.starts_with(g) if isinstance(g, Storage) else functions_in(g.data))
+    starts = []
+    for name in names:
+        unit, symbol = statics.home(name)
+        at = unit or key[0]
+        body = project.body(at, symbol)
+        if not (body and library.canonical(body) in covered) and project.rule(at, symbol) is None:
+            starts.append((at, symbol))
+    # A variable of a library is outside the program too, and has to keep its name.
+    functions = {s for u in project.units.values() for s in u.module.declares}
+    return frozenset(s for s in project.outside(starts) if s in functions and not _harmless(s))
+
+
+def wrappers(calls: Sequence[Sequence[Outside]], stopped: Collection[str] = ()) -> dict[str, int]:
+    """The number of the wrapper for each symbol whose calls are recorded or, in ``stopped``, end the case."""
+    recorded = {c.symbol for row in calls for c in row}
+    return {s: n for n, s in enumerate([*sorted(recorded), *sorted({*stopped} - recorded)])}
 
 
 def _text(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _wrapper(n: int, symbol: str, stack: int) -> str:
+def _wrapper(n: int, symbol: str, stack: int, stops: bool = False) -> str:
     """The function that the target calls instead of ``symbol``.
 
-    It hands on every register and stack slot that can hold an argument, whatever the types are."""
+    It hands on every register and stack slot that can hold an argument, whatever the types are. If it
+    ``stops``, no case gets past it, and only code that runs before the first one gets an answer."""
     words = [f"a{i}" for i in range(6)] + [f"s{i}" for i in range(stack)]
     names = ", ".join([*words[:6], *(f"d{i}" for i in range(8)), *words[6:]])
     params = ", ".join(("double " if x[0] == "d" else "uint64_t ") + x for x in names.split(", "))
-    return f"""extern "C" __attribute__((weak)) LxRegisters lx_real_{n}(uint64_t, ...) __asm__({_text(symbol)});
+    real = f'extern "C" __attribute__((weak)) LxRegisters lx_real_{n}(uint64_t, ...) __asm__({_text(symbol)});'
+    present = f'if (!&lx_real_{n}) lx_bad("the native build has no code for a function that is called");'
+    if stops:
+        return f"""{real}
 extern "C" LX_PLAIN LxRegisters lx_out_{n}({params}) {{
-  if (!&lx_real_{n}) lx_bad("the native build has no code for a function that is called");
+  lx_refuse({_text(symbol)});
+  {present}
+  return lx_real_{n}({names});
+}}"""
+    return f"""{real}
+extern "C" LX_PLAIN LxRegisters lx_out_{n}({params}) {{
+  {present}
   const uint64_t words[] = {{{", ".join(words)}}};
   int row = lx_counts({n}, __builtin_return_address(0));
   if (row < 0) return lx_real_{n}({names});
@@ -128,11 +193,14 @@ extern "C" LX_PLAIN LxRegisters lx_out_{n}({params}) {{
 }}"""
 
 
-def native_outside(calls: Sequence[Sequence[Outside]], scopes: Sequence[Sequence[str]]) -> str:
+def native_outside(
+    calls: Sequence[Sequence[Outside]], scopes: Sequence[Sequence[str]], stopped: Collection[str] = ()
+) -> str:
     """C++ text with the wrappers and tables for the functions under test, in the order of ``lx_functions``.
 
-    ``calls`` holds what the model of each leaves outside, and ``scopes`` the symbols that the model covers."""
-    numbers = wrappers(calls)
+    ``calls`` holds what the model of each leaves outside, and ``scopes`` the symbols that the model covers.
+    A case ends where it calls one of ``stopped``."""
+    numbers = wrappers(calls, stopped)
     rows = list(dict.fromkeys(c for row in calls for c in row))
     out = ['#define LX_PLAIN __attribute__((no_sanitize("address", "undefined"), noinline))']
     for symbol, n in numbers.items():
@@ -140,7 +208,10 @@ def native_outside(calls: Sequence[Sequence[Outside]], scopes: Sequence[Sequence
         # A call with a variable number of arguments can come from code that no model covers.
         out.append(
             _wrapper(
-                n, symbol, max(0, *(len(c.arguments) - 6 for c in mine)) + 10 * any(c.variadic for c in mine)
+                n,
+                symbol,
+                max([0, *(len(c.arguments) - 6 for c in mine)]) + 10 * (not mine or any(c.variadic for c in mine)),
+                not mine,
             )
         )
     out.append("extern const LxOutside lx_outside[] = {")

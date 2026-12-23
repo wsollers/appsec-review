@@ -190,6 +190,8 @@ def _open(native: Run, there: Run | None, may_end: bool) -> tuple[str, str, str]
     if there is not None:
         if there.answer is not None:
             return "undecided", "", f"no answer can hold what it did: {there.answer.detail}"
+        if native.status == "refused":
+            return "undecided", "", f"it calls {native.detail}, which no run may do with made-up arguments"
         if native.status != "report" or native.report.get("tool") == "broken":
             return "undecided", "", "the record of the call failed"
         if native.report.get("code") in LIMITS:

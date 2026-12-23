@@ -38,22 +38,35 @@ def hexNat (s : String) : Nat := s.toList.foldl (fun a c => 16 * a + hexDigit c)
 outside the model. No stored pointer has a byte 8. -/
 def libraryByte : Byte := .frag (.loc (.code "library") 0) 8
 
-def decodeBytes : List Char → List Byte
-  | '?' :: '?' :: rest => .undef :: decodeBytes rest
-  | '*' :: '*' :: rest => libraryByte :: decodeBytes rest
-  | a :: b :: rest => .val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b)) :: decodeBytes rest
-  | _ => []
+/-- Reads two characters for each byte, in a loop because a buffer can be large. -/
+def decodeBytes (text : List Char) : List Byte := go text #[]
+where
+  go : List Char → Array Byte → List Byte
+    | '?' :: '?' :: rest, done => go rest (done.push .undef)
+    | '*' :: '*' :: rest, done => go rest (done.push libraryByte)
+    | a :: b :: rest, done => go rest (done.push (.val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b))))
+    | _, done => done.toList
+
+/-- What a pointer points into: the number of a buffer, or `@` and the name of a constant or function. -/
+def target : P BlockId := do
+  let t ← tok
+  match t.toList with
+  | '@' :: 'f' :: ':' :: name => pure (.code (String.ofList name))
+  | '@' :: 'g' :: ':' :: name => pure (.glob (String.ofList name))
+  | _ => match t.toNat? with
+    | some n => pure (.dyn n)
+    | none => throw s!"not a buffer: {t}"
 
 def buffer : P Block := do
   let k ← tok
   let align ← nat
   let size ← nat
   let text ← tok
-  let links ← many (← nat) (do pure (← nat, ← nat, ← int))
+  let links ← many (← nat) (do pure (← nat, ← target, ← int))
   let data := if text == "-" then Array.replicate size .undef else (decodeBytes text.toList).toArray
   if data.size ≠ size then throw "buffer content does not match its size"
-  let data := links.foldl (fun d (l : Nat × Nat × Int) =>
-    Mem.writeAt d l.1 (ptrBytes (.loc (.dyn l.2.1) l.2.2))) data
+  let data := links.foldl (fun d (l : Nat × BlockId × Int) =>
+    Mem.writeAt d l.1 (ptrBytes (.loc l.2.1 l.2.2))) data
   if k.startsWith "g:" then return { kind := .global, align, data }
   let kind := if k == "n" then Kind.new else if k == "a" then .newArray else .malloc
   pure { kind, align := max align 16, data }
@@ -62,8 +75,9 @@ def argument : P Val := do
   match ← tok with
   | "i" => pure (.int 64 (BitVec.ofNat 64 (hexNat (← tok))))
   | "f" => let w ← nat; pure (.fp w (.bits (BitVec.ofNat w (hexNat (← tok)))))
-  | "p" => let b ← nat; pure (.ptr (.loc (.dyn b) (← int)))
+  | "p" => let b ← target; pure (.ptr (.loc b (← int)))
   | "n" => pure (.ptr .null)
+  | "h" => pure (.held (decodeBytes (← tok).toList))
   | t => throw s!"unknown argument kind {t}"
 
 /-- `vars` holds the program's variables by name. In the text of a case they are the last buffers. -/
@@ -119,6 +133,15 @@ def showPtr : Ptr → String
   | .loc (.glob g) off => s!"p g:{g} {off}"
   | .loc (.code f) off => s!"p f:{f} {off}"
 
+/-- Two characters for each byte. A pointer is only marked here, because its target needs more. Bytes of a
+library have stars. -/
+def showBytes (xs : List Byte) (acc : String) : String :=
+  xs.foldl (init := acc) fun out x => match x with
+    | .undef => out ++ "??"
+    | .val v => hex2 v.toNat out
+    | .frag _ i => out ++ if i < 8 then "pp" else "**"
+    | .nan n i => out ++ (if i == 0 then s!"n{n}" else "nn")
+
 def showVal : Val → String
   | .unit => "u"
   | .int _ v => "i " ++ String.ofList (Nat.toDigits 16 v.toNat)
@@ -126,16 +149,12 @@ def showVal : Val → String
   | .fp w .nan => s!"f {w} nan"
   | .ptr p => showPtr p
   | .pair a b => showVal a ++ " " ++ showVal b
+  | .held xs => showBytes xs "h "
 
 def showBlock (name kind : String) (b : Block) : String := Id.run do
   let mut out := s!" R {name} {kind} {b.data.size} {if b.live then 1 else 0} "
   if !b.live || b.data.size == 0 then return out ++ "- ]"
-  for x in b.data do
-    out := match x with
-      | .undef => out ++ "??"
-      | .val v => hex2 v.toNat out
-      | .frag _ i => out ++ if i < 8 then "pp" else "**"
-      | .nan n i => out ++ (if i == 0 then s!"n{n}" else "nn")
+  out := showBytes b.data.toList out
   for k in [0:b.data.size] do
     if let .frag p 0 := b.data[k]! then
       out := out ++ s!" {k} {(showPtr p).drop 2}"

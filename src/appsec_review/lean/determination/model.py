@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import re
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
@@ -42,6 +43,7 @@ from .vocabulary import (
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
 FUNCTION_CORRESPONDENCE_SCHEMA = "appsec-review/lean-function-correspondence/1"
 DESCRIPTION_TESTS_SCHEMA = "appsec-review/lean-description-tests/1"
+_HELD_RE = re.compile(r"Held [0-9]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +177,52 @@ class UncheckedLimit:
 
 
 @dataclass(frozen=True, slots=True)
+class RegisterMember:
+    """A member that can be read on its own, at a byte ``offset`` in its register.
+
+    ``variant`` marks a part of a union. Such a part need not have a value, because another one may be in use.
+    """
+
+    name: str
+    source_type: str
+    offset: int
+    size: int
+    variant: bool
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RegisterMember:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 1000), read.text("source_type", 5000), read.integer("offset", 0),
+                     read.integer("size", 1), read.boolean("variant"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterLayout:
+    """The members of a structure that a parameter of the Lean type ``Held size`` receives in a register.
+
+    ``parameter`` is null for the result. Bytes that no member uses have no value.
+    """
+
+    parameter: str | None
+    size: int
+    members: tuple[RegisterMember, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RegisterLayout:
+        read = Fields(raw, where)
+        result = cls(read.optional("parameter", read.identifier), read.integer("size", 1),
+                     read.items("members", RegisterMember.from_mapping, minimum=1))
+        read.done()
+        if any(member.offset + member.size > result.size for member in result.members):
+            raise read.fail("members", "must lie inside the register")
+        if len(set(result.members)) != len(result.members):
+            raise read.fail("members", "must not contain duplicates")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelFunction:
     """One compiled function and either its Lean definition or the reason there is none.
 
@@ -183,7 +231,8 @@ class ModelFunction:
     they do in ``FunctionFingerprint``. ``variables`` includes those of everything it calls.
 
     ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
-    was found, and null when nobody looked.
+    was found, and null when nobody looked. ``registers`` has one entry for each parameter or result of
+    the Lean type ``Held n``.
     """
 
     function_id: str
@@ -208,6 +257,7 @@ class ModelFunction:
     not_modeled_detail: str | None
     depends_on: tuple[Dependency, ...]
     unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
+    registers: tuple[RegisterLayout, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -224,8 +274,13 @@ class ModelFunction:
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
             read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
+            read.optional("registers", lambda name: read.items(name, RegisterLayout.from_mapping, minimum=1)) or (),
         )
         read.done()
+        types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
+        expected = [(name, kind) for name, kind in types.items() if kind is not None and _HELD_RE.fullmatch(kind)]
+        if sorted(expected, key=str) != sorted(((row.parameter, f"Held {row.size}") for row in result.registers), key=str):
+            raise read.fail("registers", "must describe each parameter and result of type Held once, and nothing else")
         unique_by(result.variables, lambda row: row.name, f"{where}.variables")
         if result.unchecked_limits is not None:
             if not result.modeled:

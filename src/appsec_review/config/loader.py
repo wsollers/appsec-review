@@ -1074,14 +1074,16 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             allowed_named = (
                 {"models", "retry", "enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"}
                 if job_id == "job_lean_finding_verification"
+                else {"models", "retry", "enabled", "workers", "total_seconds"}
+                if job_id == "job_lean_determination"
                 else {"models", "retry", "enabled"}
-                if job_id in {"job_lean_proposition_freeze", "job_lean_statement_check", "job_lean_determination"}
+                if job_id in {"job_lean_proposition_freeze", "job_lean_statement_check"}
                 else {"models", "retry"}
             )
             settings = table(job["settings"], f"{field}.settings", allowed_named)
             if "enabled" in settings:
                 keys += typed({"enabled": settings["enabled"]}, f"{field}.settings", {"enabled": bool})
-            for int_key in ("max_candidates", "max_excerpt_lines", "formulation_workers"):
+            for int_key in ("max_candidates", "max_excerpt_lines", "formulation_workers", "workers", "total_seconds"):
                 if int_key in settings:
                     keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int})
                     if settings[int_key] == 0:

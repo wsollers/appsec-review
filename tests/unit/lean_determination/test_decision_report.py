@@ -11,6 +11,7 @@ import pytest
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.claims import ExcludedRecord
+from appsec_review.lean.determination.result import ProofPart
 from appsec_review.reporting.lean_marks import LeanMarks, LeanReportError, marked_view, notice_lines
 from appsec_review.reporting.linked_page import render_html, render_markdown
 from appsec_review.reporting.suite import lean_determination as data
@@ -18,7 +19,7 @@ from appsec_review.reporting.suite.lean_determination import Ground, LeanDecisio
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
 from tests.unit.job_lean_round_record.bench import Upstream, record
 
-from .examples import Target, claim, confirmed, freeze, refuted
+from .examples import Target, claim, confirmed, freeze, refuted, sha
 from .published import full_run, run_before, small_run
 from .runs import Decided, Run, make_run, no_contract
 
@@ -99,6 +100,21 @@ def test_a_refutation_shows_its_statement_and_each_kind_of_support() -> None:
         assert assumption in text.split("<summary>All 7 assumptions</summary>")[1]
     assert "A buffer never counts more than four packets. From contract `buffers`." in text
     assert "<summary>The statement in Lean</summary>" in text
+
+
+@pytest.mark.parametrize("names", [("AppsecReviewProof",), ("AppsecReviewProof.Decode", "AppsecReviewProof.Main")])
+def test_a_refutation_links_every_module_of_its_proof(names: tuple[str, ...]) -> None:
+    target = Target()
+    row = claim(target)
+    frozen = freeze(target, row)
+    result = refuted(target, row, frozen)
+    assert result.proof is not None
+    proof = replace(result.proof, modules=tuple(ProofPart(name, sha(name)) for name in names))
+    run = make_run(target, (row,), (Decided(target, (replace(result, proof=proof),), (frozen,)),), ())
+    text = section(page(decisions(run)), "Refuted")
+    for name in names:
+        label = f"proof module {name}" if len(names) > 1 else "proof source"
+        assert text.count(f"[{label}](../rounds/packet/sources/{sha(name)})") == 1
 
 
 ERROR = V.StandingAssumption.NO_EARLIER_MEMORY_ERROR.text
