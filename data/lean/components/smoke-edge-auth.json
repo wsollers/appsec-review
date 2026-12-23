@@ -74,6 +74,14 @@
           ]
         },
         {
+          "precondition_id": "mac-digits",
+          "statement": "A text from compute_keyed_hex has exactly 64 bytes and then a zero.",
+          "lean_expr": "terminated(hex) ∧ strlen(hex) = 64",
+          "assumption_ids": [
+            "mac-digits"
+          ]
+        },
+        {
           "precondition_id": "mac-output",
           "statement": "out has 32 writable bytes apart from hex.",
           "lean_expr": "writable(out, 32) ∧ separate(out, 32, hex, 65)",
@@ -416,6 +424,11 @@
       "describes": [
         {
           "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117compute_keyed_hexEPKhmPKcPc@src/auth.cpp",
+          "sha256": "b11edd7707a8a3607bcef23b3f75eb0514cabf6ade8f2394cf3593ef9838ad91"
+        },
+        {
+          "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_117read_key_materialEPKcPhPm@src/auth.cpp",
           "sha256": "ba422fca8708dde1e74ea5a226df2e27567e0d7f8ac304e620cc668a09d74cfe"
         },
@@ -437,7 +450,7 @@
         "wordings": [
           {
             "function_id": "anonymous-namespace-.read_key_material:ec7c58d407",
-            "lean_expr": "result = 0 ∨ (16 ≤ u64(len_out) ∧ u64(len_out) ≤ 64 ∧ plain(buf, u64(len_out)))"
+            "lean_expr": "¬ result ∨ (16 ≤ u64(len_out) ∧ u64(len_out) ≤ 64 ∧ plain(buf, u64(len_out)))"
           }
         ]
       }
@@ -487,18 +500,48 @@
     },
     {
       "assumption_id": "mac-text",
-      "kind": "data_invariant",
-      "statement": "hex is a zero-terminated string of exactly 64 bytes. For the client's text, verify_channel_mac makes this true by checking the length before the first call. For the second call, compute_keyed_hex makes it true by writing 64 digits and a zero. No function changes either text afterwards. The client chooses the bytes of the first one.",
-      "guarantor": "component_owner",
-      "guarantor_detail": "verify_channel_mac, which checks the length, and compute_keyed_hex, which writes 64 digits and a zero",
+      "kind": "caller_obligation",
+      "statement": "hex is a zero-terminated string of exactly 64 bytes. verify_channel_mac passes the client's text only after it has checked that length. Its second call passes the array that compute_keyed_hex has just filled. Nothing changes either text in between. The client chooses the bytes of the first one.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_channel_mac, which checks the length of the client's text before it passes it",
       "formal_role": "hypothesis",
       "lean_expr": "terminated(hex) ∧ strlen(hex) = 64",
       "origin": "model",
       "source_refs": [
-        "src/auth.cpp verify_channel_mac",
-        "src/auth.cpp compute_keyed_hex"
+        "src/auth.cpp verify_channel_mac"
       ],
       "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113decode_hex_32EPKcPh@src/auth.cpp",
+          "sha256": "b6a74c14698072a4cd1cffcdd4e2fd4b6582acc000c3431e712d4de167477eb6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z18verify_channel_macPKcS0_",
+          "sha256": "dab37526ca15f5676df4006605038abe900f5fd64b9f481f9f41e1db91796a0c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-digits",
+      "kind": "data_invariant",
+      "statement": "The text that compute_keyed_hex writes is zero-terminated and has exactly 64 bytes. compute_keyed_hex makes this true, and decode_hex_32 has to keep it. verify_channel_mac passes the array on unchanged.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "compute_keyed_hex, which writes 64 digits and a zero",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(hex) ∧ strlen(hex) = 64",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp compute_keyed_hex",
+        "src/auth.cpp verify_channel_mac: expected_hex"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113decode_hex_32EPKcPh@src/auth.cpp",
+          "sha256": "58f75dba20564cc82ebffbee2e48d6bc4a0bd81f74f3663c23d59d7f7c50c5ec"
+        },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_117compute_keyed_hexEPKhmPKcPc@src/auth.cpp",
@@ -640,6 +683,17 @@
       "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
       "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
       "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "c-library",
+      "analysed": "The GNU C library of the image the program is built in. Its FILE takes 216 bytes and starts with the number 0xFBAD in the upper half of its first 4 bytes.",
+      "deployed": "Not known: nothing in the repository names the C library that the daemon runs with. Another one can lay out a FILE in another way.",
+      "assumptions": [
+        "external:fopen",
+        "external:fread",
+        "external:fclose"
+      ],
       "source_paths": []
     }
   ],
