@@ -87,6 +87,10 @@ the technical executive report does not make release recommendations. High sever
 does not impose a new release policy. Proposed patches and static checks
 are not labelled verified fixes.
 
+If the Lean determination jobs saved a run, the Markdown, HTML and PDF of this report also mark each
+finding with its [Lean decision](job_final_report_publication.md#lean-decisions). The JSON, SARIF and
+GitHub export never have one, because they can become the input of a later run.
+
 ## The gate
 
 The central configuration must define this exact topology:
