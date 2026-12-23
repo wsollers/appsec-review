@@ -298,3 +298,81 @@ def test_stop_is_accepted_when_the_claimed_failure_is_something_else(
     result = STOPPING.freeze(about(rule, statement=statement), asked)
     assert isinstance(result, FrozenProposition), result.explanation
     assert result.property.may_abort
+
+
+STARTING = Scene.of(*NEEDS, possible_errors=tuple(sorted(K)), outside={
+    "execv": ("i32 (ptr, ptr)", "returns or ends; ensures result.toInt = -1")})
+
+
+@pytest.mark.parametrize(("rule", "statement", "why"), [
+    ("CWE-20", "A packet makes parse start another program.", "'start'"),
+    ("CWE-20", "parse accepts a packet without a check, and its text ends up in a command.", "'command'"),
+    ("CWE-20", "The arguments of execv come from the packet.", "'execv'"),
+    ("CWE-20", "parse accepts a packet without a check of its length.", None),
+    ("CWE-347", "parse accepts a packet without a check of its signature.", None),
+])
+def test_starting_another_program_is_not_a_proper_end_when_it_could_be_the_failure(
+        rule: str, statement: str, why: str | None) -> None:
+    asked = replace(GRANTS, may_throw=False, may_abort=True)
+    row = replace(about(rule, statement=statement), hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
+    if why is None:
+        assert isinstance(STARTING.freeze(row, asked), FrozenProposition)
+    else:
+        refused(STARTING.freeze(row, asked), R.STOP_NOT_ACCEPTED, "may_abort: ", why, "execv ends this program")
+    assert isinstance(STARTING.freeze(row, replace(asked, may_abort=False)), FrozenProposition)
+    assert isinstance(STOPPING.freeze(row, asked), FrozenProposition)
+
+
+def test_starting_another_program_is_not_a_proper_end_for_a_rule_about_it() -> None:
+    row = replace(about("CWE-78", statement="A packet is used without a check."),
+                  hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
+    asked = replace(GRANTS, may_throw=False, may_abort=True)
+    refused(STARTING.freeze(row, asked), R.STOP_NOT_ACCEPTED, "may_abort: CWE-78 is about what a program starts")
+
+
+def releasing(needs: str = "") -> Scene:
+    return Scene.of(*NEEDS, possible_errors=tuple(sorted(K)), outside={
+        "fclose": ("i32 (ptr)", f"returns{needs}; releases arg1"), "clock": ("i64 ()", "returns")})
+
+
+@pytest.mark.parametrize("needs", ["", "; requires from_heap(arg1)", "; requires from_malloc(arg1)"],
+                         ids=["open", "heap", "malloc"])
+@pytest.mark.parametrize(("rule", "statement", "why"), [
+    ("CWE-762", "A packet leads to undefined behaviour.", "CWE-762"),
+    ("CWE-763", "A packet leads to undefined behaviour.", "CWE-763"),
+    ("CWE-590", "A packet leads to undefined behaviour.", "CWE-590"),
+    (None, "parse closes with fclose a file that popen opened, which is a mismatched release.", "mismatch"),
+    (None, "parse uses the wrong function to release the handle.", "wrong function to release"),
+    (None, "parse frees a pointer to the stack.", "frees a pointer to the stack"),
+    (None, "parse passes a pointer that was not allocated on the heap to fclose.", "not allocated on the heap"),
+    (None, "The handle was opened with popen.", "opened with"),
+    (None, "parse calls fclose instead of pclose.", "instead of"),
+    ("CWE-415", "The pointer may be into the middle of the buffer when it is freed.", "middle"),
+    (None, "A packet makes parse pass a pointer that it must not pass to fclose.", "does not say that it is a second one"),
+])
+def test_wrong_way_to_release_is_not_judged_by_a_clause_that_does_not_check_it(
+        rule: str | None, statement: str, why: str, needs: str) -> None:
+    row = replace(about(rule, statement=statement), hint=PropertyHint((T.NO_UNDEFINED_BEHAVIOR,), (K.INVALID_FREE,), "chosen"))
+    result = releasing(needs).freeze(row)
+    refused(result, R.DISPUTED_ASSUMPTION, why, "fclose is outside the model")
+    assert result.undecided_subject == "external:fclose"
+    assert isinstance(Scene.of(*NEEDS, possible_errors=tuple(sorted(K))).freeze(row), FrozenProposition)
+
+
+@pytest.mark.parametrize(("rule", "statement"), [
+    ("CWE-415", "A packet makes parse release the same pointer on two paths."),
+    (None, "A packet makes parse free the pointer twice."),
+    ("CWE-416", "A packet makes parse use the buffer after fclose released it."),
+    ("CWE-125", "A short packet makes parse read past the buffer."),
+])
+def test_other_failures_can_be_judged_although_something_is_released(rule: str | None, statement: str) -> None:
+    row = about(rule, statement=statement)
+    if rule is None:
+        row = replace(row, hint=PropertyHint((T.NO_UNDEFINED_BEHAVIOR,), (K.INVALID_FREE,), "chosen"))
+    result = releasing("; requires from_heap(arg1)").freeze(row)
+    assert isinstance(result, FrozenProposition), result.explanation
+
+
+@pytest.mark.parametrize("rule", ["CWE-590", "CWE-761", "CWE-762", "CWE-763"])
+def test_no_template_is_guessed_for_a_rule_about_the_wrong_way_to_release(rule: str) -> None:
+    refused(releasing().freeze(about(rule)), R.RULE_NOT_MAPPED, rule)

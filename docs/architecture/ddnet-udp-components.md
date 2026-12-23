@@ -48,15 +48,15 @@ server receives reaches them.
 | | Component | Files | Functions | With a model | Contract |
 |---|---|---|---|---|---|
 | 1 | `codec`: variable-length integers, packer and unpacker | `compression`, `packer` | 23 | 23 | [published](../../data/lean/components/ddnet-udp-codec-20.2.1.json) |
-| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 33 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
-| 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 14 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
-| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 56 | 46 | not yet (T2b) |
+| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 34 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
+| 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 17 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
+| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 56 | 47 | not yet (T2b) |
 | 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 78 | 46 | not yet (T2c) |
-| 6 | `server`: the server socket and its connections | `network_server` | 41 | 23 | not yet (T2c) |
+| 6 | `server`: the server socket and its connections | `network_server` | 41 | 24 | not yet (T2c) |
 | 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 34 | 24 | not yet (T1e) |
 | 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 20 | not yet (T2b) |
 
-The counts were measured with the model generator of commit `01f3532a4`. `udp-functions-20.2.1.json` has the
+The counts were measured with the model generator of commit `8af4d20f4`. `udp-functions-20.2.1.json` has the
 current value for each function. The
 [work plan](../plans/lean-vulnerability-determination.md) lists the work items named in the last column.
 
@@ -170,22 +170,40 @@ One case is left out: the server's own logger can send log lines to remote admin
 code while a UDP function is logging. The contracts assume that this does not happen.
 
 Facts that a class guarantees through its own code, such as a read position that stays inside its buffer, are
-separate assumptions with `component_owner` as guarantor. Each lists every function that can write the state
-it describes. These are meant to be proved in Lean later.
+separate assumptions with `component_owner` as guarantor. Each lists every function that writes the state it
+describes through a pointer, reference or object of the class, or copies onto memory that a member points to.
+The tool finds these in the compiler's output, and stops if it finds none for a member. A copy into a plain
+byte array that holds such an object has no class in that output, so the assumption itself names who makes
+one. These assumptions are meant to be proved in Lean later.
+
+Each of these facts also names the functions that make it true, keep it and end it. The hand-written part
+gives the exceptions, and the tool fills in the rest:
+
+- `established` lists the functions that make the fact true, of any class. Every other constructor or
+  destructor of the classes in `state` ends it, and every other method keeps it.
+- `ended` and `kept` add functions, also from other classes. `classes` replaces the classes in `state`.
+- A name without template arguments stands for every instance.
+- Some functions reach the object through an argument or their result instead of `this`. If the fact must hold
+  when such a function is called, a `[[require]]` with `wording = true` says it in that function's words. If
+  the function only makes or keeps it, the assumption says it under `wordings`, as pairs of a name and an
+  expression.
+
+A `[[require]]` with `confirms_only = true` states a limit that only the order of calls keeps. A
+counterexample has to respect it, but a proof cannot use it.
 
 ## What cannot be modeled yet
 
-101 of the 330 functions have no usable model. A function can need several of these.
+95 of the 330 functions have no usable model. A function can need several of these.
 
 | Missing in the generator | Functions that need it | Where |
 |---|---|---|
 | Calls through a function pointer | 49 | Ring buffer callback, the server's callbacks, comparison functions for sorting |
-| Global variables that change | 43 | Huffman coder and log files of `CNetBase`: everything that sends or unpacks a packet |
-| Global variables of another file | 25 | Configuration, UUID manager, constants |
-| Two compiler intrinsics | 19 | `std::to_chars` in `str_format`, `std::advance` in searching and sorting |
+| Global variables that change | 48 | Huffman coder and log files of `CNetBase`: everything that sends or unpacks a packet. Configuration, UUID manager |
 | Loading a pair of 64-bit values | 13 | UUIDs and MD5 sums returned by value |
 | Recursion | 10 | Building the Huffman tree, extended item types of snapshots |
+| A compiler intrinsic that counts zero bits | 8 | `std::to_chars` in `str_format` |
 | Integers converted to pointers | 3 | Setting up the Huffman coder |
+| Global variables of the C++ library | 3 | Sorting in the Huffman coder |
 | Structures passed by value to outside functions | 3 | Creating sockets |
 
 ## Regenerating

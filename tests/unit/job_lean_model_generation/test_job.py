@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
 from appsec_review.lean.determination.component import ComponentContract
@@ -17,6 +18,7 @@ from appsec_review.lean.determination.identity import OutsideSource
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.extract import library
 from appsec_review.lean.saved_capture import load_capture
+from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.job_lean_model_generation import fakes
 from tests.unit.job_lean_model_generation.fakes import FakeLean, FakeNative
 from tests.unit.job_lean_model_generation.harness import Outcome, identity_of, run_job, save_round
@@ -24,6 +26,7 @@ from tests.unit.job_lean_model_generation.harness import Outcome, identity_of, r
 NAME = "packets"
 A = "low and 1\nnext call low\nprint call puts\n"
 FILES = {"a.c": A, "b.c": "other and 7\n"}
+CALLS = {"a.c": "low and 1\nnext call low\n", "b.c": "other and 7\nlast call other\n"}
 ENTRIES = ("low", "next", "print")
 CHANGED_IMAGE = OutsideSource("build-image:2", hashlib.sha256(b"another image").hexdigest())
 
@@ -184,14 +187,59 @@ def test_a_broken_support_library_fails_the_component(bench: Bench) -> None:
     assert not got.has("lean_model_manifest") and got.has("lean_snapshot_inventory")
 
 
-def test_boundary_functions_get_an_assumption_instead_of_a_model(bench: Bench) -> None:
-    contract = bench.contract(entries=("next",))
-    settings = f'boundary_functions = [{{ contract_id = "{NAME}", functions = ["low"] }}]'
-    got = bench.run({NAME: contract}, settings=settings)
+def test_the_contract_and_the_setting_name_the_functions_left_to_an_assumption(bench: Bench) -> None:
+    contract = fakes.describing(bench.contract(entries=("next", "last"), files=CALLS), "low")
+    settings = f'boundary_functions = [{{ contract_id = "{NAME}", functions = ["other"] }}]'
+    got = bench.run({NAME: contract}, CALLS, settings)
 
-    assert set(functions_of(got)) == {"next"} and got.component(NAME)["boundary_functions"] == ["low"]
-    assert "external:low" in {row.assumption_id for row in manifest_of(got).generated_assumptions}
-    assert "low" in functions_of(bench.run({NAME: contract}))
+    assert set(functions_of(got)) == {"next", "last"} and got.messages == ""
+    assert got.component(NAME)["boundary_functions"] == [
+        {"symbol": "low", "source": "contract"}, {"symbol": "other", "source": "setting"}]
+    assert {row.symbol for row in manifest_of(got).boundary_functions} == {"low", "other"}
+    assert set(functions_of(bench.run({NAME: contract}, CALLS))) == {"next", "last", "other"}
+
+
+def test_a_model_that_only_needs_an_assumption_is_reported_with_its_id(bench: Bench) -> None:
+    files = {"a.c": "low asm\nnext call low\nwait asm\n"}
+    got = bench.run({NAME: bench.contract(files, ("next", "wait"))}, files)
+
+    rows = {row["function_id"].split(":")[0]: row for row in got.component(NAME)["not_modeled"]}
+    assert rows["next"]["missing_assumptions"] == [{"assumption_id": "external:low", "symbol": "low"}]
+    assert "With the assumption external:low (a.c), it would have a model." in rows["next"]["detail"]
+    assert rows["wait"]["missing_assumptions"] == [] and "external:low" in got.messages
+
+
+def test_a_contract_that_describes_its_own_function_is_refused(bench: Bench) -> None:
+    got = bench.run({NAME: fakes.describing(bench.contract(), "low")})
+    assert got.component(NAME)["status"] == "failed" and not got.has("lean_model_manifest")
+    assert "low:" in got.messages and "is a function of the contract" in got.messages
+
+
+@pytest.mark.parametrize("before, after, expected", [
+    ((), ("low",), {"low": "retired", "next": "regenerated", "last": "reused", "other": "reused"}),
+    (("low",), (), {"low": "generated", "next": "regenerated", "last": "reused", "other": "reused"}),
+], ids=["added", "removed"])
+def test_an_assumption_that_comes_or_goes_replaces_the_models_it_affects(
+        bench: Bench, before: tuple[str, ...], after: tuple[str, ...], expected: dict[str, str]) -> None:
+    contract = bench.contract(CALLS, ("next", "last"))
+    first = bench.run({NAME: fakes.describing(contract, *before)}, CALLS)
+    got = bench.run({NAME: fakes.describing(contract, *after)}, CALLS, save_round(first, NAME, bench.folder))
+
+    assert by_name(got.dispositions(NAME)) == expected
+
+
+def test_a_run_keeps_the_job_only_while_the_contracts_are_the_same(bench: Bench) -> None:
+    contract = bench.contract()
+    run_root = bench.run({NAME: contract}).out.parents[4]
+    config = load_config(bench.folder / "appsec-review.toml")
+
+    def planned() -> Any:
+        return ResumePlanner(config, run_root, (job_module.build_job(),), "none").plan(emit_event=False)[0]
+
+    assert planned().action == "REUSE"
+    path = bench.folder / "data" / "lean" / "components" / f"{NAME}.json"
+    path.write_text(json.dumps(fakes.describing(contract, "puts")), encoding="utf-8")
+    assert planned().action == "RUN" and "input identity changed" in planned().reasons
 
 
 def test_a_boundary_function_the_build_does_not_have_fails_the_component(bench: Bench) -> None:

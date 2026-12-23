@@ -20,7 +20,7 @@ from tests.unit.lean_determination.examples import freeze
 
 
 def tasks(root: Path, **changes: Any) -> tuple[CheckTask, ...]:
-    """The question about one statement, then the one about the assumption it uses."""
+    """The question about one statement, then the two about the assumption it uses."""
     claim = finding(**changes)
     return questions_about(code(root), {claim.claim_id: claim}, [freeze(target(), claim)]).tasks
 
@@ -64,9 +64,9 @@ def test_only_the_same_checker_keeps_an_earlier_answer(tmp_path: Path) -> None:
     first = answered(agent, asked, (), Model(lambda _: says()))
     checks = tuple(row.check for row in first.replies if row.check is not None)
     again, changed = Model(lambda _: says()), Model(lambda _: says())
-    assert len(checks) == 2
-    assert len(answered(agent, asked, checks, again).kept) == 2 and again.requests == []
-    assert answered(another_model(agent), asked, checks, changed).kept == () and len(changed.requests) == 2
+    assert len(checks) == 3
+    assert len(answered(agent, asked, checks, again).kept) == 3 and again.requests == []
+    assert answered(another_model(agent), asked, checks, changed).kept == () and len(changed.requests) == 3
 
 
 def test_the_worse_of_two_earlier_answers_stands(tmp_path: Path) -> None:
@@ -78,19 +78,19 @@ def test_the_worse_of_two_earlier_answers_stands(tmp_path: Path) -> None:
 
 
 def test_a_rewritten_statement_is_a_new_try_until_the_finding_changes(tmp_path: Path) -> None:
-    statement, assumption = tasks(tmp_path)
+    statement, *about_the_assumption = tasks(tmp_path)
     earlier = ask(checker(), statement, attempt=2, infer=Model(lambda _: says("no"))).check
     assert earlier is not None and statement.subject is CheckSubject.LEAN_STATEMENT
     rewritten = replace(statement, subject_sha256="f" * 64)
-    (other_finding, _) = tasks(tmp_path, statement="parse reads two bytes past a short packet.")
+    other_finding, *_ = tasks(tmp_path, statement="parse reads two bytes past a short packet.")
     assert attempt_of(statement, [earlier]) == 2
     assert attempt_of(rewritten, [earlier]) == 3
     assert attempt_of(other_finding, [earlier]) == 1
-    assert attempt_of(assumption, [earlier]) == 1
+    assert [attempt_of(row, [earlier]) for row in about_the_assumption] == [1, 1]
 
 
 def test_tries_from_before_a_change_of_the_code_no_longer_count(tmp_path: Path) -> None:
-    statement, _ = tasks(tmp_path)
+    statement, *_ = tasks(tmp_path)
     third = ask(checker(), statement, attempt=3, infer=Model(lambda _: says("no"))).check
     assert third is not None
     restarted = replace(third, subject_sha256="e" * 64, attempt=1)
@@ -98,7 +98,7 @@ def test_tries_from_before_a_change_of_the_code_no_longer_count(tmp_path: Path) 
 
 
 def test_the_caller_decides_whether_an_earlier_claim_was_the_same_finding(tmp_path: Path) -> None:
-    (statement, _), (reworded, _) = tasks(tmp_path), tasks(tmp_path, statement="parse reads past a short packet.")
+    (statement, *_), (reworded, *_) = tasks(tmp_path), tasks(tmp_path, statement="parse reads past a short packet.")
     earlier = ask(checker(), statement, infer=Model(lambda _: says("no"))).check
     assert earlier is not None
     assert attempt_of(replace(reworded, subject_sha256="f" * 64), [earlier], lambda *_: True) == 2

@@ -136,6 +136,11 @@ positive removed, so the finding counts as undecided. If the issue is real, it c
 This applies to CBMC and ESBMC as well. The proof can still be about one function, provided that its
 assumptions hold in every program.
 
+The pipeline applies this through the list of programs in each contract. If that list is empty, or the callers
+in one of its programs were not checked, the finding is undecided with the reason `callers_not_covered`. The
+pipeline cannot tell that a contract left a program out. So before scoring, each list is compared with the
+programs named in the registered entry lists, and a refutation that misses one gets an evidence problem.
+
 ### Keeping the DDNet sources apart
 
 Each DDNet source has its own list, label file and results. A defect found by more than one source is
@@ -224,7 +229,8 @@ The evaluator is an agent, and no person reviews its labels before scoring. Thes
 judgement:
 
 - **Running the code comes first.** Each label records whether it rests on a native run or only on
-  reading the source. Results are reported for the two groups separately.
+  reading the source. Results are reported for the two groups separately. The harder cases have no such
+  breakdown, because their rules already fix which labels need a run.
 - **A second agent labels what was only read.** It sees the published list and the source, and nothing
   the evaluator wrote. A label based on reading is certain only if both agree. If they disagree and a
   run cannot settle it, the label is a judgment call. The number of disagreements is reported.
@@ -495,9 +501,19 @@ A refutation may rest on facts about the target's own code. The rule depends on 
 |---|---|---|
 | An object's own state | The stored size never exceeds the buffer | The finding is undecided |
 | Callers, including which thread calls | Every caller passes at least four bytes | The refutation stands and is labelled |
+| What another function of the target does | `uncompress` writes no more than the given size | The refutation stands and is labelled |
 
 "Judged" means the checking agent read the source and answered yes. A no or "cannot tell" still leaves
 the finding undecided. Facts about things outside the target, such as the C library, are not affected.
+
+- **The callers label goes by what a fact is about**, not by its name. A contract can file a fact about callers
+  as a fact about the environment, such as the range of a size they pass. It gets the label all the same.
+- **A described function** is one that the target compiles itself and the proof does not look into. A contract
+  can describe such a function in words and conditions instead of having it modelled. Bundled libraries such as
+  zlib are part of the target. The C library, and code compiled from system headers, are not.
+- **The scorer finds described functions itself**, from the record of which compiled functions the models leave
+  out. A contract may file such a description as a library fact that nobody judged. It gets the label anyway,
+  and so does a function whose source the record doesn't show.
 
 **Labelled refutations count in full**, in both verdicts and in the results on the harder cases. One
 that is correct counts as a false positive removed. One that dismisses a real issue counts as a wrong
@@ -505,10 +521,12 @@ refutation. They are also reported apart:
 
 - their number and how many were wrong, with the exact 95% range, beside the same figures for all other
   refutations. Callers and other threads are shown apart, so a refutation has either label, both or neither.
+- refutations that rest on a described function, in a table of their own. It gives the same figures for each
+  function, with its source path. One helper, such as an assertion handler, may be behind most of them.
 - next to each verdict, what the result would be if every refutation that rests on judged callers were left
-  undecided. This never replaces the verdict. It shows how far the result depends on judged callers instead
-  of proof. Threads are left out of this comparison, because every generated model assumes that no other
-  thread interferes.
+  undecided, and separately if every one that rests on a described function were. Neither replaces the
+  verdict. They show how far the result depends on judgment instead of proof. Threads are left out of this
+  comparison, because every generated model assumes that no other thread interferes.
 
 **CBMC and ESBMC follow the same rule.**
 
@@ -518,6 +536,8 @@ refutation. They are also reported apart:
   the report says how often this happened to each tool.
 - A refutation that relies on callers stands and is labelled. So does one that relies on no other thread
   interfering, which every harness with a single thread does.
+- A refutation gets the described-function label if its harness replaces a function that the target compiles
+  itself, or leaves it without a body. The answer names each such function and its source path.
 - A harness does not say which kind each of its conditions is. An agent that has not seen the labels
   sorts them before the tool runs. If it is unclear, the condition counts as being about callers, so
   that doubt cannot help the pipeline.
@@ -563,6 +583,18 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
   In ESBMC, every game server and app file fails on the JSON or HTTP library it includes. The ESBMC session
   does not plan to change this, so both folders are recorded as gaps, like `store.cpp`. CBMC reads almost
   none of this code, so its own row says little about bounded checking in general. Read the combined row.
+
+  The same check on the code of the harder cases (`944563f`), without test programs. Here each game server
+  header was also tried by itself, because a harness can include one header without the rest:
+
+  | Code | ESBMC | CBMC |
+  |---|---|---|
+  | `src/` | 16 of 18 files, all but `store.cpp` and `script.cpp` | 1 of 18, the C file |
+  | `gameserver/src/` | 8 of 13 | 0 of 13 |
+  | `app/src/` | 0 of 12 | 0 of 12 |
+
+  `script.cpp` holds small parsing helpers that other files call. ESBMC treats them as functions without a
+  body, so the rule for those functions applies.
 - **When a tool cannot read the code**, a lead for the pipeline may only mean that the tool could not open
   the file. The report gives the number of findings each method could read. Beside each result against
   the best non-Lean check, it also gives the lead for only the findings that CBMC or ESBMC could read.
@@ -856,8 +888,12 @@ The bundles hold the answers about input limits and test setup described in
 [What a confirmation needs](#what-a-confirmation-needs), and the scorer reads them from there. A run that
 put nothing in place itself counts as having passed the setup check.
 
-The bundles say which assumptions were judged and not proved. The scorer takes the labels for callers and
-other threads from there.
+The bundles say which assumptions were judged and not proved, what each is about, and which compiled functions
+the models leave out. The scorer takes the labels for callers, other threads and described functions from
+there. Answers from CBMC and ESBMC state them as `judged_callers`, `judged_threads` and `described`.
+
+The report also counts why findings were left undecided, for each method, and lists who had seen a finding list
+before the pipeline ran on it.
 
 A refutation that leaves out one of the DDNet programs is recorded as an evidence problem of that answer.
 The scorer then counts it as undecided, and as a wrong refutation if the issue is real.
@@ -869,6 +905,12 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 - Smoke C++ labels rest partly on the evaluator's own reading of the source.
 - The checking agent can be wrong, and may be wrong in the same way as the agent that wrote the
   statement. An acceptance that happens to match the label does not show that the check was done well.
+- **The design session had read the registered Smoke C++ list**, with finding texts and places but no labels,
+  before it converted all contracts to the new format on 2026-12-22 and 2026-12-23. The contract authors have not
+  read the list and are checking the converted facts. The Smoke C++ result is therefore less blind than the
+  DDNet result.
+- The test with planted false facts covers callers only. Nothing measures how often the checking agent accepts a
+  wrong description of a function.
 - Labels, statements and checks all come from agents. See
   [what that weakens](#no-human-checks-the-labels).
 - A refutation covers the reported failure under the stated assumptions. It does not show that the
@@ -879,9 +921,9 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
   outside input, but no whole-program run confirmed it.
 - The confirmation standard depends on the entry lists. An entry missing from a list leaves some real
   findings undecided, for the pipeline and the baselines alike.
-- Neither CBMC nor ESBMC can read the Smoke C++ game server or app, which hold 24 of the 36 harder cases.
-  There the best non-Lean check is sanitizers alone, and they cannot refute. A lead for the pipeline on those
-  cases does not show that Lean beats bounded checking.
+- Neither CBMC nor ESBMC can read the Smoke C++ app, which holds 12 of the 36 harder cases, or 5 of the 13 game
+  server files. There the best non-Lean check is sanitizers alone, and they cannot refute. A lead for the
+  pipeline on those cases does not show that Lean beats bounded checking.
 - GitHub's results are a local reproduction and may differ from what DDNet's developers see.
 - The CBMC and ESBMC results depend on the skill of the session writing their harnesses, as the pipeline does on
   its own authors. The budgets are not equal: the pipeline also had build time.
@@ -916,3 +958,10 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | **Deviation, harder cases.** The list had been pushed to the shared branch at 01:08:27. Deleted it there, kept its hash, and said who could have seen it. The cases stay the same | As above |
 | 2026-12-23 | **Deviation, registered Smoke C++ list.** The session that writes the recursion model searched `data/lean` for "674" at 01:04:58 and saw one line of the list: that it has an entry with CWE-674. By its own account it saw no function, place or description and did not open the file. Its recursion model had been committed at 00:37:43 (`07b5f44b4`). CWE-674 has no statement template, so such findings are undecided either way. The list stays as registered | As above |
 | 2026-12-23 | Labelled refutations that rest on judged callers apart from those that rest on no other thread interfering. Every generated model assumes the second, so one shared label would have marked every refutation. Outcomes and thresholds are unchanged | As above |
+| 2026-12-23 | Checked which files at `944563f` CBMC and ESBMC can read. ESBMC reads 8 of the 13 game server files by themselves, so corrected the limit that said it could read none of the game server. Rules and thresholds are unchanged | As above. The source-reading model was answering the harder cases |
+| 2026-12-23 | Registered the hash of the source-reading model's answers on the 36 harder cases, before comparing them with the labels. Two model sessions read 18 cases each, in list order, from source without history, `openapi.yaml` or `design.md`. Their tool calls were checked afterwards: each read only its own folder and ran no command | As above |
+| 2026-12-23 | The report no longer splits the harder cases by whether a label rests on a run. Their second-label file says how the second agent decided, and the scorer had shown that as what the label rests on. No verdict or count uses the split | The source-reading model's answers had been scored on all three lists, in private. Nothing else |
+| 2026-12-23 | Fixed how refutations count that rest on a function of the target which was described and not modelled, or, for CBMC and ESBMC, replaced or left without a body. They count in full, are listed by function, and each verdict also shows its result without them. Thresholds are unchanged | The source-reading model's answers had been scored on all three lists, in private. Nothing else |
+| 2026-12-23 | The callers label now goes by what a fact is about. Before, only facts filed as a caller's duty got it, and contracts also file facts about callers under the environment. Outcomes and thresholds are unchanged | As above |
+| 2026-12-23 | Named the undecided reason `callers_not_covered` and the comparison of each contract's programs with the entry lists. The rule itself is unchanged. The report now counts the reasons for undecided findings | As above |
+| 2026-12-23 | **Exposure, registered Smoke C++ list.** The design session had read the list, without labels, before it converted the contracts. This is now under Limits. The session that compares models with the native code opened no file in `data/lean/evaluation/`. It saw file names and line counts, and a script of the design session (2026-12-22, 21:12 UTC) with a line that opens the list. The output it saw held no list contents. `registry.json` now records who saw what, and the report prints it | As above |

@@ -63,10 +63,11 @@ _KEPT_BY_THESE = ("Between calls, is this condition always true because of the l
                   "anything uses it after an ending function and before a function makes it true again. Answer no as "
                   "well if a wording listed for one function says something else than the condition does, or says it "
                   "of another object.")
-_NOT_OBJECT_STATE = ("Take the listed facts about objects as given. Is the first condition then true because of what "
-                     "its guarantor does, and never because of what other code left in an object, a buffer or a global "
-                     "variable in an earlier call? The arguments a caller passes, and the order in which it makes its "
-                     "calls, are things the caller does.")
+_NOT_OBJECT_STATE = ("Take the listed facts about objects as given. Does the guarantor alone then make every part of "
+                     "the first condition true, by what it passes, by what it prepares for this one call, or by when "
+                     "it calls? Answer no if a part is true only because one function of this program stored something "
+                     "in an object or a global variable and a later call finds it there, even if the words describe "
+                     "that as a duty to call the first function before the second.")
 _REAL_ANSWER = "Can this function, as documented, really give this answer when it is called with these arguments?"
 _IN_SOURCE = frozenset({AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY})
 _SHARED = frozenset({CheckSubject.ASSUMPTION, CheckSubject.ASSUMPTION_KIND, CheckSubject.INPUT_LIMITS,

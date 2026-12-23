@@ -62,6 +62,8 @@ COMBINED = "best_non_lean"
 FIX_HISTORY, GITHUB, HARDER = "fix_history", "github_default", "harder_cases"
 READING = "model_reading"
 JUDGED = {"callers": (True, False), "threads": (False, True), "both": (True, True), "neither": (False, False)}
+RESTS_ON: dict[str, Callable[[Answer], bool]] = {
+    "judged_callers": lambda row: row.judged_callers, "described_functions": lambda row: bool(row.described)}
 _RIVALS = {COMBINED: "the best non-Lean check", READING: "a model reading the source",
            "existing_review": "the existing AI review"}
 CAUSES = ("wrong_statement_accepted", "false_assumption_accepted", "model_differs_from_code",
@@ -380,10 +382,27 @@ def refutation_errors(cases: Iterable[Case], method: str) -> dict[str, Any]:
         for kind, flags in JUDGED.items())}
 
 
-def without_judged_callers(item: FindingSet) -> FindingSet:
-    """The same answers, with every refutation that rests on judged callers left undecided."""
+def described_errors(cases: Iterable[Case], method: str) -> dict[str, Any]:
+    """How many refutations were of real issues, by whether they rest on a described function of the target.
+
+    ``functions`` gives the same for each of those functions. One refutation can rest on several.
+    """
+    rows = [(case.label.label == REAL, answer.described) for case in cases if case.label.scored
+            and (answer := case.answers.get(method)) is not None and answer.outcome == REFUTED]
+
+    def wrong(chosen: Callable[[tuple[str, ...]], bool]) -> dict[str, Any]:
+        part = [real for real, described in rows if chosen(described)]
+        return _rate(sum(part), len(part))
+
+    return {"described": wrong(bool), "none": wrong(lambda described: not described), "functions": {
+        name: wrong(lambda described, name=name: name in described)  # type: ignore[misc]
+        for name in sorted({name for _, described in rows for name in described})}}
+
+
+def left_undecided(item: FindingSet, rests: Callable[[Answer], bool]) -> FindingSet:
+    """The same answers, with every refutation that ``rests`` picks left undecided."""
     def changed(row: Answer) -> Answer:
-        return replace(row, outcome=UNDECIDED) if row.outcome == REFUTED and row.judged_callers else row
+        return replace(row, outcome=UNDECIDED) if row.outcome == REFUTED and rests(row) else row
 
     return replace(item, cases=tuple(replace(
         case, answers={name: changed(row) for name, row in case.answers.items()},
@@ -727,8 +746,10 @@ def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
         for method in (PIPELINE, *REFUTING_TOOLS):
             wider = refutation_errors(cases, method)
             if any(row["of"] for row in wider.values()):
-                result.append({"lists": name, "method": method, "all": wider, "certain": refutation_errors(
-                    (case for case in cases if case.label.certain), method)})
+                certain = [case for case in cases if case.label.certain]
+                result.append({"lists": name, "method": method, "all": wider,
+                               "certain": refutation_errors(certain, method), "described": {
+                                   "all": described_errors(cases, method), "certain": described_errors(certain, method)}})
     return result
 
 
@@ -751,14 +772,17 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
          "accepted_by_check": _refutation_state(case.answers[PIPELINE]) == "accepted",
          "judged": next(kind for kind, flags in JUDGED.items() if flags == (
              case.answers[PIPELINE].judged_callers, case.answers[PIPELINE].judged_threads)),
+         "described": list(case.answers[PIPELINE].described),
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
         for item in sets for case in item.cases if wrongly_dismissed(case, PIPELINE)]
     result["refutations"] = _refutations(sets)
     result["verdicts"] = _verdicts(sets, tested["wrong"])
-    judged = any(row["all"][kind]["of"] for row in result["refutations"] for kind in ("callers", "both"))
-    without = _verdicts([without_judged_callers(item) for item in sets], tested["wrong"]) if judged else {}
-    for name, row in result["verdicts"].items():
-        row["without_judged_callers"] = without.get(name)
+    refuted = [row for item in sets for case in item.cases for row in case.answers.values() if row.outcome == REFUTED]
+    for kind, rests in RESTS_ON.items():
+        without = _verdicts([left_undecided(item, rests) for item in sets], tested["wrong"]) if any(
+            map(rests, refuted)) else {}
+        for name, row in result["verdicts"].items():
+            row[f"without_{kind}"] = without.get(name)
     return result
 
 
@@ -801,6 +825,10 @@ def _read_labels(entry: Mapping[str, Any], known: Mapping[str, Any], folder: Pat
         if second_sha != known.get("second_labels_sha256"):
             raise ValueError(f"the second labels of {entry['list_id']} are not the registered ones")
         labels, different = apply_second_labels(labels, second)
+    if known["source"] == HARDER:
+        # That file says how the second agent decided. The rules fix what these labels rest on: a run for each
+        # real case and an argument from the source for each other one, so this breakdown would repeat the label.
+        labels = {key: replace(label, evidence_kind=None) for key, label in labels.items()}
     return {key: labels[key] for key in ids}, different
 
 
@@ -859,7 +887,10 @@ def score_manifest(path: Path, root: Path) -> dict[str, Any]:
               for row in manifest.get("causes", [])}
     corrections = manifest.get("corrections", [])
     sets, disagreements = load_sets(manifest, path.parent, root)
+    shown = {item.list_id for item in sets}
+    exposures = [row for row in _load(root / REGISTRY_PATH)[0].get("exposures", []) if row["list_id"] in shown]
     result = {"schema": SCORE_SCHEMA, "second_label_disagreements": disagreements, "corrections": corrections,
+              "exposures": exposures,
               **score(sets, planted=planted, causes=causes), "with_corrected_labels": None}
     if corrections:
         corrected, _ = load_sets(manifest, path.parent, root, corrections)

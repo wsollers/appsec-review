@@ -1,4 +1,4 @@
-"""tools/ddnet/udp_model.py states what an outside function does under every ID that the manifest gives it."""
+"""tools/ddnet/udp_model.py states outside functions under every ID, and lists who writes the state of a class."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -43,6 +43,80 @@ def test_calls_with_other_arguments_get_the_same_statement_under_their_own_id(ud
 
     assert [ExternalAssumption.from_mapping(row) for row in rows] == [
         replace(log, assumption_id="external:log/0123456789")]
+
+
+def method(name: str, size: int) -> SimpleNamespace:
+    pointer = SimpleNamespace(name="this", attrs={"dereferenceable": size, "align": 8})
+    return SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name + str(size)),
+                           parameters=[("this_", "Ptr", pointer)], code=SimpleNamespace(params=[pointer]))
+
+
+def test_instances_of_a_template_with_different_sizes_get_one_object_assumption_each(udp_model, monkeypatch):
+    functions = [method("CRing<int, 8>::First()", 104), method("CRing<int, 16>::First()", 112),
+                 method("CList::First()", 80)]
+    monkeypatch.setattr(udp_model, "points_to_const", lambda *_: False)
+    program = SimpleNamespace(by_key={f.row.key: ("unit", f.row.key) for f in functions},
+                              project=SimpleNamespace(units={"unit": SimpleNamespace(module=None)}))
+    writer = udp_model.ContractWriter(SimpleNamespace(functions=functions, program=program, members=SimpleNamespace(value=str)),
+                                      {"id": "ring", "macros": {}})
+
+    named = [row["assumption_ids"] for f in functions for row in writer.objects(f)]
+
+    assert named == [["OBJECT-CRing-104"], ["OBJECT-CRing-112"], ["OBJECT-CList"]]
+    assert "104 live bytes" in writer.known["OBJECT-CRing-104"]["statement"]
+    assert "112 live bytes" in writer.known["OBJECT-CRing-112"]["statement"]
+
+
+def test_a_fact_names_the_functions_that_make_keep_and_end_it(udp_model, monkeypatch):
+    names = {"CRing::CRing": [], "CRing::Init": [], "CRing::First": [], "CRing::Swap": ["pOther"], "CRing::operator=": ["x0"],
+             "CList<int>::Take": ["pRing"], "CList<int>::First": []}
+    pointer = SimpleNamespace(name="", attrs={})
+    functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name), role="internal",
+                                 parameters=[(item, "Ptr", pointer) for item in ("this_", *more)],
+                                 code=SimpleNamespace(params=[])) for name, more in names.items()]
+    program = SimpleNamespace(by_key={name: ("unit", name) for name in names},
+                              project=SimpleNamespace(units={"unit": SimpleNamespace(module=None)}))
+    fact = {"id": "ROOM", "kind": "data_invariant", "state": ["CRing.m_Size"], "established": ["CRing::Init"],
+            "ended": ["CRing::operator="], "kept": ["CList::Take"]}
+    both = "1 ≤ u32(this_) ∧ 1 ≤ u32(pOther)"
+    monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
+    writer = udp_model.ContractWriter(
+        SimpleNamespace(functions=functions, program=program, members=SimpleNamespace(value=str)),
+        {"id": "ring", "macros": {}, "assumption": [fact], "require": [
+            {"id": "room", "of": "CRing::First", "text": "", "lean": "1 ≤ u32(this_)", "assumption": "ROOM"},
+            {"id": "room", "of": "CRing::Swap", "text": "", "lean": both, "assumption": "ROOM", "wording": True}]})
+
+    assert [row["lean_expr"] for f in functions for row in writer.preconditions(f)] == ["1 ≤ u32(this_)", both]
+    assert writer.formal_text("ROOM", fact) == "1 ≤ u32(this_)"
+    assert writer.keepers(fact) == {
+        "classes": ["CRing"], "established_by": ["CRing::Init"], "kept_by": ["CRing::First", "CRing::Swap", "CList<int>::Take"],
+        "ended_by": ["CRing::CRing", "CRing::operator="], "wordings": [{"function_id": "CRing::Swap", "lean_expr": both}]}
+    assert writer.keepers({**fact, "classes": ["CList", "COther"]})["classes"] == ["CList<int>", "COther"]
+    with pytest.raises(SystemExit, match="does not have: .*CRing::Grow"):
+        writer.keepers({**fact, "ended": ["CRing::Grow"]})
+
+
+def test_a_fact_is_said_in_the_words_of_a_function_that_makes_it_true(udp_model, monkeypatch):
+    pointer = SimpleNamespace(name="", attrs={})
+    functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name), role="internal",
+                                 parameters=[(item, "Ptr", pointer) for item in names], returns=returns)
+                 for name, names, returns in (("CRing::First", ["this_"], "Ptr"), ("CRing::~CRing", ["this_"], "Unit"),
+                                              ("CMaker::Fill", ["this_", "pMemory"], "BitVec 32"),
+                                              ("CMaker::Make", ["this_"], "Ptr"))]
+    monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
+    writer = udp_model.ContractWriter(SimpleNamespace(functions=functions, members=SimpleNamespace(value=str)),
+                                      {"id": "ring", "macros": {}})
+    fact = {"id": "ROOM", "state": ["CRing.m_Size"], "established": ["CMaker::Fill", "CMaker::Make"]}
+    fill, make = ["CMaker::Fill", "1 ≤ u32(pMemory)"], ["CMaker::Make", "result = null ∨ 1 ≤ u32(result)"]
+
+    kept = writer.keepers({**fact, "wordings": [fill, make]})
+
+    assert kept["classes"] == ["CRing"] and kept["established_by"] == ["CMaker::Fill", "CMaker::Make"]
+    assert kept["wordings"] == [{"function_id": name, "lean_expr": text} for name, text in (fill, make)]
+    with pytest.raises(SystemExit, match="neither make nor keep it: .*CRing::~CRing"):
+        writer.keepers({**fact, "wordings": [["CRing::~CRing", "1 ≤ u32(this_)"]]})
+    with pytest.raises(SystemExit, match="ROOM in the words of CRing::First: "):
+        writer.keepers({**fact, "wordings": [["CRing::First", "1 ≤ u32(result)"]]})
 
 
 NESTED = """
@@ -98,3 +172,126 @@ def test_a_structure_passed_by_value_is_a_live_copy_apart_from_the_object(
     row = list(writer.objects(function))[-1]
 
     assert (row["precondition_id"], row["assumption_ids"], row["lean_expr"]) == ("value-Part", [key], formal)
+
+
+def test_the_part_of_others_in_a_fact_that_a_class_keeps_has_no_expression_of_its_own(udp_model, nested):
+    function = SimpleNamespace(component="part", row=SimpleNamespace(qualified_name="CPart::Send", key="f"),
+                               parameters=[("this_", "Ptr", SimpleNamespace(name="this", attrs={}))],
+                               code=SimpleNamespace(params=[SimpleNamespace(name="this", attrs={})]))
+    kept = {"id": "SOCKET", "kind": "data_invariant"}
+    duty = {"id": "SOCKET-OPEN", "kind": "caller_obligation", "ambient": True}
+    order = {"id": "OPENED-FIRST", "kind": "caller_obligation"}
+    unused = {"id": "UNUSED", "kind": "caller_obligation", "ambient": True}
+    writer = udp_model.ContractWriter(
+        SimpleNamespace(functions=[function], members=SimpleNamespace(value=str),
+                        program=SimpleNamespace(by_key={"f": ("unit", "f")}, project=nested)),
+        {"id": "part", "macros": {}, "assumption": [kept, duty, order, unused], "require": [
+            {"id": "socket", "of": "CPart::Send", "text": "The socket is open.", "lean": "writable(ptr(this_), 1)",
+             "assumption": ["SOCKET", "SOCKET-OPEN"]},
+            {"id": "opened", "of": "CPart::Send", "text": "Open came first.", "lean": "ptr(this_) ≠ null",
+             "assumption": "OPENED-FIRST", "confirms_only": True}]})
+
+    socket, opened = writer.preconditions(function)
+
+    assert (socket["assumption_ids"], socket.get("confirms_only")) == (["SOCKET", "SOCKET-OPEN"], None)
+    assert opened["confirms_only"] is True
+    assert writer.formal_text("SOCKET", kept) == socket["lean_expr"]
+    assert writer.formal_text("SOCKET-OPEN", duty) is None
+    with pytest.raises(SystemExit, match="UNUSED supports no precondition"):
+        writer.formal_text("UNUSED", unused)
+
+
+#: ``CStore::CHolder`` has a pointer to a ``CSnap``.
+STORE = """
+%"class.CStore::CHolder" = type { ptr, i32 }
+%class.CSnap = type { i32, i32 }
+%class.CPart = type { i32, i32 }
+%class.COwner = type { i32, i32, %class.CPart, i32 }
+
+define void @setSize(ptr %h) !dbg !30 {
+  %h.addr = alloca ptr, align 8
+  store ptr %h, ptr %h.addr, align 8
+  call void @llvm.dbg.declare(metadata ptr %h.addr, metadata !31, metadata !DIExpression()), !dbg !32
+  %0 = load ptr, ptr %h.addr, align 8
+  %m = getelementptr inbounds %"class.CStore::CHolder", ptr %0, i32 0, i32 1
+  store i32 1, ptr %m, align 8
+  ret void
+}
+
+define void @fill(ptr %h, ptr %from) !dbg !33 {
+  %h.addr = alloca ptr, align 8
+  store ptr %h, ptr %h.addr, align 8
+  call void @llvm.dbg.declare(metadata ptr %h.addr, metadata !34, metadata !DIExpression()), !dbg !35
+  %0 = load ptr, ptr %h.addr, align 8
+  %m = getelementptr inbounds %"class.CStore::CHolder", ptr %0, i32 0, i32 0
+  %1 = load ptr, ptr %m, align 8
+  call void @llvm.memcpy.p0.p0.i64(ptr align 4 %1, ptr align 4 %from, i64 8, i1 false)
+  ret void
+}
+
+define void @assign(ptr %o, ptr %from) !dbg !36 {
+  %m = getelementptr inbounds %class.COwner, ptr %o, i32 0, i32 0
+  call void @llvm.memcpy.p0.p0.i64(ptr align 4 %m, ptr align 4 %from, i64 16, i1 false)
+  ret void
+}
+
+!1 = !DIFile(filename: "store.cpp", directory: "/src")
+!2 = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
+!10 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "CStore", file: !1, line: 1, size: 8, elements: !11)
+!11 = !{}
+!12 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "CHolder", scope: !10, file: !1, line: 2, size: 128, elements: !13)
+!13 = !{!14, !15}
+!14 = !DIDerivedType(tag: DW_TAG_member, name: "m_pSnap", scope: !12, file: !1, line: 3, baseType: !16, size: 64)
+!15 = !DIDerivedType(tag: DW_TAG_member, name: "m_Size", scope: !12, file: !1, line: 4, baseType: !2, size: 32, offset: 64)
+!16 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !17, size: 64)
+!17 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "CSnap", file: !1, line: 5, size: 64, elements: !18)
+!18 = !{!19}
+!19 = !DIDerivedType(tag: DW_TAG_member, name: "m_Items", scope: !17, file: !1, line: 6, baseType: !2, size: 32, offset: 32)
+!20 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !12, size: 64)
+!30 = distinct !DISubprogram(name: "setSize", file: !1, line: 20)
+!31 = !DILocalVariable(name: "h", arg: 1, scope: !30, file: !1, line: 20, type: !20)
+!32 = !DILocation(line: 20, scope: !30)
+!33 = distinct !DISubprogram(name: "fill", file: !1, line: 25)
+!34 = !DILocalVariable(name: "h", arg: 1, scope: !33, file: !1, line: 25, type: !20)
+!35 = !DILocation(line: 25, scope: !33)
+!36 = distinct !DISubprogram(name: "assign", file: !1, line: 30)
+!40 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "CPart", file: !1, line: 12, size: 64, elements: !41)
+!41 = !{!42}
+!42 = !DIDerivedType(tag: DW_TAG_member, name: "m_Value", scope: !40, file: !1, line: 13, baseType: !2, size: 32, offset: 32)
+!43 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "COwner", file: !1, line: 14, size: 160, elements: !44)
+!44 = !{!45, !46, !47}
+!45 = !DIDerivedType(tag: DW_TAG_member, name: "m_Count", scope: !43, file: !1, line: 15, baseType: !2, size: 32, offset: 32)
+!46 = !DIDerivedType(tag: DW_TAG_member, name: "m_Part", scope: !43, file: !1, line: 16, baseType: !40, size: 64, offset: 64)
+!47 = !DIDerivedType(tag: DW_TAG_member, name: "m_Last", scope: !43, file: !1, line: 17, baseType: !2, size: 32, offset: 128)
+"""
+
+
+@pytest.fixture
+def writers(udp_model):
+    module = Module(STORE)
+    rows = {name: SimpleNamespace(key=name, qualified_name=name, source_path="store.cpp", start_line=line)
+            for name, line in (("setSize", 20), ("fill", 25), ("assign", 30))}
+    program = SimpleNamespace(project=SimpleNamespace(units={"store": SimpleNamespace(module=module)}),
+                              by_key={name: ("store", name) for name in rows})
+    d = SimpleNamespace(program=program, graph=SimpleNamespace(rows=rows))
+    d.members = udp_model.Members(d)
+    return udp_model.Writers(d)
+
+
+@pytest.mark.parametrize(("member", "expected"), [
+    ("CHolder.m_Size", "setSize"),  # the IR calls the class "CStore::CHolder"
+    ("CSnap.m_Items", "fill"),  # through the pointer in the holder
+    ("COwner.m_Count", "assign"),  # one copy of 16 bytes that starts at the member before
+    ("CPart.m_Value", "assign"),  # the same copy, inside a member that is an object
+])
+def test_a_writer_is_found_however_it_reaches_the_member(writers, member, expected):
+    assert [row.key for row in writers.of([member])] == [expected]
+
+
+@pytest.mark.parametrize(("written", "other"), [
+    ("CHolder.m_Size", "CHolder.m_pSnap"),
+    ("COwner.m_Count", "COwner.m_Last"),  # the copy ends just before it
+])
+def test_a_member_that_nothing_writes_is_an_error_even_next_to_a_written_one(writers, written, other):
+    with pytest.raises(SystemExit, match=f"no function writes {other}"):
+        writers.of([written, other])
