@@ -274,6 +274,7 @@ def test_a_recorded_error_is_retried_live_by_a_rerun_and_appended(tmp_path, monk
     lambda d: d["result"].update(cache_write_tokens=True),
     lambda d: d["result"].update(client_reused="yes"),
     lambda d: d["result"].update(client_cold_start_ms=-1),
+    lambda d: d["result"].update(model_answer="stop"),
     lambda d: d["result"].update(raw_response=17),
     lambda d: d["result"].update(served_provider=[]),
     lambda d: d["result"].update(usage_source="cache"),
@@ -680,13 +681,15 @@ def test_an_over_cap_reply_is_recorded_as_the_result_the_provider_returned(tmp_p
 
 def test_optional_recorded_counters_replay_without_live_connection_or_charge(tmp_path, monkeypatch):
     source, path = _record_one(tmp_path, monkeypatch, result=ModelResult(
-        {}, input_tokens=7, cache_write_tokens=0, client_reused=False, client_cold_start_ms=13))
+        {}, input_tokens=7, cache_write_tokens=0, client_reused=False, client_cold_start_ms=13,
+        model_answer={"finish_reason": "stop", "parts": 1}))
     doc = json.loads(path.read_text())
     assert doc["result"]["client_reused"] is False and doc["result"]["client_cold_start_ms"] == 13
+    assert doc["result"]["model_answer"] == {"finish_reason": "stop", "parts": 1}
     replay = _replay_one(tmp_path, source, monkeypatch)
-    assert replay.client_reused is replay.client_cold_start_ms is None
+    assert replay.client_reused is replay.client_cold_start_ms is replay.model_answer is None
     assert replay.cache_write_tokens == 0 and Usage.from_result(replay).actual_cache_write_tokens is None
-    for key in ("cache_write_tokens", "client_reused", "client_cold_start_ms"):
+    for key in ("cache_write_tokens", "client_reused", "client_cold_start_ms", "model_answer"):
         del doc["result"][key]
     path.write_text(json.dumps(doc))
     old = _replay_one(tmp_path, source, monkeypatch)
