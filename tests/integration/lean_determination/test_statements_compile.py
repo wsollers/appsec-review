@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -538,7 +539,7 @@ def compiled(tmp_path: Path, models: Mapping[str, tuple[str, str]], statements: 
                + body.replace("(site ", f"(Model.t.{name}.site ") for name, (body, constants) in models.items()})
     build.add({row.module: row.source for row in statements.values()})
     for name, row in statements.items():
-        verdicts = verdicts.replace(f"{name}.", f"{row.module}.")
+        verdicts = re.sub(rf"\b{name}\.", f"{row.module}.", verdicts)
     build.add({"Verdicts": "".join(f"import {row.module}\n" for row in statements.values()) + verdicts})
     return build.compile([*(row.module for row in statements.values()), "Verdicts"])
 
