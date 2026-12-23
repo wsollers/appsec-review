@@ -12,6 +12,7 @@ from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, expand, load_libraries
 from appsec_review.lean.determination.expressions import Scope, condition, parameters_of, truth
+from appsec_review.lean.determination.library_words import LibraryWords
 from appsec_review.lean.determination.outside import PREFIX, Outside, Signature
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -37,7 +38,7 @@ def scope(contract: ComponentContract, function: ContractFunction) -> Scope:
     listed = signature(contract, function)
     assert listed is not None, function.function_id
     rows = (row.split(":") for row in listed.split())
-    return Scope(tuple((parameter, f"BitVec {kind}" if kind.isdigit() else kind) for parameter, kind in rows))
+    return LibraryWords.shared().scope(tuple((parameter, f"BitVec {kind}" if kind.isdigit() else kind) for parameter, kind in rows))
 
 
 def in_words(contract: ComponentContract) -> set[tuple[str, str]]:
