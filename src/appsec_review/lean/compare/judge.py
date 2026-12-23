@@ -324,6 +324,7 @@ _ADDRESS = re.compile(r"0x[0-9a-f]+")
 _STOPPED = re.compile(r"(?:ABRT|ILL|TRAP) ")
 #: A jump to address 0. The comparison build links only the units it needs, and a missing one is 0.
 _UNLINKED = re.compile(r"^SEGV .*\(pc 0x0+ ")
+_NOT_NULL = re.compile(r"null pointer passed as argument (\d+), which is declared to never be null")
 _KIND_END = re.compile(r" on (?:unknown )?address\b|: | \(")
 
 
@@ -437,9 +438,21 @@ def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
         if there.answer.status == "lost":
             return Verdict("inconclusive", f"no answer can hold what {name} did: {there.answer.detail}")
     if len(model.calls) > len(native.calls) and model.status not in ("ub", "stuck"):
-        name = model.calls[len(native.calls)].detail.split()[0]
+        extra = model.calls[len(native.calls)]
+        name = extra.detail.split()[0]
+        if forbids_null(native.report, extra):
+            return Verdict("inconclusive", f"{name} must not get this null pointer, which only the assumption about it can say")
         return Verdict("mismatch", f"the model calls {name} (call {len(native.calls)}), native does not")
     return None
+
+
+def forbids_null(report: dict, call: Run) -> bool:
+    """Whether the native program stopped at this call because the function is declared to take no null there.
+
+    The check runs before the call. The model leaves the function outside, so it does not make it."""
+    found = _NOT_NULL.match(report.get("message", ""))
+    at = int(found[1]) - 1 if found else -1
+    return 0 <= at < len(call.values) and call.values[at][0] == "n"
 
 
 def same_path(native: Run, memory: Run) -> bool:

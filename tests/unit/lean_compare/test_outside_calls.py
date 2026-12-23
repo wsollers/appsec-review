@@ -137,3 +137,13 @@ def test_a_wrong_model_can_differ_only_in_what_it_passes_on(tmp_path: Path) -> N
     other = write(tmp_path, f"0@0 {CALL.format('01')}", f"0 {END}")["0"]
     assert same_outcome(here, here)
     assert not same_outcome(here, other)
+
+
+@pytest.mark.parametrize(("argument", "result"), [("2", "inconclusive"), ("1", "mismatch"), ("3", "mismatch")])
+def test_native_may_stop_a_call_only_for_the_null_that_the_model_passes(argument: str, result: str) -> None:
+    """The check of a declared argument is not part of the model, but any other native error is one it missed."""
+    message = f"null pointer passed as argument {argument}, which is declared to never be null"
+    there = Run("report", report={"tool": "ubsan", "message": message, "file": "a.c", "line": 3})
+    here = parse("0 aborted call:find")[1]
+    here.calls = [parse("0@0 call find ipp> i 1 n p 0 0 R 0 b 1 1 00 ]")[1]]
+    assert judge(there, here, None, CASE).result == result

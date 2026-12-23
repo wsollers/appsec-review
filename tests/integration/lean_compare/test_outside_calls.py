@@ -61,10 +61,10 @@ int use_join(short v) {
   join(&a, &b);
   return a.next->value;
 }
-int use_half(bool second) {
-  int a[2];
+int use_half(bool unset) {
+  int a[3];
   half(a);
-  return a[second];
+  return a[unset ? 2 : 0];
 }
 unsigned use_refuse(unsigned n) { return refuse(n) + refuse(n * 2); }
 int use_atoi(const char *p) { return atoi(p); }
