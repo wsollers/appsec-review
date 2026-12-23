@@ -186,6 +186,21 @@
       "commit": "cdf4ea5acb22c20c1ba8cb47fd2823e5f6a373bd"
     },
     {
+      "commit": "91ac1b6969f0ac99c5d703f6a4a92363b27bd432"
+    },
+    {
+      "commit": "331331e5255b8d392bf68ddc0942ae687077b862"
+    },
+    {
+      "commit": "04719d687f9eb5c36062507f5d6b99f4333bc9f2"
+    },
+    {
+      "commit": "986c5520595068c0945037d2ccf3e47ea8c25cfb"
+    },
+    {
+      "commit": "6185b4c35300a6885b1236276195c2b68a6d0cbe"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -227,11 +242,15 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a function that reads a value nobody set does not pass as tested although the model left out a call to outside code before that read"
+      "still_missing": "the fix so that the checking agent is always asked whether a direct caller only hands a value on, also when no function above it is listed as missing and when the direct caller is compiler-generated or library code"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a contradicted description of outside code is recognized again when its ID differs between contracts or rounds"
+      "still_missing": "the fix so that a recorded difference between model and compiled code ends only after its input ran again with the new model and both agreed, and counts for every modeled function that ran for that input"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix so that a function that reads a value nobody set does not pass as tested although the model left out a call to outside code before that read, and so that the record of a comparison says which description of an outside function it tested"
     },
     {
       "commit": null,

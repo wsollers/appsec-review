@@ -31,7 +31,7 @@
         {
           "precondition_id": "source",
           "statement": "x0 is a live MapPin with an owner text that it owns.",
-          "lean_expr": "writable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2))) ∧ initialized(x0 + 32, 16)",
+          "lean_expr": "writable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2))) ∧ plain(x0 + 32, 16)",
           "assumption_ids": [
             "pin-to-move"
           ]
@@ -66,7 +66,7 @@
         {
           "precondition_id": "source",
           "statement": "x0 is a live MapPin with an owner text of fewer than 65535 bytes.",
-          "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ initialized(x0 + 32, 16)",
+          "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ plain(x0 + 32, 16)",
           "assumption_ids": [
             "pin-to-copy"
           ]
@@ -127,8 +127,8 @@
         },
         {
           "precondition_id": "owner",
-          "statement": "The owner text of the pin is live and stored as a std::string stores it, and both coordinates are set.",
-          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 48, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ initialized(this_ + 32, 16)",
+          "statement": "The owner text of the pin is live and stored as a std::string stores it, and both coordinates hold numbers.",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 48, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ plain(this_ + 32, 16)",
           "assumption_ids": [
             "pin-owner"
           ]
@@ -154,8 +154,8 @@
         },
         {
           "precondition_id": "owner",
-          "statement": "The owner text of the pin is live and stored as a std::string stores it, and both coordinates are set.",
-          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 48, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ initialized(this_ + 32, 16)",
+          "statement": "The owner text of the pin is live and stored as a std::string stores it, and both coordinates hold numbers.",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 48, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ plain(this_ + 32, 16)",
           "assumption_ids": [
             "pin-owner"
           ]
@@ -197,8 +197,8 @@
         },
         {
           "precondition_id": "owner",
-          "statement": "The owner text of the pin is live and stored as a std::string stores it, and both coordinates are set.",
-          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 48, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ initialized(this_ + 32, 16)",
+          "statement": "The owner text of the pin is live and stored as a std::string stores it, and both coordinates hold numbers.",
+          "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 48, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ plain(this_ + 32, 16)",
           "assumption_ids": [
             "pin-owner"
           ]
@@ -206,7 +206,7 @@
         {
           "precondition_id": "source",
           "statement": "x0 is a live MapPin with an owner text of fewer than 65535 bytes.",
-          "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ initialized(x0 + 32, 16)",
+          "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ plain(x0 + 32, 16)",
           "assumption_ids": [
             "pin-to-store"
           ]
@@ -257,7 +257,7 @@
         {
           "precondition_id": "owners",
           "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
-          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
           "assumption_ids": [
             "board-owners"
           ]
@@ -273,7 +273,7 @@
         {
           "precondition_id": "pin",
           "statement": "pin is a live MapPin with an owner text of fewer than 65535 bytes.",
-          "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ initialized(pin + 32, 16)",
+          "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ plain(pin + 32, 16)",
           "assumption_ids": [
             "pin-to-place"
           ]
@@ -332,7 +332,7 @@
         {
           "precondition_id": "owners",
           "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
-          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
           "assumption_ids": [
             "board-owners"
           ]
@@ -356,7 +356,7 @@
         {
           "precondition_id": "pin",
           "statement": "pin is a live MapPin with an owner text of fewer than 65535 bytes.",
-          "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ initialized(pin + 32, 16)",
+          "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ plain(pin + 32, 16)",
           "assumption_ids": [
             "pin-to-place"
           ]
@@ -415,7 +415,7 @@
         {
           "precondition_id": "owners",
           "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
-          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
           "assumption_ids": [
             "board-owners"
           ]
@@ -431,7 +431,7 @@
         {
           "precondition_id": "pin",
           "statement": "pin is a live MapPin with an owner text of fewer than 65535 bytes.",
-          "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ initialized(pin + 32, 16)",
+          "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ plain(pin + 32, 16)",
           "assumption_ids": [
             "pin-to-place"
           ]
@@ -490,7 +490,7 @@
         {
           "precondition_id": "owners",
           "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
-          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
           "assumption_ids": [
             "board-owners"
           ]
@@ -541,7 +541,7 @@
         {
           "precondition_id": "owners",
           "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
-          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
           "assumption_ids": [
             "board-owners"
           ]
@@ -584,7 +584,7 @@
         {
           "precondition_id": "owners",
           "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
-          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
           "assumption_ids": [
             "board-owners"
           ]
@@ -638,7 +638,7 @@
         {
           "precondition_id": "owners",
           "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
-          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
           "assumption_ids": [
             "board-owners"
           ]
@@ -673,7 +673,7 @@
         {
           "precondition_id": "owners",
           "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
-          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
           "assumption_ids": [
             "board-owners"
           ]
@@ -724,7 +724,7 @@
         {
           "precondition_id": "owners",
           "statement": "Every slot holds a pin with a live owner text that belongs to that slot alone.",
-          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
           "assumption_ids": [
             "board-owners"
           ]
@@ -890,7 +890,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "PinBoard: store and release, through the assignments of MapPin and the allocator of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ initialized(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
+      "lean_expr": "every(i, 8, u64(this_ + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 48 * i), u64(this_ + 48 * i + 8) + 1) ∧ ((ptr(this_ + 48 * i) = this_ + 48 * i + 16 ∧ u64(this_ + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 48 * i)) ∧ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 2) ∧ separate(this_, 400, ptr(this_ + 48 * i), u64(this_ + 48 * i + 16) + 1) ∧ different_objects(this_, ptr(this_ + 48 * i)))) ∧ plain(this_ + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 48 * i) ≠ ptr(this_ + 48 * j)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/pin_board.hpp: struct MapPin, class PinBoard, pins_",
@@ -1088,7 +1088,7 @@
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_map_pin, PinBoard::place and PinBoard::admit",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ initialized(pin + 32, 16)",
+      "lean_expr": "readable(pin, 48) ∧ aligned(pin, 8) ∧ u64(pin + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(pin), u64(pin + 8) + 1) ∧ u64(pin + 8) < 65535 ∧ plain(pin + 32, 16)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_map_pin",
@@ -1378,11 +1378,11 @@
     {
       "assumption_id": "pin-owner",
       "kind": "data_invariant",
-      "statement": "Between calls, the owner text of a MapPin is live and has fewer than 65535 bytes, and both coordinates are set. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. A new pin has an empty text and coordinates 0, and a copy has the text of its source. The pin is no part of such a block. on_map_pin writes a text that the client chooses. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "statement": "Between calls, the owner text of a MapPin is live and has fewer than 65535 bytes, and both coordinates hold numbers. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. A new pin has an empty text and coordinates 0, and a copy has the text of its source. The pin is no part of such a block. on_map_pin writes a text that the client chooses. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
       "guarantor": "component_owner",
       "guarantor_detail": "MapPin and SessionTools::on_map_pin, which writes its members",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 48, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ initialized(this_ + 32, 16)",
+      "lean_expr": "u64(this_ + 8) < 65535 ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ ((ptr(this_) = this_ + 16 ∧ u64(this_ + 8) ≤ 15) ∨ (from_new(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 16) + 1) ∧ ¬ writable(ptr(this_), u64(this_ + 16) + 2) ∧ separate(this_, 48, ptr(this_), u64(this_ + 16) + 1) ∧ different_objects(this_, ptr(this_)))) ∧ plain(this_ + 32, 16)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/pin_board.hpp: struct MapPin",
@@ -1456,7 +1456,7 @@
       "guarantor": "caller",
       "guarantor_detail": "PinBoard::pins and the std::vector code of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ initialized(x0 + 32, 16)",
+      "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ plain(x0 + 32, 16)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/pin_board.hpp: PinBoard::pins, struct MapPin",
@@ -1522,7 +1522,7 @@
       "guarantor": "caller",
       "guarantor_detail": "The std::vector code of the C++ library, for PinBoard::pins",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2))) ∧ initialized(x0 + 32, 16)",
+      "lean_expr": "writable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) < 65535 ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ ((ptr(x0) = x0 + 16 ∧ u64(x0 + 8) ≤ 15) ∨ (from_new(ptr(x0)) ∧ writable(ptr(x0), u64(x0 + 16) + 1) ∧ ¬ writable(ptr(x0), u64(x0 + 16) + 2))) ∧ plain(x0 + 32, 16)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/pin_board.hpp: PinBoard::pins, struct MapPin",
@@ -1565,7 +1565,7 @@
       "guarantor": "caller",
       "guarantor_detail": "PinBoard::store, for SessionTools::on_map_pin",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ initialized(x0 + 32, 16)",
+      "lean_expr": "readable(x0, 48) ∧ aligned(x0, 8) ∧ u64(x0 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(x0), u64(x0 + 8) + 1) ∧ u64(x0 + 8) < 65535 ∧ plain(x0 + 32, 16)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/pin_board.hpp: PinBoard::store",

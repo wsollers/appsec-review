@@ -170,6 +170,7 @@ class LeanDecisions:
 
     ``ended`` are findings of the run before that this one stopped following, each with its reason.
     ``titles`` has the title of each contract, and ``bundled`` the copies of libraries they name.
+    ``inventories`` has the list of compiled functions and missing files of each build profile.
     """
 
     record: RunRecord
@@ -179,6 +180,7 @@ class LeanDecisions:
     uncovered_cost: Cost
     titles: Mapping[str, str]
     bundled: tuple[BundledLibrary, ...]
+    inventories: Mapping[str, DocumentRef]
 
     @classmethod
     def of(cls, run: SavedRun, bundles: Sequence[RoundBundle]) -> LeanDecisions:
@@ -200,12 +202,14 @@ class LeanDecisions:
         views = {id(part): _View(part) for part in parts}
         others = {row.contract.ref: views[id(row)] for row in bundles}
         items = (*(item for row in bundles for item in row.record.items), *run.uncovered.items)
+        profiles = {row.inventory_id: row.build_profile for row in run.uncovered.inventories}
         result = cls(run.record, run.claims,
                      tuple(views[id(part)].finding(row, result, others) for row in run.claims.claims
                            for part, result in (found[row.claim_id],)),
                      tuple(row for row in items if row.ended is not None), total_cost(run.uncovered.items),
                      {row.contract.contract_id: row.contract.title for row in bundles},
-                     tuple(dict.fromkeys(item for row in bundles for item in row.contract.bundled)))
+                     tuple(dict.fromkeys(item for row in bundles for item in row.contract.bundled)),
+                     {profiles[ref.id]: ref for ref in run.record.uncovered.inventories})
         result._check_counts()
         return result
 
@@ -222,6 +226,15 @@ class LeanDecisions:
 
     def with_outcome(self, outcome: Outcome) -> tuple[FindingDecision, ...]:
         return tuple(row for row in self.findings if row.result.outcome is outcome)
+
+    @property
+    def missing_files(self) -> tuple[str, ...]:
+        """For each build with files that did not compile, how many there are and what that means for its findings."""
+        return tuple(
+            f"{row.unread_files:,} of {row.files:,} files of build profile {row.build_profile} did not compile"
+            + (", so the Lean run says little about the findings of this build." if row.mostly_unread
+               else ". No finding of this build can be refuted while a file is missing.")
+            for row in self.record.builds if row.unread_files)
 
     @property
     def outcomes(self) -> Counter[Outcome]:
@@ -448,7 +461,8 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.MODEL_CONTRADICTED: ReasonText(
         "A model that it rests on is wrong",
         "On one input the compiled code did something that its model does not do. The search for another finding or an "
-        "earlier round showed this. No proof about that model counts until the input was compared again or the code changed."),
+        "earlier round showed this. No proof about the models that ran for it counts until the same input was compared again "
+        "and both agree."),
     _R.NATIVE_RESULT_NOT_MODELED: ReasonText(
         "The code did something that no run of the model did",
         "The language leaves the result open. None of the runs of the model that were tried had the result of the compiled "
@@ -577,4 +591,5 @@ def make_marks(decisions: LeanDecisions, claims_of: Mapping[str, Sequence[str]],
             texts[0] if len(texts) == 1 else " ".join(f"({at}) {text}" for at, text in enumerate(texts, 1)),
             all(row.outcome is Outcome.REFUTED for row in rows))
     return LeanMarks(marks, move_refuted, decisions.record.complete, tuple(
-        item for name in sorted(rejected) for item in claims_of[name] if results[item].outcome is Outcome.CONFIRMED))
+        item for name in sorted(rejected) for item in claims_of[name] if results[item].outcome is Outcome.CONFIRMED),
+        decisions.missing_files)

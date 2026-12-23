@@ -577,7 +577,7 @@ def _against_descriptions(ground: Grounds, state: DecisionState, prefix: str) ->
 
 
 def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKind) -> Iterable[Obstacle]:
-    """Functions whose compiled code did what their model does not do. Unknown counts against them."""
+    """Functions that ran where the compiled code did what the model does not do. Unknown counts against them."""
     differs = kind is DisagreementKind.DIFFERS
     for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
         prefix = "" if used is ground else f"contract {where.contract.contract_id}: "
@@ -587,13 +587,12 @@ def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKin
                                f"{prefix}nobody looked whether a search saw the compiled code of {name} do something "
                                "else than its model")
             if found := [row for row in rows or () if row.kind is kind]:
-                more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+                known, row = where.disagreements, where.manifest.function(name)
+                assert known is not None and row is not None
+                more = f". There are {len(found) - 1} more such records" if len(found) > 1 else ""
                 yield Obstacle(
                     UndecidedReason.MODEL_CONTRADICTED if differs else UndecidedReason.NATIVE_RESULT_NOT_MODELED, name,
-                    f"{prefix}the compiled code of {name} did " + (
-                        "something else than its model" if differs else
-                        "what none of the tried runs of its model did, where the language leaves the result open")
-                    + f". The search for claim {found[0].claim.id} found it: {found[0].seen}{more}")
+                    f"{prefix}{known.explain(found[0], row, where.graph)}{more}")
 
 
 def _limits_not_met(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:

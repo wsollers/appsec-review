@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.model import CallPlace, OwnObject, UncheckedLimit
 from appsec_review.lean.determination.vocabulary import LimitAccess
 
@@ -60,3 +61,22 @@ def test_a_row_names_the_parameters_that_its_list_relies_on(tmp_path: Path, monk
 
     assert {name: (len(row.unchecked_limits or ()), row.own_objects) for name, row in found.items()} == {
         "own_second": (0, (OwnObject("r", 12),)), "part_one_of_two": (1, (OwnObject("r", 12),)), "not_the_last": (1, ())}
+
+
+def test_the_contract_says_how_much_an_outside_function_uses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source, compiled = ((FOLDER / name).read_text("utf-8") for name in ("outside.cpp", "outside.ll"))
+    monkeypatch.setattr(fakes, "compiled_form", lambda path, text: compiled.replace('directory: "/w"', 'directory: "/target"'))
+    symbols = "_Z18right_whole_memberP6Packet", "_Z23wrong_one_byte_too_manyP6Packet"
+    code = Code(tmp_path, {"outside.cpp": source}, symbols)
+
+    def listed(text: str | None) -> list[int]:
+        draft = fakes.describing(code.draft, *["fill"] * (text is not None))
+        if text is not None:
+            draft["assumptions"][-1]["lean_expr"] = text
+        rows = {row.linkage_name: row for row in code.manifest(ComponentContract.from_mapping(draft)).functions}
+        return [len(rows[symbol].unchecked_limits or ()) for symbol in symbols]
+
+    assert listed("returns; requires writable(arg1, arg2.toNat); changes arg1, arg2.toNat") == [0, 1]
+    assert listed("returns; changes arg1, 13") == [1, 1]
+    assert listed("returns; changes arg1, many") == [1, 1], "a description that cannot be read"
+    assert listed(None) == [1, 1]
