@@ -11,12 +11,12 @@
   "translator": {
     "name": "lean-extract",
     "version": "1",
-    "sha256": "38ababe6ac092d4636dc9065b7bf2a52f3d52cded26af19e656e34bf89ed6dd4"
+    "sha256": "6d9326d1ec56dd581850ca66b9055c63860859d7fff3a721c9a09378e6aea044"
   },
   "support_library": {
     "name": "CxxModel",
     "version": "1",
-    "sha256": "218054033b4a9f69f67853c04adac92685fa3170142cebc73f7dd22c12592ca2"
+    "sha256": "425a4d30a8812dc589f617191a352b6eaee50147fd3fa459f33a51a631ab9091"
   },
   "translated": 229,
   "total": 330,
