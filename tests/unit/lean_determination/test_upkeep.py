@@ -17,7 +17,8 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ExternalAssumption, Program
 from appsec_review.lean.determination.identity import Dependency, OutsideSource, SourceLocation
 from appsec_review.lean.determination.inventory import FunctionFingerprint, IncompleteUnit
-from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
+from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision, ProofPart
+from appsec_review.lean.determination.reuse import check_basis
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
 from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_correspondences, plan_upkeep
@@ -337,6 +338,48 @@ def test_changed_contract_or_lost_proof_leaves_no_evidence_to_run_again() -> Non
     row = plan_for(replace(first, sources={}), one.changed("two", checker=tool("checker", "2"))).claims[0]
     assert [item.kind for item in row.decision.changes] == [K.CHECKER]
     assert (row.decision.action, row.evidence) == (A.REDO, None)
+
+
+def test_a_proof_is_run_again_only_if_every_module_of_it_was_kept() -> None:
+    def two_modules(*made: Any) -> DeterminationResult:
+        done = refuted(*made)
+        assert done.proof is not None
+        return replace(done, proof=replace(done.proof, modules=(ProofPart("Proof.Help", sha("help")),
+                                                                *done.proof.modules)))
+
+    one = Target()
+    first, again = decided(one, make=two_modules), one.changed("two", checker=tool("checker", "2"))
+    for kept, action in (({sha("help"): b"help"}, A.RECHECK), ({}, A.REDO), ({sha("other"): b"other"}, A.REDO)):
+        row = plan_for(replace(first, sources={**first.sources, **kept}), again).claims[0]
+        assert (row.decision.action, row.evidence is not None) == (action, action is A.RECHECK)
+
+
+def test_a_decision_that_is_kept_keeps_the_same_proof_modules() -> None:
+    one = Target()
+    first = decided(one)
+    kept = plan_for(first, one.changed("two")).claims[0].result
+    assert kept is not None and kept.proof is not None
+    assert check_basis(kept, first.results[0], first.results[0]) == ()
+    for modules in ((ProofPart("Proof", sha("swapped")),), (ProofPart("Proof.Help", sha("help")), *kept.proof.modules)):
+        swapped = replace(kept, proof=replace(kept.proof, modules=modules))
+        assert "a different proof was used, so the decision was redone" in check_basis(
+            swapped, first.results[0], first.results[0])
+
+
+@pytest.mark.parametrize("library", [sha("newer lemmas"), None], ids=["newer", "not-given"])
+def test_a_proof_with_an_older_lemma_library_is_run_again(library: str | None) -> None:
+    one = Target(library=sha("lemmas"))
+    first = decided(one)
+    assert planned(first, one.changed("two")).claims[0].decision.action is A.KEEP
+    row = planned(first, one.changed("two", library=library)).claims[0]
+    assert (row.decision.action, row.outcome) == (A.RECHECK, V.Outcome.UNDECIDED) and row.evidence is not None
+    assert "lemma library that is not the current one" in row.decision.reason
+
+    about = buffered(library=sha("lemmas"))
+    earlier = decided(about)
+    assert set(fact_actions(planned(earlier, about.changed("two"))).values()) == {A.KEEP}
+    plan = planned(earlier, about.changed("two", library=library))
+    assert set(fact_actions(plan).values()) == {A.RECHECK} and plan.facts == ()
 
 
 def generated(text: str = "std::cout is not modeled.", digest: str = "library") -> ExternalAssumption:

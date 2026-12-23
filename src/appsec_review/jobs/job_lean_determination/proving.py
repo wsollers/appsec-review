@@ -59,6 +59,11 @@ class KnownProof:
         return hashlib.sha256(self.source).hexdigest()
 
 
+def single_source(proof: ProofEvidence, sources: Mapping[str, bytes]) -> bytes | None:
+    """The kept text of a proof of one module. A proof of several modules isn't offered again."""
+    return sources.get(proof.source_sha256s[0]) if len(proof.modules) == 1 else None
+
+
 @dataclass(frozen=True, slots=True)
 class Answer:
     """``proof`` is null when the writer sees no way to a proof, and ``missing`` then says what it lacks."""
@@ -237,7 +242,7 @@ class ProofSearch:
         if done is not None:
             self.store.text(f"{folder}/check.json", done.log_path.read_text("utf-8"))
             if done.evidence is not None:
-                self.sources[done.evidence.proof_source_sha256] = source
+                self.sources |= dict.fromkeys(done.evidence.source_sha256s, source)
                 self._proved[work.statement.statement_sha256] = KnownProof(
                     theorem, source, work.statement.statement_sha256)
         return _Checked(done, problem, use.cost, use.lean_use)

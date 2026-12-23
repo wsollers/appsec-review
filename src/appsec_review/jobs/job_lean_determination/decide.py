@@ -49,7 +49,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .inputs import Ground, Inputs
 from .measure import Meter, Preparation
 from .outcome import Case, confirm, leave_undecided, refute, stop_at_obstacles
-from .proving import Attempt, KnownProof
+from .proving import Attempt, KnownProof, single_source
 from .records import LeanUse, Route, Step, StepKind, StepResult
 
 T = TypeVar("T")
@@ -433,8 +433,8 @@ def _earlier_proofs(case: Case) -> tuple[KnownProof, ...]:
     for link in (upkeep.evidence, upkeep.previous):
         result = case.earlier_result(link)
         if result is not None and result.proof is not None:
-            source = case.earlier.bundle.sources.get(result.proof.proof_source_sha256)
+            source = single_source(result.proof, case.earlier.bundle.sources)
             if source is not None:
-                found[result.proof.proof_source_sha256] = KnownProof(
+                found[result.proof.source_sha256s] = KnownProof(
                     result.proof.theorem, source, statements.get(result.proposition))
     return tuple(found.values())

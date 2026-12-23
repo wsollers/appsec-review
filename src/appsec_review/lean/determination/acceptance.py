@@ -429,7 +429,7 @@ def _refutation_problems(result: DeterminationResult, claim: Claim, proposition:
         yield "refutation lacks proof, satisfiability or sensitivity evidence"
         return
     frozen = proposition.ref.sha256
-    yield from proof.problems(frozen, state.checker)
+    yield from proof.problems(frozen, state.checker, state.proof_library_sha256)
     if {row.function_id for row in result.other_versions} != set(proposition.other_versions):
         yield "the evidence is not about the compiled versions that the statement covers"
     for name, satisfiable, sensitive in (

@@ -44,12 +44,33 @@ DETERMINATION_RESULT_SCHEMA = "appsec-review/lean-determination-result/1"
 
 
 @dataclass(frozen=True, slots=True)
+class ProofPart:
+    """One module of a proof, by the digest of its text."""
+
+    module: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ProofPart:
+        read = Fields(raw, where)
+        result = cls(read.lean_name("module"), read.sha256("sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ProofEvidence:
-    """What the checker read from the compiled environment, never from the proof's source text."""
+    """What the checker read from the compiled environment, never from the proof's source text.
+
+    ``modules`` are all the modules the proof consists of, in the order they were compiled; the last one
+    has the theorem. ``library_sha256`` is the digest of the lemma library, or null when none of them
+    imports it.
+    """
 
     proposition_sha256: str
     theorem: str
-    proof_source_sha256: str
+    modules: tuple[ProofPart, ...]
+    library_sha256: str | None
     type_is_frozen_statement: bool
     kernel_replayed: bool
     axioms: tuple[str, ...]
@@ -60,20 +81,32 @@ class ProofEvidence:
     def from_mapping(cls, raw: object, where: str) -> ProofEvidence:
         read = Fields(raw, where)
         result = cls(read.sha256("proposition_sha256"), read.lean_name("theorem"),
-                     read.sha256("proof_source_sha256"), read.boolean("type_is_frozen_statement"),
+                     read.items("modules", ProofPart.from_mapping, minimum=1),
+                     read.optional("library_sha256", read.sha256), read.boolean("type_is_frozen_statement"),
                      read.boolean("kernel_replayed"),
                      read.scalars("axioms", "lean_name"), read_tool(read, "checker"), read.sha256("log_sha256"))
         read.done()
+        unique_by(result.modules, lambda row: row.module, f"{where}.modules")
         return result
 
-    def problems(self, statement_sha256: str, checker: Tool) -> tuple[str, ...]:
-        """Why this is not a proof of that frozen statement by the current checker."""
+    @property
+    def source_sha256s(self) -> tuple[str, ...]:
+        """The texts that are needed to check the proof again."""
+        return tuple(row.sha256 for row in self.modules)
+
+    def problems(self, statement_sha256: str, checker: Tool, library_sha256: str | None = None) -> tuple[str, ...]:
+        """Why this is not a proof of that frozen statement by the current checker.
+
+        ``library_sha256`` is the current lemma library. Without it no proof that used the library counts.
+        """
         extra = sorted(set(self.axioms) - ALLOWED_STANDARD_AXIOMS)
         found = {
             "the proof is not of the frozen statement":
                 self.proposition_sha256 != statement_sha256 or not self.type_is_frozen_statement,
             "the proof was not replayed by the kernel": not self.kernel_replayed,
             "the proof was checked by a different checker": self.checker != checker,
+            "the proof uses a lemma library that is not the current one":
+                self.library_sha256 not in (None, library_sha256),
             f"the proof uses axioms that are not allowed: {extra}": bool(extra),
         }
         return tuple(text for text, wrong in found.items() if wrong)
