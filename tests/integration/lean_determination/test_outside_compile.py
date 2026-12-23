@@ -77,6 +77,15 @@ def Model.t.whole.run (ext : Ext) : M (BitVec 32) := do
   let x ← ext.fp 64 "strtod" [] (site 0)
   if x.isNaN then M.ub .unreachable (site 1) else pure 1#32
 """, "[]"),
+    # Reads two lines into one string, then looks at the text of the second one or at where the first one was.
+    "lines": ("""
+def Model.t.lines.run (ext : Ext) (s : Ptr) (first : Bool) : M (BitVec 8) := do
+  ext.unit "next_line" [.ptr s] (site 0)
+  let old ← loadPtr s 8 (site 1)
+  ext.unit "next_line" [.ptr s] (site 2)
+  let new ← loadPtr s 8 (site 3)
+  loadInt 1 (if first then old else new) 1 (site 4)
+""", "[]"),
     # Rejects a number with a function that never returns. The compiler puts `unreachable` after that call.
     "limit": ("""
 def Model.t.limit.run (ext : Ext) (n : BitVec 32) : M (BitVec 32) := do
@@ -172,6 +181,9 @@ STATEMENTS = {
     }).statement(THROWS),
     "WHOLE": reading("returns; ensures ¬ nan(result)").statement(NO_UB),
     "UNSURE": reading("returns").statement(NO_UB),
+    "LINES": Scene.of("string(s)", parameters=(("s", "std::string *", "Ptr"), ("first", "bool", "Bool")), result="BitVec 8",
+                      model="Model.t.lines", outside={
+                          "next_line": ("void (ptr)", "returns; alters string(arg1)")}).statement(NO_UB),
     "LIMITED": limiting("throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
     "DOUBTED": limiting("returns or throws").statement(replace(ensures("result.toNat < 4"), may_throw=True)),
     "UNDONE": undoing("throws").statement(THROWS),
@@ -322,6 +334,27 @@ example : ¬ WHOLE.Answer0 {} (.ok (.fp 64 .nan) {}) ∧ ¬ WHOLE.Answer0 {} (.o
   ⟨fun ⟨_, _, h, n⟩ => by cases h; exact n rfl, fun ⟨_, _, h, n⟩ => by cases h; exact n (by decide)⟩
 example : UNSURE.Outside (reads .nan) := fun _ _ => ⟨rfl, _, rfl, trivial⟩
 example : ¬ UNSURE.Holds (reads .nan) 0 {} := by decide
+
+-- A function that alters a string may put its text into a new block and release the old one. The new text can be used.
+def S : Ptr := P
+def holder (b : Nat) : Block := block .new
+  (ptrBytes (.loc (.dyn b) 0) ++ ([1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0].map Byte.val) ++ List.replicate 8 .undef)
+def letter (live : Bool) : Block := { block .new [.val 65#8, .val 0#8] with live := live }
+def before : Mem := { dyn := #[holder 1, letter true] }
+def between : Mem := { dyn := #[holder 2, letter false, letter true], calls := 1 }
+def last : Mem := { dyn := #[holder 3, letter false, letter false, letter true], calls := 1 }
+def moves : Ext := fun _ _ m => .ok .unit (if m.dyn.size = 2 then { between with calls := 0 } else last)
+example : LINES.Allowed before S false := by decide
+example : LINES.Holds moves 0 before S false := by decide
+example : ¬ LINES.Holds moves 0 before S true := by decide
+example : LINES.Answer0 before S (moves "next_line" [.ptr S] before) := ⟨rfl, by decide⟩
+example : LINES.Answer0 between S (moves "next_line" [.ptr S] between) := ⟨rfl, by decide⟩
+-- It may not touch a block that the string never owned, nor leave the string with one.
+example : ¬ LINES.Answer0 { between with dyn := between.dyn.push (letter true) } S
+    (.ok .unit { between with dyn := between.dyn.push (letter false) }) := fun h =>
+  absurd (congrArg (fun m : Mem => m.dyn.map (·.live)) h.1) (by decide)
+example : ¬ LINES.Returned0 { between with dyn := between.dyn.push (letter true) } S
+    { between with dyn := #[holder 3, letter false, letter true, letter true] } := by decide
 
 -- Two looks at the clock may differ, unless the assumption fixes the answer.
 example : ¬ STILL.statement := by
