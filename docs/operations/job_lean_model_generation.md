@@ -322,7 +322,9 @@ job finds out which. It reads the function's code and everything that code calls
 of variables that are passed on or stored.
 
 - `changed_variables` in its row of `boundary_functions` lists those of the model's variables that it can
-  write. A statement takes every other variable to stay the same.
+  write. A statement takes the model's other variables to stay the same, but not a variable that the model
+  doesn't name: a pointer that the function gets can lead into one. A contract rules that out with
+  `not_in_variable(p)`.
 - If that cannot be told, `changed_variables` is null and `changed_reason` says why, for example because the
   function calls through a pointer or a file did not compile. A statement then lets every variable change
   that is not constant.
