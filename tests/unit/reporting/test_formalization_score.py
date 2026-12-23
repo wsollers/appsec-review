@@ -76,7 +76,7 @@ from tests.unit.lean_determination.examples import (
     sha,
     shared,
 )
-from tests.unit.lean_determination.runs import DONE, Decided, make_run, no_contract
+from tests.unit.lean_determination.runs import DONE, Decided, Run, make_run, no_contract
 
 YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
@@ -762,11 +762,12 @@ def test_saved_run_gives_an_answer_for_every_claim_and_its_whole_cost(tmp_path: 
     assert found.total is not None and found.build is not None
     assert (found.build.wall_ms, found.total.wall_ms + 500) == (500, made.saved.record.cost.wall_ms)
     [state] = found.runs
-    assert not state["finished"] and state["unfinished_jobs"] == [failed.job_id]
+    assert not state["finished"] and state["unfinished_jobs"] == [failed.job_id] and state["attempts"] is None
 
     labels = tuple(Case(label(key), {"pipeline": part}) for key, part in found.rows.items())
     scored = score([FindingSet("list-1", "ddnet", "fix_history", 0, labels, {"pipeline": found})])
-    assert "did not finish" in scored["verdicts"]["value"]["notes"][-1]
+    assert "did not finish" in scored["verdicts"]["value"]["notes"][-2]
+    assert "It is not known which attempts" in scored["verdicts"]["value"]["notes"][-1]
     report = render({**scored, "corrections": []})
     assert f"not finished ({failed.job_id} did not finish)" in report and "of commit c0ffee123:" in report
     assert "3 producer reported gap" in report
@@ -780,6 +781,153 @@ def test_saved_run_gives_an_answer_for_every_claim_and_its_whole_cost(tmp_path: 
     (tmp_path / "out/lean_round_bundle" / target.component).rename(tmp_path / "elsewhere")
     with pytest.raises((ValueError, OSError)):
         read_runs("list-1", known, entry, tmp_path)
+
+
+CHECK, ROUND = "job_lean_statement_check", "job_lean_round_record"
+
+
+def attempt(run: Path, job_id: str, number: int, status: str | None, *, error: str | None = None,
+            **upstream: int) -> Path:
+    """The folder of one job attempt, as the runtime leaves it. Without a status the process was killed."""
+    folder = run / "jobs" / job_id / "base" / f"attempt_{number:04d}"
+    write(folder / "claim.json", {"upstream_attempts": {
+        name: {"base": f"attempt_{used:04d}"} for name, used in upstream.items()}})
+    if status:
+        write(folder / "status.json", {"terminal_status": status, "duration_ms": 60_000 * number,
+                                       "error": {"type": error, "message": "-"} if error else None})
+    return folder
+
+
+def saved_in(folder: Path, made: Run) -> dict[str, str]:
+    """The manifest entry of a run saved as the output of this attempt."""
+    ref = save_run(folder / "out/lean_run_record", made.saved, made.bundles)
+    for bundle in made.bundles:
+        save_bundle(folder / "out/lean_round_bundle" / bundle.contract_id, bundle)
+    return {"path": str(folder / "out"), "sha256": ref.sha256}
+
+
+def named(made: Run) -> dict[str, Any]:
+    return {"list_sha256": sha("list-1"), "runs": [{"run_id": made.saved.record.run_id, "pipeline_commit": "c0ffee123456"}]}
+
+
+def scored_on(found: Answers) -> dict[str, Any]:
+    """The score if no finding is real."""
+    cases = tuple(Case(label(key, False), {"pipeline": row}) for key, row in found.rows.items())
+    return score([FindingSet("list-1", "ddnet", "fix_history", 0, cases, {"pipeline": found})])
+
+
+def test_every_attempt_of_a_job_is_listed_with_what_it_cost(tmp_path: Path) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+    run = tmp_path / made.saved.record.run_id
+    attempt(run, CHECK, 1, None)
+    attempt(run, CHECK, 2, "FAILED", error="StepProcessCrash")
+    attempt(run, CHECK, 3, "COMPLETED_WITH_GAPS", job_model_inference=1)
+    entry = saved_in(attempt(run, ROUND, 1, "SUCCEEDED", **{CHECK: 3}), made)
+
+    def call(kind: str, number: int, job_id: str = CHECK, **details: int | None) -> str:
+        return json.dumps({"event_type": f"MODEL_CALL_{kind}", "job_id": job_id, "attempt_id": f"attempt_{number:04d}",
+                           "details": details})
+
+    log = run / "data/logs/pipeline.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text("\n".join((
+        call("STARTED", 1), call("COMPLETED", 1, input_tokens=100, output_tokens=5), call("STARTED", 1),
+        call("STARTED", 2), call("COMPLETED", 2, input_tokens=None, output_tokens=None),
+        call("STARTED", 1, "job_model_inference"), call("STARTED", 3)[:-4])), encoding="utf-8")
+
+    found = read_runs("list-1", named(made), [entry], tmp_path)
+    [state] = found.runs
+    assert [(part["job_id"], part["attempt_id"], part["status"], part["error"], part["wall_ms"], part["counts_for"])
+            for part in state["attempts"]] == [
+        (ROUND, "attempt_0001", "SUCCEEDED", None, 60_000, "all"),
+        (CHECK, "attempt_0001", None, None, None, "none"),
+        (CHECK, "attempt_0002", "FAILED", "StepProcessCrash", 120_000, "none"),
+        (CHECK, "attempt_0003", "COMPLETED_WITH_GAPS", None, 180_000, "all")]
+    assert [(part["model_calls"], part["calls_without_usage"], part["input_tokens"]) for part in state["attempts"]] == [
+        (None, 0, None), (2, 1, 100), (1, 1, 0), (None, 0, None)]
+    assert state["finished"] and state["ran_again"] == []
+    report = render({**scored_on(found), "corrections": []})
+    assert "stopped without a status | unknown | 2 (1 without usage) | 100 | 5 | nothing |" in report
+    assert "Attempts used for nothing: 2. They took 2.0 minutes, without the 1 whose time is unknown." in report
+
+
+def test_job_that_ran_again_after_it_had_ended_is_reported(tmp_path: Path) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+    run = tmp_path / made.saved.record.run_id
+    attempt(run, CHECK, 1, "COMPLETED_WITH_GAPS")
+    attempt(run, CHECK, 2, "SUCCEEDED")
+    found = read_runs("list-1", named(made), [saved_in(attempt(run, ROUND, 1, "SUCCEEDED", **{CHECK: 2}), made)], tmp_path)
+    assert found.runs[0]["ran_again"] == [CHECK]
+    assert "had already ended ran again" in scored_on(found)["verdicts"]["value"]["notes"][-1]
+
+
+def test_second_attempt_counts_only_for_what_a_tool_had_stopped(tmp_path: Path) -> None:
+    target = Target()
+    kept, loose = claim(target), claim(target, claim_id="V-3")
+    lost = claim(target, claim_id="V-2", statement="parse reads the byte after the last field.")
+    proposition = freeze(target, kept)
+    other = freeze(target, lost)
+    build = JobState("job_lean_model_generation", ProducerStatus.SUCCEEDED, (), (), Cost(wall_ms=500))
+
+    def run_of(checked: int, *results: Any) -> Run:
+        used = tuple(row for row in (proposition, other) if any(found.proposition == row.ref for found in results))
+        return make_run(target, (kept, lost, loose), (Decided(target, results, used),), (no_contract(loose),),
+                        jobs=(build, JobState(CHECK, ProducerStatus.SUCCEEDED, (), (), Cost(wall_ms=checked))))
+
+    failure = V.UndecidedReason.TOOL_FAILURE
+    first = run_of(40, refuted(target, kept, proposition), without_answer(lost, failure, "The model did not answer."))
+    second = run_of(60, confirmed(target, kept, proposition), refuted(target, lost, other))
+    run = tmp_path / first.saved.record.run_id
+    for number in (1, 2):
+        attempt(run, CHECK, number, "SUCCEEDED")
+    entries = [saved_in(attempt(run, ROUND, number, "SUCCEEDED", **{CHECK: number}), made)
+               for number, made in ((1, first), (2, second))]
+
+    once = read_runs("list-1", named(first), entries[:1], tmp_path)
+    assert (once.rows["V-2"].outcome, once.runs[0]["finished"]) == ("undecided", True)
+    both = read_runs("list-1", named(first), entries, tmp_path)
+    assert {key: row.outcome for key, row in both.rows.items()} == {
+        "V-1": "refuted", "V-2": "refuted", "V-3": "undecided"}
+    assert both.second["V-1"].outcome == "confirmed" and both.stopped == {"V-2"}
+    assert [part["counts_for"] for part in both.runs[0]["attempts"]] == ["all", "stopped_by_a_tool"] * 2
+    assert both.build is not None and once.build is not None and both.total is not None and once.total is not None
+    assert both.build == once.build  # The model was made once.
+    fresh = sum(item.cost.wall_ms for item in second.bundle(target.component).record.items
+                if item not in first.bundle(target.component).record.items)
+    assert both.total.wall_ms - once.total.wall_ms == 60 + fresh
+
+    scored = scored_on(both)
+    assert [(row["finding_id"], row["first"], row["second"], row["counts"]) for row in scored["lists"][0]["second_attempt"]] == [
+        ("V-1", "refuted", "confirmed", "first"), ("V-2", "stopped by a tool", "refuted", "second")]
+    assert "counts for the 1 claim that the failure had stopped" in scored["verdicts"]["value"]["notes"][-1]
+    assert "| V-1 | not real | refuted | confirmed | first |" in render({**scored, "corrections": []})
+
+    with pytest.raises(ValueError, match="cannot count"):
+        read_runs("list-1", named(first), entries[1:], tmp_path)
+    with pytest.raises(ValueError, match="no third"):
+        read_runs("list-1", named(first), [*entries, entries[1]], tmp_path)
+
+
+@pytest.mark.parametrize(("stopped", "enough"), ((1, False), (2, True)))
+def test_second_attempt_needs_a_tenth_of_the_covered_claims(tmp_path: Path, stopped: int, enough: bool) -> None:
+    """Of 21 claims, one has no contract. Two of the 20 others are a tenth."""
+    target = Target()
+    rows = tuple(claim(target, claim_id=f"V-{number}") for number in range(21))
+    reasons = (V.UndecidedReason.NO_COMPONENT_CONTRACT, *[V.UndecidedReason.TOOL_FAILURE] * stopped,
+               *[V.UndecidedReason.INCOMPLETE_CLAIM] * (20 - stopped))
+    made = make_run(target, rows, (), tuple(
+        without_answer(row, reason, "See the reason.") for row, reason in zip(rows, reasons, strict=True)))
+    run = tmp_path / made.saved.record.run_id
+    entries = [saved_in(attempt(run, ROUND, number, "SUCCEEDED"), made) for number in (1, 2)]
+    if enough:
+        assert read_runs("list-1", named(made), entries, tmp_path).stopped == {"V-1", "V-2"}
+    else:
+        with pytest.raises(ValueError, match="a tool stopped 1 of 20 covered claims"):
+            read_runs("list-1", named(made), entries, tmp_path)
 
 
 # -- files -----------------------------------------------------------------------------------------------

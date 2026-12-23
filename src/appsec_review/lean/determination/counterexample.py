@@ -551,8 +551,10 @@ class SearchResult:
     normal return and for each situation of the statement that was seen. ``entry_notes`` says why a
     failure of an internal function was not replayed from an entry function. ``disagreements`` lists
     allowed inputs on which the native build did something else than the model. Any of them casts doubt
-    on a proof about the model. An input is left out if the model's result depends on a value that the
-    language leaves open. ``files`` are the logs and binaries whose digests the result records.
+    on a proof about the model. ``unmatched`` lists the allowed inputs whose result depends on a value
+    that the language leaves open and on which the native build did something else than every tried run.
+    The model may be wrong there, or the native code settled the value in a way that was not tried.
+    ``files`` are the logs and binaries whose digests the result records.
 
     When the statement covers several compiled versions, ``versions`` has a result for each other one
     that was tried. ``satisfiability`` and ``exercised`` are then about the statement's own function,
@@ -570,6 +572,7 @@ class SearchResult:
     failing: int = 0
     unanswered: Mapping[str, int] = field(default_factory=dict)
     disagreements: tuple[str, ...] = ()
+    unmatched: tuple[str, ...] = ()
     entry_notes: tuple[str, ...] = ()
     reason: str = ""
     files: tuple[Path, ...] = ()
@@ -724,6 +727,27 @@ class _Runs(_Asked):
         return examine(answer.run, answer.relaxed, self.native.get(cid, Run("harness", "no result line")),
                        self.context(cid), self.question.claimed, self.use)
 
+    def differences(self) -> tuple[list[str], list[str]]:
+        """The inputs on which the native run differs from the only run of the model, and from each of several.
+
+        An input is in neither list if one of its runs has no answer or could not be compared.
+        """
+        disagreements, unmatched = [], []
+        runs: dict[str, list[str]] = {}
+        for cid in self.answers:
+            runs.setdefault(input_of(cid), []).append(cid)
+        for given, tried in runs.items():
+            whys = {cid: judge(self.native[cid], self.answers[cid].run, self.answers[cid].relaxed, self.context(cid))
+                    for cid in tried if cid in self.native}
+            if len(whys) < len(tried) or any(v.result not in ("mismatch", "failed") for v in whys.values()):
+                continue
+            if len(tried) == 1:
+                disagreements.append(f"case {given}: {whys[given].why}")
+            else:
+                each = "; ".join(f"{cid}: {v.why}" for cid, v in whys.items())
+                unmatched.append(f"case {given}: native matches none of {len(tried)} tried runs ({each})")
+        return disagreements, unmatched
+
     def looks_claimed(self, answer: Answer) -> bool:
         """The model alone suggests the claimed failure. This picks inputs and decides nothing."""
         if not answer.broken:
@@ -818,7 +842,8 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         sum(r.cases for r in tried.values()), sum(r.allowed for r in tried.values()),
         sum(r.failing for r in tried.values()),
         dict(sum((Counter(r.unanswered) for r in tried.values()), Counter())),
-        tuple(f"{name}: {row}" for name, r in tried.items() for row in r.disagreements), best.entry_notes,
+        tuple(f"{name}: {row}" for name, r in tried.items() for row in r.disagreements),
+        tuple(f"{name}: {row}" for name, r in tried.items() for row in r.unmatched), best.entry_notes,
         "" if best.as_claimed else "; ".join(f"{name}: {r.reason}" for name, r in tried.items() if r.reason),
         tuple(file for r in tried.values() for file in r.files),
         {name: r for name, r in tried.items() if r is not own})
@@ -919,21 +944,14 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
         example = _outside(runs, log_sha256)
     elif as_claimed and question.level(question.start) is ReproductionLevel.FUNCTION_HARNESS:
         example, notes, more = _from_entry(question, budget, example, work / "entry")
-    disagreements = []
-    # Native code may settle an open result in yet another way, so such an input shows no disagreement.
-    several = {input_of(cid) for cid in runs.answers if cid != input_of(cid)}
-    for cid in answered:
-        a = runs.answers[cid]
-        verdict = judge(runs.native.get(cid, Run("harness", "no result line")), a.run, a.relaxed, runs.context(cid))
-        if verdict.result in ("mismatch", "failed") and input_of(cid) not in several:
-            disagreements.append(f"case {cid}: {verdict.why}")
+    disagreements, unmatched = runs.differences()
     return SearchResult(
         example, as_claimed, SatisfiabilityCheck(frozen, bool(allowed), assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
         {name: runs.values(cid) for name, cid in seen.items() if cid}, assumptions,
         len(inputs_of(runs.answers)), len(inputs_of(allowed)), len(inputs_of(failures)),
         dict(Counter(status for _, status in {(input_of(cid), a.run.status) for cid, a in allowed.items()}
                      if status not in ANSWERED)),
-        tuple(disagreements), notes, "", (log, *runs.files, *more))
+        tuple(disagreements), tuple(unmatched), notes, "", (log, *runs.files, *more))
 
 
 def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tuple[Counterexample | None, bool]:

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.config.owasp import AssessmentMode, OwaspSettings, ReviewFlow
-from appsec_review.inference import ModelResult, ReviewModelRequest
+from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
 from appsec_review.observability import PipelineLog, aggregate_run_metrics
 from appsec_review.observability.model_calls import call_model
 from appsec_review.owasp_workbench import assessment
@@ -65,6 +65,15 @@ def test_transport_errors_and_cancellation_have_one_terminal_event(tmp_path, err
     assert records[-1]["details"]["input_tokens"] is None
     assert "private" not in PipelineLog(tmp_path).path.read_text()
     assert not aggregate_run_metrics(tmp_path)["genuinely_running"]
+
+
+def test_a_rejected_answer_keeps_its_reported_usage(tmp_path):
+    def reject(*args, **kwargs):
+        raise ModelOutputError("private text", usage={"input_tokens": 12, "output_tokens": 3})
+    with pytest.raises(ModelOutputError):
+        dispatch(tmp_path, reject)
+    metrics = aggregate_run_metrics(tmp_path)
+    assert metrics["model_tokens"] == {"input_tokens": 12, "output_tokens": 3}
 
 
 @pytest.mark.parametrize("invalid", [-1, True, "4"])
