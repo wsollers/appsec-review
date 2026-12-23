@@ -48,7 +48,8 @@ class _Native:
         self.folder, self.odd, self.memory_error = folder, ("", ""), memory_error
         unit = SimpleNamespace(argv=("clang",), cwd="/target", ir_path=folder / "0000.ll")
         self.comparer = R.Comparer(
-            SimpleNamespace(project=SimpleNamespace(units={}, statics=None), closure=lambda key: ()),  # type: ignore[arg-type]
+            SimpleNamespace(project=SimpleNamespace(units={"a.cpp": SimpleNamespace(module=None)}, statics=None),
+                            closure=lambda key: ()),  # type: ignore[arg-type]
             SimpleNamespace(units={"a.cpp": unit}, source_root=folder, mounts={}),  # type: ignore[arg-type]
             None, None, folder)  # type: ignore[arg-type]
         monkeypatch.setattr(self.comparer, "linked_units", lambda unit, plans: [])
@@ -57,7 +58,7 @@ class _Native:
     def request(self, *_: object) -> dict:
         for name in ("address", "memory"):
             (self.folder / name).write_bytes(name.encode())
-            (self.folder / f"{name}.out").write_text("0.0 ok\n")
+            (self.folder / f"{name}.out").write_text("symbols addresses\n0.0 ok\n")
         name, case = self.odd
         if name:
             _leave(self.folder / name, case)
