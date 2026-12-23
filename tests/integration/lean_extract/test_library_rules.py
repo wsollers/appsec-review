@@ -164,6 +164,38 @@ def hi : Mem := mem [text [104, 105, 0]]
 -- A destructor without a rule is not skipped. A text is read to its end.
 #guard says "stuck" (swallow (raisingOf (P 0) "_ZN1AD1Ev") hi)
 #guard says "std::logic_error" (raisingOf .null "" hi) && says "oobRead" (raisingOf (P 0) "" (mem [text [65]]))
+-- Unless the function knows a model of it, which then runs before the exception is gone.
+def own : Exn.Release
+  | "_ZN1AD1Ev" => some fun p => storeInt 8 p 7#64 8 at'
+  | _ => none
+#guard match handle (raisingOf (P 0) "_ZN1AD1Ev") (fun _ => Exn.endCatch at' own) hi with
+  | .ok _ m => (m.dyn[1]?.map fun b => (b.live, b.data[0]?)) == some (false, some (.val 7))
+  | _ => false
+
+-- The first handler that fits takes the exception: one for its own class, for a base, or for everything.
+def known : Exn.Classes := [("_ZTI4Last", ["_ZTI4Next", "std::exception"]), ("_ZTIi", [])]
+def choice (ty : String) (cleanup := false) : Outcome (BitVec 32) :=
+  (do Exn.select (← cxaAllocateAs ty) [(some "_ZTI4Next", 1), (some "std::logic_error", 2), (some "std::exception", 3)]
+    cleanup known at') {}
+where cxaAllocateAs (ty : String) : M Ptr := do
+  let p ← cxaAllocate 8 at'
+  fun m => match Exn.raise (α := Unit) p ty .null at' m with
+    | .threw p m => .ok p m
+    | _ => .outOfFuel
+def takes (n : BitVec 32) : Outcome (BitVec 32) → Bool
+  | .ok k _ => k == n
+  | _ => false
+#guard takes 1 (choice "_ZTI4Last") && takes 1 (choice "_ZTI4Next") && takes 3 (choice "std::bad_alloc")
+#guard takes 2 (choice "std::out_of_range") && takes 2 (choice "std::logic_error") && takes 3 (choice "std::exception")
+-- With no such handler the frame is cleaned up or left. An unknown class is neither.
+#guard takes 0 (choice "_ZTIi" true) && says "_ZTIi" (choice "_ZTIi")
+#guard says "stuck" (choice "_ZTI5Other") && says "stuck" (choice "_ZTI5Other" true)
+-- The object of a library exception appears when a handler can read it. Its message is not described.
+def looked (at_ : Int) (n : Nat) : Outcome Unit :=
+  M.invoke (throwStd "std::length_error" at' : M Unit) (fun _ => pure ()) (fun p => do
+    let _ ← Exn.select p [(some "std::exception", 1)] false [] at'
+    let _ ← loadPtr (← ptrAdd p at_ at') n at') {}
+#guard says "ok" (looked 0 8) && says "ok" (looked 8 8) && says "oobRead" (looked 16 8)
 """
 
 

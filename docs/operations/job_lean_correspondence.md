@@ -43,7 +43,7 @@ could not start. Such a record says nothing about the function, and the next rou
   free something, is visible only here.
 
 The last part is left out when the model calls outside functions, when the function makes more than 4,096
-allocations, or when an exception has a destructor that the model has no rule for.
+allocations, or when the function ends with an exception whose destructor is the project's own.
 
 ### Which build is compared
 

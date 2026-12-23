@@ -27,6 +27,7 @@ SOURCE = """#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <stdexcept>
 #include <string>
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
 extern "C" char *by_new(unsigned char n) { return static_cast<char *>(::operator new(n % 4)); }
@@ -84,15 +85,86 @@ extern "C" bool two_tables(unsigned char n) {
 }
 extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
 extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
+struct Low { int code; };
+struct High : Low { int more; };
+struct Loud : std::runtime_error { using std::runtime_error::runtime_error; };
+struct Owner {
+  int *held;
+  explicit Owner(int v) : held(new int(v)) {}
+  Owner(const Owner &) = delete;
+  ~Owner() { delete held; }
+};
+static void fail(unsigned char n) {
+  switch (n % 8) {
+    case 0: throw Low{4};
+    case 1: throw High{{5}, 6};
+    case 2: throw std::runtime_error("text");
+    case 3: throw 7;
+    case 4: throw Owner(n);
+    case 5: std::__throw_out_of_range("far");
+    case 6: throw Loud("");
+  }
+}
+extern "C" int by_type(unsigned char n) {
+  try {
+    fail(n);
+  } catch (const High &e) {
+    return e.code + e.more;
+  } catch (const Low &e) {
+    return e.code;
+  } catch (const std::logic_error &) {
+    return 1;
+  } catch (const std::exception &) {
+    return 2;
+  } catch (const Owner &e) {
+    return *e.held;
+  }
+  return 0;
+}
+extern "C" int again(unsigned char n) {
+  try {
+    try {
+      fail(n);
+    } catch (const Low &) {
+      throw;
+    } catch (const std::exception &) {
+      throw Low{n};
+    } catch (...) {
+      throw;
+    }
+  } catch (const High &e) {
+    return e.more;
+  } catch (const Low &e) {
+    return e.code;
+  }
+  return 0;
+}
+extern "C" int inside(unsigned char n) {
+  try {
+    fail(n);
+  } catch (...) {
+    try {
+      fail(n / 8);
+    } catch (const Owner &e) {
+      return *e.held;
+    } catch (const std::runtime_error &) {
+      return 3;
+    }
+    return 1;
+  }
+  return 0;
+}
 """
 MIN = "_ZSt3minImERKT_S2_S2_"
 NEXT = "_ZN3Box4nextEm"
 SIGNS = ("order", "order_text", "digit", "order_string")
 #: Answers that C++ leaves open. A run of the model picks "no" for each.
 OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_known")
-NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
-         NEXT)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline")
+CAUGHT = ("by_type", "again", "inside")
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, *CAUGHT,
+         "refuse", MIN, NEXT)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, *CAUGHT, "refuse", "min",
+       "inline")
 
 
 @pytest.fixture(scope="module")
@@ -149,6 +221,12 @@ def test_a_result_that_cpp_leaves_open_is_the_one_the_model_picks(results: dict[
     """Without that, 39 from memcmp and 1 from the model count as different."""
     r = results[name]
     assert r.agreed > sum(r.errors.values())
+
+
+@pytest.mark.parametrize("name", CAUGHT)
+def test_a_handler_takes_the_exceptions_of_its_type(results: dict[str, Comparison], name: str) -> None:
+    """Both sides also agree on what is left on the heap, so a skipped destructor would show."""
+    assert results[name].tested
 
 
 def test_an_undefined_byte_in_the_message_of_an_exception_is_seen(results: dict[str, Comparison]) -> None:
