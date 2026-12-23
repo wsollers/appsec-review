@@ -59,6 +59,7 @@ from appsec_review.reporting.formalization_score import (
     round_summary,
     safety,
     score,
+    score_manifest,
     settle,
     upper_bound,
     views,
@@ -1421,6 +1422,27 @@ def test_command_scores_the_original_and_the_corrected_labels(files: Path, outsi
     report = (outside / "score.md").read_text(encoding="utf-8")
     assert "Real issues wrongly refuted: 1 of 1" in report and "1 labels were corrected" in report
     assert "Cost not measured: Lean pipeline." in report and "$0.00" not in report
+
+
+@pytest.mark.parametrize(("asked", "row"), [
+    (20, {"set_sha256": "a" * 64, "native_runs": 19}), (19, {"set_sha256": "a" * 64, "native_runs": 19}),
+    (20, {"conditions_sha256": "a" * 64})], ids=["whole-set", "item-missing", "set-not-registered"])
+def test_a_planted_set_with_a_mark_counts_only_whole_and_registered(
+        files: Path, outside: Path, asked: int, row: dict[str, Any]) -> None:
+    for path, change in (
+            (files / "root/data/lean/evaluation/registry.json", lambda raw: raw.update(planted=[
+                {"kind": "ruled_out_inputs", "wrong": 20, "correct": 20, "replaced": 3, **row}])),
+            (files / "private/planted.json", lambda raw: raw.update(ruled_out_inputs=ruled_out(asked, 1, 0)))):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        change(raw)
+        write(path, raw)
+    if asked < 20 or "set_sha256" not in row:
+        with pytest.raises(ValueError, match="planted ruled_out_inputs are not the whole registered set"):
+            score_manifest(files / "private/manifest.json", files / "root")
+        return
+    assert run(files, outside) == 0
+    report = (outside / "score.md").read_text(encoding="utf-8")
+    assert "replaced before the first call because of a doubt: 3. False ones with a native run that shows it: 19 of 20." in report
 
 
 def test_a_list_that_is_not_published_yet_is_read_from_the_private_folder(files: Path, outside: Path) -> None:
