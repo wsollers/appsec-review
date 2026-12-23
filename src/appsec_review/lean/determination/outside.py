@@ -398,7 +398,9 @@ class Outside:
             raise ExpressionError("ensures: created(...) needs the clause 'creates'; without it the call creates nothing")
         if ensures is not None and True not in truth(ensures, () if covered is None else (covered,)):
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
-        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back, data=only_data(signature, needed))
+        # sscanf calls nothing it is given, whatever its places are.
+        data = only_data(signature, needed) if scan is None else tuple(name for name, _ in signature.parameters)
+        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back, data=data)
         return cls(assumption_id, signature, callers, first != "throws", first in ("returns or throws", "throws"),
                    first == "returns or ends", covered, tuple(changes), releases, "creates" in found, ensures, scan, frame,
                    tuple(sorted(unknown)), code.returns if first == "throws" else None)
