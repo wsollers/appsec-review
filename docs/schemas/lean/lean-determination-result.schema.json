@@ -322,6 +322,18 @@
         "$ref": "#/$defs/ruled_out_input"
       },
       "description": "Only in a refutation, and in every one: the conditions of the contract that it needs because they leave out the reported input. The finding is then not real because no caller passes that input, not because the code handles it. An empty list means that no condition leaves it out."
+    },
+    "standing_assumptions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "no_earlier_memory_error"
+        ]
+      },
+      "description": "Only in a refutation that relies on a proved fact about an object, and in every one of those. Added by code and checked by nobody. no_earlier_memory_error: no write that leaves another object, or goes through a dead pointer, happened earlier in the same run of the program. Such an error is a finding of its own."
     }
   },
   "$defs": {

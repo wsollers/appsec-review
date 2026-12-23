@@ -79,6 +79,21 @@ class RemainingEffect(StrEnum):
     MAY_ABORT = "may_abort"
 
 
+class StandingAssumption(StrEnum):
+    """What code adds to everything that relies on a proof of a certain kind. No author states it and nobody checks it.
+
+    It blocks nothing, but whoever reads the decision has to see it.
+    """
+
+    NO_EARLIER_MEMORY_ERROR = "no_earlier_memory_error"
+
+    @property
+    def text(self) -> str:
+        return ("No memory error happened earlier in the same run of the program. A write that leaves another object, "
+                "or goes through a dead pointer, could change an object whose functions all keep the fact about it. "
+                "Such an error is a finding of its own.")
+
+
 class CheckAnswer(StrEnum):
     """Only ``yes`` lets a decision stand."""
 
