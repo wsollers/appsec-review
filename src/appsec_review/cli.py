@@ -359,7 +359,8 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--iteration-request",
                      help="immutable run-owned request reference JSON for job_build_iteration only")
     run.add_argument("--upstream-from-run", action="store_true",
-                     help="bind the run's accepted handoffs of the upstream jobs wave1_review would pass")
+                     help="refuse to start unless every enabled job whose artifacts this job reads has completed "
+                          "in the run")
     run.add_argument("--admit-manual-poc", action="store_true",
                      help="explicitly bind a manually run, disabled PoC job when rerunning the final gate")
     run.add_argument("--no-build", action="store_true",
@@ -1012,7 +1013,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if not job_is_enabled(config, args.job_id) and args.job_id not in MANUAL_JOB_IDS:
         raise ValueError(f"job is disabled by configuration: {args.job_id}")
-    from appsec_review.orchestration.topology import describe_wave1, verify_completed_upstreams
+    from appsec_review.orchestration.topology import describe_wave1, required_upstreams, verify_completed_upstreams
     from appsec_review.runtime.launch import configured_target, launch, launch_inputs
     from appsec_review.storage import RunStore
 
@@ -1025,12 +1026,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         included = MANUAL_JOB_IDS & {args.job_id}
         if args.admit_manual_poc:
             included = included | {"job_poc_generation"}
-        entry = next((item for item in describe_wave1(config, registry, include=included)["jobs"]
-                      if item["job_id"] == args.job_id), None)
-        if entry is None:
-            raise ValueError(f"job is not in wave1_review: {args.job_id}")
-        verify_completed_upstreams(RunStore(config.runtime.runs_dir).resolve(args.run_id),
-                                   entry["upstream_jobs"])
+        required = required_upstreams(describe_wave1(config, registry, include=included), args.job_id)
+        verify_completed_upstreams(RunStore(config.runtime.runs_dir).resolve(args.run_id), required)
     if args.job_id == "job_build_iteration":
         if not args.run_id or not args.iteration_request:
             parser().error("job_build_iteration requires --run-id and --iteration-request")
