@@ -131,13 +131,13 @@ stated, the claim stays undecided and the result says what was missing.
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `workers` | Proof searches that run at the same time. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
+| `workers` | Proof searches that run at the same time. The default is 2, the Copilot profiles set 8. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
 | `tries_per_function` | Answers of the writer for each function of one statement, and for the statement itself. |
 | `proof_seconds` | Time for one statement, with all the lemmas it needs. No new answer is asked for after it. |
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
 | `total_seconds` | When this time is over, claims that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. The profiles for real runs give each of the two jobs 12 hours. See [How long it takes](#how-long-it-takes). |
-| `models.default` | The model that writes proofs, with its limits. |
+| `models.default` | The model that writes proofs, with its limits. An answer longer than `max_output_tokens` is usually lost and counts as a try. |
 | `retry` | Attempts when a model call fails or its answer cannot be read. |
 
 [`job_lean_fact_proof`](job_lean_fact_proof.md) searches with the same model, tries and limits. Earlier
@@ -189,6 +189,10 @@ are upper bounds.
 Almost all the time is the model writing. If half the claims need a proof, 250 claims take about 9 hours
 with 2 workers, plus the facts they rest on. More `workers` shorten this until the Lean containers are
 busy, at about 8 workers for one container.
+
+Eight simultaneous calls to `claude-opus-5.6` were all accepted at once and wrote as fast as two. The
+Copilot adapter allows 10 calls at a time for all jobs on the host. A call that waits for a free place
+loses that time from its `timeout_seconds`.
 
 ## Gaps
 
