@@ -59,6 +59,7 @@ def test_job_identity_units_and_implementation_files() -> None:
     assert any(path.name == "job.py" for path in impl)
     assert any(path.name == "seeded.py" for path in impl)
     assert any(path.name == "llvm_ir.py" for path in impl)
+    assert any(path.name == "reader_process.py" for path in impl)
 
 
 def test_datasets_and_contract_declarations() -> None:
