@@ -307,6 +307,24 @@ can establish contained ownership, with accepted default-goal build-driver evide
 Autotools unit needs its own configure authority. Merely finding a nested file or a package
 marker does not prove a separate build or every dependency edge.
 
+A CMake unit owns its build when `project()` runs unconditionally. A `project()` inside a complete
+`if`/`elseif`/`else` counts as unconditional when every way through the block declares the same
+literal project name or stops at `message(FATAL_ERROR)`. A missing `else`, a branch without a
+declaration, different names, a name that needs a variable, and declarations inside functions,
+macros or loops leave ownership unresolved. The reader accepts quoted and bracket arguments and
+nested condition parentheses; text that is not a complete CMake command ends the reading of that
+file and stays a blocking `unresolved_declaration` gap.
+
+A declaration the reader cannot resolve (`unresolved_declaration`, `unresolved_consumer`) blocks a
+CMake unit while the accepted inventory holds another CMake unit that it might depend on or supply.
+When every `CMakeLists.txt` in that inventory belongs to one build, through its own unit or literal
+`add_subdirectory` calls, these gaps stay recorded with `blocking: false` and the build proceeds.
+A `CMakeLists.txt` that nobody includes counts as another unit, also when it was removed before
+planning; discovery records the number of files as `descriptor_facts.repository_cmake_lists`, and a
+unit without that number keeps its gaps blocking. The build result lists each gap with file and line,
+because targets behind an unread condition may be missing from it. Text the reader could not parse,
+ambiguous targets and unresolved owners always block.
+
 Cross-owner edges are `requires_product` or `order_only`, not shortest-root component
 projection. CMake target interfaces use `cmake-target:<name>` and product IDs `cmake:<name>`.
 Built-in CMake `FindThreads` (`find_package(Threads ...)` supplying `Threads::Threads` in directory

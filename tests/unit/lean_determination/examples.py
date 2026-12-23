@@ -187,7 +187,7 @@ RECV = ExternalAssumption(
     V.Guarantor.LIBRARY, "libnet 1.0", V.FormalRole.HYPOTHESIS, "returns or ends", V.AuthorKind.HUMAN, (),
     (Dependency(V.DependencyKind.LIBRARY, "recv", sha("libnet")),), ends_by_exception=True)
 NO_HOOK = ExternalAssumption(
-    "no-hook", V.AssumptionKind.PROGRAM_CODE, "The program sets no hook for recv.", V.Guarantor.COMPONENT_OWNER,
+    "limit:libc/no-hook", V.AssumptionKind.PROGRAM_CODE, "The program sets no hook for recv.", V.Guarantor.COMPONENT_OWNER,
     "for recv", V.FormalRole.AMBIENT, None, V.AuthorKind.HUMAN, (), (), not_used=(UnusedName(
         "set_recv_hook", (InspectedUse("libtls.so.1", sha("libtls"), "It sets one for its own sockets only."),)),))
 HOLDS = Precondition("counted", "The buffer is one that its constructor made.", "u32(p) ≤ 4", ("buffer-count",))
@@ -481,7 +481,8 @@ def claim_set(target: Target, *rows: Claim) -> ClaimSet:
 
 def freeze(target: Target, row: Claim, *, function_id: str = "parse", disputed: tuple[str, ...] = (),
            property: Property = Property(V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR),
-           **changes: Any) -> FrozenProposition:
+           claimed_error_kinds: tuple[V.ModelErrorKind, ...] = (V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
+           claimed_endings: tuple[V.RunEnding, ...] = (), **changes: Any) -> FrozenProposition:
     """A statement about ``function_id``, even for a claim it does not answer."""
     contract, manifest, graph = target.contract, target.manifest, target.graph
     modeled = manifest.function(function_id)
@@ -490,11 +491,11 @@ def freeze(target: Target, row: Claim, *, function_id: str = "parse", disputed: 
     result = FrozenProposition(
         f"proposition:{row.claim_id}", row.ref, target.snapshot, contract.ref, manifest.ref, function_id,
         tuple(item.function_id for item in manifest.closure(function_id)), question.property,
-        (V.ModelErrorKind.OUT_OF_BOUNDS_READ,), tuple(item.precondition_id for item, _ in question.preconditions),
+        claimed_error_kinds, tuple(item.precondition_id for item, _ in question.preconditions),
         used_assumptions(function_id, contract, manifest), disputed, render_statement(question), (),
         ClaimMapping(AUTHOR, "The claim is a read out of bounds in parse.",
                      None if row.statement else "parse reads past the end of p"),
-        proposition_dependencies(row, function_id, contract, manifest, graph))
+        proposition_dependencies(row, function_id, contract, manifest, graph), claimed_endings=claimed_endings)
     return closed(replace(replace(result, reading=describe(result, row, contract, manifest).lines), **changes))
 
 
@@ -509,7 +510,7 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
     state = state or target.checked(row, proposition)
     parts: dict[str, Any] = {"satisfiability": None, "proof": None, "sensitivity": None, "counterexample": None,
                              **evidence}
-    used = RunUse.of(parts["counterexample"].native if parts["counterexample"] else None)
+    used = RunUse.of(parts["counterexample"])
     made = derived(row, proposition, state, outcome, used)
     return DeterminationResult(
         result_id(row), row.ref, row.source_kind, row.snapshot, outcome, None, None, "See the evidence.",
@@ -536,13 +537,17 @@ def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state
 
 
 def confirmed(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,
-              run: NativeReproduction | None = None, **changes: Any) -> DeterminationResult:
-    """A confirmation by a failure that ``run`` also shows, from the entry function unless given."""
+              run: NativeReproduction | None = None, ending: V.RunEnding | None = None,
+              **changes: Any) -> DeterminationResult:
+    """A confirmation by a failure that ``run`` also shows, from the entry function unless given.
+
+    The failure is a read out of bounds, unless ``ending`` says how the call ended instead.
+    """
     return replace(_decided(
         target, row, proposition, V.Outcome.CONFIRMED, state,
         counterexample=Counterexample(proposition.ref.sha256, (NamedValue("n", "1"),), True,
-                                      V.ModelErrorKind.OUT_OF_BOUNDS_READ, CLAIM_PLACE, sha("counterexample"),
-                                      run or native())), **changes)
+                                      None if ending else V.ModelErrorKind.OUT_OF_BOUNDS_READ, CLAIM_PLACE,
+                                      sha("counterexample"), run or native(), ending=ending)), **changes)
 
 
 def harness(row: Claim, **changes: Any) -> HarnessReading:

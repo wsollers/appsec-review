@@ -41,6 +41,11 @@ the place of an element follows from its number. It cannot describe a linked lis
 up only those for which C holds, as in ``total(i, 24, u32(slots + 16 * i + 8) if u64(slots + 16 * i) ≥ since)``.
 C can compare numbers and test truth values. It cannot ask which memory is there.
 
+``chained(i, n, 40, E, C)`` is for entries that follow each other in memory without a gap, each with a size of its
+own, as in ``chained(i, u64(log + 8), 40, 40 + u32(ptr(log) + i + 8))``. i is where an entry starts, counted from the
+start of the first: 0, then E for i = 0, and so on. The last one has to end at exactly n, and E is at least 40. How
+many there are is open. C holds for each of them and may be left out.
+
 A contract that uses a described library adds words of its own, for the objects of that library. They come
 with ``Scope.words``, and ``library_words.py`` says what they mean.
 
@@ -143,8 +148,8 @@ class Fact:
     implies: tuple[str, ...] = ()
 
 
-# Lean definitions a statement may need, in the order they are printed. Each is copied into the
-# statements that use it, so a statement can be read without any other file of this project.
+# Lean definitions a statement may need, in the order in which ``helper_module.py`` prints them. A new one also
+# belongs in its ``_LATER``, or every statement changes.
 HELPERS = MappingProxyType({
     "moved'": (f"""\
 /-- The pointer `n` bytes after `p`. -/
@@ -228,6 +233,18 @@ def separate' (p : {POINTER}) (n : Int) (q : {POINTER}) (k : Int) : Bool :=
   match p, q with
   | .loc b i, .loc c j => b != c || decide (n ≤ 0) || decide (k ≤ 0) || decide (i + n ≤ j) || decide (j + k ≤ i)
   | _, _ => true""", ()),
+    "differentObjects'": (f"""\
+/-- Whether `p` and `q` lead into two objects, or one of them is null. A released object still counts. -/
+def differentObjects' (p q : {POINTER}) : Bool :=
+  match p, q with
+  | .loc b _, .loc c _ => b != c
+  | _, _ => true""", ()),
+    "dangling'": (f"""\
+/-- Whether `p` points into an object that is gone: it was released, or its scope has ended. -/
+def dangling' (m : {MEM}) (p : {POINTER}) : Bool :=
+  match p with
+  | .null => false
+  | .loc b _ => (m.block? b).any fun o => !o.live""", ()),
     "digits'": ("""\
 /-- The decimal number at the start of a text, 0 if there is none, and what follows it. -/
 def digits' (n : Nat) : List Char → Nat × List Char
@@ -367,6 +384,28 @@ def released' (m : {MEM}) (p : {POINTER}) : {MEM} :=
 def total' : Nat → (Nat → Int) → Int
   | 0, _ => 0
   | n + 1, f => total' n f + f n""", ()),
+    "walk'": ("""\
+/-- Goes from entry to entry, from `i`, where one starts, to `i + size i`, where it ends, until `n`. `each` has to
+hold for every entry on the way. `other` is the answer if an entry is smaller than `low` or ends after `n`. The first
+number is how many entries there can still be. -/
+def walk' (n : Nat) (low : Int) (size : Nat → Int) (each : Nat → Bool) (other : Bool) : Nat → Nat → Bool
+  | 0, i => i == n
+  | more + 1, i =>
+    if i = n then true
+    else if n < i + low then other
+    else if each i then
+      if low ≤ size i ∧ i + size i ≤ n then walk' n low size each other more (i + (size i).toNat) else other
+    else false""", ()),
+    "chained'": ("""\
+/-- Whether entries fill the range from 0 to `n` without a gap. The one that starts at `i` is `size i` long, which
+is at least `low`, and `each i` holds. With `n = 0` there are none. -/
+def chained' (n low : Int) (size : Nat → Int) (each : Nat → Bool) : Bool :=
+  decide (0 ≤ n) && walk' n.toNat low size each false n.toNat 0""", ("walk'",)),
+    "chainThere'": ("""\
+/-- Whether `there i` holds for every entry that `chained'` has to look at. That includes the first one whose size
+does not fit, but none after it, and none for which not even `low` bytes are left. -/
+def chainThere' (n low : Int) (size : Nat → Int) (there : Nat → Bool) : Bool :=
+  walk' n.toNat low size there true n.toNat 0""", ("walk'",)),
     "grown'": (f"""\
 /-- `m` with the objects that `a` has beyond those of `m`. -/
 def grown' (m a : {MEM}) : {MEM} := {{ m with dyn := m.dyn ++ a.dyn.extract m.dyn.size a.dyn.size }}""", ()),
@@ -432,6 +471,19 @@ FACTS = MappingProxyType({
                      "the {1} bytes at {0} and the {3} bytes at {2} do not overlap",
                      "no byte belongs to both the n bytes from p and the k bytes from q.",
                      needs=("separate'",), memory=False),
+    "different_objects": Fact((P, P), C, "(differentObjects' {0} {1} = true)",
+                              "{0} and {1} do not point into the same object in memory",
+                              "p and q point into two different heap allocations or variables, or at least one of them is "
+                              "null. A member and what it is part of, or two elements of one array, count as the same "
+                              "object. Only where each pointer comes from counts, also if that object has been released "
+                              "since. Releasing or resizing the object at p leaves the one at q as it is, which "
+                              "separate(p, n, q, k) does not say.",
+                              needs=("differentObjects'",), memory=False),
+    "dangling": Fact((P,), C, "(dangling' {m} {0} = true)",
+                     "{0} points into an object that has been released or whose scope has ended",
+                     "p is not null, and the object it points into was there but is gone: it was released, or it was a "
+                     "local variable of a call that has ended. Nothing can be read or written through p. The condition is "
+                     "false for a pointer that never led to an object.", needs=("dangling'",)),
     "unchanged": Fact((P, N), C, "(unchanged' {before} {m} {0} {1} = true)",
                       "the {1} bytes at {0} are the same after the call as before it",
                       "readable(p, n) both before and after the call, with the same n bytes. The exact bits of a NaN that "
@@ -483,6 +535,13 @@ EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something 
 TOTAL = ("The sum of the number E over each whole number i from 0 to n - 1, or with 'if C' over those for which C holds. It "
          "is exact and never wraps. C can compare numbers and test truth values. If C reads something that is not there "
          "for one of them, or E for one that counts, the whole condition is false.")
+CHAINED = ("Entries follow each other without a gap. i is where an entry starts, counted from the start of the first, so i is 0 "
+           "and then each time i + E, where the entry before it ends. The last one ends at exactly n. Every E is at least k, "
+           "a written number, and no entry ends after n. C, if there is one, holds for every entry. With n = 0 there are no "
+           "entries and the condition is true, with a negative n it is false. If E or C reads something that is not there "
+           "for one of the entries, the whole condition is false. If fewer than k bytes are left, no entry fits and "
+           "nothing is read. chained(i, distance(p, q), k, E) says that entries fill "
+           "the memory from p to q, so q is where one ends and the next one can start.")
 
 _VARIABLE_MEANS = ("The address of the first byte of a variable that exists for the whole run. Naming it says nothing "
                    "about what is stored there.")
@@ -550,6 +609,8 @@ _OPAQUE = (Sort.TEXT, Sort.CHOICE, Sort.LIBRARY, Sort.REAL)
 _OPPOSITE = MappingProxyType({"=": "≠", "≠": "=", "<": "≥", "≥": "<", ">": "≤", "≤": ">"})
 KEYWORDS = ("result", "null", "old", "errno")
 _REPEATED = MappingProxyType({"every": "C", "total": "E"})  # with what is said for each index
+_INDEXED = MappingProxyType({**{name: f"i, n, {what}" for name, what in _REPEATED.items()}, "chained": "i, n, k, E, C"})
+_OPEN = ("each", "chained")  # how often these repeat something is not written in the condition
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:
@@ -703,7 +764,7 @@ class Parser:
             raise ExpressionError(f"expected a value but found {text!r}")
         if self.rows[self.at] == ("sign", "("):
             self.at += 1
-            named = {"old": self.old, "every": self.every, "total": self.total}.get(text)
+            named = {"old": self.old, "every": self.every, "total": self.total, "chained": self.chained}.get(text)
             return self.fact(text) if named is None else named()
         if text == "allocations_succeed":
             raise ExpressionError("allocations_succeed has to be a whole precondition of its own")
@@ -730,18 +791,22 @@ class Parser:
             raise ExpressionError(f"old({show(inside)}) reads no memory; parameters never change")
         return inside
 
-    def index(self, what: str) -> tuple[Term, int]:
-        """The index of ``every`` or ``total``, which can be used until it is taken out of ``indices``, and the count."""
+    def index_name(self, what: str) -> str:
         kind, name = self.rows[self.at]
         self.at += 1
         if kind != "name":
-            raise ExpressionError(f"{what}(i, n, {_REPEATED[what]}) starts with a name for the index, not {name!r}")
+            raise ExpressionError(f"{what}({_INDEXED[what]}) starts with a name for the index, not {name!r}")
         if name in self.types or name in self.indices or name in FACTS or name in (
-                *KEYWORDS, *_REPEATED, "variable", "if", *self.scope.words):
+                *KEYWORDS, *_INDEXED, "variable", "if", *self.scope.words):
             raise ExpressionError(f"{name} already has a meaning here, so {what}(...) needs another name for its index")
         if not name[0].isalpha():
             raise ExpressionError(f"the index of {what}(...) has to start with a letter, not {name}")
         self.need(",")
+        return name
+
+    def index(self, what: str) -> tuple[Term, int]:
+        """The index of ``every`` or ``total``, which can be used until it is taken out of ``indices``, and the count."""
+        name = self.index_name(what)
         count = self.sum()
         if count.op != "number" or count.value < 1:
             inside = f"{name} < n.toNat → C" if what == "every" else f"E if {name} < n.toNat"
@@ -787,6 +852,36 @@ class Parser:
             raise ExpressionError(f"{show(term, self.before)} is always {_computed(term, {})}; write that number")
         return term
 
+    def chained(self) -> Term:
+        name = self.index_name("chained")
+        end = self.want(self.implication(), N)
+        if end.high is not None and end.high < 1:
+            raise ExpressionError(f"{show(end, self.before)} is never more than 0, so chained({name}, ...) has no entries")
+        self.need(",")
+        low = self.sum()
+        if low.op != "number" or low.value < 1:
+            raise ExpressionError(f"the smallest size of an entry in chained({name}, ...) has to be written as a number, and at "
+                                  f"least 1; {show(low, self.before)} is not. It is the size of the part that every entry has")
+        self.need(",")
+        index = self.indices[name] = Term("index", N, name=name, low=0)
+        size, when = self.want(self.implication(), N), None
+        if self.take(","):
+            when = self.want(self.implication(), C)
+        self.need(")")
+        del self.indices[name]
+        parts = (size,) if when is None else (size, when)
+        if not any(index in row.walk() for row in parts):
+            raise ExpressionError(f"chained({name}, ...) says the same about each entry, because "
+                                  f"{' and '.join(show(row, self.before) for row in parts)} does not use {name}")
+        if not any(_is_memory(item) for row in parts for item in row.walk()):
+            raise ExpressionError(f"chained({name}, ...) reads no memory, so it says nothing about entries")
+        if size.high is not None and size.high < low.value:
+            raise ExpressionError(f"{show(size, self.before)} is never as much as {low.value}, so there can be no entry")
+        if when is not None and len(known := truth(when)) == 1:
+            raise ExpressionError(f"{show(when, self.before)} is {'always' if True in known else 'never'} true, so it says "
+                                  "nothing about the entries")
+        return self.make("chained", C, (end, *parts), name=name, value=low.value)
+
     def counted(self, when: Term, index: Term, count: int) -> Term:
         """The condition for a number to count. It decides about values, so it hides no question about memory."""
         for row in when.walk():
@@ -807,7 +902,7 @@ class Parser:
             raise ExpressionError(_ONE_VARIABLE)
         if fact is None:
             raise ExpressionError(f"{name}(...) is not a known fact; known are "
-                                  + ", ".join(sorted((*FACTS, *_REPEATED, *self.scope.words))))
+                                  + ", ".join(sorted((*FACTS, *_INDEXED, *self.scope.words))))
         if fact.after_only and self.before:
             raise ExpressionError(f"{name}(...) describes the call, so it cannot be used about memory before it")
         args: list[Term] = []
@@ -824,6 +919,9 @@ class Parser:
             raise ExpressionError("the byte that lacks(p, n) rules out has to be a number from 1 to 255")
         if name == "distance":
             self.informative(*args)
+        if name == "different_objects" and _start(args[0]) == _start(args[1]):
+            raise ExpressionError(f"both pointers in different_objects({show(args[0], self.before)}, {show(args[1], self.before)}) "
+                                  f"are counted from {show(_start(args[0]), self.before)}, so they never point into different ones")
         return self.make("fact", fact.gives, tuple(args), name=name, before=self.before or not fact.memory,
                          low=fact.low, high=fact.high)
 
@@ -1069,15 +1167,16 @@ def indices(term: Term) -> frozenset[Term]:
     """The indices the term uses and does not explain itself, when it was taken out of an ``every``."""
     if term.op == "index":
         return frozenset((term,))
-    if term.op == "each":
-        return indices(term.args[0]) | (indices(term.args[1]) - {_index(term)})
+    if term.op in _OPEN:
+        first, *rest = term.args
+        return indices(first) | (frozenset(item for row in rest for item in indices(row)) - {_index(term)})
     inside = frozenset(item for row in term.args for item in indices(row))
     return inside - {_index(term)} if term.op in _REPEATED else inside
 
 
 def _index(term: Term) -> Term:
-    """The index of an ``every``, an ``each`` or a ``total``."""
-    return Term("index", N, name=term.name, low=0, high=None if term.op == "each" else term.value - 1)
+    """The index of an ``every``, an ``each``, a ``total`` or a ``chained``."""
+    return Term("index", N, name=term.name, low=0, high=None if term.op in _OPEN else term.value - 1)
 
 
 def _for_each(every: Term, body: Term) -> Term:
@@ -1087,6 +1186,12 @@ def _for_each(every: Term, body: Term) -> Term:
 
 def _for_some(every: Term, body: Term) -> Term:
     """That it holds at least once."""
+    if every.op == "chained":
+        if _index(every) not in indices(body):
+            return both(at_least_one(every.args[0]), body)
+        # Without the first part this would also be true for entries that do not end where the next one starts.
+        entries = replace(every, args=every.args[:2])
+        return both(entries, negated(replace(entries, args=(*entries.args, negated(body)))))
     return negated(_for_each(every, negated(body)))
 
 
@@ -1187,7 +1292,7 @@ def pins_output(term: Term) -> Term | None:
         return term if has_input(term) and all(pins_output(row) for row in _parts(term, "∨")) else None
     if _is_some(term):
         return term if has_input(term) and pins_output(negated(term.args[0].args[0])) else None
-    pinned = (pins_output(term.args[-1]) is not None if term.op in ("→", "every") else
+    pinned = (pins_output(term.args[-1]) is not None if term.op in ("→", "every", "chained") else
               has_output(term) and (term.op == "=" or term.op == "fact" and term.name in ("same", "is_function")))
     return term if pinned else None
 
@@ -1200,6 +1305,10 @@ def conclusions(term: Term) -> Iterator[Term]:
             yield from conclusions(row)
     elif term.op in ("→", "every", "each"):
         yield from conclusions(term.args[-1])
+    elif term.op == "chained":
+        yield term
+        for row in term.args[2:]:
+            yield from conclusions(row)
     elif _is_some(term):
         yield from conclusions(negated(term.args[0].args[0]))
     else:
@@ -1209,9 +1318,10 @@ def conclusions(term: Term) -> Iterator[Term]:
 def openings(term: Term) -> Iterator[Term]:
     """The conditional parts and alternatives of a condition: where it can hold without saying much."""
     term = _spread(term)
-    if term.op in ("→", "∨", "each") or _is_some(term):
+    if term.op in ("→", "∨", *_OPEN) or _is_some(term) or term.op == "¬" and term.args[0].op == "chained":
         yield term
     for row in (_parts(term, term.op) if term.op in ("∧", "∨") else term.args[-1:] if term.op in ("→", "every") else
+                term.args[2:] if term.op == "chained" else
                 (negated(term.args[0].args[0]),) if _is_some(term) else ()):
         yield from openings(row)
 
@@ -1234,6 +1344,9 @@ def situations(term: Term, given: tuple[Term, ...] = ()) -> tuple[Term, ...]:
     elif term.op == "each":
         rows = [both(*given, at_least_one(term.args[0])),
                 *(both(*given, _for_some(term, row)) for row in situations(term.args[1]))]
+    elif term.op == "chained":
+        rows = [both(*given, at_least_one(term.args[0])),
+                *(both(*given, _for_some(term, row)) for part in term.args[2:] for row in situations(part))]
     elif _is_some(term):
         every = term.args[0]
         if every.value > _MAX_WAYS:
@@ -1370,6 +1483,9 @@ def show(term: Term, before: bool = True) -> str:
         return f"each({term.name}, {show(term.args[0], before)}, {show(term.args[1], before)})"
     if term.op == "total":
         return f"total({term.name}, {term.value}, {' if '.join(show(row, before) for row in term.args)})"
+    if term.op == "chained":
+        end, *rest = (show(row, before) for row in term.args)
+        return f"chained({', '.join((term.name, end, str(term.value), *rest))})"
     if term.op == "result":
         return f"result.{term.name}" if term.name else "result"
     if term.op in ("signed", "unsigned"):
@@ -1409,6 +1525,9 @@ def lean(term: Term) -> str:
     if term.op == "total":
         number = args[0] if len(args) == 1 else f"if {args[1]} then {args[0]} else 0"
         return f"(total' {term.value} fun {term.name}'' => {number})"
+    if term.op == "chained":
+        when = f"decide {args[2]}" if len(args) == 3 else "true"
+        return f"(chained' {_entries(term)} ({_function(term, term.args[2:], when)}) = true)"
     if term.op == "unsigned":
         return f"(BitVec.toNat {args[0]} : Int)"
     if term.op == "signed":
@@ -1444,6 +1563,16 @@ def _repeated(term: Term, body: str) -> str:
     return f"(∀ {term.name}'' : Nat, {term.name}'' < {count} → {body})"
 
 
+def _function(term: Term, uses: Iterable[Term], body: str) -> str:
+    """The body for each index of the term. Lean refuses a name that ``body`` does not use."""
+    return f"fun {f'{term.name}{chr(39) * 2}' if any(_index(term) in indices(row) for row in uses) else '_'} => {body}"
+
+
+def _entries(term: Term) -> str:
+    end, size = term.args[:2]
+    return f"{lean(end)} {term.value} ({_function(term, (size,), lean(size))})"
+
+
 def _all(*parts: str | None) -> str | None:
     rows = [row for row in parts if row is not None]
     return None if not rows else rows[0] if len(rows) == 1 else f"({' ∧ '.join(rows)})"
@@ -1469,6 +1598,11 @@ def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
     if term.op == "each":
         inside = defined(term.args[1], known)
         return _all(defined(term.args[0], known), None if inside is None else _repeated(term, inside))
+    if term.op == "chained":
+        end, *rest = term.args
+        inside = _all(*(defined(row, known) for row in rest))
+        return _all(defined(end, known), None if inside is None else
+                    f"(chainThere' {_entries(term)} ({_function(term, rest, f'decide {inside}')}) = true)")
     if term.op in _REPEATED:
         # A number that does not count need not be there: the same as for a condition with a case before it.
         inside = defined(term.args[0] if len(term.args) == 1 else implies(term.args[1], term.args[0]), known)
@@ -1483,15 +1617,22 @@ def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
     return _all(*parts, None if own in known else own)
 
 
+def _always_read(term: Term) -> Iterator[Term]:
+    """The parts of a term without those that are repeated: what is there for one index need not be there for others."""
+    yield term
+    for row in () if term.op in (*_OPEN, *_REPEATED) else term.args:
+        yield from _always_read(row)
+
+
 def _own(term: Term, text: str) -> str:
     return text.format(*map(lean, term.args), m=BEFORE if term.before else AFTER, before=BEFORE)
 
 
 def _told(term: Term, holds: bool) -> frozenset[str]:
     """What is known about objects of a library once ``defined`` holds for this term, and the term itself if ``holds``."""
-    if term.op in ("∧", "→", "∨", "each", *_REPEATED):
+    if term.op in ("∧", "→", "∨", *_OPEN, *_REPEATED):
         return frozenset()
-    rows = {_own(row, row.meaning.defined) for row in term.walk() if row.meaning is not None and row.meaning.defined}
+    rows = {_own(row, row.meaning.defined) for row in _always_read(term) if row.meaning is not None and row.meaning.defined}
     if holds and term.meaning is not None:
         rows |= {lean(term), *(_own(term, text) for text in term.meaning.implies)}
     return frozenset(rows)
@@ -1534,6 +1675,7 @@ def helpers(terms: Iterable[Term], also: Iterable[str] = ()) -> tuple[str, ...]:
     """The Lean definitions the terms use, and those named in ``also``, in a fixed order."""
     wanted = {*also, *(name for term in terms for row in term.walk()
                        for name in (("moved'",) if row.op.startswith("move") else ("total'",) if row.op == "total" else
+                                    ("chained'", "chainThere'") if row.op == "chained" else
                                     _fact(row).needs if row.op == "fact" else ()))}
     pending = list(wanted)
     while pending:
@@ -1575,6 +1717,10 @@ def say(term: Term, before: bool = True) -> str:
         return f"for each whole number {term.name} from 0 to one less than [{args[0]}], [{args[1]}]"
     if term.op == "total":
         return f"(the sum of {args[0]} over {_counted('all', term)}{f' for which [{args[1]}]' if len(args) == 2 else ''})"
+    if term.op == "chained":
+        return (f"entries follow each other without a gap from 0 to exactly [{args[0]}], or there are none and it is 0, "
+                f"where the entry that starts at {term.name} is [{args[1]}] long and that is at least {term.value}"
+                + (f", and for each of them, [{args[2]}]" if len(args) == 3 else ""))
     if term.op == "result":
         text = {"": "the returned value", "1": "the first returned value", "2": "the second returned value"}[term.name]
         return f"{text} is true" if term.sort is C else text
@@ -1619,13 +1765,14 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
         if name in used:
             used.update(re.findall(r"(\w+)\([px]", _ALL_FACTS[name].means))
     letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
-        2: {"aligned": "p, k", "distance": "p, q"}.get(name, "p, n"),
+        2: {"aligned": "p, k", "distance": "p, q", "different_objects": "p, q"}.get(name, "p, n"),
         1: "x" if fact.takes == (Sort.REAL,) else "p", 0: ""}[
         len(fact.takes)] for name, fact in _ALL_FACTS.items()} | {"is_function": 'p, "f", "g"'}
-    repeats = {row.op for term in terms for row in term.walk()} & _REPEATED.keys()
+    repeats = {row.op for term in terms for row in term.walk()} & _INDEXED.keys()
     named = {name for term in terms for name in variables_of(term)}
     return (*(f"{name}({letters[name]}): {fact.means}" for name, fact in _ALL_FACTS.items() if name in used),
             *((f"every(i, n, C): {EVERY}",) if "every" in repeats else ()),
             *((f"total(i, n, E if C): {TOTAL}",) if "total" in repeats else ()),
+            *((f"chained(i, n, k, E, C): {CHAINED}",) if "chained" in repeats else ()),
             *((f"variable(name): {_VARIABLE_MEANS}",) if named - {ERRNO} else ()),
             *((f"errno: {_ERRNO_MEANS}",) if ERRNO in named else ()))

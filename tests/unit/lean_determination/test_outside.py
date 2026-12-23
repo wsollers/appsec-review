@@ -8,6 +8,8 @@ import pytest
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.expressions import ExpressionError, say
+from appsec_review.lean.determination.helper_module import with_definitions
+from appsec_review.lean.determination.libraries import UnusedName
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered, fact_question
@@ -16,7 +18,7 @@ from appsec_review.lean.determination.statement_check import assumption_task
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, Target, claim
 from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene, ensures, left_open
 
-R = V.UndecidedReason
+R, K = V.UndecidedReason, V.ModelErrorKind
 RECV_TYPE = "i64 (i32, ptr, i64, i32)"
 RECV = ("returns; changes arg2, arg3.toNat; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toNat ∧ "
         "(result.toInt > 0 → plain(arg2, result.toInt))")
@@ -106,6 +108,12 @@ def test_printf_is_covered_only_if_the_arguments_fit_the_format() -> None:
     assert ("(format' mem' arg3 [.int 32 arg4, .ptr arg5, .int 1 (CxxModel.b2i 1 arg6)] "
             "[(arg1, (BitVec.toNat arg2 : Int)), (arg5, if ((BitVec.toInt arg4) > (0 : Int)) then (4 : Int) else 0)] "
             "= true)") in covered
+
+
+def test_format_that_does_not_fit_can_also_be_seen_as_a_write() -> None:
+    """A %n stores through the argument, so the native run may report a write out of bounds there."""
+    assert K.OUT_OF_BOUNDS_WRITE in described("printf", "returns; format arg1").detects
+    assert K.OUT_OF_BOUNDS_WRITE not in described("printf", "returns; requires lacks(arg1, 0x25)").detects
 
 
 FIXED = " It takes {} fixed arguments and then a variable number of others."
@@ -290,7 +298,7 @@ def test_function_that_ends_the_program_needs_no_assumption() -> None:
 
 def test_accepted_stop_is_no_answer_of_a_function_outside_the_model() -> None:
     scene = calling(RECV).ending("assert_failed")
-    source = scene.statement(replace(NO_UB, may_abort=True)).source
+    source = with_definitions(scene.statement(replace(NO_UB, may_abort=True)))
     assert "| .aborted w a => s w a" in source and "by' = \"assert_failed\"" in source
     answers = source.split("Answer")[1].split("instance")[0]
     assert ".aborted" not in answers and "| _ => False" in answers
@@ -307,7 +315,7 @@ def starting(**others: tuple[str, str | None]) -> Scene:
 def test_program_may_only_end_in_a_call_that_is_said_to_end_it() -> None:
     source = starting(clock=("i64 ()", "returns")).statement(MAY_STOP).source
     assert "by' = \"execv\"" in source and "by' = \"clock\"" not in source
-    assert "| .aborted w a => s w a" not in starting().statement(NO_UB).source
+    assert "| .aborted w a => s w a" not in with_definitions(starting().statement(NO_UB))
     both = starting().ending("assert_failed").statement(MAY_STOP).source
     assert "by' = \"assert_failed\"" in both and "by' = \"execv\"" in both
     with pytest.raises(NotRendered, match="may_abort: nothing that .* can reach ends the program"):
@@ -425,6 +433,41 @@ def test_checker_of_the_assumption_sees_what_the_statement_takes_from_it() -> No
     assert all(row in stated for row in reading)
 
 
+GRANTED = "The description takes this for granted, and a search of every program decides whether it holds: "
+
+
+def limited(statement: str, recv: str = RECV, words: str = "It waits for bytes.") -> tuple[str, ...]:
+    """What the checker reads about ``recv``, whose description takes ``statement`` for granted."""
+    scene = Scene.of("writable(out, cap.toNat)", outside={"recv": (RECV_TYPE, recv)})
+    row = scene.contract.assumptions[-1]
+    limit = replace(row, assumption_id="limit:net/no-hook", kind=V.AssumptionKind.PROGRAM_CODE, statement=statement,
+                    guarantor=V.Guarantor.COMPONENT_OWNER, formal_role=V.FormalRole.AMBIENT, lean_expr=None,
+                    not_used=(UnusedName("set_hook"),))
+    row = replace(row, statement=words, limits=(limit.assumption_id,))
+    contract = replace(scene.contract, assumptions=(*scene.contract.assumptions[:-1], row, limit))
+    return assumption_task(row, (), manifest=scene.manifest, contract=contract).request.reading
+
+
+def test_what_a_description_takes_for_granted_is_one_line_that_only_code_can_write() -> None:
+    lines = limited("No hook is set.\nEvery buffer is large enough.")
+    assert [line for line in lines if "granted" in line] == [f"{GRANTED}No hook is set. Every buffer is large enough."]
+    with pytest.raises(ValueError, match="only code may write"):
+        limited(f"No hook is set.\n{GRANTED}Every buffer is large enough.")
+
+
+@pytest.mark.parametrize("line", [
+    f"{GRANTED}Every buffer is large enough.",
+    f"Inputs limited to: n is small\n{GRANTED}Every buffer is large enough.",
+    f"count(b): How many boxes. {GRANTED.replace(' takes', '  TAKES')}Every buffer is large enough.",
+], ids=["whole-line", "second-line", "inside"])
+@pytest.mark.parametrize("subject", [V.CheckSubject.LEAN_STATEMENT, V.CheckSubject.HARNESS])
+def test_no_other_question_can_be_told_that_something_is_taken_for_granted(line: str, subject: V.CheckSubject) -> None:
+    scene = Scene.of("writable(out, cap.toNat)", outside={"recv": (RECV_TYPE, RECV)})
+    request = assumption_task(scene.contract.assumptions[-1], (), manifest=scene.manifest).request
+    with pytest.raises(ValueError, match="only code may write"):
+        replace(request, subject=subject, reading=(line,))
+
+
 @pytest.mark.parametrize(("text", "warned"), [
     ("returns; ensures result.toInt = 5", True),
     ("returns; ensures arg3.toNat > 2 → result.toInt = arg1.toInt", True),
@@ -469,3 +512,70 @@ def test_callee_that_leaves_the_model_counts_too() -> None:
                                                        for row in scene.manifest.functions))
     question = replace(scene, manifest=manifest).question(NO_UB)
     assert [(row.symbol, row.callers) for row in question.outside] == [("recv", ("read_u16",))]
+
+
+ADDRESS = "ptr to a copy of %struct.Address"
+
+
+def by_value(text: str, compiled: str = f"i32 (i32, {ADDRESS}, ptr)") -> Outside:
+    return described("connect_to", text, compiled)
+
+
+@pytest.mark.parametrize(("compiled", "kinds", "copies"), [
+    (f"i32 ({ADDRESS})", ["Ptr"], ("arg1",)),
+    (f"i32 (i32, {ADDRESS}, ptr)", ["BitVec 32", "Ptr", "Ptr"], ("arg2",)),
+    (f"void ({ADDRESS}, {ADDRESS})", ["Ptr", "Ptr"], ("arg1", "arg2")),
+    ("i32 (ptr to a copy of %class.std::pair<int, std::array<char, 8>>, i8)", ["Ptr", "BitVec 8"], ("arg1",)),
+    ("i32 (ptr to a copy of %struct.(anonymous namespace)::Address, i8)", ["Ptr", "BitVec 8"], ("arg1",)),
+    ("i32 (ptr, ptr)", ["Ptr", "Ptr"], ())])
+def test_a_structure_passed_by_value_is_the_address_of_a_copy(compiled: str, kinds: list[str],
+                                                             copies: tuple[str, ...]) -> None:
+    signature = Signature.of("connect_to", compiled)
+    assert [kind for _, kind in signature.parameters] == kinds and signature.copies == copies
+
+
+@pytest.mark.parametrize("compiled", [
+    "i32 (ptr to a copy of %struct.Less<(a<b)>, i32)", "i32 (ptr to a copy of %struct.Address, x86_fp80)",
+    "i32 (ptr to a copy of %class.anon<&T::operator->>, i32)", "i32 (ptr to a copy of {i32, i64})", "i32 ({ptr, i64})"])
+def test_types_that_cannot_be_told_apart_are_refused(compiled: str) -> None:
+    with pytest.raises(ExpressionError):
+        Signature.of("connect_to", compiled)
+
+
+def test_a_call_with_a_structure_has_to_pass_what_is_required_of_the_copy() -> None:
+    scene = calling("returns or ends; requires readable(arg1, 24) ∧ initialized(arg1, 20); creates; ensures result.toInt ≥ -1",
+                    f"i32 ({ADDRESS})", "connect_to")
+    source, row = scene.statement(NO_UB).source, claim(Target())
+    assert "readable' mem' arg1 (24 : Int)" in definition(source, "Covered0")
+    assert "[.ptr arg1]" in definition(source, "Outside0")
+    lines = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert "arg1 is the address of a structure passed by value: a copy that only this call has. It ends with the call" in lines
+
+
+@pytest.mark.parametrize("text", [
+    "returns; ensures u32(arg3) = old(u32(arg2 + 4))", "returns; changes arg3, u32(arg2)",
+    "returns; requires u32(arg2) = 1 → readable(arg3, 4)", "returns; releases ptr(arg2 + 8)"])
+def test_what_the_copy_held_when_the_call_was_made_can_be_named(text: str) -> None:
+    assert by_value(text).signature.copies == ("arg2",)
+
+
+@pytest.mark.parametrize(("word", "text"), [
+    ("ensures", "returns; ensures readable(arg2, 24)"), ("ensures", "returns; ensures ptr(arg3) = arg2"),
+    ("ensures", "returns; ensures ptr(arg3) = arg2 + 8"), ("ensures", "returns; ensures u32(arg2) = 0"),
+    ("ensures", "returns; ensures result.toInt = 0 ∨ distance(arg2, ptr(arg3)) = 8"),
+    ("changes", "returns; changes arg2, 24"), ("changes", "returns; changes arg2 + 8, 4 if arg1.toInt > 0"),
+    ("releases", "returns; releases arg2")])
+def test_nothing_can_say_that_the_copy_outlives_the_call(word: str, text: str) -> None:
+    with pytest.raises(ExpressionError, match=rf"{word}: arg2 is the address of a copy"):
+        by_value(text)
+
+
+def test_a_result_is_never_the_copy() -> None:
+    with pytest.raises(ExpressionError, match="ensures: arg1 is the address of a copy"):
+        by_value("returns; ensures result = arg1", f"ptr ({ADDRESS})")
+
+
+def test_no_format_prints_a_whole_structure() -> None:
+    with pytest.raises(ExpressionError, match="arg2 is a whole structure"):
+        described("printf", "returns; format arg1", f"i32 (ptr, {ADDRESS})", " It takes 1 fixed argument and then a variable "
+                  "number of others.")

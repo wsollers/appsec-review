@@ -15,6 +15,7 @@ from appsec_review.lean.determination.failures import (
     beyond,
     check_classes,
     confirmed_by_result,
+    endings_of,
     faults_of,
     needs_classes,
     templates_covering,
@@ -29,7 +30,7 @@ from tests.unit.lean_determination.examples import Target, claim, lead
 from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene, T, ensures
 from tests.unit.lean_determination.test_mapping import NEEDS, STOPPING, refused
 
-F, K, R = V.FailureClass, V.ModelErrorKind, V.UndecidedReason
+F, K, R, X = V.FailureClass, V.ModelErrorKind, V.UndecidedReason, V.RunEnding
 UNCOVERED = (F.ACCESS_POLICY, F.CONCURRENCY, F.DISCLOSURE, F.EXHAUSTION, F.INJECTION, F.OTHER, F.RESOURCE_NOT_RELEASED,
              F.SEVERAL_CALLS, F.WEAK_PROTECTION)
 RIGHT = ensures("result.toInt = 0 → n.toNat ≥ 2")
@@ -158,10 +159,22 @@ def test_a_statement_that_does_not_fit_can_be_chosen_again(
     assert found is not None and found.reason is R.PROPERTY_NOT_EXPRESSIBLE and part in found.text
 
 
-@pytest.mark.parametrize("kinds", [(F.PROGRAM_STOPS,), (F.ENDLESS_LOOP,)])
-def test_a_failure_that_is_no_fault_of_the_model_needs_none(kinds: tuple[F, ...]) -> None:
-    frozen = STOPPING.frozen(about(), failure_classes=kinds)
-    assert frozen.claimed_error_kinds == () and not frozen.property.may_abort
+@pytest.mark.parametrize(("kind", "endings", "words"), [
+    (F.PROGRAM_STOPS, (X.ABORTS, X.THROWS), "stopped by an abort or a failed assertion or an exception that leaves"),
+    (F.ENDLESS_LOOP, (X.NEVER_ENDS,), "a call that never ends")])
+def test_a_failure_that_is_no_fault_of_the_model_is_an_ending(kind: F, endings: tuple[X, ...], words: str) -> None:
+    frozen = STOPPING.frozen(about(), failure_classes=(kind,))
+    assert (frozen.claimed_error_kinds, frozen.claimed_endings, frozen.property.may_abort) == ((), endings, False)
+    said, = (line for line in frozen.reading if line.startswith("- The finding is taken to report"))
+    assert words in said
+
+
+def test_a_rule_decides_which_ending_is_reported() -> None:
+    stops = (F.PROGRAM_STOPS,)
+    assert [endings_of(about(rule), stops) for rule in ("CWE-617", "CWE-248", "CWE-835", "CWE-20")] == [
+        (X.ABORTS,), (X.THROWS,), (X.NEVER_ENDS,), (X.ABORTS, X.THROWS)]
+    assert endings_of(about("CWE-617", alert=alert("cpp/some-rule")), ()) == endings_of(about(), (F.OUT_OF_BOUNDS,)) == ()
+    assert STOPPING.frozen(about("CWE-835"), NO_UB).claimed_endings == (X.NEVER_ENDS,)
 
 
 def test_a_kind_counts_like_words_that_name_it() -> None:

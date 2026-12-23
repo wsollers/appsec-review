@@ -36,7 +36,7 @@ from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.repair import Attempt, Types
-from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel
+from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel, RunEnding
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import parameters
 from appsec_review.lean.extract.library import LeanBuild, Library
@@ -282,14 +282,55 @@ def test_a_loop_that_ends_goes_on_in_a_variant(tmp_path: Path) -> None:
     """The loop only reads, so without its step an optimizer may delete it. The native build is one that would."""
     text = SOURCE.replace("  return row[n];", "  while (n > 3 && row[n] != 7) n--; return row[n];")
     assert text != SOURCE
-    asked = about(replace(question(tmp_path / "records", kind=None),
+    asked = about(replace(question(tmp_path / "records", kind=RunEnding.NEVER_ENDS),
                           comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ("-O2",)))), "plain(row, n.toNat + 1)")
     result, seeded = search(asked, FEW), sensitivity(asked, FEW)
     assert not result.reason and not result.failing and not result.unanswered and not result.disagreements
     assert result.assumptions is Assumptions.SATISFIED
     assert seeded.check is not None and seeded.check.native is not None, [(a.edit.what, a.result) for a in seeded.attempts]
-    assert seeded.check.model_error is None and seeded.check.description.endswith("`--` removed")
+    assert seeded.check.ending is RunEnding.NEVER_ENDS and seeded.check.description.endswith("`--` removed")
     assert seeded.check.native.observation.startswith("The model was still running after 500 rounds")
+
+
+STOPPING = """#include <assert.h>
+#include <stdlib.h>
+_Noreturn static void die(void) {
+  abort();
+}
+char item(const char *row, unsigned n) {
+  char *copy = malloc(n + 1);
+  if (!copy) die();
+  copy[0] = row[0];
+  if (n > 40) die();
+  assert(copy[0] != 7 || n < 20);
+  free(copy);
+  return row[0];
+}
+"""
+
+
+def stopping(tmp_path: Path, line: int) -> Question:
+    """A claim that ``item`` stops the program at a line of ``STOPPING``."""
+    asked = question(tmp_path / "records", kind=RunEnding.ABORTS, line=line)
+    functions = tuple(replace(row, start_line=6, end_line=STOPPING.count("\n")) for row in asked.functions)
+    return replace(asked, functions=functions, comparer=compile_and_model(tmp_path, {UNIT: STOPPING}, (UNIT, ())))
+
+
+def test_a_claimed_abort_is_confirmed_where_it_was_decided(tmp_path: Path) -> None:
+    result = search(about(stopping(tmp_path, 10), "plain(row, 1) /\\ n.toNat < 100"), FEW)
+    example = result.counterexample
+    assert not result.reason and result.as_claimed and example is not None and example.native is not None, result
+    assert example.site is not None and not result.disagreements
+    assert (example.ending, example.model_error, example.site.start_line, example.native.reproduced) == (
+        RunEnding.ABORTS, None, 10, True)
+
+
+def test_an_assertion_that_holds_fails_on_a_variant(tmp_path: Path) -> None:
+    asked = about(stopping(tmp_path, 11), "plain(row, 1) /\\ n.toNat < 20")
+    result, seeded = search(asked, FEW), sensitivity(asked, FEW)
+    assert not result.reason and not result.failing and not result.disagreements
+    assert seeded.check is not None, [(a.edit.what, a.result, a.detail) for a in seeded.attempts]
+    assert (seeded.check.ending, seeded.check.model_error) == (RunEnding.ABORTS, None)
 
 
 def test_a_failure_in_the_second_compiled_version_is_confirmed(items: Question) -> None:
