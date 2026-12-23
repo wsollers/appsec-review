@@ -137,7 +137,7 @@ its reason.
 | NaN | One value `nan` without bits, because LLVM leaves its sign and payload open. A model stops where these bits would matter, such as in `memcmp`. | |
 | Number to integer | Undefined behavior `floatCast` when the result does not fit. | |
 | `a * b + c` | The compiler may round once or twice. The model stops when the two results differ. | |
-| Atomic accesses, fences and `volatile` | Ordinary accesses. This rests on `model:one-thread:<function>`, which every model has. | `compare_exchange_weak`, because it may fail for no reason |
+| Atomic accesses, fences and `volatile` | Ordinary accesses. This rests on `model:one-thread:<function>`, which every model has. | `compare_exchange_weak`, because it may fail for no reason. `exchange` and `compare_exchange` of a pointer get a model, but it stops there: Clang compiles them as integer operations on the address, which the model does not describe. |
 | `printf` formats | `%s` with an optional precision, `%c`, `%d %i %u %x %X` with a width and zero padding, and `%e %f %g` with all three. `std::to_string` of such a number uses the same rule. A format that is not a constant is read from memory when the model runs. | Other flags and letters, and the text of a NaN |
 
 A model that rounds or prints such a number also rests on `model:float-environment`: nothing has

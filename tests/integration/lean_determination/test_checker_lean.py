@@ -513,7 +513,7 @@ def {name}.run (_p : Ptr) (_n : BitVec 64) : M (BitVec 32) := pure 0#32
     for key, other in others:
         theirs = facts[key].statement
         for source, refusal in (
-                (f"import {mine.module}\n{proof}", Refusal.DOES_NOT_COMPILE),
+                (f"import {mine.module}\n{proof}", Refusal.IMPORT_NOT_ALLOWED),
                 (mine.source + proof, Refusal.DIFFERENT_STATEMENT),
                 ((mine.source + proof).replace(mine.module, theirs.module), Refusal.REDEFINED_CONSTANT)):
             refused = checker.check(other, THEOREM, source)
