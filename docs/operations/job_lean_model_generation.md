@@ -192,6 +192,22 @@ without programs gets no answers.
 Not covered: a library that is not part of the build and calls a function of the target by its name. The
 job knows this only for `malloc`, `operator new` and their relatives.
 
+### Library files of outside functions
+
+`linked_libraries` in the manifest names the library file in the compiler image that has each outside
+function the models use, with its SHA-256 and its Debian package. Nothing is linked, so this is what a
+build in that image would link, and no reading of the shipped program. The rule has three steps:
+
+1. A function that one of the libraries of every program exports, such as `libc.so.6` or `libstdc++.so.6`,
+   comes from there. Other files export some of the same names to stand in for them, for example the
+   runtimes of the sanitizers.
+2. Any other function comes from the one library that `-l` can name in the image and that exports it.
+3. If several do, or none does, the function is in no row. The same holds for functions that become part of
+   the program from a static library of the compiler.
+
+A project with its own system root gets no rows, because it was built in another image. If the
+libraries cannot be read, a gap says so and the models are published without this list.
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row
@@ -252,6 +268,12 @@ boundary_functions = [
 When a contract file changes, a resumed run makes the models again. Only models that the change affects are
 then `regenerated`.
 
+The environment variable `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers of these jobs
+and of the development sessions run at once on a host. The default is 2, and 1 allows one at a time. A
+second one starts only while at least 6 GB of memory is available. Each running container holds a lock on
+`/tmp/appsec-lean-container.lock` or `/tmp/appsec-lean-container-2.lock`, so a script can take part
+with `flock`. The Dagster containers have their own `/tmp`, so the stack counts separately from the host.
+
 ## Published files
 
 A build profile or component gets its own folder. Read the `id` inside a document, not the
@@ -309,7 +331,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L438) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L444) |
 
 ### Accepted input declarations
 

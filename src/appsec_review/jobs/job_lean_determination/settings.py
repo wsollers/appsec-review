@@ -33,7 +33,7 @@ class DeterminationSettings:
 
     enabled: bool = False
     workers: int = 2
-    max_proof_tries: int = 6
+    max_proof_tries: int = 16
     rounds: int = 3
     cases: int = 300
     seed: int = 1

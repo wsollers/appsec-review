@@ -38,7 +38,7 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import DocumentRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.determination.model import ModelManifest, check_manifest
+from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
@@ -63,6 +63,7 @@ from .project import (
     choose_scope,
     compile_project,
     folder_identity,
+    library_files,
     open_project,
     origins_of,
     select_contracts,
@@ -130,6 +131,7 @@ class _Profile:
     origins: Origins
     chain: Toolchain
     exceptions: Exceptions
+    libraries: tuple[LinkedLibrary, ...]
 
 
 @dataclass
@@ -268,8 +270,11 @@ class _Generation:
         if self.lean is None:
             self.lean = self.lean_factory(self.repository, self.run_root, self.settings, self.tool_io / "lean-version")
         graph = CallGraph(inventory)
+        libraries: list[LinkedLibrary] = []
+        self.attempt(f"finding the library files for build profile {name}", (),
+                     lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image),
-                         Exceptions(program, graph, origins))
+                         Exceptions(program, graph, origins), tuple(libraries))
         for contract in contracts:
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
 
@@ -334,7 +339,8 @@ class _Generation:
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
-                                  library=library, blocking=blocking, exceptions=profile.exceptions, **rejected)
+                                  library=library, blocking=blocking, exceptions=profile.exceptions,
+                                  libraries=profile.libraries, **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)

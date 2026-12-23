@@ -407,6 +407,9 @@ def _read_search(found: SearchResult) -> tuple[StepResult, str]:
         text += " Not replayed from an entry function: " + "; ".join(found.entry_notes)
     if found.disagreements:
         text += f" The compiled code disagreed with the model on {len(found.disagreements)} inputs."
+    if found.unmatched:
+        text += (f" On {len(found.unmatched)} inputs whose result the language leaves open, the compiled code did "
+                 "something else than every tried run of the model.")
     usable = found.counterexample is not None and found.counterexample.satisfies_preconditions
     return StepResult.FOUND if usable else StepResult.NOT_FOUND, text
 

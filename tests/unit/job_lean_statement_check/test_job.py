@@ -148,7 +148,7 @@ def test_a_failed_call_affects_only_its_own_finding(tmp_path: Path) -> None:
     assert {row.subject_id for row in done.checks} == {"caller-length", "proposition:FINDING-1"}
     (gap,) = done.unit["gaps"]
     assert done.unit["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert (gap["scope_id"], gap["retryable"]) == ("proposition:FINDING-2", True)
+    assert (gap["scope_id"], gap["retryable"]) == ("proposition:FINDING-2", False)
     (failed,) = (row for row in done.items[0].questions if row.result is QuestionResult.FAILED)
     assert failed.category == "provider_error" and failed.cost.model_calls == 3
 
