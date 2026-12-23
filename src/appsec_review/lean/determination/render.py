@@ -94,7 +94,7 @@ from .expressions import (
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .library_calls import LibraryCall
-from .library_module import LibraryModule, described_libraries, scope_with
+from .library_module import LibraryModule, described_libraries, lean_modules, scope_with
 from .library_words import shared_glossary
 from .model import ModelFunction, ModelManifest, ModelParameter, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
@@ -651,10 +651,15 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
-        return LeanStatement(name, f"{name}.statement", _imports(questions), _source(questions, name))
+        return LeanStatement(name, f"{name}.statement", _imports(questions), _source(questions, name),
+                             lean_modules(_libraries(questions)))
     except ValueError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"the statement cannot be written down; use a shorter property ({error})") from error
+
+
+def _libraries(questions: Iterable[Question]) -> tuple[LibraryModule, ...]:
+    return tuple({row.name: row for question in questions for row in question.libraries}.values())
 
 
 def _imports(questions: tuple[Question, ...]) -> tuple[str, ...]:
@@ -880,7 +885,7 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         return tuple(_merged([(_unit(row.function), tuple(what(row))) for row in questions]))
 
     several = len(questions) > 1
-    libraries = tuple({row.name: row.words for question in questions for row in question.libraries}.values())
+    libraries = tuple(row.words for row in _libraries(questions))
     fitting = (f", together with objects of {_and(row.terms.title for row in libraries)} and a behaviour of the functions "
                "outside the model that meet everything assumed about them" if libraries else "")
     return Reading(

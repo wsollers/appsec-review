@@ -23,7 +23,7 @@ from .libraries import LibraryDescriptions, LibraryQuestion, LibraryUse
 from .library_calls import LibraryCall
 from .library_words import LibraryWords
 from .outside import EXT, Signature
-from .proposition import LeanStatement
+from .proposition import StatementModule, LeanStatement
 from .vocabulary import AnswerKind
 
 LONG = 200  # conditions with more parts than this need another way to decide them
@@ -59,6 +59,12 @@ def described_libraries(uses: Iterable[LibraryUse]) -> tuple[LibraryModule, ...]
     return tuple(library_module(use) for use in uses if use.terms is not None and (use.terms.types or use.terms.questions))
 
 
+def lean_modules(libraries: Iterable[LibraryModule]) -> tuple[StatementModule, ...]:
+    """What a statement about these libraries has to be compiled with."""
+    rows = tuple(StatementModule(row.name, row.source) for row in libraries)
+    return (StatementModule(OBJECTS, _objects()), *rows) if rows else ()
+
+
 def scope_with(libraries: tuple[LibraryModule, ...], parameters: tuple[tuple[str, str], ...],
                result: str | None = None) -> Scope:
     """What a condition can name. Raises ``ExpressionError`` if two libraries share a word."""
@@ -78,8 +84,12 @@ def library_module(use: LibraryUse) -> LibraryModule:
     return LibraryModule(words, _source(words))
 
 
+def _objects() -> str:
+    return (SUPPORT / f"{OBJECTS}.lean").read_text(encoding="utf-8")
+
+
 def support_sha256() -> str:
-    return hashlib.sha256((SUPPORT / f"{OBJECTS}.lean").read_bytes()).hexdigest()
+    return hashlib.sha256(_objects().encode()).hexdigest()
 
 
 def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanStatement:
@@ -115,7 +125,7 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
     return LeanStatement(name, f"{name}.statement", imports,
                          f"{head}\nset_option autoImplicit false\nset_option linter.unusedVariables false\n"
                          "set_option maxRecDepth 10000\nset_option synthInstance.maxSize 10000\n"
-                         f"set_option synthInstance.maxHeartbeats 200000\n\nnamespace {name}\n\n{body}\n\nend {name}\n")
+                         f"set_option synthInstance.maxHeartbeats 200000\n\nnamespace {name}\n\n{body}\n\nend {name}\n", lean_modules((module,)))
 
 
 def _source(words: LibraryWords) -> str:

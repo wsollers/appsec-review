@@ -3,17 +3,22 @@ from __future__ import annotations
 
 from dataclasses import replace
 import re
+from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.job_lean_determination.proving import describe_task
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination.counterexample import NotRun, evaluate
 from appsec_review.lean.determination.facts import misfiled_state
 from appsec_review.lean.determination.libraries import LibraryDescriptions
 from appsec_review.lean.determination.library_module import library_module, stand_in_statement
+from appsec_review.lean.determination.proposition import LeanStatement
 from appsec_review.lean.determination.render import NotRendered, describe_outside
 from appsec_review.lean.determination.statement_check import assumption_task
 from tests.unit.lean_determination.boxes import COMPILED, box, described
-from tests.unit.lean_determination.examples import Target, claim
+from tests.unit.lean_determination.examples import Target, claim, closed
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_outside import definition
 
@@ -61,6 +66,28 @@ def test_library_named_only_in_a_condition_is_part_of_the_statement(need: str) -
     assert f"∀ ({LIB} : {MODULE}.Meaning), Outside {LIB} → ∀ (mem' : CxxModel.Mem)" in definition(statement.source, "statement")
     assert definition(statement.source, "Outside").endswith(f"  {MODULE}.Lawful {LIB}")
     assert "ext'" not in statement.source
+
+
+def test_statement_brings_the_modules_it_needs() -> None:
+    scene = calling("box(b)", "box(q)")
+    frozen = scene.frozen(CLAIM)
+    statement = frozen.statement
+    assert [row.name for row in statement.modules] == ["CxxObjects", MODULE]
+    assert statement.modules == stand_in_statement(*box()).modules
+    assert statement.sources == {**{row.name: row.source for row in statement.modules}, statement.module: statement.source}
+    assert closed(frozen) == frozen
+    assert {"CxxModel", "CxxObjects", MODULE} <= describe_task(frozen, {}, None)["library"].keys()
+    with pytest.raises(ValueError, match="two modules of the same name"):
+        LeanStatement.from_mapping(plain(replace(statement, modules=statement.modules * 2)), "statement")
+    with pytest.raises(ValueError, match="not what its property and contract render to"):
+        changed = replace(statement.modules[1], source=f"{statement.modules[1].source}\n-- changed")
+        scene.reading(CLAIM, replace(frozen, statement=replace(statement, modules=(statement.modules[0], changed))))
+
+
+def test_statement_about_unknown_contents_is_not_run_on_inputs() -> None:
+    asked = SimpleNamespace(statement=calling("box(b)", "box(q)").statement(NO_UB))
+    with pytest.raises(NotRun, match="contents of a library's objects"):
+        evaluate(SimpleNamespace(library=None, build=None), asked, {})
 
 
 def test_library_that_nothing_names_is_left_out() -> None:

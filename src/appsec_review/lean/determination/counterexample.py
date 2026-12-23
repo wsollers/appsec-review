@@ -379,6 +379,8 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
              others: Mapping[str, str] | None = None, limited: bool = False) -> dict[str, Answer]:
     """Run a statement on cases. ``others`` are modules it imports that the function itself does not use."""
     library, build, statement = comparer.library, comparer.build, start.statement
+    if statement.modules:
+        raise NotRun("not runnable", "the statement is about all possible contents of a library's objects")
     closure = models(library, [start.key])
     build.add({**(others or {}), **closure, "Counterexample": SUPPORT.read_text(),
                statement.module: statement.source})
