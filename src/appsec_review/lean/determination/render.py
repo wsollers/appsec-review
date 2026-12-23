@@ -94,6 +94,7 @@ from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen,
 from .model import ModelFunction, ModelManifest, ModelParameter, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import FrozenProposition, LeanStatement, Property, used_assumptions
+from .unmodeled import never_ends
 from .vocabulary import (
     AssumptionKind,
     DependencyKind,
@@ -1035,7 +1036,12 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
                    "is false.")
     faults = " or ".join(_FAULTS[row] for row in proposition.claimed_error_kinds)
     missing = "the property above being false" if claimed is not None else ""
-    yield f"The finding is taken to report: {' or '.join(filter(None, (missing, faults))) or 'undefined behaviour'}."
+    endless = never_ends(claim, proposition.mapping.derived_failure)
+    otherwise = "a call that never ends" if endless else "undefined behaviour"
+    yield f"The finding is taken to report: {' or '.join(filter(None, (missing, faults))) or otherwise}."
+    if endless:
+        yield ("The finding says, or could say, that a call never ends. Such a call makes the statement false as well, but no "
+               "test can show one. So for that the statement can dismiss the finding, but not confirm it.")
     for place in claim.locations:
         if names := _holding(place, manifest.closure(function.function_id)):
             yield f"The finding names {place.path}:{place.start_line}, which is in {', '.join(names)}."
@@ -1133,6 +1139,13 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
                "checked. The statement does not answer a finding about that, whatever words the finding uses for it.")
     yield from _handed_on(question)
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
+    yield ("Whether memory, files, connections and other objects are released again, also after an error or an exception. "
+           "The statement does not answer a finding about that.")
+    yield ("Whether a lock is held too long, not released, taken twice or in a different order, and whether something waits "
+           "for what never comes. A function outside the model counts as one that returns.")
+    yield ("How long a call takes and how much memory or other resources it uses"
+           + (", apart from the property above" if question.template is PropertyTemplate.BOUNDED_OUTPUT else "")
+           + ". The statement only says that every allowed call ends.")
     if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         yield "Results that are wrong but well defined, such as an unsigned number that wrapped around."
     elif question.template is PropertyTemplate.POSTCONDITION:
@@ -1141,7 +1154,7 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
         yield ("Every other effect of the call, and whether the guard is the right check. Another way to reach the "
                "same outcome through a different function is not covered.")
     else:
-        yield "Time, stack use, memory kept from earlier calls, and what many calls use together."
+        yield "Memory kept from earlier calls, and what many calls use together."
     covered = manifest.closure(function.function_id)
     yield f"Code outside these functions: {', '.join(sorted({row.qualified_name for row in covered}))}."
     for place in claim.locations:

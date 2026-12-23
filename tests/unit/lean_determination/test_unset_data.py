@@ -164,8 +164,9 @@ def test_words_can_make_any_claim_one_about_data_that_was_never_set(
 
 
 def test_derived_failure_and_chosen_faults_count_too() -> None:
-    scene, unset = Scene.of(*OUT), (K.UNINITIALIZED_READ,)
-    refused(scene.freeze(lead(Target()), claimed_error_kinds=unset, derived_failure="it reads n"), "is taken to report")
+    scene, unset = Scene.of(*OUT), (K.OUT_OF_BOUNDS_READ, K.UNINITIALIZED_READ)
+    refused(scene.freeze(lead(Target()), claimed_error_kinds=unset, derived_failure="it reads past the end"),
+            "is taken to report")
     refused(scene.freeze(lead(Target()), claimed_error_kinds=(K.OUT_OF_BOUNDS_READ,),
                          derived_failure="it sends a member that was not set"), "'not set'")
 

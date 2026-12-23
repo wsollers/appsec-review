@@ -304,6 +304,20 @@ class Outside:
         return frozenset(always).union(
             *(_BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
 
+    def kept(self, returned: bool = True) -> str:
+        """The memory after a covered call as a Lean expression, without the change to the list of calls.
+
+        A call that ends the program has not released anything.
+        """
+        memory = BEFORE
+        for start, size, when in self.changes:
+            what = "taken'" if when is None else "takenIf'"
+            may = "" if when is None else f" (decide ({lean_condition(when)}))"
+            memory = f"({what} {memory} {AFTER}{may} {lean(start)} {lean(size)})"
+        if returned and self.releases is not None:
+            memory = f"(released' {memory} {lean(self.releases)})"
+        return f"(grown' {memory} {AFTER})" if self.creates else memory
+
     def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
         """The Lean definitions, of which ``Outside<number>`` is the assumption."""
         binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {_lean(kind)})" for name, kind in
@@ -312,19 +326,7 @@ class Outside:
         values = ", ".join(encoded(kind, name) for name, kind in self.signature.parameters)
         returns = self.signature.result != "Unit"
         left = f"{f' ({RESULT} : {_lean(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
-        memory = BEFORE
-        for start, size, when in self.changes:
-            what = "taken'" if when is None else "takenIf'"
-            may = "" if when is None else f" (decide ({lean_condition(when)}))"
-            memory = f"({what} {memory} {AFTER}{may} {lean(start)} {lean(size)})"
-
-        def left_as(memory: str) -> str:
-            if self.creates:
-                memory = f"(grown' {memory} {AFTER})"
-            return f"{AFTER} = {{ {memory} with calls := {AFTER}.calls }}"
-
-        stopped = left_as(memory)
-        kept = stopped if self.releases is None else left_as(f"(released' {memory} {lean(self.releases)})")
+        kept, stopped = (f"{AFTER} = {{ {self.kept(returned)} with calls := {AFTER}.calls }}" for returned in (True, False))
         ends = f"{kept} ∧ " + (f"∃ {RESULT} : {_lean(self.signature.result)}, value' = "
                                f"{encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
                                if returns else f"Returned{number}{on} {AFTER}")

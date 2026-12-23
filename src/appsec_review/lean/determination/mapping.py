@@ -16,6 +16,10 @@ returns the proposition. It refuses a choice whose proof would leave room for th
 * a function that can hand on data that was never set, for a claim about such data, unless the property says
   that the data is set. The model reports such data where it is used, not where it is copied
 * any statement for a claim that is or could be about running out of stack, which no model shows
+* any statement for a claim that is or could be about something never released, about locks or other threads, or
+  about how long a call takes and how much it uses
+* a function that calls one outside the model which could wait forever, for a claim that a call never ends
+* a proof of no undefined behaviour for a claim that no rule explains and whose words name none of the chosen faults
 
 An explanation says what to change, so it can be given back to whoever chose.
 """
@@ -58,6 +62,7 @@ from .render import (
 )
 from .result import DeterminationResult
 from .tracing import functions_at, may_be_generated
+from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
     DependencyKind,
     FunctionRole,
@@ -167,6 +172,7 @@ def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
     _check_stack(claim)
     if rule is not None and rule in _NOT_HONEST:
         raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template: {_NOT_HONEST[rule]}", rule)
+    _check_shown(claim)
     rows, unset = _by_rule(claim), why_unset(claim) is not None
     if not rows and not unset:
         raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template" + (
@@ -177,6 +183,18 @@ def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
 def _check_stack(claim: Claim, derived_failure: str | None = None) -> None:
     if why := out_of_stack(claim, derived_failure):
         raise NotRendered(UndecidedReason.STACK_USE_NOT_MODELED, why, STACK_ASSUMPTION)
+
+
+def _check_shown(claim: Claim, derived_failure: str | None = None) -> None:
+    if about := not_modeled(claim, derived_failure):
+        raise NotRendered(about.reason, about.text)
+
+
+def _check_waiting(claim: Claim, choice: Choice, question: Question) -> None:
+    """The statement says that every call ends, but only if every function outside the model returns."""
+    if waits := next((row for row in question.outside if may_wait(row.symbol)), None):
+        if never_ends(claim, choice.derived_failure):
+            raise NotRendered(UndecidedReason.CONCURRENCY_NOT_MODELED, why_may_wait(waits.symbol), waits.assumption_id)
 
 
 def _by_rule(claim: Claim) -> tuple[PropertyTemplate, ...]:
@@ -198,6 +216,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     _same_snapshot(claim, contract, manifest, graph)
     allowed = templates_for(claim)
     _check_stack(claim, choice.derived_failure)
+    _check_shown(claim, choice.derived_failure)
     if why_unset(claim, choice.derived_failure) or why_left_over(claim, choice.derived_failure):
         allowed = _with_postcondition(allowed)
     if claim.statement is None and choice.derived_failure is None:
@@ -226,10 +245,11 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
         _check_started(claim, choice, question)
         _check_origin(claim, choice, kinds, question)
         _check_unset(claim, choice, kinds, question)
+        _check_waiting(claim, choice, question)
     claimed = _claimed_functions(claim, graph)
     covered = {row.key: row for item in versions.function_ids for row in manifest.closure(item)}
     _check_reached(claimed, versions, covered, contract, manifest, graph)
-    if choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+    if choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and kinds:
         _check_reportable(kinds, [row for key, row in covered.items() if key in claimed], manifest, questions)
     if choice.property.template is PropertyTemplate.POSTCONDITION:
         for question in questions:
@@ -457,7 +477,10 @@ def _same_snapshot(claim: Claim, contract: ComponentContract, manifest: ModelMan
 
 
 def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
-    """The faults that confirm the claim. A rule that names them leaves nothing to choose."""
+    """The faults that confirm the claim. A rule that names them leaves nothing to choose.
+
+    A call that never ends is no fault of the model. A proof rules it out, but no counterexample can show it.
+    """
     hint, rule = hint_of(claim), rule_of(claim)
     chosen = tuple(sorted(set(choice.claimed_error_kinds)))
     if hint is not None or rule is not None:
@@ -468,9 +491,13 @@ def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
                               f"{hint.basis if hint is not None else rule} reports "
                               f"{', '.join(fixed) or 'no fault of the model'}, not {', '.join(chosen)}")
         chosen = tuple(sorted(set(fixed)))
-    if not chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+    if not chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not never_ends(
+            claim, choice.derived_failure):
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           "claimed_error_kinds has to name the fault that the claim reports")
+    if chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not names_fault(
+            claim, chosen, choice.derived_failure):
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"{NOT_NAMED}: {', '.join(chosen)}")
     return chosen
 
 
@@ -551,7 +578,7 @@ def _check_reached(claimed: frozenset[str], versions: Versions, covered: Mapping
                 if caller not in covered:
                     row = graph.rows[caller]
                     raise refused(f"{at} is also called by {row.qualified_name}"
-                                  f"{f', as compiled in {row.unit},' if row.unit else ''}", caller)
+                                  f"{f', as compiled in {row.unit}' if row.unit else ''}", caller)
                 if caller not in seen:
                     seen.add(caller)
                     pending.append(caller)
