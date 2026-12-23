@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 SETUP = """
 import CxxModel
+import CxxModel.Harness
 open CxxModel Libc StdString
 
 def at' : Site := ⟨"test", 0⟩
@@ -126,6 +127,11 @@ def freed : Mem := { mem [text [1], text [2]] with dyn := #[{ kind := .malloc, l
 #guard answer (ptrEq (P 0 1) (P 1) at' { differ with pick := fun _ => 1 }) == some true
 #guard answer (ptrEq (P 0) (P 1) at' { differ with pick := fun _ => 1 }) == some false
 #guard answer (ptrEq (P 0) (P 1) at' { mem [[], []] with pick := fun _ => 1 }) == some false
+
+-- An error in what stands for an outside function is reported at the call.
+def refuses : Ext := fun _ _ => M.ub .libPrecondition default
+#guard match refuses.unit "f" [] at' {} with | .ub .libPrecondition s => s == at' | _ => false
+#guard match Ext.none.unit "f" [] at' {} with | .stuck _ s => s == at' | _ => false
 """
 
 
