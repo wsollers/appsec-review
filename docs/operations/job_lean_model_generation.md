@@ -30,6 +30,7 @@ One unit, `generate.models`, does all of the work:
    flags. Nothing is linked or run. The inventory of its functions comes from this IR.
 4. For each component, translate the contract's functions and everything they call from that IR to Lean.
    Nobody writes a model by hand. The published contract gets the line numbers and digests of this code.
+   Then [compare each modeled function with the build's code](#whether-the-build-has-the-same-code).
 5. Compile every module in the Lean image. A function whose module Lean rejects is listed as not modeled.
 6. If the settings name an earlier round of the component, [compare with it](#what-is-kept-from-an-earlier-round).
 7. Write the documents and `summary.json`, and a gap for everything that has no model or is in doubt.
@@ -66,6 +67,49 @@ of the build has an option that loads code into the compiler or takes more optio
 `-fplugin=`, `-mllvm`, `-specs=`, `--config` or `@file`. The gap shows the option. This includes options
 that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
 if the build capture saved its contents, so a build that uses response files gets no models for those files.
+
+### Whether the build has the same code
+
+An option can change the source text and not only how it is optimized. `-O2` defines `__OPTIMIZE__`, and the
+C library then supplies other code for calls such as `htons` or `atoi`. The job therefore compiles each file
+with a modeled function twice more at the build's own level: once as the build does, and once with the macros
+of a build without optimization. It compares the LLVM IR of each function before any optimization.
+
+A modeled function can have other code in the build in three ways:
+
+- its own code differs;
+- it uses a function that differs and has no model, such as `atoi`;
+- its file cannot be compared. This holds for every function of the file. It happens if the file does not
+  compile this way, if the build used another compiler than Clang, if no record names the compiler, or if
+  `job_cpp_compiled_analysis` left out an option that the tool image cannot repeat, such as `-isysroot`.
+
+Such a function keeps its model only if the contract lists a difference with the ID `compiler` or `build`
+that covers its file or has no paths. The decision about a finding then shows that difference. Otherwise the
+function gets no model, and neither do its callers. The manifest and the gap name the file and the options.
+
+`summary.json` says for every component which files were compared, in `compared_with_build`:
+
+| Field | Meaning |
+| --- | --- |
+| `path` | the file |
+| `same` | `true` if the build has the same code for every function of the file |
+| `options` | the options that the build has and the model's command does not |
+| `reason` | why the file could not be compared, or `null` |
+| `functions` | the modeled functions that may have other code, each with the differences in `covered_by` |
+| `others` | how many functions with other code no model describes or uses |
+
+The comparison has limits:
+
+- It does not show what the optimizer does with the code. The assumption `model:front-end-ir` is about that.
+  Models report most undefined behavior themselves, but not access through a pointer of another type, which
+  `-fstrict-aliasing` lets the optimizer use.
+- A file that defines no modeled function is not compared.
+- The tool image has its own Clang and C library. The build's versions are not compared with them.
+- The image has no 32-bit headers, so files built with `-m32` do not compile there and get no models.
+- Output of `job_cpp_compiled_analysis` from before it recorded `build_compiler` cannot be compared. Contracts
+  that list no `compiler` or `build` difference get no models from it.
+
+### What has no model
 
 A function that cannot be translated stays in the manifest with its reason and does not fail the job.
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
@@ -362,7 +406,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L450) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L485) |
 
 ### Accepted input declarations
 

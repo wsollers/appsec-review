@@ -328,6 +328,49 @@ def test_a_statement_about_several_compiled_versions_needs_a_proof_of_all(asked:
         assert (done.evidence, done.refusal) == (None, refusal), done.detail
 
 
+def test_a_rendered_statement_about_two_compiled_versions_needs_both(tmp_path: Path) -> None:
+    names = ("Model.t.pick", "Model.t.pick_b")
+    checker = ProofChecker(ROOT, tmp_path / "run")
+    scene = Scene.of(parameters=(("i", "uint32_t", "BitVec 32"),), model=names[0]).compiled_twice(
+        model_symbol=f"{names[1]}.run")
+    scene = replace(scene, manifest=replace(
+        scene.manifest, support_library=Tool("CxxModel", "1", support_digest()), modules=listed(tmp_path, {name: f"""\
+import CxxModel
+open CxxModel
+def {name}.globals : List (String × Block) := []
+def {name}.run (i : BitVec 32) : M (BitVec 32) := do
+  if BitVec.ult i {size}#32 then
+    checkIndex i.toNat {size} false ⟨"t", 0⟩
+  pure i
+""" for name, size in zip(names, (4, 8))})))
+    frozen = scene.frozen(claim(Target(), cwe="CWE-125", hint=None))
+    assert frozen.stated_functions == ("parse", "parse_b")
+    question = checker.prepare(checker.compile_model(scene.manifest, tmp_path), frozen)
+    statement = frozen.statement
+    base = statement.constant.rpartition(".")[0]
+    halves = "".join(f"""\
+open {base}.Version{number} in
+theorem half{number} : {base}.Version{number}.statement := by
+  intro m i _
+  refine ⟨0, ?_⟩
+  unfold Holds outcome {name}.run
+  by_cases h : i.toNat < {size}
+  · have low : ¬ (i.toNat : Int) < 0 := by omega
+    have high : ¬ ({size} : Int) ≤ i.toNat := by omega
+    simp [BitVec.ult, h, low, high, checkIndex, bind, M.bind, pure, M.pure, returned', Claimed]
+  · simp [BitVec.ult, h, bind, M.bind, pure, M.pure, returned', Claimed]
+""" for number, (name, size) in enumerate(zip(names, (4, 8))))
+    halves = f"import {statement.module}\nopen {statement.module} CxxModel\n{halves}theorem {THEOREM} : "
+    done = checker.check(question, THEOREM, f"{halves}{statement.constant} := ⟨half0, half1⟩\n")
+    assert done.evidence is not None, done.detail
+    assert done.evidence.proposition_sha256 == frozen.ref.sha256
+    for number in (0, 1):
+        for stated, refusal in ((statement.constant, Refusal.DOES_NOT_COMPILE),
+                                (f"{base}.Version{number}.statement", Refusal.DIFFERENT_STATEMENT)):
+            done = checker.check(question, THEOREM, f"{halves}{stated} := half{number}\n")
+            assert (done.evidence, done.refusal) == (None, refusal), done.detail
+
+
 def test_a_proof_of_a_fact_is_not_one_for_another_function_or_another_fact(tmp_path: Path) -> None:
     """``buffer_new`` does not establish the fact here, so a proof about ``buffer_add`` must not count for it."""
     target = buffered(support=Tool("CxxModel", "1", support_digest()))
