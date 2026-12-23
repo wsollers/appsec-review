@@ -216,7 +216,7 @@ def test_function_does_not_make_a_fact_true_of_an_object_that_it_does_not_receiv
     target = unreceived(function="buffer_new")
     problems = {row.function_id: row.problem for row in fact_needs(
         ("buffer-count",), target.contract, target.manifest, target.graph)}
-    assert "buffer_new does not receive object" in str(problems["buffer_new"]) and problems["buffer_add"] is None
+    assert "Buffer::Buffer does not receive object" in str(problems["buffer_new"]) and problems["buffer_add"] is None
 
 
 @pytest.mark.parametrize("changes, words", [
