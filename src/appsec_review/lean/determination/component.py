@@ -111,10 +111,13 @@ class Precondition:
 
 @dataclass(frozen=True, slots=True)
 class ContractFunction:
+    """A function in scope. ``unit`` picks one compiled version of a function that has several."""
+
     function_id: str
     role: FunctionRole
     qualified_name: str
     linkage_name: str | None
+    unit: str | None
     source_path: str
     start_line: int
     end_line: int
@@ -125,11 +128,14 @@ class ContractFunction:
         read = Fields(raw, where)
         result = cls(read.identifier("function_id"), read.enum("role", FunctionRole),
                      read.text("qualified_name", 1000), read.optional("linkage_name", read.symbol),
-                     read.path("source_path"), read.integer("start_line", 1), read.integer("end_line", 1),
+                     read.optional("unit", read.path), read.path("source_path"), read.integer("start_line", 1),
+                     read.integer("end_line", 1),
                      read.items("preconditions", Precondition.from_mapping, limit=64))
         read.done()
         if result.end_line < result.start_line:
             raise ValueError(f"{where}.end_line precedes start_line")
+        if result.unit is not None and result.linkage_name is None:
+            raise ValueError(f"{where}.unit requires linkage_name")
         unique_by(result.preconditions, lambda row: row.precondition_id, f"{where}.preconditions")
         return result
 
@@ -139,8 +145,24 @@ class ContractFunction:
         return canonical_json_sha256({
             "function_id": self.function_id, "role": self.role.value,
             "qualified_name": self.qualified_name, "linkage_name": self.linkage_name,
-            "preconditions": plain(self.preconditions),
+            "unit": self.unit, "preconditions": plain(self.preconditions),
         })
+
+
+@dataclass(frozen=True, slots=True)
+class OutsideInterface:
+    """A way in from outside the source: what sends the input, or what calls a function no code here calls."""
+
+    interface_id: str
+    description: str
+    calls: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> OutsideInterface:
+        read = Fields(raw, where)
+        result = cls(read.identifier("interface_id"), read.text("description"), read.scalars("calls", "identifier"))
+        read.done()
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +189,7 @@ class ComponentContract(Document):
     snapshot: SnapshotRef
     build_profile: str
     functions: tuple[ContractFunction, ...]
+    interfaces: tuple[OutsideInterface, ...]
     assumptions: tuple[ExternalAssumption, ...]
     exclusions: tuple[ScopeExclusion, ...]
 
@@ -179,12 +202,18 @@ class ComponentContract(Document):
             SnapshotRef.from_mapping(read.take("snapshot"), "contract.snapshot"),
             read.identifier("build_profile"),
             read.items("functions", ContractFunction.from_mapping, minimum=1),
+            read.items("interfaces", OutsideInterface.from_mapping),
             read.items("assumptions", ExternalAssumption.from_mapping),
             read.items("exclusions", ScopeExclusion.from_mapping),
         )
         read.done()
         functions = unique_by(result.functions, lambda row: row.function_id, "contract.functions")
         assumptions = unique_by(result.assumptions, lambda row: row.assumption_id, "contract.assumptions")
+        for name, row in unique_by(result.interfaces, lambda row: row.interface_id, "contract.interfaces").items():
+            unknown = sorted(set(row.calls) - functions.keys())
+            if unknown or name in functions:
+                raise ValueError(f"contract interface {name} " + (
+                    f"calls unknown functions {unknown}" if unknown else "has the ID of a function"))
         if not any(row.role is FunctionRole.ENTRY for row in functions.values()):
             raise ValueError("contract requires at least one entry function")
         for function in functions.values():
@@ -201,6 +230,9 @@ class ComponentContract(Document):
 
     def function(self, function_id: str) -> ContractFunction | None:
         return next((row for row in self.functions if row.function_id == function_id), None)
+
+    def interface(self, interface_id: str) -> OutsideInterface | None:
+        return next((row for row in self.interfaces if row.interface_id == interface_id), None)
 
     def assumption(self, assumption_id: str) -> ExternalAssumption | None:
         return next((row for row in self.assumptions if row.assumption_id == assumption_id), None)

@@ -1078,6 +1078,69 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # 13. Independent check of one Lean statement, harness or assumption
+    if schema == "appsec-review/statement-check-answer/1":
+        enums = _load_schema_enums("lean/statement-check-answer.schema.json")
+        expected_format = {
+            "required": ["schema", "reason", "answer"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "reason": "<what was compared and what was found, with path:line references>",
+                "answer": "yes | no | cannot_tell",
+            },
+        }
+        invariants = (
+            "Exact closed top-level keys `{schema, reason, answer}`, with `reason` a non-empty string of at most 20000 characters.",
+            "`answer` is about `check.question` only. When it is `\"cannot_tell\"`, `reason` names the missing material.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
+    # 14. The statement that answers one finding; application code renders the Lean text
+    if schema == "appsec-review/lean-statement-choice/1":
+        enums = _load_schema_enums("lean/lean-statement-choice.schema.json")
+        expected_format = {
+            "additionalProperties": False,
+            "variants": {
+                "property": {
+                    "skeleton": {
+                        "schema": schema,
+                        "answer": "property",
+                        "function_id": "<one of functions[].function_id>",
+                        "property": {
+                            "template": "postcondition",
+                            "ensures": "<expression, or null when the template does not use it>",
+                            "effect": None,
+                            "guard": None,
+                            "measure": None,
+                            "bound": None,
+                            "may_throw": False,
+                        },
+                        "claimed_failure": None,
+                        "error_kinds": [],
+                        "disputed_assumption_ids": [],
+                        "rationale": "<why the claimed failure would make this statement false>",
+                    },
+                },
+                "no_property": {
+                    "skeleton": {
+                        "schema": schema,
+                        "answer": "no_property",
+                        "rationale": "<why no supplied template can answer the finding>",
+                    },
+                },
+            },
+        }
+        invariants = (
+            "Return exactly one of the two variants with exactly its keys, and never add Lean source.",
+            "`property` carries all seven keys. `no_undefined_behavior` uses no expression, `postcondition` uses `ensures`, `guarded_effect` uses `effect` and `guard`, and `bounded_output` uses `measure` and `bound`. Every other expression MUST be `null`.",
+            "`template` MUST be one of the supplied `templates` and `function_id` one of the supplied `functions`.",
+            "`claimed_failure` MUST be text when `claimed_failure_needed` is true and `fixed` does not already give it, and `null` when `claimed_failure_needed` is false.",
+            "`error_kinds` MUST be empty when the supplied `error_kinds` are `fixed_by_the_rule`, and for every template except `no_undefined_behavior`.",
+            "Values listed in `fixed` MUST NOT change.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
     # Fallback generic structured JSON contract for synthetic test schemas
     return ResponseContract(
         schema=schema or "json-object",

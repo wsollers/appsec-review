@@ -59,6 +59,8 @@ UNOBSERVED = {
 }
 
 
+UNWATCHED = "reads an indeterminate value inside the installed C++ library, which is built without that check"
+
 #: Fill byte of native storage that a case leaves indeterminate.
 FILL = "be"
 
@@ -88,12 +90,15 @@ class Run:
 
 @dataclass(frozen=True)
 class Case:
-    """What is needed to judge one case besides the two runs. ``private`` buffers are not compared."""
+    """What is needed to judge one case besides the two runs. ``private`` buffers are not compared.
+
+    ``unwatched`` tells whether a site lies in code that the memory build does not check."""
 
     buffers: int
     private: frozenset[int]
     contracts: Set[str]
     locate: Callable[[tuple[str, int]], tuple[str, int] | None]
+    unwatched: Callable[[tuple[str, int]], bool] = lambda site: False
 
 
 @dataclass(frozen=True)
@@ -312,8 +317,12 @@ def judge_load(model: Run, memory: Run | None, case: Case) -> Verdict:
         there = report_location(memory.report, case.contracts)
         if there == here:
             return Verdict("error", model.kind)
+        if case.unwatched(model.site):
+            return Verdict("inconclusive", UNWATCHED)
         return Verdict("mismatch", f"indeterminate value read at {here} in the model, at {there} in native")
     if memory is not None and memory.status in ("ok", "threw"):
+        if case.unwatched(model.site):
+            return Verdict("inconclusive", UNWATCHED)
         return Verdict("mismatch", f"model reads an indeterminate value at {here}, native does not")
     return Verdict("inconclusive", UNOBSERVED[model.kind])
 

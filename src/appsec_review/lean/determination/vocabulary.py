@@ -38,6 +38,9 @@ class CheckSubject(StrEnum):
     ASSUMPTION = "assumption"
     HARNESS = "harness"
     HARNESS_CONDITION = "harness_condition"
+    INPUT_LIMITS = "input_limits"
+    HARNESS_LIMITS = "harness_limits"
+    HARNESS_SETUP = "harness_setup"
 
 
 class CheckAnswer(StrEnum):
@@ -49,8 +52,11 @@ class CheckAnswer(StrEnum):
 
 
 class HarnessEngine(StrEnum):
+    """``native`` runs the compiled code on chosen inputs, so it can show a failure and never rule one out."""
+
     CBMC = "cbmc"
     ESBMC = "esbmc"
+    NATIVE = "native"
 
 
 class AuthorKind(StrEnum):
@@ -150,6 +156,15 @@ class VariantKind(StrEnum):
 
 
 class ReproductionLevel(StrEnum):
+    """Where a native run let its input in.
+
+    ``function_harness`` calls any function directly. ``component_entry`` is test code that calls a
+    contract function with the entry role, which includes every test executable linked to the
+    target. ``program`` is the target's own program, unmodified except for compiler and sanitizer
+    flags, with configuration inside the contract's assumptions and input arriving only through an
+    outside interface that the contract names.
+    """
+
     FUNCTION_HARNESS = "function_harness"
     COMPONENT_ENTRY = "component_entry"
     PROGRAM = "program"
@@ -197,6 +212,8 @@ class UndecidedReason(StrEnum):
     AXIOM_NOT_ALLOWED = "axiom_not_allowed"
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
     COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
+    COUNTEREXAMPLE_NOT_FROM_ENTRY = "counterexample_not_from_entry"
+    INPUT_LIMITS_NOT_ACCEPTED = "input_limits_not_accepted"
     COUNTEREXAMPLE_OUTSIDE_CLAIM = "counterexample_outside_claim"
     CONFLICTING_EVIDENCE = "conflicting_evidence"
     TOOL_FAILURE = "tool_failure"
@@ -211,6 +228,7 @@ class DependencyKind(StrEnum):
     ASSUMPTION = "assumption"
     MODEL = "model"
     FUNCTION_CLOSURE = "function_closure"
+    CLAIMED_CODE = "claimed_code"
     DIRECT_CALLERS = "direct_callers"
     TRANSITIVE_CALLERS = "transitive_callers"
     PROGRAM = "program"

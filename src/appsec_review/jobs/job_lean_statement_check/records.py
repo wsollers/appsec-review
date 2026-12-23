@@ -1,0 +1,99 @@
+"""What the job did about each question of one component, and what it cost."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, ClassVar
+
+from appsec_review.lean.determination._fields import Document, Fields, unique_by
+from appsec_review.lean.determination.identity import Agent, Cost, DocumentRef, read_cost, read_ref
+from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.vocabulary import CheckSubject
+
+ROUND_ITEMS_SCHEMA = "appsec-review/lean-statement-check-round-items/1"
+_LIMIT = 200_000
+
+
+class QuestionResult(StrEnum):
+    """``failed`` was asked but got no readable answer, and ``not_asked`` could not be put."""
+
+    ANSWERED = "answered"
+    KEPT = "kept"
+    FAILED = "failed"
+    NOT_ASKED = "not_asked"
+
+
+_ASKED = (QuestionResult.ANSWERED, QuestionResult.FAILED)
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionRow:
+    """One question. ``request_sha256`` names the request saved in this run, if it was asked.
+
+    ``counted_under`` is set when the same question was already needed elsewhere. It names the
+    contract whose round items hold the cost.
+    """
+
+    subject: CheckSubject
+    subject_id: str
+    subject_sha256: str | None
+    result: QuestionResult
+    request_sha256: str | None
+    check: DocumentRef | None
+    category: str | None
+    problem: str | None
+    counted_under: str | None
+    cost: Cost
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> QuestionRow:
+        read = Fields(raw, where)
+        row = cls(
+            read.enum("subject", CheckSubject), read.identifier("subject_id"),
+            read.optional("subject_sha256", read.sha256), read.enum("result", QuestionResult),
+            read.optional("request_sha256", read.sha256), read.optional("check", lambda name: read_ref(read, name)),
+            read.optional("category", read.text), read.optional("problem", read.text),
+            read.optional("counted_under", read.identifier), read_cost(read))
+        read.done()
+        answered = row.result in (QuestionResult.ANSWERED, QuestionResult.KEPT)
+        if (row.check is not None) != answered or (row.problem is not None) == answered:
+            raise ValueError(f"{where} requires either a check or a problem, as its result says")
+        if (row.request_sha256 is not None) != (row.result in _ASKED):
+            raise ValueError(f"{where} requires a request exactly when the question was asked")
+        if (row.subject_sha256 is None) != (row.result is QuestionResult.NOT_ASKED):
+            raise ValueError(f"{where} requires the digest of what was asked about")
+        if bool(row.cost.model_calls) != (row.result in _ASKED and row.counted_under is None):
+            raise ValueError(f"{where} requires model calls exactly when it was asked and is counted here")
+        return row
+
+
+@dataclass(frozen=True, slots=True)
+class StatementCheckRoundItems(Document):
+    """One component. The questions were asked in a random order made from ``run_id``."""
+
+    SCHEMA: ClassVar[str] = ROUND_ITEMS_SCHEMA
+
+    run_id: str
+    claim_set: DocumentRef
+    contract: DocumentRef
+    model: DocumentRef
+    checker: Agent
+    previous_rounds: tuple[str, ...]
+    items: tuple[RoundItem, ...]
+    questions: tuple[QuestionRow, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> StatementCheckRoundItems:
+        read = Fields(raw, "round_items")
+        read.schema(cls.SCHEMA)
+        result = cls(
+            read.text("run_id"), read_ref(read, "claim_set"), read_ref(read, "contract"), read_ref(read, "model"),
+            Agent.from_mapping(read.take("checker"), "round_items.checker"),
+            read.scalars("previous_rounds", "identifier"),
+            read.items("items", RoundItem.from_mapping, limit=_LIMIT),
+            read.items("questions", QuestionRow.from_mapping, limit=_LIMIT))
+        read.done()
+        unique_by(result.items, lambda row: (row.kind, row.subject), "round_items.items")
+        unique_by(result.questions, lambda row: (row.subject, row.subject_id), "round_items.questions")
+        return result

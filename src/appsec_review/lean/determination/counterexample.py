@@ -28,7 +28,7 @@ from enum import StrEnum
 from hashlib import sha256
 from itertools import islice, zip_longest
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from appsec_review.lean.compare.inputs import Case as Input
 from appsec_review.lean.compare.inputs import parameters
@@ -46,7 +46,14 @@ from .identity import NamedValue, SourceLocation, lines_sha256
 from .model import ModelFunction
 from .proposition import FrozenProposition, LeanStatement
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck
-from .vocabulary import FunctionRole, ModelErrorKind, PropertyTemplate, ReproductionLevel, VariantKind
+from .vocabulary import (
+    AssumptionKind,
+    FunctionRole,
+    ModelErrorKind,
+    PropertyTemplate,
+    ReproductionLevel,
+    VariantKind,
+)
 
 SUPPORT = Path(__file__).resolve().parent / "Counterexample.lean"
 TARGET = "/target/"
@@ -440,6 +447,14 @@ class Question:
         entered = row is not None and row.role is FunctionRole.ENTRY and row.linkage_name in (None, start.key[1])
         return ReproductionLevel.COMPONENT_ENTRY if entered else ReproductionLevel.FUNCTION_HARNESS
 
+    def setup(self, start: Entry) -> tuple[str, ...]:
+        """The assumptions about configuration and stored state that every input for a function meets."""
+        row = self.contract.function(start.function_id)
+        needed = {name for need in row.preconditions for name in need.assumption_ids} if row is not None else set()
+        kinds = (AssumptionKind.ENVIRONMENT, AssumptionKind.DATA_INVARIANT)
+        return tuple(sorted(item.assumption_id for item in self.contract.assumptions
+                            if item.assumption_id in needed and item.kind in kinds))
+
     @property
     def claimed(self) -> frozenset[ModelErrorKind]:
         """The kinds the claim is about, which are all kinds when it is about any undefined behaviour."""
@@ -463,7 +478,7 @@ class Assumptions(StrEnum):
 
 @dataclass(frozen=True)
 class SearchResult:
-    """What a search found. ``reason`` is set when the statement could not be run at all.
+    """What a search found. ``reason`` is set when the model or the native build could not be run.
 
     ``as_claimed`` says that the counterexample is an allowed input on which the native code failed
     in the claimed way at the claimed place. ``exercised`` has an allowed input for a normal return
@@ -499,8 +514,10 @@ class _Runs:
     cases: dict[str, Input] = field(default_factory=dict)
     answers: dict[str, Answer] = field(default_factory=dict)
     native: dict[str, Run] = field(default_factory=dict)
+    #: The number of each replayed case in the native build's own output.
+    numbers: dict[str, str] = field(default_factory=dict)
     folder: Path | None = None
-    plan: object = None
+    plan: Any = None
 
     def generate(self, prefix: str, count: int, seed: int) -> dict[str, Input]:
         plan = self.comparer.plan(self.start.key, count, seed, CONTROLS)
@@ -514,13 +531,20 @@ class _Runs:
         self.answers |= evaluate(self.comparer, self.start.key, self.start.statement, cases, others)
 
     def replay(self, ids: Iterable[str], folder: Path) -> None:
-        lines = [self.cases[cid].line(cid, 0) for cid in ids]
-        if not lines:
+        """Run cases natively. The build has to answer every case of the plan it is given."""
+        self.numbers = {cid: f"0.{i}" for i, cid in enumerate(ids)}
+        if not self.numbers:
             return
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         self.folder = folder
-        self.native = self.comparer.native(self.start.key[0], [self.plan], folder, lines)[0]  # type: ignore[list-item]
+        plan = replace(self.plan, cases=[self.cases[cid] for cid in self.numbers])
+        lines = [self.cases[cid].line(number, 0) for cid, number in self.numbers.items()]
+        try:
+            runs = self.comparer.native(self.start.key[0], [plan], folder, lines)[0]
+        except RuntimeError as e:
+            raise NotRun("no answer from the native build", str(e)[:1500]) from e
+        self.native = {cid: runs[number] for cid, number in self.numbers.items()}
 
     def context(self, cid: str) -> Case:
         case = self.cases[cid]
@@ -528,7 +552,7 @@ class _Runs:
         return Case(len(case.buffers), private, self.comparer.library.contracts(self.start.key), self.locate)
 
     def locate(self, site: tuple[str, int]) -> tuple[str, int] | None:
-        return self.comparer.locate([self.plan])(site)  # type: ignore[list-item]
+        return self.comparer.locate([self.plan])(site)
 
     def use(self, site: tuple[str, int]) -> frozenset[ModelErrorKind]:
         """How the code uses an element address that the model blames."""
@@ -581,7 +605,8 @@ class _Runs:
         level = self.question.level(self.start)
         direct = " The function was called directly, not from an entry function of the component."
         how = direct if level is ReproductionLevel.FUNCTION_HARNESS else ""
-        return NativeReproduction(level, failure.reproduced, failure.observation[:1900] + how,
+        return NativeReproduction(level, self.start.function_id, self.question.setup(self.start),
+                                  failure.reproduced, failure.observation[:1900] + how,
                                   _digest(self.folder / name), _digest(self.folder / f"{name}.out"))
 
     @property
@@ -617,7 +642,7 @@ class _Runs:
             rows.append({
                 "case": self.cases[cid].line(cid, 0), "allowed": a.allowed, "holds": a.holds,
                 "occurs": list(a.occurs), "model": _plain(a.run), "relaxed": a.relaxed and _plain(a.relaxed),
-                "native": native and _plain(native), "native_memory": native and native.memory and _plain(native.memory)})
+                "native_case": self.numbers.get(cid), "native": native and _plain(native), "native_memory": native and native.memory and _plain(native.memory)})
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
 
@@ -662,25 +687,23 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
                         seen.setdefault(name, cid)
             if len(seen) == len(wanted) and any(runs.looks_claimed(a) for a in allowed.values()):
                 break
+        answered = [cid for cid, a in allowed.items() if a.run.status in ANSWERED]
+        runs.replay(answered, work / "native")
     except NotRun as e:
         return SearchResult(reason=str(e))
-    answered = [cid for cid, a in allowed.items() if a.run.status in ANSWERED]
-    runs.replay(answered, work / "native")
     log = work / "search.jsonl"
     runs.write(log, seed=budget.seed, rounds=n + 1, cases_per_round=budget.cases)
     log_sha256 = _digest(log)
 
     if not allowed:
-        inputs = len(runs.plan.translated.program.params)  # type: ignore[attr-defined]
+        inputs = len(runs.plan.translated.program.params)
         proved = contradictory(comparer.build, question.proposition.statement, inputs)
         assumptions = Assumptions.CONTRADICTORY if proved else Assumptions.NOT_FOUND
     else:
         assumptions = Assumptions.SATISFIED if len(seen) == len(wanted) else Assumptions.SITUATION_NOT_REACHED
-    witnesses: tuple[NamedValue, ...] = ()
-    if assumptions is Assumptions.SATISFIED:
-        chosen = dict.fromkeys(seen[name] for name in wanted)
-        rows = [runs.values(cid, f"input {n}: " if len(chosen) > 1 else "") for n, cid in enumerate(chosen, 1)]
-        witnesses = tuple(v for row in rows for v in row)[:256]
+    chosen = list(dict.fromkeys(seen[name] for name in wanted if name in seen)) or list(islice(allowed, 1))
+    rows = [runs.values(cid, f"input {n}: " if len(chosen) > 1 else "") for n, cid in enumerate(chosen, 1)]
+    witnesses = tuple(v for row in rows for v in row)[:256]
 
     failures = {cid: runs.failure(cid) for cid in answered if runs.answers[cid].broken}
     example, as_claimed = _best(runs, failures, log_sha256)
@@ -697,7 +720,7 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         if verdict.result in ("mismatch", "failed"):
             disagreements.append(f"case {cid}: {verdict.why}")
     return SearchResult(
-        example, as_claimed, SatisfiabilityCheck(frozen, assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
+        example, as_claimed, SatisfiabilityCheck(frozen, bool(allowed), assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
         {name: runs.values(seen[name]) for name in wanted if name in seen}, assumptions,
         len(runs.answers), len(allowed), len(failures),
         dict(Counter(a.run.status for a in allowed.values() if a.run.status not in ANSWERED)),
@@ -743,11 +766,11 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
                 likely = [cid for cid, a in runs.answers.items() if a.allowed and runs.looks_claimed(a)]
                 if likely:
                     break
+            likely.sort(key=lambda cid: (len(runs.cases[cid].line("", 0)), cid))
+            runs.replay(islice(likely, VARIANT_RUNS), work / str(n))
         except NotRun as e:
             notes.append(f"{entry.function_id}: {e}"[:2000])
             continue
-        likely.sort(key=lambda cid: (len(runs.cases[cid].line("", 0)), cid))
-        runs.replay(islice(likely, VARIANT_RUNS), work / str(n))
         log = work / f"{n}.jsonl"
         runs.write(log, seed=budget.seed, entry=entry.function_id, search_log_sha256=example.log_sha256)
         for cid in runs.native:
@@ -1171,6 +1194,10 @@ def attempt(question: Question, edit: Edit, folder: Path, budget: Budget) -> tup
     """Run the unchanged statement on one variant."""
     library, key = question.comparer.library, question.key
     try:
+        # The edit may remove the constant that leads to the interesting inputs, so the original's are run too.
+        same = question.comparer.plan(key, budget.cases, budget.seed, CONTROLS)
+        if isinstance(same, Comparison):
+            raise NotRun("not modeled", same.reason)
         comparer = edited(question, edit, folder)
         translated = comparer.library.translated(key)
         if isinstance(translated, Refused):
@@ -1180,9 +1207,6 @@ def attempt(question: Question, edit: Edit, folder: Path, budget: Budget) -> tup
             return Attempt(edit, "same model"), None
         runs = _Runs(question, comparer, folder / "edited", question.start)
         cases = runs.generate("variant", budget.cases, budget.seed)
-        # The edit may have removed the constant that led to the interesting inputs.
-        same = question.comparer.plan(key, budget.cases, budget.seed, CONTROLS)
-        assert not isinstance(same, Comparison)
         before = {m.name: m.text for m in (library.module(k) for k in library.closure(key))}
         runs.ask(cases | {f"original.{i}": case for i, case in enumerate(same.cases)}, before)
     except NotRun as e:
@@ -1195,7 +1219,10 @@ def attempt(question: Question, edit: Edit, folder: Path, budget: Budget) -> tup
         ended = any(a.allowed and a.run.status in ANSWERED for a in runs.answers.values())
         result = "fails elsewhere" if broken else "statement holds" if ended else "no answer from Lean"
         return Attempt(edit, result, ", ".join(sorted(kinds))), None
-    runs.replay(islice(likely, VARIANT_RUNS), folder / "native")
+    try:
+        runs.replay(islice(likely, VARIANT_RUNS), folder / "native")
+    except NotRun as e:
+        return Attempt(edit, e.stage, e.detail), None
     log = folder / "variant.jsonl"
     runs.write(log, seed=budget.seed, edit=edit.what)
     log_sha256 = _digest(log)

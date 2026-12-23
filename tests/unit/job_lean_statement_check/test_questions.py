@@ -1,0 +1,110 @@
+"""What the checker is shown: enough source to decide, and nothing that hints at an answer."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from appsec_review.jobs.job_lean_statement_check.questions import questions_about
+from appsec_review.lean.determination.proposition import Property
+from appsec_review.lean.determination.vocabulary import CheckSubject, HarnessEngine, PropertyTemplate
+from tests.unit.job_lean_statement_check.scene import SOURCE, code, finding, target
+from tests.unit.lean_determination.examples import freeze, harness
+
+
+def test_a_statement_is_shown_with_its_function_and_what_that_calls(tmp_path: Path) -> None:
+    claim = finding()
+    found = questions_about(code(tmp_path), {claim.claim_id: claim}, [freeze(target(), claim)])
+    (statement,) = (row.request for row in found.tasks if row.subject is CheckSubject.LEAN_STATEMENT)
+    text = "\n".join(row.text for row in statement.excerpts)
+    assert "int parse(" in text and "int read_u16(" in text and "kHeader = 2" in text
+    assert "int serve(" not in text and "int unrelated(" not in text
+    assert found.unasked == ()
+
+
+def test_an_assumption_about_callers_is_shown_with_callers_outside_the_contract(tmp_path: Path) -> None:
+    claim = finding()
+    found = questions_about(code(tmp_path), {claim.claim_id: claim}, [freeze(target(), claim)])
+    (assumption,) = (row.request for row in found.tasks if row.subject is CheckSubject.ASSUMPTION)
+    assert target().contract.function("serve") is None
+    assert "return parse(packet, size);" in "\n".join(row.text for row in assumption.excerpts)
+
+
+def test_no_request_says_where_the_finding_came_from(tmp_path: Path) -> None:
+    claim = finding(source_id="upstream-tool")
+    frozen = freeze(target(), claim)
+    found = questions_about(code(tmp_path), {claim.claim_id: claim}, [frozen], [harness(claim)])
+    said = json.dumps([row.request.to_dict() for row in found.tasks])
+    hidden = (claim.claim_id, claim.source_finding_id, claim.source_id, claim.source_kind.value,
+              frozen.proposition_id, frozen.mapping.rationale, str(tmp_path))
+    assert [text for text in hidden if text in said] == []
+    assert claim.title in said
+
+
+def test_findings_that_share_an_assumption_cause_one_question_about_it(tmp_path: Path) -> None:
+    claims = {row.claim_id: row for row in (finding(1), finding(2, title="Another read past the end"))}
+    found = questions_about(code(tmp_path), claims, [freeze(target(), row) for row in claims.values()])
+    assert sorted(row.subject.value for row in found.tasks) == ["assumption", "lean_statement", "lean_statement"]
+
+
+def test_source_that_does_not_fit_is_named_as_left_out(tmp_path: Path) -> None:
+    claim = finding()
+    found = questions_about(code(tmp_path, limit=130), {claim.claim_id: claim}, [freeze(target(), claim)])
+    (statement,) = (row.request for row in found.tasks if row.subject is CheckSubject.LEAN_STATEMENT)
+    assert "int parse(" in statement.excerpts[0].text
+    assert any("read_u16" in note and "did not fit" in note for note in statement.omitted)
+
+
+def test_a_statement_is_not_asked_about_with_other_source_than_it_was_made_from(tmp_path: Path) -> None:
+    claim = finding()
+    changed = SOURCE.replace("length < 1", "length < 2")
+    found = questions_about(code(tmp_path, text=changed), {claim.claim_id: claim}, [freeze(target(), claim)])
+    assert found.tasks == ()
+    assert [(row.subject, "not the file" in row.reason) for row in found.unasked] == [
+        (f"proposition:{claim.claim_id}", True)]
+
+
+def test_a_harness_is_asked_about_as_a_whole_and_for_each_condition(tmp_path: Path) -> None:
+    claim = finding()
+    found = questions_about(code(tmp_path), {claim.claim_id: claim}, [], [harness(claim)])
+    assert [row.subject for row in found.tasks] == [
+        CheckSubject.HARNESS, CheckSubject.HARNESS_CONDITION, CheckSubject.HARNESS_CONDITION,
+        CheckSubject.HARNESS_LIMITS]
+    assert "return parse(packet, size);" in "\n".join(row.text for row in found.tasks[0].request.excerpts)
+
+
+def test_an_entry_that_something_calls_is_asked_about_once_with_all_that_can_reach_it(tmp_path: Path) -> None:
+    claims = {row.claim_id: row for row in (finding(1), finding(2, title="Another read past the end"))}
+    scene = target(("parse",))
+    found = questions_about(code(tmp_path, called=("parse",)), claims, [
+        freeze(scene, row, function_id="read_u16") for row in claims.values()])
+    (limits,) = (row for row in found.tasks if row.subject is CheckSubject.INPUT_LIMITS)
+    shown = "\n".join(row.text for row in limits.request.excerpts)
+    assert limits.subject_id == "parse" and limits.request.finding is None
+    assert "return parse(packet, size);" in shown and "int read_u16(" in shown and "int unrelated(" not in shown
+
+
+def test_an_entry_that_nothing_is_known_to_call_is_not_asked_about(tmp_path: Path) -> None:
+    claim = finding()
+    found = questions_about(code(tmp_path), {claim.claim_id: claim}, [freeze(target(), claim)])
+    assert CheckSubject.INPUT_LIMITS not in {row.subject for row in found.tasks}
+    assert found.unasked == ()
+
+
+def test_a_native_test_is_asked_about_its_limits_and_its_starting_state(tmp_path: Path) -> None:
+    claim = finding()
+    reading = harness(claim, engine=HarnessEngine.NATIVE, setup=("The parser was reset first.",))
+    found = questions_about(code(tmp_path), {claim.claim_id: claim}, [], [reading])
+    assert [row.subject for row in found.tasks] == [
+        CheckSubject.HARNESS, CheckSubject.HARNESS_LIMITS, CheckSubject.HARNESS_SETUP]
+
+
+def test_the_model_is_told_when_the_statement_accepts_an_exception(tmp_path: Path) -> None:
+    """A finding about the exception itself is only caught here, because the statement is true of it."""
+    claim = finding(cwe="CWE-190", hint=None, title="One bad packet stops the service",
+                    statement="A short packet makes parse unwind out of the request loop.")
+    frozen = freeze(target(), claim, property=Property(
+        PropertyTemplate.POSTCONDITION, ensures="result.toNat = n.toNat", may_throw=True))
+    (statement,) = (row for row in questions_about(code(tmp_path), {claim.claim_id: claim}, [frozen]).tasks
+                    if row.subject is CheckSubject.LEAN_STATEMENT)
+    assert any(row.startswith("- Any exception that leaves the function is accepted")
+               for row in statement.request.reading)

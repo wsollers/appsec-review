@@ -15,7 +15,7 @@ An explanation says what to change, so it can be given back to whoever chose.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from types import MappingProxyType
 
@@ -28,7 +28,7 @@ from .identity import Agent
 from .inventory import CallGraph
 from .model import ModelFunction, ModelManifest, assumption_index, check_manifest
 from .proposition import ClaimMapping, FrozenProposition, Property, check_proposition, used_assumptions
-from .render import NotRendered, Question, read_question, render_statement
+from .render import NotRendered, Question, describe, read_question, render_statement
 from .result import DeterminationResult
 from .rules import hint_for
 from .tracing import functions_at, may_be_generated
@@ -145,18 +145,20 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     claimed = _claimed_functions(claim, graph)
     _check_reached(claimed, function, contract, manifest, graph)
     if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
-        _check_reportable(kinds, claimed, manifest)
+        _check_reportable(kinds, claimed, manifest, question)
     if question.template is PropertyTemplate.POSTCONDITION:
         _check_postcondition(rule_of(claim), question)
     try:
-        result = FrozenProposition.from_mapping(FrozenProposition(
+        draft = FrozenProposition(
             f"proposition:{claim.claim_id}", claim.ref, manifest.snapshot, contract.ref, manifest.ref,
             function.function_id, tuple(row.function_id for row in manifest.closure(function.function_id)),
             question.property, kinds, tuple(row.precondition_id for row, _ in question.preconditions),
             used_assumptions(function.function_id, contract, manifest), _disputed(choice, kinds, question),
-            render_statement(question),
+            render_statement(question), (),
             ClaimMapping(choice.author, choice.rationale, choice.derived_failure),
-            proposition_dependencies(claim, function.function_id, contract, manifest, graph)).to_dict())
+            proposition_dependencies(claim, function.function_id, contract, manifest, graph))
+        result = FrozenProposition.from_mapping(
+            replace(draft, reading=describe(draft, claim, contract, manifest).lines).to_dict())
     except NotRendered:
         raise
     except ValueError as error:
@@ -301,11 +303,18 @@ def _check_reached(claimed: frozenset[str], function: ModelFunction, contract: C
                               f"direct_callers of {key} to a precondition", key)
 
 
-def _check_reportable(kinds: tuple[ModelErrorKind, ...], claimed: frozenset[str], manifest: ModelManifest) -> None:
-    """Compiled code can lack an operation the source has. The model then has no such fault to find."""
+def _check_reportable(kinds: tuple[ModelErrorKind, ...], claimed: frozenset[str], manifest: ModelManifest,
+                      question: Question) -> None:
+    """Compiled code can lack an operation the source has. The model then has no such fault to find.
+
+    A call to a function outside the model also counts, if what is required of the call rules the fault out.
+    """
     for row in manifest.functions:
         if row.key in claimed:
-            possible = {kind for item in manifest.closure(row.function_id) for kind in item.possible_errors}
+            covered = manifest.closure(row.function_id)
+            called = {item for part in covered for item in part.assumption_ids}
+            possible = {kind for item in covered for kind in item.possible_errors}.union(
+                *(outside.detects for outside in question.outside if outside.assumption_id in called))
             if not possible & set(kinds):
                 raise NotRendered(
                     UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,

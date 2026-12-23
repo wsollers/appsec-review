@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/statement-check-answer.schema.json",
+  "title": "What the Checking Agent Answers",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "reason",
+    "answer"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/statement-check-answer/1"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000,
+      "pattern": "\\S"
+    },
+    "answer": {
+      "type": "string",
+      "enum": [
+        "yes",
+        "no",
+        "cannot_tell"
+      ],
+      "x_enum_descriptions": {
+        "yes": "Every part of the question was compared with the supplied material and holds.",
+        "no": "The supplied material shows that at least one part of the question does not hold.",
+        "cannot_tell": "The supplied material does not settle the question. The reason names what is missing."
+      }
+    }
+  }
+}

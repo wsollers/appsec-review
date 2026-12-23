@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import re
+from typing import Any
 
 import pytest
 
@@ -75,15 +76,12 @@ def test_preconditions_that_allow_nothing_or_mean_nothing_are_refused(needs: tup
         Scene.of(*needs).statement(NO_UB)
 
 
-@pytest.mark.parametrize(("changes", "reason"), [
-    ({"parameters": (("ext", "", "Ext"), *COPY)}, V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE),
-    ({"result_type": "Option Nat"}, V.UndecidedReason.TOOL_FAILURE),
-    ({"model_symbol": "Model.other.run"}, V.UndecidedReason.TOOL_FAILURE),
-], ids=["open-library-behaviour", "unknown-type", "unknown-module"])
-def test_model_that_cannot_be_called_is_refused(changes: dict[str, object], reason: V.UndecidedReason) -> None:
+@pytest.mark.parametrize("changes", [{"result_type": "Option Nat"}, {"model_symbol": "Model.other.run"}],
+                         ids=["unknown-type", "unknown-module"])
+def test_model_that_cannot_be_called_is_refused(changes: dict[str, Any]) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(**changes).statement(NO_UB)
-    assert refused.value.reason is reason
+    assert refused.value.reason is V.UndecidedReason.TOOL_FAILURE
 
 
 @pytest.mark.parametrize("asked", [
