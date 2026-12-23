@@ -330,7 +330,7 @@ complete-stream policy above. Other plain-execute callers retain their existing 
 `.appsec-execution` placement unless they explicitly opt in.
 
 Where the host writes into a folder that the container can also write to, which includes
-`.appsec-execution` and every scanner scratch folder, it goes through
+`.appsec-execution` and every scanner and CodeQL scratch folder, it goes through
 `container_runtime/output_files.py`. That replaces whatever already has an output's name and never
 follows a link below the mount point. Receipt hashes describe the captured bytes.
 

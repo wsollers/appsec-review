@@ -77,7 +77,8 @@ class Answer:
     """What one method said about one finding. A check that is ``None`` was never made.
 
     ``assumptions`` is the worst answer about any assumption. ``started_at`` says where the native
-    failure began. ``problems`` lists required evidence that is missing, checks left aside.
+    failure began. ``input_limits`` is about the limits listed for that place, and ``setup`` is the worst
+    answer about what the run put in place itself, or yes if that was nothing. ``problems`` lists required evidence that is missing, checks left aside.
     """
 
     finding_id: str
@@ -152,6 +153,11 @@ _STARTED_AT = {ReproductionLevel.FUNCTION_HARNESS: "internal", ReproductionLevel
 _WORST_FIRST = (CheckAnswer.NO, CheckAnswer.CANNOT_TELL, None, CheckAnswer.YES)
 _BUILD = (ItemKind.MODEL, ItemKind.CORRESPONDENCE)
 _NOT_YES = "the independent check of "
+_NOT_SUPPORTED = "which the independent check did not support"
+
+
+def _worst(answers: Iterable[CheckAnswer | None], otherwise: CheckAnswer | None) -> CheckAnswer | None:
+    return min(answers, key=_WORST_FIRST.index, default=otherwise)
 
 
 def _state(bundle: RoundBundle, result: DeterminationResult) -> DecisionState:
@@ -210,20 +216,23 @@ def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: Froze
     if result.outcome is not Outcome.CODE_REMOVED:  # The bundle check covers removals.
         state = _state(bundle, result) if proposition else None
         problems = tuple(row for row in check_determination(result, claim, proposition, state)
-                         if not row.startswith(_NOT_YES))
+                         if not row.startswith(_NOT_YES) and not row.endswith(_NOT_SUPPORTED))
         stale = proposition is not None and state is not None and (
             result.checks != check_uses(proposition, state, result.run_use))
-    said = {subject: [row.answer for row in result.checks if row.subject is subject] for subject in (
-        CheckSubject.LEAN_STATEMENT, CheckSubject.ASSUMPTION)}
+    said = {subject: {row.subject_id: row.answer for row in result.checks if row.subject is subject}
+            for subject in (CheckSubject.LEAN_STATEMENT, CheckSubject.ASSUMPTION, CheckSubject.INPUT_LIMITS)}
     tries = [row.attempt for row in bundle.statement_checks for use in result.checks
              if use.subject is CheckSubject.LEAN_STATEMENT and use.record == row.ref]
     native = result.counterexample.native if result.counterexample else None
     return Answer(
         result.claim.id, result.outcome.value,
         result.undecided_reason.value if result.undecided_reason else None, problems,
-        statement=min(said[CheckSubject.LEAN_STATEMENT], key=_WORST_FIRST.index, default=None),
-        assumptions=min(said[CheckSubject.ASSUMPTION], key=_WORST_FIRST.index, default=CheckAnswer.YES),
-        started_at=_STARTED_AT[native.level] if native else None, attempt=max(tries, default=1),
+        statement=_worst(said[CheckSubject.LEAN_STATEMENT].values(), None),
+        assumptions=_worst(said[CheckSubject.ASSUMPTION].values(), CheckAnswer.YES),
+        started_at=_STARTED_AT[native.level] if native else None,
+        input_limits=_worst(said[CheckSubject.INPUT_LIMITS].values(), None),
+        setup=_worst((said[CheckSubject.ASSUMPTION].get(name) for name in native.setup), CheckAnswer.YES)
+        if native else None, attempt=max(tries, default=1),
         modelled=proposition is not None, basis=result.basis, stale_check=stale, cost=cost)
 
 
@@ -249,8 +258,7 @@ def _upkeep(items: Iterable[RoundItem], never_modelled: set[str]) -> tuple[Mappi
 def answers_from_bundles(list_id: str, bundles: Sequence[RoundBundle], lists: Mapping[str, str]) -> Answers:
     """The pipeline's answers to the findings of some published lists, given as list ID and digest.
 
-    There is one bundle per component contract and snapshot. The records do not yet hold the answer
-    about input limits or the check of the test's own setup, so both count as never made.
+    There is one bundle per component contract and snapshot.
     """
     rows: dict[str, Answer] = {}
     unshared, build, items = [], [], []

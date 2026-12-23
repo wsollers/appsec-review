@@ -27,9 +27,10 @@ def add_parser(commands: Any) -> None:
     check = group.add_subparsers(dest="lean_command", required=True).add_parser(
         "check-statement",
         help="ask an independent model whether frozen statements or harnesses say what their findings claim",
-        description="Ask one question about each statement or harness and one about each assumption it relies on, "
-                    "each in a new model session. Exits 0 when every question was answered, whatever the answers "
-                    "are, and 1 when one could not be put or got no readable answer.")
+        description="Ask about each statement or harness, each assumption it relies on, and whether the limits "
+                    "listed for its entry function are complete. Each question gets a new model session. "
+                    "Exits 0 when every question was answered, whatever the answers are, and 1 when one could "
+                    "not be put or got no readable answer.")
     for name, text in (("--contract", "component contract"), ("--manifest", "model manifest"),
                        ("--inventory", "snapshot inventory the manifest was made from")):
         check.add_argument(name, type=Path, required=True, metavar="FILE", help=text)

@@ -186,9 +186,8 @@ def settle(answer: Answer | None, *, unasked: bool, first_try: bool = False) -> 
     if answer.outcome == REFUTED:
         return REFUTED if yes(answer.statement) and yes(answer.assumptions) else UNDECIDED
     if answer.outcome == CONFIRMED:
-        entered = answer.started_at == "program" or (
-            answer.started_at == "entry" and yes(answer.input_limits) and yes(answer.setup))
-        return CONFIRMED if yes(answer.statement) and entered else UNDECIDED
+        entered = answer.started_at == "program" or answer.started_at == "entry" and yes(answer.input_limits)
+        return CONFIRMED if yes(answer.statement) and entered and yes(answer.setup) else UNDECIDED
     return answer.outcome
 
 

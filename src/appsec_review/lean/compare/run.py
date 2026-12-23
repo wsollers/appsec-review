@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 import time
 from collections import Counter
@@ -22,6 +23,7 @@ from appsec_review.lean.extract.capture import Capture, native_request
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.library import Key, LeanBuild, Library
 from appsec_review.lean.extract.translate import Refused, Translated
+from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sha256, read_left_file
 
 from .calls import Entry, lean_driver, native_shims
 from .controls import choose, counting_printer
@@ -64,8 +66,13 @@ class ControlResult:
 
 def read_runs(file: Path) -> dict[str, Run]:
     """Result lines of one run. A last line without its line end was cut short and is no answer."""
-    lines = file.read_text().split("\n")[:-1]
+    lines = read_left_file(file).decode().split("\n")[:-1]
     return dict(parse(x) for x in lines)
+
+
+def binary_digests(folder: Path) -> dict[str, str]:
+    """The digest of each native binary. A build that failed may have left none."""
+    return {name: left_file_sha256(folder / name) for name in SANITIZE if os.path.lexists(folder / name)}
 
 
 def all_answered(who: str, wanted: Sequence[str], got: Mapping[str, Run], detail: str = "") -> None:
@@ -269,6 +276,9 @@ class Comparer:
             memory = read_runs(folder / "memory.out")
             all_answered("the native memory build", wanted, memory)
             runs = {cid: replace(r, memory=memory.get(cid)) for cid, r in runs.items()}
+        for name in ("address",) if result["memory_error"] else SANITIZE:
+            if not is_regular(folder / name):
+                raise UnusableFile(f"the native {name} binary is missing or not a regular file")
         return runs, Coverage(result["blocks"], result["paths"], result["taken"])
 
     def linked_units(self, unit: str, plans: Sequence[_Plan]) -> list[str]:
@@ -326,7 +336,7 @@ class Comparer:
             done = self.build.run(["/bin/bash", "-c", f"{script} ; wait"])
             for part in (0, 1):
                 file = self.build.folder / f"model{part}.txt"
-                out |= read_runs(file) if file.is_file() else {}
+                out |= read_runs(file) if os.path.lexists(file) else {}
             all_answered("the Lean driver", [r.split(" ", 1)[0] for r in chunk], out, f"{done.status}: {done.stdout}{done.stderr}")
         return out, rejected
 
@@ -376,7 +386,7 @@ class Comparer:
         lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
         native, coverage = self.native(unit, plans, folder, lines)
         seconds = (time.monotonic() - start) / len(plans)
-        binaries = {b: hashlib.sha256((folder / b).read_bytes()).hexdigest() for b in SANITIZE if (folder / b).is_file()}
+        binaries = binary_digests(folder)
         locate, unwatched = self.locate(plans), self.unwatched(plans)
         for n, p in enumerate(plans):
             p.result.seconds, p.result.binaries = seconds, binaries
