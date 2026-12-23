@@ -11,8 +11,8 @@ from appsec_review.lean.compare.judge import parse
 from .test_endless_models import plan
 
 WRITE = "ub oobWrite m 4"
-#: The other kind of access to the same bad address. The native report does not tell them apart.
-OTHER_ACCESS = "ub oobRead m 4"
+#: A sanitizer reports both alike, so this wrong model passes as the same error.
+READ = "ub oobRead m 4"
 REPORT = 'report {"tool": "asan", "message": "heap-buffer-overflow WRITE", "frames": [["f", "a.c", 9]]}'
 
 
@@ -21,8 +21,8 @@ REPORT = 'report {"tool": "asan", "message": "heap-buffer-overflow WRITE", "fram
     [
         ((WRITE,), ("ub ptrArith m 3", WRITE), True),
         (("ub ptrArith m 3", WRITE), (WRITE,), True),
-        (("ub ptrArith m 3", WRITE), ("ub ptrCompare m 2", OTHER_ACCESS), False),
-        ((WRITE,), (OTHER_ACCESS,), False),
+        (("ub ptrArith m 3", WRITE), ("ub ptrArith m 2", READ), False),
+        ((WRITE,), (READ,), False),
     ],
     ids=["one-check-more", "one-check-less", "other-error-later", "other-error"],
 )
