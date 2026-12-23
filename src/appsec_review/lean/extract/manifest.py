@@ -108,8 +108,9 @@ def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
     names = (
-        "capture", "contracts", "indirect", "leanprint", "library", "llir", "mir", "recursion", "ssa", "statics", "translate",
-    )  # fmt: skip
+        *("atomics", "capture", "contracts", "floats", "formats", "indirect", "leanprint", "library"),
+        *("llir", "mir", "recursion", "ssa", "statics", "translate"),
+    )
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
 
 
@@ -246,6 +247,22 @@ def _zero_length() -> ExternalAssumption:
         "A block copy, fill or comparison of zero bytes with an invalid pointer that is not null is harmless.",
         Guarantor.TOOLCHAIN,
         "The compiled code defines this case and the model follows it. The C and C++ standards leave it undefined.",
+        [Dependency(DependencyKind.SUPPORT_LIBRARY, support.name, support.sha256)],
+    )
+
+
+FLOAT_ENVIRONMENT = "model:float-environment"
+
+
+def _float_environment() -> ExternalAssumption:
+    support = support_tool()
+    return _assumption(
+        FLOAT_ENVIRONMENT,
+        AssumptionKind.ENVIRONMENT,
+        "The thread keeps the processor's default floating-point settings: results are rounded to the nearest value, "
+        "ties go to the even one, and very small (subnormal) numbers are not replaced by zero.",
+        Guarantor.COMPONENT_OWNER,
+        "The compiled code uses whatever is set. fesetround, or a library built with -ffast-math, can change it.",
         [Dependency(DependencyKind.SUPPORT_LIBRARY, support.name, support.sha256)],
     )
 
@@ -622,6 +639,8 @@ class _Builder:
                 used.add(self.note(self.outside.unread(t.unit, s, self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key))))
         if contracts.BLOCK.intersection(s for _, s in rules):
             used.add(self.note(_zero_length()))
+        if t.rounds:
+            used.add(self.note(_float_environment()))
         if nested := self.library.recursive(self.program.by_key[key]):
             code = self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key)
             names = sorted({self.called(k) for k in nested})

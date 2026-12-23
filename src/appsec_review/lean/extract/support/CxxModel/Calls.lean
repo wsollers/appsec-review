@@ -20,6 +20,10 @@ instance : Word (BitVec w) where
     | .int w' v => if h : w' = w then some (h ▸ v) else none
     | _ => none
 
+instance : Word (Fp w) where
+  enc x := .fp w x
+  dec v := v.fp? w
+
 instance : Word Bool where
   enc b := .int 1 (b2i 1 b)
   dec
@@ -125,6 +129,9 @@ theorem Ext.table_succ (fs : Ext → List (String × (List Val → M Val))) (ext
 
 @[simp] theorem dec_enc_int (v : BitVec w) : (Word.dec (Word.enc v) : Option (BitVec w)) = some v := by
   simp [Word.enc, Word.dec]
+
+@[simp] theorem dec_enc_fp (x : Fp w) : (Word.dec (Word.enc x) : Option (Fp w)) = some x := by
+  simp [Word.enc, Word.dec, Val.fp?]
 
 @[simp] theorem dec_enc_bool (b : Bool) : (Word.dec (Word.enc b) : Option Bool) = some b := by
   cases b <;> rfl

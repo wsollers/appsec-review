@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from . import contracts
+from . import atomics, contracts, floats, formats
 from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
 from .recursion import Cycles
@@ -33,6 +33,7 @@ RESERVED = {
     *"scoped nonrec noncomputable meta public omit include export prelude initialize elab infixl infixr".split(),
     *"macro_rules elab_rules decreasing_by nat_lit dbg_trace coinductive hiding renaming constant".split(),
     *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none Ext".split(),
+    *"Fp loadFp storeFp fpBits fpToSigned fpToUnsigned fpMulAdd".split(),
     *"checkBool throwPtr openAnswer decide".split(),
 }
 
@@ -80,6 +81,8 @@ class Translated:
     #: The types of the functions it calls through pointers, and the functions whose address it takes.
     through: set[str] = field(default_factory=set)
     code: set[str] = field(default_factory=set)
+    #: Whether the function itself does floating-point arithmetic that depends on the rounding mode.
+    rounds: bool = False
 
 
 class _Tainted(Exception):
@@ -236,6 +239,8 @@ def scalar(ty: Type) -> str:
             return "b"
         if ty[1] in (8, 16, 32, 64):
             return f"i{ty[1]}"
+    if ty in floats.TYPES:
+        return floats.TYPES[ty]
     if ty[0] == "float":
         raise Refuse("floating point", detail=type_text(ty))
     raise Refuse(f"value of type {type_text(ty)}")
@@ -271,7 +276,6 @@ JUMPS = {
 #: POSIX and C functions that end the program at once. They cannot throw, but glibc does not say so.
 EXITS = {"_exit", "_Exit", "quick_exit"}
 STD_TYPEINFO = re.compile(r"_ZTISt(\d+)(\w+)$")
-DIRECTIVE = re.compile(rb"%([-+ #0]*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|z|j|t)?([a-zA-Z%])")
 
 
 def is_reference(attrs: dict[str, Any]) -> bool:
@@ -308,6 +312,8 @@ def check_results(fn: Function) -> Function:
 
 
 class _Translator:
+    scalar = staticmethod(scalar)
+
     def __init__(self, project: Project, unit: Unit, fn: Function) -> None:
         self.p, self.u, self.fn = project, unit, fn
         self.m, self.lay = unit.module, unit.layout
@@ -518,7 +524,11 @@ class _Translator:
         if v.kind in ("undef", "poison"):
             raise Refuse("undefined operand")
         if v.kind == "float":
-            raise Refuse("floating point", detail=type_text(v.ty))
+            return floats.constant(v)
+        if v.kind == "ptrtoint":
+            if allow != "ptrtoint" or v.ty != ("int", 64):
+                raise Refuse("pointer converted to an integer")
+            return E("ptrtoint", "i64", (self.val(v.data),))
         if v.kind == "gep":
             src, _, args = v.data
             base = self.val(args[0])
@@ -606,7 +616,7 @@ class _Translator:
                 ok = False
             elif self.is_address_use(ins, k):
                 ty = ins.ty if ins.op == "load" else (ins.args or [])[0].ty
-                ok = ok and ty is not None and ty[0] in ("int", "ptr")
+                ok = ok and ty is not None and ty[0] in ("int", "ptr", "float")
             elif ins.op == "getelementptr" and k == 0 and ins.name:
                 rest = (ins.args or [])[1:]
                 ok = ok and "inbounds" in ins.flags and all(a.kind == "int" and a.data >= 0 for a in rest)
@@ -703,8 +713,6 @@ class _Translator:
             raise Refuse("aggregate passed in registers with padding", detail=type_text(have))
 
     def load(self, ins: Instr) -> E:
-        if ins.flags:
-            raise Refuse(f"{'atomic' if 'atomic' in ins.flags else 'volatile'} access")
         if (ins.name or "").startswith("bf."):
             raise Refuse("bit-field")
         assert ins.args and ins.ty
@@ -730,11 +738,11 @@ class _Translator:
             byte = self.bind(name, "loadInt", "i8", nat(1), p, nat(al), dbg=dbg)
             self.emit("checkBool", "u", byte, dbg=dbg)
             return mk("trunc", "b", byte)
+        if t[0] == "f":
+            return self.bind(name, "loadFp", t, nat(width(t) // 8), p, nat(al), dbg=dbg)
         return self.bind(name, "loadInt", t, nat(width(t) // 8), p, nat(al), dbg=dbg)
 
     def store(self, ins: Instr) -> None:
-        if ins.flags:
-            raise Refuse(f"{'atomic' if 'atomic' in ins.flags else 'volatile'} access")
         assert ins.args
         v, p = ins.args
         e, base = self.val(v), self.val(p)
@@ -745,12 +753,16 @@ class _Translator:
             parts = [(off, mk("proj", t, e, data=i)) for i, (off, t) in enumerate(zip(offs, e.ty, strict=True))]
         for off, x in parts:
             q = self.bind("field", "ptrIndex", "p", base, const(off, "Z"), dbg=ins.dbg) if off else base
-            a = min(al, off & -off) if off else al
-            if x.ty == "p":
-                self.emit("storePtr", "u", q, x, nat(a), dbg=ins.dbg)
-            else:
-                x = mk("b2i", "i8", x) if x.ty == "b" else x
-                self.emit("storeInt", "u", nat(width(x.ty) // 8), q, x, nat(a), dbg=ins.dbg)
+            self.store_scalar(q, x, min(al, off & -off) if off else al, ins.dbg)
+
+    def store_scalar(self, p: E, x: E, al: int, dbg: int | None) -> None:
+        if x.ty == "p":
+            self.emit("storePtr", "u", p, x, nat(al), dbg=dbg)
+        elif x.ty[0] == "f":
+            self.emit("storeFp", "u", nat(width(x.ty) // 8), p, x, nat(al), dbg=dbg)
+        else:
+            x = mk("b2i", "i8", x) if x.ty == "b" else x
+            self.emit("storeInt", "u", nat(width(x.ty) // 8), p, x, nat(al), dbg=dbg)
 
     # -- instructions
 
@@ -769,6 +781,8 @@ class _Translator:
             raise Refuse("unsupported instruction", detail=ins.info.get("syntax", ins.op))
         op = ins.op
         a = ins.args
+        if floats.instruction(self, ins) or atomics.instruction(self, ins):
+            return None
         if op in ("add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor"):
             self.arith(ins)
         elif op in ("zext", "sext", "trunc"):
@@ -883,9 +897,8 @@ class _Translator:
             raise Refuse("one-bit arithmetic")
         flags = ins.flags & {"nsw", "nuw", "exact"}
         if op in ("add", "sub", "mul") and flags:
-            if len(flags) > 1:
-                raise Refuse("combined overflow flags")
-            self.env[dst] = self.bind(dst, CHECKED[op, next(iter(flags))], t, x, y, dbg=ins.dbg)
+            for flag in sorted(flags):  # each promises something else about the same result
+                self.env[dst] = self.bind(dst, CHECKED[op, flag], t, x, y, dbg=ins.dbg)
         elif op in ("udiv", "urem", "sdiv", "srem"):
             if flags and op != "sdiv":
                 raise Refuse(f"exact {op}")
@@ -939,6 +952,8 @@ class _Translator:
     def call(self, ins: Instr) -> S | None:
         assert ins.args is not None and ins.ty is not None
         name = callee_name(ins)
+        if ins.flags:
+            raise Refuse("floating point", detail=f"call with {', '.join(sorted(ins.flags))}")
         if not name:
             if ins.info["callee"].kind == "asm":
                 raise Refuse("inline assembly")
@@ -998,7 +1013,7 @@ class _Translator:
         if ins.info.get("vararg"):
             fixed = ins.info["fixed"]
             self.out.variadic[outside, types] = min(fixed, self.out.variadic.get((outside, types), fixed))
-        one = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}
+        one = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool", "f32": "ext.fp", "f64": "ext.fp"}
         op = "ext.pair" if isinstance(ret, tuple) else one.get(ret, "ext.int")
         return self.result(ins, S(op, None, ret, (raw(outside), *args), ins.dbg))
 
@@ -1087,8 +1102,12 @@ class _Translator:
         for i, (code, v) in enumerate(zip(c.args, ins.args, strict=False)):
             if code == "-":
                 continue
+            if code == "v":
+                if self.m.resolve(str(v.data)) != "vsnprintf":
+                    raise Refuse("format function other than vsnprintf", detail=name)
+                continue
             if code == "f":
-                out.append(self.format(v, ins.args[i + 1 :]))
+                out.append(formats.pieces(self, v, ins.args[i + 1 :], ins.info["attrs"][i + 1 :], ins.dbg))
                 break
             out.append(self.argument(v, ins.info["attrs"][i], ins.dbg))
             if code == "d":
@@ -1104,67 +1123,6 @@ class _Translator:
         self.out.globals = kept  # Reading the text here needs no constant in the model.
         return 0 in data and all(isinstance(b, int) and b < 256 for b in data[: data.index(0)])
 
-    def format(self, v: Value, rest: list[Value]) -> E:
-        e = self.val(v)
-        data = self.constant_data(e)
-        head = [b for b in data[: data.index(0)] if isinstance(b, int) and b < 256] if 0 in data else []
-        if 0 not in data or len(head) != data.index(0):
-            raise Refuse("format string that is not a constant")
-        text = bytes(head)
-        shown = text.decode("latin-1")
-        parts: list[E] = []
-        args = iter(rest)
-        taken: list[Value] = []
-
-        def lit(b: bytes) -> None:
-            if b"%" in b and b != b"%":
-                raise Refuse("format directive", detail=shown)
-            if b:
-                parts.append(E("fmt.lit", "", (), b))
-
-        def take(kind: str) -> E:
-            x = next(args, None)
-            if x is None:
-                raise Refuse("format string with too few arguments", detail=shown)
-            y = self.val(x)
-            if y.ty != kind:
-                raise Refuse("format argument of the wrong type", detail=shown)
-            taken.append(x)
-            return y
-
-        def text_argument() -> tuple[E, E]:
-            e = take("p")
-            return e, onat(self.member_limit(taken[-1]))
-
-        pos = 0
-        for m in DIRECTIVE.finditer(text):
-            lit(text[pos : m.start()])
-            pos = m.end()
-            flags, wide, prec, size, conv = (g.decode() if g else "" for g in m.groups())
-            dotted = b"." in m.group(0)
-            ty = "i64" if size in ("l", "ll", "z", "j", "t") else "i32"
-            if m.group(0) == b"%%":
-                lit(b"%")
-            elif conv == "s" and not flags and not wide and not size:
-                if prec == "*":
-                    n = take("i32")
-                    parts.append(E("fmt.strPrec", "", (n, *text_argument())))
-                elif dotted:
-                    parts.append(E("fmt.strPrec", "", (const(int(prec or 0), "i32"), *text_argument())))
-                else:
-                    parts.append(E("fmt.str", "", text_argument()))
-            elif conv in "diuxX" and flags in ("", "0") and wide != "*" and not dotted and size not in ("h", "hh"):
-                x = take(ty)
-                parts.append(E(f"fmt.{'d' if conv in 'di' else conv}", "", (x,), (int(wide or 0), flags == "0")))
-            elif conv == "c" and not flags and not wide and not dotted and not size:
-                parts.append(E("fmt.chr", "", (take("i32"),)))
-            else:
-                raise Refuse("format directive", detail=m.group(0).decode("latin-1"))
-        if b"%" in text[pos:]:
-            raise Refuse("format directive", detail=shown)
-        lit(text[pos:])
-        return E("fmts", "", tuple(parts))
-
     def intrinsic(self, name: str, ins: Instr) -> S | None:
         assert ins.args is not None
         a = ins.args
@@ -1173,8 +1131,6 @@ class _Translator:
             return S("lifetimeStart" if ".start" in name else "lifetimeEnd", None, "u", (p,), ins.dbg)
         copy = re.match(r"llvm\.(memcpy|memmove|memset)\.p0(?:\.p0)?\.i64$", name)
         if copy:
-            if a[3].data:
-                raise Refuse("volatile access")
             op = copy.group(1)
             lims = [onat(self.member_limit(v)) for v in (a[:1] if op == "memset" else a[:2])]
             self.uses_contract(op)
@@ -1184,12 +1140,12 @@ class _Translator:
             return S("ub", None, "never", (raw(f".{kind}"),), ins.dbg)
         if name == "llvm.trap":
             return S("ub", None, "never", (raw(".trap"),), ins.dbg)
-        flow = re.match(r"llvm\.(umul|uadd|usub)\.with\.overflow\.i(32|64)$", name)
+        flow = re.match(r"llvm\.([us])(mul|add|sub)\.with\.overflow\.i(8|16|32|64)$", name)
         if flow:
             x, y = self.val(a[0]), self.val(a[1])
-            op = flow.group(1)[1:]
-            t = f"i{flow.group(2)}"
-            self.env[ins.name or ""] = E("tuple", (t, "b"), (mk(op, t, x, y), E(f"{op}Over", "b", (x, y))))
+            op, over = flow.group(2), ("s" if flow.group(1) == "s" else "") + flow.group(2) + "Over"
+            t = f"i{flow.group(3)}"
+            self.env[ins.name or ""] = E("tuple", (t, "b"), (mk(op, t, x, y), E(over, "b", (x, y))))
             return None
         if name.startswith("llvm.expect."):
             self.define(ins, self.val(a[0]))
@@ -1200,5 +1156,7 @@ class _Translator:
                 self.define(ins, const(1, "b"))
                 return None
             self.define(ins, self.bind(ins.name or "known", "openAnswer", "b", dbg=ins.dbg))
+            return None
+        if floats.intrinsic(self, name, ins):
             return None
         raise Refuse("compiler intrinsic", detail=name)

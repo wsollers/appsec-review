@@ -29,6 +29,7 @@ TOKEN = re.compile(
 
 FLOATS = {"half", "bfloat", "float", "double", "fp128", "x86_fp80", "ppc_fp128"}
 INT = re.compile(r"i(\d+)$")
+ORDERINGS = {"unordered", "monotonic", "acquire", "release", "acq_rel", "seq_cst"}
 
 Type = tuple[Any, ...]
 PTR: Type = ("ptr",)
@@ -65,7 +66,7 @@ def unescape(text: str) -> bytes:
 @dataclass(frozen=True)
 class Value:
     """An operand. ``kind`` is one of local, int, null, global, undef, poison, zero, bytes, agg,
-    gep, expr, float, metadata, asm."""
+    gep, ptrtoint, expr, float, metadata, asm."""
 
     kind: str
     ty: Type
@@ -284,6 +285,13 @@ class Tokens:
                 self.expect(",")
                 args = self._typed_list(")")
                 return Value("gep", ty, (src, inbounds, args))
+            if t == "ptrtoint":
+                self.expect("(")
+                address = self.typed()
+                self.expect("to")
+                self.type()
+                self.expect(")")
+                return Value("ptrtoint", ty, address)
             if t == "asm":
                 return Value("asm", ty, self.text)
             if self.peek() == "(" or self.kind() == "word":
@@ -345,6 +353,8 @@ class Tokens:
 
 ARITH = {"add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor"}
 CASTS = {"zext", "sext", "trunc", "ptrtoint", "inttoptr", "bitcast"}
+CASTS |= {"fpext", "fptrunc", "fptosi", "fptoui", "sitofp", "uitofp"}
+FLOAT_ARITH = {"fadd", "fsub", "fmul", "fdiv", "frem"}
 FASTMATH = {"nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc", "fast"}
 
 
@@ -392,7 +402,20 @@ def _fill(ins: Instr, t: Tokens) -> None:
         t.expect("to")
         ins.ty = t.type()
         ins.args = [a]
-    elif op == "icmp":
+    elif op == "fneg":
+        ins.flags = _fastmath(t)
+        a = t.typed()
+        ins.ty = a.ty
+        ins.args = [a]
+    elif op in FLOAT_ARITH:
+        ins.flags = _fastmath(t)
+        ins.ty = t.type()
+        a = t.value(ins.ty)
+        t.expect(",")
+        ins.args = [a, t.value(ins.ty)]
+    elif op in ("icmp", "fcmp"):
+        if op == "fcmp":
+            ins.flags = _fastmath(t)
         ins.info["pred"] = t.next()
         ty = t.type()
         a = t.value(ty)
@@ -422,6 +445,25 @@ def _fill(ins: Instr, t: Tokens) -> None:
         t.expect(",")
         ins.args = [v, t.typed()]
         _align(ins, t)
+    elif op == "atomicrmw":
+        ins.flags = frozenset(w for w in ("volatile",) if t.accept(w))
+        ins.info["operation"] = t.next()
+        p = t.typed()
+        t.expect(",")
+        v = t.typed()
+        ins.ty, ins.args = v.ty, [p, v]
+        _align(ins, t)
+    elif op == "cmpxchg":
+        ins.flags = frozenset(w for w in ("weak", "volatile") if t.accept(w))
+        ins.args = [t.typed()]
+        for _ in range(2):
+            t.expect(",")
+            ins.args.append(t.typed())
+        ins.ty = ("struct", False, (ins.args[1].ty, ("int", 1)))
+        _align(ins, t)
+    elif op == "fence":
+        ins.args = []
+        _align(ins, t)
     elif op == "getelementptr":
         if t.accept("inbounds"):
             ins.flags = frozenset({"inbounds"})
@@ -431,7 +473,8 @@ def _fill(ins: Instr, t: Tokens) -> None:
         while t.accept(","):
             ins.args.append(t.typed())
     elif op in ("call", "invoke"):
-        while t.peek() in FASTMATH or t.peek() in ("fastcc", "coldcc", "ccc"):
+        ins.flags = _fastmath(t)
+        while t.peek() in ("fastcc", "coldcc", "ccc"):
             if t.next() in ("fastcc", "coldcc"):
                 raise IRSyntaxError("non-default calling convention")
         ins.info["ret_attrs"] = t.attributes()
@@ -555,7 +598,19 @@ def _fill(ins: Instr, t: Tokens) -> None:
         ins.args = None
 
 
+def _fastmath(t: Tokens) -> frozenset[str]:
+    flags = set()
+    while t.peek() in FASTMATH:
+        flags.add(t.next())
+    return frozenset(flags)
+
+
 def _align(ins: Instr, t: Tokens) -> None:
+    """The end of a memory access: what other threads may see of it, then its alignment."""
+    if t.accept("syncscope"):
+        t.skip_group()
+    while t.peek() in ORDERINGS:
+        t.next()
     while t.accept(","):
         if t.accept("align"):
             ins.info["align"] = int(t.next())

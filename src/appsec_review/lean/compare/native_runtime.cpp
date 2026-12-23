@@ -160,6 +160,13 @@ LX_COMPARE(EmmPKc, (const void *s, size_t at, size_t n, const char *t), s, at, n
 LX_LOCAL(c)
 LX_LOCAL(w)
 
+// The same holds for two members that std::allocator<char> has since C++20.
+extern "C" __attribute__((weak)) void *_ZNSaIcE8allocateEm(void *, size_t n) {
+  if (n > PTRDIFF_MAX) throw std::bad_alloc();
+  return ::operator new(n);
+}
+extern "C" __attribute__((weak)) void _ZNSaIcE10deallocateEPcm(void *, char *p, size_t) { ::operator delete(p); }
+
 // ---- heap layout
 //
 // A redzone catches small overruns only. Every block is followed by poisoned neighbours of the same
@@ -454,7 +461,8 @@ static void run_case() {
   g_cur = arg_text;
   for (int i = 0; i < nargs; i++) {
     char kind = *word();
-    if (kind == 'i') args[i].i = number(16);
+    if (kind == 'f') number();
+    if (kind == 'i' || kind == 'f') args[i].i = number(16);
     else if (kind == 'p') {
       const char *to = word();
       args[i].p = reference(to, integer());
@@ -491,6 +499,7 @@ static void run_case() {
       int64_t off = 0;
       void *p = result[k].p;
       if (f.result[k] == 'i') put(" i %llx", static_cast<unsigned long long>(result[k].i));
+      else if (f.result[k] != 'p') put(" f %d %llx", f.result[k] == 'd' ? 64 : 32, static_cast<unsigned long long>(result[k].i));
       else if (!p) put(" n");
       else {
         int r = region_of(reinterpret_cast<uintptr_t>(p), &off);

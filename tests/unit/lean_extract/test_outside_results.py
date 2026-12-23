@@ -20,6 +20,15 @@ entry:
 }
 declare { ptr, i8 } @find(ptr noundef, i32 noundef)
 """
+REAL = """
+define dso_local ptr @f() {
+entry:
+  %call = call { ptr, double } @read()
+  %at = extractvalue { ptr, double } %call, 0
+  ret ptr %at
+}
+declare { ptr, double } @read()
+"""
 THREE = """
 define dso_local i32 @f() {
 entry:
@@ -38,6 +47,11 @@ def test_a_structure_in_two_registers_is_a_pair() -> None:
     assert result.externals == {"find": ("{ptr, i8} (ptr, i32)",)}
     text = Library(p).module(("0.cpp", "f")).text
     assert 'ext.pair Val.ptr? (Val.int? 8) "find" [.ptr j, .int 32 7#32]' in text
+
+
+def test_a_floating_point_part_keeps_its_width() -> None:
+    text = Library(project(REAL)).module(("0.cpp", "f")).text
+    assert 'ext.pair Val.ptr? (Val.fp? 64) "read" []' in text
 
 
 def test_other_structures_are_refused() -> None:
