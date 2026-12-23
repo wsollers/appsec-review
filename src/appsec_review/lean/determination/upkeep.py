@@ -410,7 +410,8 @@ def follow_claims(previous: RoundBundle, graph: CallGraph) -> dict[str, Followed
 
 
 def uncovered_cases(previous: SavedPart, graphs: Iterable[CallGraph]) -> dict[str, ClaimCase]:
-    """Each claim that no saved round had, by ID, in the builds that ``graphs`` describes.
+    """Each claim of a part, by ID, in the builds that ``graphs`` describes. It is for claims that no
+    saved round had, and for a round whose own build was not measured again.
 
     Several builds can have the code of a claim. They are compared by build profile in the order of
     their names, and the first that still has the code is used. The code counts as removed only

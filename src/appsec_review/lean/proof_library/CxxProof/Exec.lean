@@ -8,19 +8,19 @@ in the memory `m`. The rules turn it into the same question about the next step.
 namespace CxxProof
 open CxxModel
 
-/-- How a run may end other than by returning. An ending that is left out is excluded, so `{}` allows
-only a normal return. -/
+/-- How a run may end other than by returning: `threw p m` or `aborted w m`. What is left out is excluded:
+`{}` allows only a normal return. -/
 structure Ends where
   threw : Ptr → Mem → Prop := fun _ _ => False
   aborted : String → Mem → Prop := fun _ _ => False
 
-/-- `E` for the body of a function whose stack frame is popped when it is left. -/
+/- `E` for the body of a function whose stack frame is popped when it is left. -/
 def Ends.pop (E : Ends) (base : Nat) : Ends where
   threw p m := E.threw p (m.popFrame base)
   aborted w m := E.aborted w (m.popFrame base)
 
-/-- `x` started in `m` returns with `Q`, or ends in another way that `E` accepts. Undefined behavior,
-a stuck model and used up fuel are never accepted. -/
+/-- `x` started in `m` returns with `Q`, or ends otherwise as `E` accepts. Undefined behavior is never
+accepted. -/
 def wp (x : M α) (Q : α → Mem → Prop) (E : Ends) (m : Mem) : Prop :=
   match x m with
   | .ok a m' => Q a m'
@@ -28,16 +28,24 @@ def wp (x : M α) (Q : α → Mem → Prop) (E : Ends) (m : Mem) : Prop :=
   | .aborted w m' => E.aborted w m'
   | _ => False
 
+/-! ## Tactics -/
+
+/-- One step: `cxx_step rule args with x ⟨y, z⟩` applies the rule to the first operation and names, as
+`rintro` does, what it tells about the result. The goal is then the rest of the function. -/
+scoped syntax "cxx_step " term (" with" (ppSpace colGt rintroPat)+)? : tactic
+/-- Takes `let x := v` at the start of the rest of a function: `cxx_let x hx` gives `hx : x = v`. -/
+scoped syntax "cxx_let " ident ppSpace ident : tactic
+
 /-! ## From `wp` to the outcome in a statement -/
 
-/-- For a statement that accepts only a normal return: gives the result and the memory. -/
+/-- From `wp` to a statement that accepts only a normal return. -/
 theorem wp_returns {x : M α} {Q : α → Mem → Prop} {m : Mem} (h : wp x Q {} m) :
     ∃ a m', x m = .ok a m' ∧ Q a m' := by
   unfold wp at h
   cases hx : x m <;> simp only [hx] at h
   exact ⟨_, _, rfl, h⟩
 
-/-- For a statement that also accepts an exception or a stop: one case for each ending. -/
+/-- The same for a statement that also accepts an exception or a stop. -/
 theorem wp_cases {x : M α} {Q : α → Mem → Prop} {E : Ends} {m : Mem} (h : wp x Q E m) :
     (∃ a m', x m = .ok a m' ∧ Q a m') ∨ (∃ p m', x m = .threw p m' ∧ E.threw p m') ∨
       ∃ w m', x m = .aborted w m' ∧ E.aborted w m' := by
@@ -47,7 +55,7 @@ theorem wp_cases {x : M α} {Q : α → Mem → Prop} {E : Ends} {m : Mem} (h : 
   · exact .inr (.inl ⟨_, _, rfl, h⟩)
   · exact .inr (.inr ⟨_, _, rfl, h⟩)
 
-/-- Weakens what a lemma about a function gives to what the caller needs. -/
+/-- Weakens what a lemma about a function gives. -/
 theorem wp_mono {x : M α} {Q Q' : α → Mem → Prop} {E E' : Ends} {m : Mem} (h : wp x Q E m)
     (hq : ∀ a m', Q a m' → Q' a m') (ht : ∀ p m', E.threw p m' → E'.threw p m')
     (ha : ∀ w m', E.aborted w m' → E'.aborted w m') : wp x Q' E' m := by
@@ -57,21 +65,29 @@ theorem wp_mono {x : M α} {Q Q' : α → Mem → Prop} {E E' : Ends} {m : Mem} 
   · exact ht _ _ h
   · exact ha _ _ h
 
-/-- `wp_mono` when only the normal return changes. -/
+/-- A call of a function that has a lemma `h`: `cxx_step wp_imp h with r m' ⟨h1, h2⟩`. -/
 theorem wp_imp {x : M α} {Q Q' : α → Mem → Prop} {E : Ends} {m : Mem} (h : wp x Q E m)
     (hq : ∀ a m', Q a m' → Q' a m') : wp x Q' E m := wp_mono h hq (fun _ _ => id) fun _ _ => id
 
 /-! ## Steps -/
 
-/-- The last step of a function: its result. -/
+/-- The end of a function: its result. -/
 theorem wp_pure (a : α) : wp (pure a : M α) Q E m = Q a m := rfl
 
-/-- One step and then the rest. -/
+/- One step and then the rest. -/
 theorem wp_bind (x : M α) (f : α → M β) :
     wp (x >>= f) Q E m = wp x (fun a m' => wp (f a) Q E m') E m := by
   unfold wp; rw [M.bind_apply]; cases x m <;> rfl
 
-/-- A call inside `try`, or one with a cleanup: `un` runs if it throws. -/
+theorem wp_then {x : M α} {f : α → M β} (h : wp x (fun a m' => wp (f a) Q E m') E m) : wp (x >>= f) Q E m := by
+  rwa [wp_bind]
+
+macro_rules
+  | `(tactic| cxx_step $t) => `(tactic| ((try with_reducible refine wp_then ?_); refine $t ?_))
+  | `(tactic| cxx_step $t with $xs*) => `(tactic| (cxx_step $t; rintro $xs*))
+  | `(tactic| cxx_let $x $h) => `(tactic| (extract_lets +onlyGivenNames $x:ident; clear_value ($h:ident : $x = _)))
+
+/-- A call in a `try`, or one with a cleanup. `un` runs if it throws. -/
 theorem wp_invoke (x : M α) (ok : α → M β) (un : Ptr → M β) :
     wp (M.invoke x ok un) Q E m =
       wp x (fun a m' => wp (ok a) Q E m') { E with threw := fun p m' => wp (un p) Q E m' } m := by
@@ -80,7 +96,7 @@ theorem wp_invoke (x : M α) (ok : α → M β) (un : Ptr → M β) :
 /-- An exception that goes on to the caller. -/
 theorem wp_throwPtr (p : Ptr) : wp (M.throwPtr p : M α) Q E m = E.threw p m := rfl
 
-/-- The body of a function that has a stack frame. -/
+/-- The body of a function with a stack frame. -/
 theorem wp_withFrame (x : M α) : wp (withFrame x) Q E m =
     wp x (fun a m' => Q a (m'.popFrame m.dyn.size)) (E.pop m.dyn.size) m := by
   unfold wp withFrame; cases x m <;> rfl
@@ -88,7 +104,7 @@ theorem wp_withFrame (x : M α) : wp (withFrame x) Q E m =
 theorem pop_threw : (Ends.pop E n).threw p m = E.threw p (m.popFrame n) := rfl
 theorem pop_aborted : (Ends.pop E n).aborted w m = E.aborted w (m.popFrame n) := rfl
 
-/-- A branch, as an equation for `simp only`. The goal then holds both branches: for a long function
+/- A branch, as an equation for `simp only`. The goal then holds both branches: for a long function
 use `wp_if`. -/
 theorem wp_ite {c : Prop} [Decidable c] (x y : M α) :
     wp (if c then x else y) Q E m = if c then wp x Q E m else wp y Q E m := by split <;> rfl
@@ -100,20 +116,22 @@ theorem wp_if {c : Prop} [Decidable c] {x y : M α} (h1 : c → wp x Q E m) (h2 
   · rw [ite_eq_left h]; exact h1 h
   · rw [ite_eq_right h]; exact h2 h
 
-/-- A step whose outcome is known, as an equation. -/
+/- A step whose outcome is known, as an equation. -/
 theorem wp_ok {x : M α} (h : x m = .ok a m') : wp x Q E m = Q a m' := by simp only [wp, h]
 
-/-- A step whose outcome is known, for `refine`. -/
+/-- A step whose outcome is known. -/
 theorem wp_of_ok {x : M α} (h : x m = .ok a m') (q : Q a m') : wp x Q E m := by rw [wp_ok h]; exact q
 
-/-- A check for undefined behavior that passes. -/
+theorem wp_getMem {Q : Mem → Mem → Prop} (q : Q m m) : wp M.getMem Q E m := q
+
+/- A check for undefined behavior that passes. -/
 theorem wp_guardUB {c : Bool} (hc : c = false) (q : Q () m) : wp (guardUB c k s) Q E m := by
   subst hc; exact q
 
 /-! ## Loops -/
 
-/-- A loop. `I k s m` is what holds before a round with the loop variables `s`, and `k` has to get
-smaller with each round. The fuel has to be larger than `k` at the start. -/
+/-- A loop. `I k s m` holds before a round with the loop variables `s`, and `k` gets smaller with each round.
+The fuel has to be larger than `k` at the start. -/
 theorem wp_loop {step : (σ → M ρ) → σ → M ρ} {Q : ρ → Mem → Prop} {E : Ends}
     (I : Nat → σ → Mem → Prop)
     (h : ∀ k next s m, I k s m → (∀ k' s' m', k' < k → I k' s' m' → wp (next s') Q E m') → wp (step next s) Q E m) :

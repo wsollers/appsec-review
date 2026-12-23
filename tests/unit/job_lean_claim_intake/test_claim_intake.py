@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -11,11 +12,14 @@ import pytest
 from appsec_review.jobs.job_lean_claim_intake.current_code import CommitBasis, established_commit
 from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
 from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.inventory import CallGraph
+from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.runtime.artifacts import unseal_tree
 from tests.unit.lean_determination.examples import sha
 from tests.unit.lean_determination.runs import Decided, Run, make_run, no_contract
 
-from .review import COMMIT, PARSE, READ, SERVE, SOURCE, Review, code, finding, listed, published, scan
+from .review import COMMIT, PARSE, READ, SERVE, SOURCE, Checkout, Review, code, finding, listed, published, scan
 
 IDLE = code("serve", "return n;")
 OTHER = "d" * 40
@@ -175,10 +179,51 @@ def test_an_earlier_round_of_something_else_is_refused(review: Review) -> None:
             review.run(target, **{"lists": [supplied], "rounds": [saved], **options})
 
     refused("configured for other is about component packet", rounds=[{**saved, "contract_id": "other"}])
-    refused("no function inventory of build profile release", inventories=[published(target, build_profile="debug")])
-    refused("no function inventory of build profile release", inventories=[])
     refused("must be outside the target", rounds=[{**saved, "path": str(target.root.relative_to(review.root))}])
     refused("bundle.json was changed", rounds=[{**saved, "sha256": sha("another round")}])
+
+
+class DebugBuild(Checkout):
+    @cached_property
+    def graph(self) -> CallGraph:
+        return CallGraph(replace(super().graph.inventory, build_profile="debug"))
+
+    @cached_property
+    def contract(self) -> ComponentContract:
+        return replace(super().contract, build_profile="debug")
+
+    @cached_property
+    def manifest(self) -> ModelManifest:
+        made = super().manifest
+        return replace(made, build=replace(made.build, profile="debug"))
+
+
+@pytest.mark.parametrize("measured", [(), ("debug",)], ids=["no-build", "another-build"])
+@pytest.mark.parametrize("again", [False, True], ids=["only-earlier", "reported-again"])
+def test_a_round_whose_build_was_not_measured_keeps_its_claims(
+        review: Review, measured: tuple[str, ...], again: bool) -> None:
+    before, supplied, saved = first_round(review)
+    target = review.checkout(READ + SERVE + PARSE, commit=OTHER)
+    found = review.run(target, inventories=[published(target, build_profile=name) for name in measured],
+                       lists=[supplied] if again else [], rounds=[saved])
+    assert "V-1" in found.origins and found.row("V-1")["followed"]["status"] == "unknown"
+    assert found.claim("V-1").statement == before.statement and found.row("V-1")["compiled_in"] == []
+    assert ("the earlier claims of contract packet were not followed to this source: the run has no function "
+            "inventory of build profile release") in found.gaps
+
+
+def test_one_build_that_was_not_measured_does_not_stop_the_other_rounds(review: Review) -> None:
+    target = review.checkout()
+    rows = {row.claim_id: row for row in review.run(target, lists=[review.supply("list.json", listed(
+        finding(), finding("V-2", 23, "serve")))]).claims.claims}
+    debug = DebugBuild("debug", target.functions, component="serving", root=target.root)
+    saved = [review.decide(target, [rows["V-1"]]), review.decide(debug, [rows["V-2"]])]
+    found = review.run(review.checkout(READ + SERVE + PARSE, commit=OTHER), rounds=saved)
+    assert {name: found.row(name)["followed"]["status"] for name in ("V-1", "V-2")} == {
+        "V-1": "present", "V-2": "unknown"}
+    assert [row for row in found.gaps if "were not followed" in row] == [
+        "the earlier claims of contract serving were not followed to this source: the run has no function "
+        "inventory of build profile debug"]
 
 
 def first_run(review: Review, *covered: str) -> tuple[Run, dict[str, Any]]:
@@ -204,6 +249,18 @@ def test_claims_without_a_contract_reach_the_next_run(review: Review, covered: t
     assert {name: found.row(name)["followed"]["status"] for name in ("V-1", "V-2", "V-3")} == {
         "V-1": "present", "V-2": "removed", "V-3": "unknown"}
     assert found.claim("V-3").locations == before.saved.claims.claims[2].locations
+
+
+def test_a_continued_claim_shows_what_the_review_decided_this_time(review: Review) -> None:
+    construct = {"kind": "relation_added", "subject_id": "relation-1", "body": {"relation": {
+        "claim_id": "claim-1", "kind": "supports", "predicate": "affected_construct",
+        "locator": "src/packet.cpp:13-13"}}}
+    target = review.checkout()
+    claims = review.run(target, ledger=[proposed("claim-1"), construct]).claims.claims
+    rounds, record = review.save_run(make_run(target, claims, (), tuple(map(no_contract, claims))))
+    found = review.run(target, ledger=[proposed("claim-1", "contradicted"), construct], rounds=rounds, previous_run=record)
+    assert found.origins == {"claim-1": "continued"} and found.claim("claim-1").upstream_state == "supported"
+    assert found.row("claim-1")["reported"]["upstream_state"] == "contradicted"
 
 
 def test_a_setting_may_name_the_saved_file_instead_of_its_folder(review: Review) -> None:

@@ -165,6 +165,7 @@
     "lean_claim_intake": "scanner_observations",
     "lean_claim_set": "scanner_observations",
     "lean_component_contract": "scanner_observations",
+    "lean_contract_choice": "scanner_observations",
     "lean_correspondence_round_items": "scanner_observations",
     "lean_correspondence_tool_io": "scanner_observations",
     "lean_coverage": "review_products",
