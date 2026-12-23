@@ -20,7 +20,7 @@ import hashlib
 from pathlib import Path
 import re
 
-from .expressions import BLOCK, ExpressionError, Scope, helpers
+from .expressions import BLOCK, ExpressionError, Scope, helpers, is_long
 from .libraries import LibraryDescriptions, LibraryQuestion, LibraryUse
 from .library_calls import LibraryCall
 from .library_words import LibraryWords
@@ -28,7 +28,6 @@ from .outside import EXT, Signature
 from .proposition import StatementModule, LeanStatement
 from .vocabulary import AnswerKind
 
-LONG = 200  # conditions with more parts than this need another way to decide them
 SUPPORT = Path(__file__).resolve().parent / "support"
 OBJECTS = "CxxObjects"
 _MEMORY, _POINTER, _OWNS = "CxxModel.Mem", "CxxModel.Ptr", "CxxObjects.Owns"
@@ -123,7 +122,7 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
              *helpers((term for call, _ in calls for term in call.terms), (row for call, _ in calls for row in call.helpers))]
     met = [f"Outside{number} {words.variable} ext'" for number in range(len(calls))]
     for number, (call, symbols) in enumerate(calls):
-        parts.extend(call.definitions(number, sum(1 for term in call.terms for _ in term.walk()) > LONG, symbols))
+        parts.extend(call.definitions(number, is_long(call.terms), symbols))
         for name, text in call.possible(number):
             parts.append(text)
             met.append(f"{name} {words.variable}")

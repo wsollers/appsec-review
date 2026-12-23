@@ -293,9 +293,18 @@ symbol = "_Z14net_udp_create7NETADDR"
 system = ["socket", "bind"]
 guarantor = "operating_system"
 repeated = "differs"
-statement = "`net_udp_create` returns a new socket object, or null if the operating system refuses. It may log an error."
-why = "src/base/net.cpp:927-1036 allocates the object with malloc. If it cannot open a socket, it frees the object again."
-refs = ["src/base/net.cpp:927-1036"]
+statement = """`net_udp_create` returns a new socket object, or null if the operating system refuses. The type and the port of the
+address and the first four bytes of its IP address need values. The other twelve bytes are only copied. The program ends if
+there is no memory for the object, or if the operating system cannot close a socket that was opened. The function logs
+errors. A log line changes no connection here: the server opens its socket before clients or administrators can connect, and
+the loggers of the other programs send nothing."""
+why = """src/base/net.cpp:927-1036 allocates the object with malloc. If it cannot open a socket or an address is in use, it closes
+what it opened and frees the object (805-849). netaddr_to_sockaddr_in and netaddr_to_sockaddr_in6 copy the address (126-142).
+In the server, only CNetServer::Open calls it, before the consoles start (server.cpp:3419, 3448)."""
+refs = ["src/base/net.cpp:126-142", "src/base/net.cpp:805-925", "src/base/net.cpp:927-1036", "src/engine/server/server.cpp:3403-3450"]
+lean = """returns or ends; requires readable(arg1, {NETADDR}) ∧ plain(arg1, {NETADDR.ip} + 4) ∧ plain(arg1 + {NETADDR.port}, 2);
+creates; ensures result = null
+∨ (created(result) ∧ from_heap(result) ∧ writable(result, {NETSOCKET_INTERNAL}))"""
 
 [[outside]]
 symbol = "_Z13net_udp_closeP18NETSOCKET_INTERNAL"

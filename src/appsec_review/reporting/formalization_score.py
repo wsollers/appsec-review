@@ -33,6 +33,7 @@ from appsec_review.lean.determination.vocabulary import CheckAnswer, DecisionBas
 from appsec_review.reporting.formalization_answers import (
     CHECKER,
     CONFIRMED,
+    NOT_TESTED,
     PIPELINE,
     READINGS,
     REFUTED,
@@ -61,7 +62,9 @@ REGISTRY_PATH = Path("data/lean/evaluation/registry.json")
 
 REAL, NOT_REAL, CANNOT_TELL, NOT_APPLICABLE = "real", "not_real", "cannot_tell", "not_applicable"
 COMBINED = "best_non_lean"
-FIX_HISTORY, GITHUB, HARDER = "fix_history", "github_default", "harder_cases"
+FIX_HISTORY, SMOKE, GITHUB, HARDER = "fix_history", "smoke", "github_default", "harder_cases"
+# The lists behind each result. The first and the third are the plan's verdicts.
+_SOURCES = {"value": FIX_HISTORY, "smoke_support": SMOKE, "added_over_github": GITHUB}
 READING = "model_reading"
 JUDGED = {"callers": (True, False), "threads": (False, True), "both": (True, True), "neither": (False, False)}
 RESTS_ON: dict[str, Callable[[Answer], bool]] = {
@@ -78,6 +81,7 @@ MEMORY_WEAKNESSES = frozenset(f"CWE-{number}" for number in (
     119, 120, 121, 122, 123, 124, 129, 131, 134, 415, 416, 672, 680, 763, 786, 787, 788, 805, 806, 823, 824, 825, 843))
 _RIVALS = {COMBINED: "the best non-Lean check", READING: "a model reading the source",
            "existing_review": "the existing AI review"}
+_TOOL_NAMES = {"cbmc": "CBMC", "esbmc": "ESBMC", "sanitizers": "sanitizers"}
 CAUSES = ("wrong_statement_accepted", "false_assumption_accepted", "model_differs_from_code",
           "proof_check_failed", "label_wrong")
 
@@ -215,7 +219,15 @@ def settle(answer: Answer | None, *, unasked: bool, first_try: bool = False) -> 
     return answer.outcome
 
 
+def was_tested(case: Case, method: str) -> bool:
+    """Whether no tool behind the method lacks its harness because a session was blocked."""
+    return all((row := case.answers.get(name)) is None or row.outcome != NOT_TESTED
+               for name in (TOOLS if method == COMBINED else (method,)))
+
+
 def outcome_of(case: Case, method: str, *, unasked: bool, first_try: bool = False) -> str:
+    if not was_tested(case, method):
+        return NOT_TESTED
     if method != COMBINED:
         return settle(case.answers.get(method), unasked=unasked, first_try=first_try)
     found = {tool: settle(case.answers.get(tool), unasked=unasked, first_try=first_try) for tool in TOOLS}
@@ -298,8 +310,9 @@ def _why_undecided(cases: Iterable[Case], method: str, first_try: bool) -> dict[
 
 
 def tally(cases: Iterable[Case], method: str, *, first_try: bool = False) -> dict[str, Any]:
-    """One method's results on some findings. Checks that were never made count as not yes here."""
-    rows = [case for case in cases if case.label.scored]
+    """One method's results on the findings it tested. Checks that were never made count as not yes here."""
+    given = [case for case in cases if case.label.scored]
+    rows = [case for case in given if was_tested(case, method)]
     real = [case for case in rows if case.label.label == REAL]
     false = [case for case in rows if case.label.label == NOT_REAL]
     found = [(case, outcome_of(case, method, unasked=False, first_try=first_try)) for case in rows]
@@ -310,7 +323,7 @@ def tally(cases: Iterable[Case], method: str, *, first_try: bool = False) -> dic
         return sum(is_right(case, method, unasked=False, first_try=first_try) for case in part)
 
     return {
-        "findings": len(rows), "real": len(real), "not_real": len(false), "right": right(rows),
+        "findings": len(rows), "not_tested": len(given) - len(rows), "real": len(real), "not_real": len(false), "right": right(rows),
         "real_confirmed": right(real), "false_positives_removed": right(false),
         "not_real_wrongly_confirmed": sum(case.label.label == NOT_REAL and value in (CONFIRMED, SAYS_REAL)
                                           for case, value in found),
@@ -367,15 +380,16 @@ def group_counts(cases: Iterable[Case], methods: Sequence[str]) -> dict[str, dic
     for name in sorted({name for case in rows for name in case.label.groups}):
         part = [case for case in rows if name in case.label.groups]
         result[name] = {"findings": len(part), "right": {
-            method: sum(is_right(case, method, unasked=False) for case in part) for method in methods}}
+            method: sum(is_right(case, method, unasked=False) for case in part) for method in methods},
+            "tested": {method: sum(was_tested(case, method) for case in part) for method in methods}}
     return result
 
 
 def compare(cases: Iterable[Case], left: str, right: str, *, unasked_left: bool = False,
             unasked_right: bool = False) -> dict[str, int]:
-    """How often each of two methods was right where the other was not."""
+    """How often each of two methods was right where the other was not, on the findings both tested."""
     rows = [(case, is_right(case, left, unasked=unasked_left), is_right(case, right, unasked=unasked_right))
-            for case in cases if case.label.scored]
+            for case in cases if case.label.scored and was_tested(case, left) and was_tested(case, right)]
     only_left = [case for case, first, second in rows if first and not second]
     return {"only_left": len(only_left), "only_left_refuted": sum(case.label.label == NOT_REAL for case in only_left),
             "only_right": sum(second and not first for _, first, second in rows),
@@ -383,10 +397,14 @@ def compare(cases: Iterable[Case], left: str, right: str, *, unasked_left: bool 
 
 
 def cost_summary(item: FindingSet, method: str) -> dict[str, Any]:
-    """``total`` counts shared work once. The per-finding figures divide it between its findings."""
-    given = [case.answers[method] for case in item.cases if method in case.answers]
+    """``total`` counts shared work once, and work on findings that were not tested in the end.
+
+    The per-finding figures divide it between its findings.
+    """
+    every = [case.answers[method] for case in item.cases if method in case.answers]
+    given = [row for row in every if row.outcome != NOT_TESTED]
     source = item.methods.get(method)
-    total = source.total if source and source.total else add_costs(row.cost for row in given)
+    total = source.total if source and source.total else add_costs(row.cost for row in every)
     settled = sum(settle(row, unasked=False) != UNDECIDED for row in given)
     return {"total": asdict(total), "measured": bool(total.wall_ms or total.model_calls), "findings": len(given),
             "settled": settled, "median_wall_ms": median(row.cost.wall_ms for row in given) if given else None,
@@ -577,8 +595,9 @@ def _verdict(text: str, rule: int | None, figures: Mapping[str, Any],
 
 def decide_value(cases: Iterable[Case], counts: Mapping[str, Any], planted_wrong: int, *, rival: str = COMBINED,
                  words: tuple[str, str] = ("Has value", "No value as built")) -> dict[str, Any]:
-    """Whether the pipeline is ahead of ``rival``: question 1, and each comparison on the harder cases.
+    """Whether the pipeline is ahead of ``rival``: question 1, and each comparison on the other lists.
 
+    The comparison uses only findings the rival tested. What the pipeline did by itself counts on all of them.
     ``counts`` are the safety counts that apply, ``planted_wrong`` is the size of the planted-statement test,
     and ``words`` name the answers of rules 2 and 3.
     """
@@ -588,9 +607,10 @@ def decide_value(cases: Iterable[Case], counts: Mapping[str, Any], planted_wrong
     false = [case for case in rows if case.label.label == NOT_REAL]
     removed = sum(is_right(case, PIPELINE, unasked=False) for case in false)
     ahead, behind, wrong = strict["only_left"], strict["only_right"], counts["real_wrongly_refuted"]
-    p_value, bound = mcnemar_p(ahead, behind), upper_bound(generous["only_left"], len(rows), 0.05)
+    tested = strict["findings"]
+    p_value, bound = mcnemar_p(ahead, behind), upper_bound(generous["only_left"], tested, 0.05)
     figures = {"real_wrongly_refuted": wrong, "silent_carry_overs": counts["silent_carry_overs"], "scored": len(rows),
-               "not_real": len(false), "removed": removed, "pipeline_only": ahead,
+               "compared": tested, "not_real": len(false), "removed": removed, "pipeline_only": ahead,
                f"{rival}_only": behind, "pipeline_only_refuted": strict["only_left_refuted"],
                "mcnemar_p": p_value, "pipeline_only_at_most": generous["only_left"],
                "pipeline_only_share_upper_bound": bound, "planted_wrong_statements": planted_wrong}
@@ -602,7 +622,8 @@ def decide_value(cases: Iterable[Case], counts: Mapping[str, Any], planted_wrong
     checks = (
         ("no real issue wrongly refuted", wrong == 0),
         ("no decision silently carried over", counts["silent_carry_overs"] == 0),
-        (f"at least {MIN_SCORED} findings scored", len(rows) >= MIN_SCORED),
+        (f"at least {MIN_SCORED} findings scored" + (f" that {_RIVALS[rival]} tested" if rival == COMBINED else ""),
+         tested >= MIN_SCORED),
         (f"at least {MIN_REMOVED} and {MIN_REMOVED_SHARE:.0%} of not-real findings removed",
          removed >= MIN_REMOVED and removed >= MIN_REMOVED_SHARE * len(false)),
         (f"right at least {MIN_LEAD} more times where {_RIVALS[rival]} was not than the reverse",
@@ -615,7 +636,7 @@ def decide_value(cases: Iterable[Case], counts: Mapping[str, Any], planted_wrong
     )
     if all(met for _, met in checks):
         return _verdict(words[0], 2, figures, checks)
-    if len(rows) >= MIN_SCORED and bound < NO_VALUE_SHARE:
+    if tested >= MIN_SCORED and bound < NO_VALUE_SHARE:
         return _verdict(words[1], 3, figures, checks)
     return _verdict("Not enough evidence", 4, figures, checks)
 
@@ -629,6 +650,9 @@ def decide_github(cases: Iterable[Case], planted_wrong: int) -> dict[str, Any]:
     removed = sum(case.label.label == NOT_REAL and is_right(case, PIPELINE, unasked=False) for case in rows)
     figures = {"alerts": len(rows), "real_wrongly_refuted": wrong, "right": right, "right_at_most": at_most,
                "false_alarms_removed": removed,
+               "tested_by_best_non_lean": sum(was_tested(case, COMBINED) for case in rows),
+               "right_where_tested": sum(was_tested(case, COMBINED) and is_right(case, PIPELINE, unasked=False)
+                                         for case in rows),
                "best_non_lean_right": sum(is_right(case, COMBINED, unasked=True) for case in rows),
                "planted_wrong_statements": planted_wrong}
     if wrong >= 2:
@@ -680,12 +704,16 @@ def verdict_notes(name: str, verdict: Mapping[str, Any], readings: Iterable[Mapp
                    f"and only {what} on {row['reading_only']}.")
         notes.append(numbers if row["pipeline_did_better"] else f"The pipeline did no better than {what}. {numbers}")
     if name == "added_over_github":
-        right, other = verdict["figures"]["right"], verdict["figures"]["best_non_lean_right"]
+        right, other, tested, alerts = (verdict["figures"][key] for key in (
+            "right_where_tested", "best_non_lean_right", "tested_by_best_non_lean", "alerts"))
+        on = "alerts" if tested == alerts else f"of the {tested} alerts it tested"
         notes.append("CBMC, ESBMC and sanitizers have not been run on these alerts, so any gain cannot be credited to "
                      "Lean." if not tools_ran else
-                     f"The gain does not come from Lean: the best non-Lean check was right on {other} alerts and the "
+                     f"The best non-Lean check tested only {tested} of {alerts} alerts. That is not enough evidence to "
+                     "say whether any gain comes from Lean." if tested < min(alerts, MIN_SCORED) else
+                     f"The gain does not come from Lean: the best non-Lean check was right on {other} {on} and the "
                      f"pipeline on {right}." if other >= right else
-                     f"The pipeline was right on {right} alerts and the best non-Lean check on {other}.")
+                     f"The best non-Lean check was right on {other} {on} and the pipeline on {right}.")
     return notes
 
 
@@ -733,9 +761,13 @@ def second_attempt(item: FindingSet) -> list[dict[str, Any]]:
             ] if found else []
 
 
+def _compared(cases: Iterable[Case]) -> list[Case]:
+    return [case for case in cases if case.label.scored and case.label.in_scope and was_tested(case, COMBINED)]
+
+
 def readable_note(cases: Iterable[Case]) -> list[str]:
     """The comparison with the best non-Lean check where a tool that can refute could read the code."""
-    rows = [case for case in cases if case.label.scored and case.label.in_scope]
+    rows = _compared(cases)
     if _missing(rows, (PIPELINE, *REFUTING_TOOLS)):
         return []
     part = [case for case in rows if could_read(case, COMBINED)]
@@ -744,17 +776,37 @@ def readable_note(cases: Iterable[Case]) -> list[str]:
             f"right on {both['only_left']} and only the best non-Lean check on {both['only_right']}."]
 
 
+def untested_caveat(cases: Iterable[Case]) -> str | None:
+    """What has to stand beside a result when sessions that write harnesses were blocked."""
+    rows = [case for case in cases if case.label.scored and case.label.in_scope]
+    part = [case for case in rows if not was_tested(case, COMBINED)]
+    if not part:
+        return None
+    tools = [(name, sum(not was_tested(case, name) for case in part)) for name in TOOLS]
+    blocked = sum(any((row := case.answers.get(name)) is not None and row.outcome == NOT_TESTED
+                      and row.reason == "blocked" for name in TOOLS) for case in part)
+    return (f"The best non-Lean check did not test {len(part)} of {len(rows)} findings, because a content filter "
+            f"stopped sessions that write its harnesses: {blocked} were blocked and {len(part) - blocked} not started. "
+            f"By tool: {', '.join(f'{count} for {_TOOL_NAMES[name]}' for name, count in tools if count)}. The comparison "
+            "leaves them out. Which ones were blocked was not random, so the others may not be typical.")
+
+
 def unread_caveat(cases: Iterable[Case]) -> str | None:
     """What has to stand beside a result when no tool that can refute could read some of the code."""
-    rows = [case for case in cases if case.label.scored and case.label.in_scope]
+    rows = _compared(cases)
     part = [case for case in rows if not could_read(case, COMBINED)]
     if not part or _missing(rows, (PIPELINE, *REFUTING_TOOLS)):
         return None
     both = compare(part, PIPELINE, COMBINED)
-    return (f"Neither CBMC nor ESBMC could read the code for {len(part)} of {len(rows)} findings. On those, only the "
+    return (f"Neither CBMC nor ESBMC could read the code for {len(part)} of {len(rows)} findings"
+            f"{' that were compared' * any(not was_tested(case, COMBINED) for case in cases)}. On those, only the "
             f"pipeline was right on {both['only_left']} and only the best non-Lean check on {both['only_right']}. "
             "That counts only against sanitizers, which cannot refute, and does not show that Lean beats bounded "
             "checking.")
+
+
+def _caveats(cases: Sequence[Case]) -> str | None:
+    return " ".join(filter(None, (untested_caveat(cases), unread_caveat(cases)))) or None
 
 
 def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wrong: int) -> dict[str, dict[str, Any]]:
@@ -762,14 +814,16 @@ def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wron
     rows, result = [case for case in cases if case.label.scored and case.label.in_scope], {}
     for name, rival in (("harder_over_reading", READING), ("harder_over_non_lean", COMBINED)):
         found = decide_value(rows, counts, planted_wrong, rival=rival, words=("Adds value", "No added value"))
-        notes = [f"Of {len(rows)} cases, the pipeline was right on "
-                 f"{sum(is_right(case, PIPELINE, unasked=False) for case in rows)} and {_RIVALS[rival]} on "
-                 f"{sum(is_right(case, rival, unasked=False) for case in rows)}.",
+        part = [case for case in rows if was_tested(case, rival)]
+        which = f"{len(part)} cases" if len(part) == len(rows) else f"the {len(part)} of {len(rows)} cases compared"
+        notes = [f"Of {which}, the pipeline was right on "
+                 f"{sum(is_right(case, PIPELINE, unasked=False) for case in part)} and {_RIVALS[rival]} on "
+                 f"{sum(is_right(case, rival, unasked=False) for case in part)}.",
                  f"Real cases wrongly dismissed: {counts['real_wrongly_refuted']} by the pipeline, "
                  f"{sum(wrongly_dismissed(case, rival) for case in rows)} by {_RIVALS[rival]}.",
                  *(readable_note(rows) if rival == COMBINED else [])]
         result[name] = {**found, "notes": notes if found["rule"] else [], "readings": [],
-                        "caveat": unread_caveat(rows) if rival == COMBINED else None}
+                        "caveat": _caveats(rows) if rival == COMBINED else None}
     return result
 
 
@@ -838,7 +892,7 @@ def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
-POSITIVE = ("Has value", "Adds value")
+POSITIVE = ("Has value", "Adds value", "Points to value")
 UNTESTED_DESCRIPTIONS = ("This depends on descriptions of the target's own functions, and no test showed that the "
                          "checking agent judges those well.")
 READ_NOT_PROVED = ("This depends on an agent's reading that no caller passes the reported input, not on proofs alone.")
@@ -879,19 +933,21 @@ def _safeties(sets: Sequence[FindingSet]) -> tuple[dict[str, Any], dict[str, Any
 def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[str, Any]]:
     counts, harder_counts = _safeties(sets)
     result: dict[str, dict[str, Any]] = {}
-    for name, source in (("value", FIX_HISTORY), ("added_over_github", GITHUB)):
+    for name, source in _SOURCES.items():
         rows = latest(item for item in sets if item.source == source)
         if not rows:
             continue
         certain = [case for case in rows if case.label.certain]
         main, wider = (
-            decide_value(part, counts[kind], planted_wrong) if source == FIX_HISTORY
-            else decide_github(part, planted_wrong) for part, kind in ((certain, "certain"), (rows, "all")))
+            decide_github(part, planted_wrong) if source == GITHUB else decide_value(part, counts[kind], planted_wrong)
+            if source == FIX_HISTORY else decide_value(part, counts[kind], planted_wrong, words=(
+                "Points to value", "Points to no value as built"))
+            for part, kind in ((certain, "certain"), (rows, "all")))
         readings = against_readings(certain)
         result[name] = {
             **main, "notes": verdict_notes(name, main, readings, not _missing(certain, TOOLS)) + (
-                readable_note(certain) if name == "value" else []),
-            "with_judgment_calls": wider, "readings": readings, "caveat": unread_caveat(certain)}
+                [] if source == GITHUB else readable_note(certain)),
+            "with_judgment_calls": wider, "readings": readings, "caveat": _caveats(certain)}
     if harder_counts:
         rows = latest(item for item in sets if item.source == HARDER)
         certain = [case for case in rows if case.label.certain]
@@ -905,7 +961,7 @@ def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[
                    f"case{'s' if missed > 1 else ''}. This verdict does not count that list.")
     for name, row in result.items():
         row["notes"] = [*row["notes"], *run_notes(
-            item for item in sets if item.source == {"value": FIX_HISTORY, "added_over_github": GITHUB}.get(name, HARDER))]
+            item for item in sets if item.source == _SOURCES.get(name, HARDER))]
     return result
 
 
@@ -1053,6 +1109,13 @@ def _read_labels(entry: Mapping[str, Any], known: Mapping[str, Any], folder: Pat
     return {key: _placed(labels[key], row, known["target"]) for key, row in rows.items()}, different
 
 
+def not_tested_sha256(methods: Mapping[str, Answers]) -> str | None:
+    """The hash of which tools did not test which findings, or None if all did. It is registered beforehand."""
+    rows = sorted(f"{name} {row.finding_id} {row.reason}\n" for name in TOOLS if name in methods
+                  for row in methods[name].rows.values() if row.outcome == NOT_TESTED)
+    return hashlib.sha256("".join(rows).encode()).hexdigest() if rows else None
+
+
 def _read_answers(entry: Mapping[str, Any], known: Mapping[str, Any], labels: Mapping[str, Label],
                   folder: Path, bundled: Sequence[BundledLibrary]) -> dict[str, Answers]:
     """Answer files, and the pipeline's from its saved runs."""
@@ -1064,6 +1127,8 @@ def _read_answers(entry: Mapping[str, Any], known: Mapping[str, Any], labels: Ma
         if answers.list_id != entry["list_id"] or answers.method in methods or set(answers.rows) - set(labels):
             raise ValueError(f"the {answers.method} answers do not fit {entry['list_id']}")
         methods[answers.method] = answers
+    if not_tested_sha256(methods) != known.get("not_tested_sha256"):
+        raise ValueError(f"the findings of {entry['list_id']} that were not tested are not the registered ones")
     if "existing_review" not in methods and any(row.existing_review for row in labels.values()):
         methods["existing_review"] = Answers(entry["list_id"], "existing_review", {
             key: Answer(key, _REVIEW[row.existing_review]) for key, row in labels.items() if row.existing_review})
@@ -1075,11 +1140,16 @@ def load_sets(manifest: Mapping[str, Any], folder: Path, root: Path,
     """Read every list with its labels and answers. A file whose hash was not published is refused."""
     published = _load(root / REGISTRY_PATH)[0]
     registry = {row["list_id"]: row for row in published["rounds"]}
+    entries = {(row["list_id"], row["snapshot_id"], row["sha256"])
+               for row in published.get("entry_lists", ()) if "replaced" not in row}
     result: list[FindingSet] = []
     disagreements: dict[str, int] = {}
     for entry in sorted(manifest["sets"], key=lambda row: registry[row["list_id"]]["round"]):
         list_id = entry["list_id"]
         known = registry[list_id]
+        for row in known.get("runs", ()):
+            if "no_result" not in row and (list_id, row["snapshot_id"], row["entries_sha256"]) not in entries:
+                raise ValueError(f"{row['run_id']} was not compared with the registered entry list")
         labels, different = _read_labels(entry, known, folder, root)
         if different is not None:
             disagreements[list_id] = different

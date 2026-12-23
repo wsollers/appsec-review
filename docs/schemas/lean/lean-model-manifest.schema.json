@@ -114,6 +114,14 @@
       "items": {
         "$ref": "#/$defs/program_exceptions"
       }
+    },
+    "variable_starts": {
+      "type": "array",
+      "description": "What the variables of the models hold before any code of the program runs. There is a row for each variable of a function that is not constant, and for those that the contents of another row lead to. Absent when there are none.",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/variable_start"
+      }
     }
   },
   "$defs": {
@@ -1556,6 +1564,123 @@
             "boolean",
             "null"
           ]
+        }
+      }
+    },
+    "start_writer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "by_loader",
+        "called_by"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S",
+          "description": "The function in the inventory."
+        },
+        "by_loader": {
+          "type": "boolean",
+          "description": "True if the program loader starts it itself."
+        },
+        "called_by": {
+          "type": "array",
+          "description": "The functions that can run before main and that call it or take its address, as in the inventory.",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "variable_start": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "module",
+        "lean_name",
+        "reason",
+        "refers_to",
+        "written_before_main",
+        "writers_reason"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S",
+          "description": "The name in the variables of the functions."
+        },
+        "module": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/lean_module"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The module with the contents. It is not in the modules of the manifest, because no model imports it. No model may assume the contents either: a function can run at any time. Null if the contents are not known."
+        },
+        "lean_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$",
+          "description": "The Block in that module. Null if the contents are not known."
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why the contents are not known. Null if they are.",
+          "minLength": 1,
+          "maxLength": 5000
+        },
+        "refers_to": {
+          "type": "array",
+          "description": "The variables whose address is in the contents.",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "written_before_main": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "The functions that write the variable by its name before main, or that pass its address to a library function that does. A function can be listed that does not run then, but none is missing. Null if other code could write it as well.",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/start_writer"
+          }
+        },
+        "writers_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why written_before_main is null. Null otherwise.",
+          "minLength": 1,
+          "maxLength": 5000
         }
       }
     }

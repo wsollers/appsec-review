@@ -12,7 +12,8 @@
       "second_labels_sha256": "70ca7676b498321fb0663e1dae1243fb058be225b45631a8adc2254032932c7e",
       "answers_sha256": {
         "model_reading": "68e7894b9cf2bb8dc634ac2fb0bda91fe3afac6fab29fafb4832ee5714861ae4"
-      }
+      },
+      "not_tested_sha256": "4a7cb3ee2a590ee4756e4092a94bb0434fee5245727edcb731193d71025d6e61"
     },
     {
       "list_id": "ddnet-fix-history-r0",
@@ -75,6 +76,39 @@
       "list_id": "smoke-cpp-r0",
       "snapshot_id": "smoke-cpp-r0",
       "sha256": "e46e6bcc2cf692ea731b6c17ab697dc5c2b4ca15400c5c075d72a12e2ae233dd"
+    },
+    {
+      "list_id": "smoke-cpp-hard-r0",
+      "snapshot_id": "smoke-cpp-hard-r0",
+      "sha256": "851c85e0b08fe07833b7123cd29046c759248371cdb521604c02fd0a09f89bf0"
+    }
+  ],
+  "required_commits": [
+    {
+      "commit": "e411602b97f819da5090dfd22afd826814b34ba0"
+    },
+    {
+      "commit": "def54427ba3b0bd131cb870840cc9cceff7a85c1"
+    },
+    {
+      "commit": "2cf19a1cb3f7befea9122e0e12947648e770d1ba"
+    },
+    {
+      "commit": "f6e148ac6e8a8bb903fae63fc463aaff5e833589"
+    },
+    {
+      "commit": "4386ab2a3f635aa9951587b246f9e0ed9ef90f84"
+    },
+    {
+      "commit": "384f27476aa62d543f54cf74daeceeb6e2a5d4db"
+    },
+    {
+      "commit": "3e7054630bd8519c8487fc946ad7babdaf3f2b2c"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix for job_project_build, which can't handle DDNet's build files yet"
     }
   ],
   "exposures": [
@@ -161,6 +195,12 @@
       "date": "2026-12-23",
       "who": "The session that builds the decision report",
       "saw": "saw a few lines of the scoring code and one line of the evaluation plan in search results. By the coordinating session's account it saw no finding and no label."
+    },
+    {
+      "list_id": "smoke-cpp-hard-r0",
+      "date": "2026-12-23",
+      "who": "The session that compares models with the native code",
+      "saw": "reads the source of the harder cases. By the coordinating session's account it may read only the files it needs to build and compare, no commit history, and a function's code only when a comparison disagrees or can't run. It writes no claims, statements or contracts."
     }
   ],
   "third_party": [
