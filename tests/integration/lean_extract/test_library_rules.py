@@ -132,6 +132,18 @@ def freed : Mem := { mem [text [1], text [2]] with dyn := #[{ kind := .malloc, l
 def refuses : Ext := fun _ _ => M.ub .libPrecondition default
 #guard match refuses.unit "f" [] at' {} with | .ub .libPrecondition s => s == at' | _ => false
 #guard match Ext.none.unit "f" [] at' {} with | .stuck _ s => s == at' | _ => false
+
+-- A structure in two registers. A part of another type is no answer.
+def finds (v : Val) : Ext := fun _ _ => pure v
+def found (v : Val) : Option (Ptr × BitVec 8) :=
+  match (finds v).pair Val.ptr? (Val.int? 8) "f" [] at' {} with
+  | .ok r _ => some r
+  | _ => none
+#guard found (.pair (.ptr (P 0 3)) (.int 8 7)) == some (P 0 3, 7)
+#guard found (.pair (.ptr (P 0 3)) (.int 32 7)) == none
+#guard found (.pair (.int 8 7) (.ptr (P 0 3))) == none
+#guard found (.ptr (P 0 3)) == none
+#guard ((.fp 64 .nan : Val).fp? 64).isSome && ((.fp 64 .nan : Val).fp? 32).isNone && ((.int 64 0 : Val).fp? 64).isNone
 """
 
 #: Throwing, handling and rethrowing, as the C++ runtime does it. The exception is block 1, its text block 2.

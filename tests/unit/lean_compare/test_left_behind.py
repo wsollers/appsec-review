@@ -38,7 +38,7 @@ def test_a_block_that_the_result_reaches_is_compared_by_its_contents() -> None:
 def test_an_exception_must_be_handled_to_its_end_by_both() -> None:
     assert verdict(OK + " L 1", OK + " L 0") == ("mismatch", "an exception is still being handled in native only")
     assert verdict(OK + " L 0", OK + " L 1") == ("mismatch", "an exception is still being handled in the model only")
-    assert not same_outcome(parse(f"1 {OK} L 0")[1], parse(f"1 {OK} L 1")[1])
+    assert not same_outcome(parse(f"1 {OK} L 0")[1], parse(f"1 {OK} L 1")[1], lambda site: site)
 
 
 @pytest.mark.parametrize(("native", "model"), [(OK, OK + " L 1 24 5"), (OK + " L 0 24 -1", OK)], ids=["native", "model"])
