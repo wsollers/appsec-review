@@ -34,7 +34,8 @@ from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
-RUNTIME = Path(__file__).resolve().parent / "native_runtime.cpp"
+RUNTIME = ("native_runtime.cpp", "native_case.h")
+CALLS = "native_calls.cpp"
 #: Flags of the two native builds. The first two of each are also used to link.
 SANITIZE = {
     "address": [
@@ -250,8 +251,9 @@ class Comparer:
             )
         assert captured.ir_path is not None
         shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
-        (folder / "shims.inc").write_text(shims + native_symbols(symbols))
-        shutil.copyfile(RUNTIME, folder / "native_runtime.cpp")
+        (folder / CALLS).write_text(shims + native_symbols(symbols))
+        for file in RUNTIME:
+            shutil.copyfile(Path(__file__).resolve().parent / file, folder / file)
         (folder / "cases.txt").write_text("\n".join(lines) + "\n")
         result = native_request(
             self.executor,
@@ -261,7 +263,8 @@ class Comparer:
                 "operation": "compare",
                 "units": rows,
                 "sanitize": SANITIZE,
-                "runtime": "native_runtime.cpp",
+                "runtime": [RUNTIME[0], CALLS],
+                "wrapped": {"address": ["malloc", "calloc"]},
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,

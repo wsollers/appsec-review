@@ -63,6 +63,9 @@ UNWATCHED = "reads an indeterminate value inside the installed C++ library, whic
 
 UNREADABLE = "the program ended in a way that left no memory to read"
 
+#: Source files of the comparison itself. No report blames them.
+HARNESS = ("native_runtime.cpp", "native_calls.cpp")
+
 #: Fill byte of native storage that a case leaves indeterminate.
 FILL = "be"
 
@@ -316,7 +319,7 @@ def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None
     frames = report.get("frames", [])
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
     for _, file, line in frames[inner:]:
-        if file and "compiler-rt" not in file and not file.endswith("native_runtime.cpp") and file != "??":
+        if file and "compiler-rt" not in file and not file.endswith(HARNESS) and file != "??":
             return file, line
     return None
 
