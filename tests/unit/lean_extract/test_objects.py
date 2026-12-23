@@ -250,6 +250,62 @@ def test_the_virtual_functions_of_a_library_class_are_known(tmp_path: Path) -> N
     assert not any(thing.escaped for thing in solved.things.values())
 
 
+#: ``main`` makes an object, gives it to a library, and calls ``may``.
+GIVEN = """declare ptr @malloc(i64)
+declare ptr @curl_easy_init()
+declare i32 @curl_easy_setopt(ptr, i32, ...)
+declare i32 @curl_easy_getinfo(ptr, i32, ...)
+declare i32 @curl_easy_perform(ptr)
+declare i32 @sqlite3_bind_text(ptr, i32, ptr, i32, ptr)
+declare i32 @recvmmsg(i32, ptr, i32, i32, ptr)
+declare void @_ZNSt8__detail15_List_node_base7_M_hookEPS0_(ptr, ptr)
+define void @kept(ptr %object) {
+  ret void
+}
+define void @may(ptr %given) {
+  MAY
+  ret void
+}
+define i32 @main() {
+  %object = call ptr @malloc(i64 64)
+  call void @kept(ptr %object)
+  %library = call ptr @curl_easy_init()
+  %own = alloca [16 x i64], align 8
+  MAIN
+  ret i32 0
+}
+"""
+WRITES = "%at = getelementptr i8, ptr %given, i64 8\n  store i32 1, ptr %at, align 4"
+
+
+@pytest.mark.parametrize("main,may,changes,unclear", [
+    ("store ptr %object, ptr %library\n  call void @may(ptr %library)",
+     "%back = load ptr, ptr %given\n  %at = getelementptr i8, ptr %back, i64 8\n  store i32 1, ptr %at", {"may"}, set()),
+    ("call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10103, ptr %object)\n  call void @may(ptr %library)",
+     "%own = alloca ptr\n  call i32 (ptr, i32, ...) @curl_easy_getinfo(ptr %given, i32 1048597, ptr %own)\n"
+     "  %back = load ptr, ptr %own\n  %at = getelementptr i8, ptr %back, i64 8\n  store i32 1, ptr %at", {"may"}, set()),
+    ("call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10010, ptr %object)\n  call void @may(ptr %library)",
+     "call i32 @curl_easy_perform(ptr %given)", set(), {"may"}),
+    ("call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 10001, ptr %object)\n"
+     "  call i32 (ptr, i32, ...) @curl_easy_setopt(ptr %library, i32 20011, ptr @may)", WRITES, {"may"}, set()),
+    ("call i32 @sqlite3_bind_text(ptr %library, i32 1, ptr %object, i32 3, ptr @may)", WRITES, {"may"}, set()),
+    ("%parts = getelementptr i8, ptr %own, i64 16\n  store ptr %own, ptr %parts\n"
+     "  %second = getelementptr i8, ptr %own, i64 80\n  %buffers = call ptr @malloc(i64 32)\n  store ptr %buffers, ptr %second\n"
+     "  %buffer = getelementptr i8, ptr %buffers, i64 16\n  store ptr %object, ptr %buffer\n  call void @may(ptr %own)",
+     "call i32 @recvmmsg(i32 3, ptr %given, i32 2, i32 0, ptr null)", {"may"}, set()),
+    ("call void @may(ptr %object)",
+     "%node = call ptr @malloc(i64 64)\n"
+     "  call void @_ZNSt8__detail15_List_node_base7_M_hookEPS0_(ptr %node, ptr %given)", {"may"}, set()),
+], ids=["library-memory", "asked-back", "while-it-works", "callback", "release", "messages", "list"])
+def test_what_a_library_was_given_can_change_later(
+    tmp_path: Path, main: str, may: str, changes: set[str], unclear: set[str],
+) -> None:
+    text = of_the_target(TARGET + GIVEN.replace("MAIN", main).replace("MAY", may))
+    found = Changes(objects(tmp_path, text, ["kept"])).about([Listed("kept", "initialized(object + 8, 4)")])
+    assert {name for name, ways in found.changes.items() if "write" in ways} == changes
+    assert set(found.unclear) == unclear
+
+
 #: ``fill`` makes a condition true, ``drop`` ends it and ``use`` needs it. ``hold`` has the object.
 ORDER = """declare void @outside(ptr, ptr)
 declare ptr @malloc(i64)
