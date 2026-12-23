@@ -103,6 +103,7 @@ class Sort(StrEnum):
     CHOICE = "a named answer"
     LIBRARY = "a value of a library's type"
     STRUCTURE = "a structure in a register"
+    MEMORY = "a piece of memory"
 
 
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
@@ -118,6 +119,8 @@ class Term:
     So has ``total``, whose ``args`` are the number to add up and, if there is one, the condition for it.
     ``each`` is the same with a count that is not written as a number. It has the count as its first argument,
     only a library's words can make one, and it may be about nothing at all.
+    ``family`` has a piece of memory for each index, for the fact ``disjoint``. Its arguments are the count, the memory and,
+    if there is one, the condition for it. A count that is written as a number is its value too.
     ``meaning`` is set on a fact that is not in ``FACTS`` but comes from ``Scope.words`` or ``Scope.registers``.
     One about a structure in a register has a bit in ``value`` for each byte it is about.
     """
@@ -600,8 +603,8 @@ _ALL_FACTS = MappingProxyType({**FACTS, "format": _FORMAT, "scan": _SCAN})
 EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
          "whole condition is false.")
 TOTAL = ("The sum of the number E over each whole number i from 0 to n - 1, or with 'if C' over those for which C holds. It "
-         "is exact and never wraps. C can compare numbers and test truth values. If C reads something that is not there "
-         "for one of them, or E for one that counts, the whole condition is false.")
+         "is exact and never wraps. C can compare numbers, test truth values and compare pointers. If C reads something that "
+         "is not there for one of them, or E for one that counts, the whole condition is false.")
 CHAINED = ("Entries follow each other without a gap. i is where an entry starts, counted from the start of the first, so i is 0 "
            "and then each time i + E, where the entry before it ends. The last one ends at exactly n. Every E is at least k, "
            "a written number, and no entry ends after n. C, if there is one, holds for every entry. With n = 0 there are no "
@@ -692,7 +695,7 @@ _MEMBER, IS_SET = "a member", "is_set"
 _NO_NUMBER = re.compile(r"[*&]|\b(?:float|double)\b")
 _REPEATED = MappingProxyType({"every": "C", "total": "E"})  # with what is said for each index
 _INDEXED = MappingProxyType({**{name: f"i, n, {what}" for name, what in _REPEATED.items()}, "chained": "i, n, k, E, C"})
-_OPEN = ("each", "chained")  # how often these repeat something is not written in the condition
+_OPEN = ("each", "chained", "family")  # how often these repeat something need not be written in the condition
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:
@@ -886,12 +889,15 @@ class Parser:
         self.need(",")
         return name
 
-    def index(self, what: str) -> tuple[Term, int]:
-        """The index of ``every`` or ``total``, which can be used until it is taken out of ``indices``, and the count."""
+    def index(self, what: str, fewer: str = "") -> tuple[Term, int]:
+        """The index of ``every`` or ``total``, which can be used until it is taken out of ``indices``, and the count.
+
+        ``fewer`` shows how something is said for fewer indices, if not in the usual way.
+        """
         name = self.index_name(what)
         count = self.sum()
         if count.op != "number" or count.value < 1:
-            inside = f"{name} < n.toNat → C" if what == "every" else f"E if {name} < n.toNat"
+            inside = fewer.format(name) or (f"{name} < n.toNat → C" if what == "every" else f"E if {name} < n.toNat")
             raise ExpressionError(f"how often {what}({name}, ...) repeats has to be written as a number, and at least 1; "
                                   f"{show(count, self.before)} is not. For fewer, write a condition on {name} inside, as in "
                                   f"{what}({name}, 16, {inside})")
@@ -964,15 +970,19 @@ class Parser:
                                   "nothing about the entries")
         return self.make("chained", C, (end, *parts), name=name, value=low.value)
 
-    def counted(self, when: Term, index: Term, count: int) -> Term:
-        """The condition for a number to count. It decides about values, so it hides no question about memory."""
+    def counted(self, when: Term, index: Term, count: int, what: str = "total") -> Term:
+        """The condition for a number to count. It decides about values, so it hides no question about memory.
+
+        ``count`` is 0 if it is not written in the condition.
+        """
         for row in when.walk():
-            if row.op == "fact" and row.sort is C or row.op in _COMPARE and row.args[0].sort is P and not any(
-                    side.op == "null" for side in row.args):
-                raise ExpressionError(f"{show(row, self.before)} is about memory. After 'if', total(...) can only compare "
-                                      "numbers, test truth values and compare a pointer with null")
+            if row.op == "fact" and row.sort is C or row.op in _COMPARE and row.args[0].sort is P and not (
+                    any(side.op == "null" for side in row.args) or all(_is_read(side) for side in row.args)):
+                raise ExpressionError(f"{show(row, self.before)} is about memory. After 'if', {what}(...) can only compare "
+                                      "numbers, test truth values and compare a pointer with null or two pointers that "
+                                      "ptr(...) reads")
         for said, row in (("always", when), ("never", negated(when))):
-            if truth(Term("every", C, (row,), name=index.name, value=count)) == {True}:
+            if truth(Term("every", C, (row,), name=index.name, value=count) if count else row) == {True}:
                 raise ExpressionError(f"{show(when, self.before)} is {said} true, so it is no condition")
         return when
 
@@ -1328,6 +1338,10 @@ def _fact(term: Term) -> Fact:
     return term.meaning or _ALL_FACTS[term.name]
 
 
+def _is_read(term: Term) -> bool:
+    return term.op == "fact" and term.name == "ptr"
+
+
 def _is_memory(term: Term) -> bool:
     return term.op == "fact" and _fact(term).memory
 
@@ -1406,8 +1420,9 @@ def indices(term: Term) -> frozenset[Term]:
 
 
 def _index(term: Term) -> Term:
-    """The index of an ``every``, an ``each``, a ``total`` or a ``chained``."""
-    return Term("index", N, name=term.name, low=0, high=None if term.op in _OPEN else term.value - 1)
+    """The index of an ``every``, an ``each``, a ``total``, a ``chained`` or a ``family``."""
+    return Term("index", N, name=term.name, low=0, high=None if term.op in ("each", "chained") or not term.value else
+                term.value - 1)
 
 
 def _for_each(every: Term, body: Term) -> Term:
@@ -1714,6 +1729,9 @@ def show(term: Term, before: bool = True) -> str:
         return f"each({term.name}, {show(term.args[0], before)}, {show(term.args[1], before)})"
     if term.op == "total":
         return f"total({term.name}, {term.value}, {' if '.join(show(row, before) for row in term.args)})"
+    if term.op == "family":
+        count, *rest = (show(row, before) for row in term.args)
+        return f"{'every' if term.value else 'each'}({term.name}, {count}, {' if '.join(rest)})"
     if term.op == "chained":
         end, *rest = (show(row, before) for row in term.args)
         return f"chained({', '.join((term.name, end, str(term.value), *rest))})"
@@ -1756,6 +1774,9 @@ def lean(term: Term) -> str:
     if term.op == "total":
         number = args[0] if len(args) == 1 else f"if {args[1]} then {args[0]} else 0"
         return f"(total' {term.value} fun {term.name}'' => {number})"
+    if term.op == "family":
+        inside = args[1] if len(args) == 2 else f"if {args[2]} then {args[1]} else []"
+        return f"((List.range ({_times(term)})).flatMap fun {term.name}'' => ({inside} : List CxxObjects.Thing))"
     if term.op == "chained":
         when = f"decide {args[2]}" if len(args) == 3 else "true"
         return f"(chained' {_entries(term)} ({_function(term, term.args[2:], when)}) = true)"
@@ -1796,8 +1817,12 @@ def encoded(kind: str, name: str) -> str:
 
 def _repeated(term: Term, body: str) -> str:
     """The Lean name of an index ends in two marks, which no parameter and no helper does."""
-    count = f"Int.toNat {lean(term.args[0])}" if term.op == "each" else term.value
-    return f"(∀ {term.name}'' : Nat, {term.name}'' < {count} → {body})"
+    return f"(∀ {term.name}'' : Nat, {term.name}'' < {_times(term)} → {body})"
+
+
+def _times(term: Term) -> str:
+    """How often an ``every``, an ``each``, a ``total`` or a ``family`` repeats something."""
+    return f"Int.toNat {lean(term.args[0])}" if term.op == "each" or not term.value else str(term.value)
 
 
 def _function(term: Term, uses: Iterable[Term], body: str) -> str:
@@ -1832,9 +1857,10 @@ def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
                 needed = f"({lean(negated(row) if term.op == '∨' else row)} → {needed})"
             needed = _all(own, needed)
         return needed
-    if term.op == "each":
-        inside = defined(term.args[1], known)
-        return _all(defined(term.args[0], known), None if inside is None else _repeated(term, inside))
+    if term.op in ("each", "family"):
+        count, body, *when = term.args
+        inside = defined(implies(*when, body) if when else body, known)
+        return _all(defined(count, known), None if inside is None else _repeated(term, inside))
     if term.op == "chained":
         end, *rest = term.args
         inside = _all(*(defined(row, known) for row in rest))
@@ -1890,7 +1916,7 @@ def is_long(terms: Iterable[Term]) -> bool:
     """Whether Lean has to be led through the parts of these conditions to see that they are decidable."""
     rows = tuple(terms)
     return _size(rows) > _LONG or any(
-        _size((row,)) > _LONG_REPEATED for term in rows for row in term.walk() if row.op in _REPEATED)
+        _size((row,)) > _LONG_REPEATED for term in rows for row in term.walk() if row.op in (*_REPEATED, "family"))
 
 
 def _size(terms: Iterable[Term]) -> int:
@@ -1902,7 +1928,7 @@ def decidable_by(long: bool, terms: Iterable[Term]) -> str:
     if not long:
         return "infer_instance"
     parts = "".join(f"    | with_reducible refine @instDecidable{row} _ _ ?_ ?_\n" for row in ("And", "Or", "Forall"))
-    if any(row.op in ("each", *_REPEATED) for term in terms for row in term.walk()):
+    if any(row.op in ("each", "family", *_REPEATED) for term in terms for row in term.walk()):
         parts += ("    | with_reducible refine @instDecidableNot _ ?_\n"
                   "    | with_reducible refine @Nat.decidableBallLT _ _ ?_; intro _ _\n")
     return f"repeat' first\n{parts}    | infer_instance"
@@ -1952,6 +1978,11 @@ def say(term: Term, before: bool = True) -> str:
         return f"for {_counted('each', term)}, [{args[0]}]"
     if term.op == "each":
         return f"for each whole number {term.name} from 0 to one less than [{args[0]}], [{args[1]}]"
+    if term.op == "family":
+        count, body, *when = args
+        times = (_counted("each", term) if term.value else
+                 f"each whole number {term.name} from 0 to one less than [{count}]")
+        return f"for {times}{f' for which [{when[0]}]' if when else ''}, {body}"
     if term.op == "total":
         return f"(the sum of {args[0]} over {_counted('all', term)}{f' for which [{args[1]}]' if len(args) == 2 else ''})"
     if term.op == "chained":
@@ -1974,7 +2005,7 @@ def say(term: Term, before: bool = True) -> str:
             changed=f", and nothing it reads is in {' or '.join(spans)}" if spans else "",
             named=f"the function {args[-1]}" if len(args) == 2 else f"one of the functions {', '.join(args[1:])}",
         ).replace("the the ", "the ")
-        if before or not _is_memory(term) or _fact(term).after_only:
+        if before or not _is_memory(term) or _fact(term).after_only or term.sort is Sort.MEMORY:
             return text
         return f"{text} ({'before' if term.before else 'after'} the call)"
     if _is_some(term):

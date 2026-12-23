@@ -6936,7 +6936,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** a test with a root `CMakeLists.txt`, a library in a directory added with `add_subdirectory` and an executable that links it gives one build unit without blocking gaps, and the two cases that must still block have a test each.
 - **Refs:** `src/appsec_review/jobs/build_topology.py`, `src/appsec_review/jobs/build_discovery.py`, `src/appsec_review/jobs/build_points.py` (`FOLDING_VIAS`), `docs/architecture/build-topology-and-iterations.md`
 
-### T-5293 ? Model the code of app that its own Dockerfile builds
+### T-5293 — Model the code of app that its own Dockerfile builds
 
 - **State:** open
 - **Area:** native

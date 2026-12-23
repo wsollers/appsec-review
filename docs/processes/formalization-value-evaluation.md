@@ -420,6 +420,10 @@ measure how often that happens.
 **The planted tests hold only for the version of the agent that was asked**: its model, settings and instructions. If
 another version checked any of the pipeline's decisions, the tests count as not run, and the report says so.
 
+**An answer in a planted test counts as the pipeline would count it.** If source was missing from a question, the
+pipeline doesn't count a `yes` to it, so that isn't an acceptance in a planted test either. This holds for wrong and for
+correct items. The report says how many such answers there were of each kind.
+
 **No planted test covers the agent that names a finding's failures.** It reads the text of findings whose rule and CWE
 don't say what failure they report. It has the checking agent's model but instructions of its own, so it doesn't count
 as another version of the checking agent. Its answer is needed in addition to the author's and the checking agent's,
@@ -1215,8 +1219,13 @@ for each finding.
   | `f1a0605ccfdb3aa98688c17e15538888e4bd6ad6` | The second agent was never asked which failures a finding reports, so every finding without a usable rule or CWE ended undecided with `failure_class_not_confirmed` |
   | `8039fe12ef4a8cd52759dc3f742f29ead40ab86a` | The search for names that a library description rules out read the libraries of the tool's own image, not those of the image that built the target. Its result was about the wrong libraries, or there was none |
   | `adb340c6f97ab8343b744fe0bbf1965629fbd342` | Any failure the second agent named was enough, even if the author had named another, so a finding without a usable rule or CWE could be decided about the wrong failure. A finding that reports only a memory error could be confirmed by a run that only returned a wrong result, and a broken variant could count as failing as claimed for the same reason |
+  | `5a77a44433846c4ff4d2ec132475e97b2d07cbfa` | A generated `std::map` has correct links, but its keys can be out of order, and no real program makes such a map. A finding could be confirmed from a failure that only such a map causes. Now it stays undecided with `map_order_not_checked` |
+  | `91296253a130cc80c4e99128bc431775bdf6d246` | The comparison job records when a real call contradicts the description of an outside function, but no code that decides a finding read it. A finding could be refuted from a description already known to be wrong. Now it stays undecided with `description_contradicted`, or with `description_tests_missing` if the record is lost |
+  | `1401fc0de4bdafb8b266685d4d59e0ea60cdf3b4` | A `yes` of the checking agent counted even if code that can decide the question was not shown to it. Now such an answer is stored as `cannot_tell`, with what the agent said beside it. A `no` still counts |
+  | `d3e3aaec0184b06460208f6d91988d4c2a0ee2b0` | Matters only to a run that reads a SARIF scan. A scan that names no commit was taken as a scan of the reviewed source, so an alert from another version could point at other code. It is required of every run, so that nobody has to decide which runs need it |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
+  | `db63c7f02d603738b8d62b98717d5f9d41d9c9ad`, `5c5a38d862d752fa6f022038add821dd588aaa8f` | Only for DDNet: the analysis of its compiled C++ never got past one file, and reported neither an error nor a gap. Now it reads that file, and any file that takes too long ends as a gap of its own |
   | `7b5b2ff234eecfdf8b344395d1e60d258f3713b5` | Only for Smoke C++: the root project compiles the files of `app` and `gameserver` too, but the Dockerfiles build those two on their own, with other macros and headers. A finding could be refuted from the root project's code although one of the other two builds has different code there |
 
   More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
@@ -1225,13 +1234,21 @@ for each finding.
     for the build image's libraries are published and have unit tests, but nobody knows yet how many of the limits it
     can show to be met. It may need another commit. A
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
-  - **Every run:** the fix so that no refutation rests on a description of an outside function that a real call
-    contradicted. The comparison job calls such functions and records the result in `lean_description_tests`, but
-    no code that decides a finding reads it yet. Without the fix, a finding could be refuted from a description
-    already known to be wrong.
-  - **Every run:** the fix so that no finding is confirmed from an input with a `std::map` whose order of keys was
-    not checked. A generated map has correct links, but its keys can be out of order. No real program makes such a
-    map, so a failure found with one shows nothing about the program.
+  - **Every run:** the rest of the fix for descriptions that a real call contradicted (`91296253a` in the table). Only
+    repeating the same call may clear a contradiction. Today a new comparison can clear it without ever making
+    that call, because a change in how inputs are chosen doesn't mark the old record as made by another version.
+  - **Every run:** the fixes for comparing functions that call outside code, also where the answers of that code are
+    chosen instead of real. A review found five defects by which a wrong model could pass as tested.
+  - **Every run:** the fix so that a difference between the model and the compiled code that the search finds counts
+    for everything that rests on the function, and is kept for later rounds.
+  - **Every run:** the fix so that a search result that the model never produced (`unmatched`) ends undecided.
+  - **Every run:** the fix so that no refutation rests on a function never returning if its compiled code can return.
+  - **Every run:** the fix so that a refutation needs at least one conclusively compared input that reached the
+    claimed place. Without it, a finding could be refuted from a model that was never tested there.
+  - **DDNet:** the comparison of the models that the two builds give, one with the header that CMake precompiled and
+    one with its text included (`f7f21112f`). The fix itself is contained in the commits that DDNet needs.
+  - **DDNet:** the contract conditions for memory that lines of the log change.
+  - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1486,3 +1503,6 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: the comparison of the failures that both agents read in a finding, and the rule that a wrong result confirms only a finding that reports one, are published and now required by commit. Two entries are still to come. Wrote down what happens on DDNet if the sessions that write its harnesses stay blocked, and why the review's automatic ESBMC job is not used as a comparison. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: one more fix has to be published before any run is named. A refutation must not rest on a description of an outside function that a real call contradicted. Labels, lists, outcomes and thresholds are unchanged | The comparison job records such contradictions, but no code that decides a finding reads them. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the comparison with the separate builds of `app` and `gameserver` is published and now required by commit for Smoke C++, and so are the setting and the image that it needs. The script that names a run now also compares `target` and `contracts_dir` with the run's configuration file. One more fix has to be published before any run is named: no finding may be confirmed from an input with a `std::map` whose order of keys was not checked. Labels, lists, outcomes and thresholds are unchanged | Without that image the two projects can't be compared, and then no finding in the code they share can be refuted. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix for maps whose order of keys was not checked is published and now required by commit. Six more fixes have to be published before any run is named. Wrote down that a `yes` which the pipeline doesn't count, because source was missing from the question, is no acceptance in a planted test either. Labels, lists, outcomes and thresholds are unchanged | Reviews of the pipeline found gaps by which a finding could be decided from a wrong or untested model. The checking agent has seen none of the planted items. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The fix for descriptions that a real call contradicted is published and now required by commit. Its entry stays open until the coordinator has checked it. The report counts the two new reasons for an undecided finding by name, like all others. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix for a `yes` that was given while source was missing is published and now required by commit, and so are the check that a SARIF scan belongs to the reviewed source and two fixes for the analysis of DDNet's compiled code. The fix for contradicted descriptions stays required, but one part of it is still missing. Three more points are open for DDNet. Labels, lists, outcomes and thresholds are unchanged | The coordinator's check found that a contradiction could be cleared without repeating the call, which the evaluator had not noticed. No pipeline or tool result on any finding existed |
