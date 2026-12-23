@@ -36,6 +36,7 @@ from appsec_review.reporting.formalization_score import (
     decide_value,
     exact_interval,
     is_right,
+    load_sets,
     is_silent_carry_over,
     mcnemar_p,
     outcome_of,
@@ -565,6 +566,19 @@ def files(tmp_path: Path) -> Path:
 
 def run(files: Path, output: Path) -> int:
     return main([str(files / "private/manifest.json"), "--root", str(files / "root"), "--output", str(output)])
+
+
+@pytest.mark.parametrize(("source", "kind"), [("fix_history", "source_reading"), ("harder_cases", None)])
+def test_harder_cases_do_not_take_the_second_agents_evidence_as_their_own(
+        files: Path, source: str, kind: str | None) -> None:
+    path = files / "root/data/lean/evaluation/registry.json"
+    registry = json.loads(path.read_text(encoding="utf-8"))
+    registry["rounds"][0]["source"] = source
+    write(path, registry)
+    manifest = json.loads((files / "private/manifest.json").read_text(encoding="utf-8"))
+    sets, disagreements = load_sets(manifest, files / "private", files / "root", ())
+    assert sets[0].cases[1].label.evidence_kind == kind
+    assert disagreements == {"L-r0": 1}
 
 
 @pytest.fixture
