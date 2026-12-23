@@ -339,7 +339,6 @@ class ComponentUpdate:
                        *(_Group(unit, {symbol: name}) for (unit, symbol), name in found if name in self.why)])
         while queue and not budget.used_up:
             queue.extend(self._run(comparisons, queue.popleft(), budget.clock))
-        self.out.notes = tuple(dict.fromkeys((*self.out.notes, *comparisons.notes)))
 
     def _run(self, comparisons: Comparisons, group: _Group, clock: Callable[[], float]) -> list[_Group]:
         """Compare one group. Returns what has to be tried again."""
@@ -351,7 +350,12 @@ class ComponentUpdate:
             failure = f"{type(e).__name__}: {e}"
             image = str(e) if isinstance(e, ImageNotUsable) else ""
         share = round((clock() - start) * 1000 / len(group.functions))
-        weaker = len(comparisons.notes) > notes
+        weaker = tuple(comparisons.notes[notes:])
+        if weaker and len(group.functions) > 1:
+            # The part that is missing may be there for a function that is compared alone.
+            results, failure = {}, failure or weaker[-1]
+        elif weaker:
+            self.out.notes = tuple(dict.fromkeys((*self.out.notes, *weaker)))
         again: dict[str, str] = {}
         for symbol, name in group.functions.items():
             self.without_image.pop(name, None)
