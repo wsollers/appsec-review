@@ -5529,7 +5529,7 @@
   "exclusions": [
     {
       "subject": "programs that contain these files",
-      "reason": "CMakeLists.txt puts both files into the library intake. The server camera-api uses both. The test program economy-policy uses economy.cpp, and matchmaking-policy uses matchmaking.cpp. The assumptions cover the callers in these three programs. The other two test programs link the library but use neither file. camera-api never calls compute_hmac_sha256_hex, and what the test program passes to it is not listed as a limit."
+      "reason": "CMakeLists.txt puts both files into the library intake. The server camera-api uses both. The test program economy-policy uses economy.cpp, and matchmaking-policy uses matchmaking.cpp. The assumptions cover the callers in these three programs. Every other test program that links the library uses neither file. camera-api never calls compute_hmac_sha256_hex, and what the test program passes to it is not listed as a limit."
     },
     {
       "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
