@@ -1,0 +1,22 @@
+{
+  "sources": [
+    "src/leases.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::LeaseTable::LeaseTable": "this_:Ptr",
+    "(anonymous namespace)::LeaseTable::~LeaseTable": "this_:Ptr",
+    "(anonymous namespace)::LeaseTable::back": "this_:Ptr",
+    "(anonymous namespace)::LeaseTable::live": "this_:Ptr",
+    "(anonymous namespace)::LeaseTable::current_id": "this_:Ptr",
+    "(anonymous namespace)::LeaseTable::open": "this_:Ptr ttl:64",
+    "(anonymous namespace)::LeaseTable::close": "this_:Ptr id:64",
+    "(anonymous namespace)::LeaseTable::tick": "this_:Ptr seconds:64",
+    "run_lease_script": "script:Ptr out:Ptr"
+  },
+  "outside": {
+    "strcspn": "i64 (ptr, ptr)",
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "memchr": "ptr (ptr, i32, i64)",
+    "_ZSt24__throw_out_of_range_fmtPKcz": "void (ptr, ptr, i64, i64)"
+  }
+}

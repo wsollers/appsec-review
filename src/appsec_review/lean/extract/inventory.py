@@ -334,6 +334,10 @@ def code_arguments(argv: Sequence[str], source: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+#: Keys that an assumption and a model can use as the name of a function.
+NAMEABLE = re.compile(r"[A-Za-z0-9_$.@?/+-]+")
+
+
 @dataclass
 class _Body:
     key: Key
@@ -377,7 +381,9 @@ class Program:
         self._read()
         self._link()
         self._merge()
-        self.project.ambiguous = self.is_ambiguous
+        self.project.know(self.is_ambiguous, {
+            key: name for key, name in self.keys.items() if self.bodies[key].internal and NAMEABLE.fullmatch(name)
+        })
 
     def _constant_elsewhere(self, name: str) -> str | None:
         if name not in self._constants:

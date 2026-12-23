@@ -86,9 +86,10 @@ EXAMPLE = "returns; requires writable(arg1, arg2.toNat); changes arg1, arg2.toNa
 EXT, _VALUE, _OUTCOME = "CxxModel.Ext", "CxxModel.Val", "CxxModel.Outcome"
 _ENCODED = {"Ptr": ".ptr {0}", "Bool": ".int 1 (CxxModel.b2i 1 {0})"}
 _TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
-_COMPILED = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
+# A function that only its own file can call is named with its file, as in ``name@src/file.c``.
+_COMPILED = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
 _FIRST = ("returns", "returns or throws", "returns or ends")
-_ENDS = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as .*, ends the program\.")
+_ENDS = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as .*, ends the program\.")
 # The library functions with a rule in the model that stops, and the name it gives.
 _STOPS = {"library:abort": "abort", "library:_ZSt9terminatev": TERMINATE, "library:__clang_call_terminate": TERMINATE}
 # These never return to their caller, which is all that a compiler records, but the program goes on.
