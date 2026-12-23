@@ -50,7 +50,7 @@ there with a name for the place, and ``stop_name`` says which one.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 import re
 from typing import TypeVar
@@ -268,6 +268,19 @@ class Outside:
         return tuple(row for row in rows if row is not None)
 
     @property
+    def unstated(self) -> tuple[tuple[Term, Term, Term | None], ...]:
+        """The ranges it changes of which ``requires`` does not say that all their bytes are set."""
+        needed = required(self.covered) if self.covered is not None else []
+
+        def is_set(row: Term, start: Term, size: Term) -> bool:
+            return row.op == "fact" and row.name in ("initialized", "plain") and row.args[0] == start and (
+                row.args[1] == size or row.args[1].op == size.op == "number" and row.args[1].value >= size.value)
+
+        return tuple((start, size, when) for start, size, when in self.changes if not any(
+            is_set(row, start, size) or when is not None and row.op == "→" and row.args[0] == when
+            and any(is_set(item, start, size) for item in required(row.args[1])) for row in needed))
+
+    @property
     def helpers(self) -> tuple[str, ...]:
         return (*dict.fromkeys("taken'" if when is None else "takenIf'" for _, _, when in self.changes), *(("released'",) if self.releases is not None else ()),
                 *(("grown'",) if self.creates else ()))
@@ -351,9 +364,7 @@ class Outside:
         yield (f"The assumption covers every call to {name}." if self.covered is None else
                f"The assumption covers a call to {name} only if this is true when it is made: {say(self.covered)}. "
                f"In the exact notation: {show(self.covered)}")
-        ranges = " and ".join(f"the {say(size)} bytes at {say(start)}"
-                              + (f" (only if {say(when)} when it is called)" if when is not None else "")
-                              for start, size, when in self.changes)
+        ranges = _ranges(self.changes)
         way = " or throws an exception" if self.throws else " or ends the program there" if self.ends else ""
         yield (f"A covered call to {name} returns{way}, without undefined "
                f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
@@ -376,12 +387,18 @@ class Outside:
                f"{', or that no return could answer as assumed' if self.ensures is not None else ''}, may do anything "
                "at all, so the statement is false if one can be reached.")
 
-    def warnings(self) -> Iterator[str]:
+    def warnings(self, unset: bool = False) -> Iterator[str]:
+        """What a reader has to check. ``unset``: whether the claim is about data that was never set."""
         name, named = self.symbol, parameters_of(self.covered) if self.covered is not None else frozenset()
         loose = [row for row, kind in self.signature.parameters if kind == "Ptr" and row not in named]
         if loose:
             yield (f"Nothing is required of {' and '.join(loose)} of {name}. A call that passes a null, released or "
                    "wrong pointer, or too little memory, there is assumed to be harmless.")
+        if unset and (open_ranges := self.unstated):
+            yield (f"{name} may change {_ranges(open_ranges)}. The contract does not say that these bytes are set before "
+                   f"the call, and not whether {name} reads them before it changes them. The statement takes it that "
+                   "they are only written. Check that in the documentation, because the finding is about data that was "
+                   "never set.")
         if self.releases is not None and not any(
                 row.op == "fact" and row.name in _ORIGINS and row.args == (self.releases,)
                 for row in required(self.covered or from_heap(self.releases))):
@@ -392,6 +409,12 @@ class Outside:
             yield (f"The assumption about {name} ties its answer to exact values: {show(row, False)}. Where that "
                    "leaves one value, the same call with the same memory always gets the same answer. Check that it "
                    "really does.")
+
+
+def _ranges(rows: Iterable[tuple[Term, Term, Term | None]]) -> str:
+    return " and ".join(f"the {say(size)} bytes at {say(start)}"
+                        + (f" (only if {say(when)} when it is called)" if when is not None else "")
+                        for start, size, when in rows)
 
 
 def _clause(word: str, read: Callable[[str, Scope], _T], text: str, scope: Scope) -> _T:

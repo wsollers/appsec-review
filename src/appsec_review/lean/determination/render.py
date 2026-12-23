@@ -49,6 +49,7 @@ from dataclasses import dataclass, replace
 import hashlib
 import re
 
+from .blind_spots import why_unset
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Precondition
 from .expressions import (
@@ -840,6 +841,8 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         return tuple(_merged([(_unit(row.function), tuple(what(row))) for row in questions]))
 
     several = len(questions) > 1
+    unset = ModelErrorKind.UNINITIALIZED_READ in proposition.claimed_error_kinds or why_unset(
+        claim, proposition.mapping.derived_failure) is not None
     return Reading(
         proposition.statement_sha256,
         (*_covers(questions), *each(lambda row: _claimed(row, proposition, claim, manifest))),
@@ -847,7 +850,7 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         (*("Each of these for every version on its own.",) * several,
          "At least one input is allowed. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
-        each(lambda row: _warnings(row, proposition)),
+        each(lambda row: _warnings(row, proposition, unset)),
         each(lambda row: _gaps(row, proposition, contract, manifest)), glossary(terms))
 
 
@@ -1127,7 +1130,7 @@ _UNSIGNED = re.compile(r"\b(unsigned|size_t|uint\w*_t|uintptr_t|u?char8_t|u8|u16
 _SIGNED = re.compile(r"\b(signed|int|short|long|ssize_t|ptrdiff_t|int\w*_t|i8|i16|i32|i64)\b")
 
 
-def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[str]:
+def _warnings(question: Question, proposition: FrozenProposition, unset: bool) -> Iterator[str]:
     claimed = question.claimed
     sources = {row.name: row.source_type for row in question.inputs}
     terms = [*question.allowed, *(term for _, term in question.terms)]
@@ -1150,7 +1153,7 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
                     item.op == "parameter" for item in row.walk()):
                 yield f"A precondition allows only one value: {show(row)}.{_each(row)}"
     for outside in question.outside:
-        yield from outside.warnings()
+        yield from outside.warnings(unset)
     if question.allocations_succeed:
         yield "Failures that need memory to run out are assumed away."
     if question.may_throw:

@@ -27,7 +27,17 @@ import re
 from types import MappingProxyType
 
 from .acceptance import undecided
-from .blind_spots import STACK_ASSUMPTION, failure_of, hint_of, out_of_stack, rule_of, words_of
+from .blind_spots import (
+    MAYBE_UNSET,
+    STACK_ASSUMPTION,
+    failure_of,
+    hint_of,
+    out_of_stack,
+    rule_of,
+    why_left_over,
+    why_unset,
+    words_of,
+)
 from .claims import Claim, PropertyHint
 from .component import ComponentContract
 from .dependencies import proposition_dependencies
@@ -122,27 +132,6 @@ _ORIGIN = re.compile("|".join((
 _TWICE = re.compile(r"\bdouble[- ](?:free|release|delete|close)|\btwice\b|\bsecond (?:time|free|release|call)\b"
                     r"|\balready (?:been )?(?:freed|released|deleted|closed)\b", re.I)
 _TWICE_RULES = frozenset({"CWE-415", "CWE-1341", "cpp/double-free"})
-# Rules about data that was never set, and one that is only about it if the words say so.
-_ABOUT_UNSET = frozenset({"CWE-456", "CWE-457", "CWE-824", "CWE-908", "CWE-909",
-                          "cpp/conditionally-uninitialized-variable", "cpp/uninitialized-local"})
-_MAYBE_UNSET = "CWE-665"
-_HOW = (r"(?:(?:be|been|being|get|gets|fully|properly|correctly|always|ever|yet|completely|entirely|explicitly|first|"
-        r"necessarily|all|actually|otherwise|previously|even|itself|securely|safely|the|its|this|that|any|every) )*")
-_SET = r"(?:initiali[sz]\w*|zero(?:e[ds]|ing)?|clear(?:s|ed|ing)?|fill(?:s|ed|ing)?|populat\w+|assign(?:s|ed|ing)?|memset)"
-_UNSET = re.compile("|".join((
-    r"\b(?:un|non)-?init\w*|\bun-?(?:set|written|filled|assigned|populated|zeroed|cleared)\b",
-    rf"(?:\bnot|\bnever|\bcannot|n't) {_HOW}(?:{_SET}|written|writes?|set)\b",
-    rf"\b(?:without|fail(?:s|ed|ing)? to|forg[eo]t(?:s|ting)? to|omit\w*|skip\w*) {_HOW}(?:{_SET}|sett?(?:ing)?|writ(?:e|ing))\b",
-    r"\b(?:before|no|missing|lack\w*|incomplete|partial(?:ly)?) (?:\w+ ){0,3}(?:initiali[sz]\w*|zeroing|memset)\b")), re.I)
-# Memory that was released is called these things as well, and any use of it is an error.
-_GARBAGE = re.compile(r"\bgarbage\b|\bindeterminate\b|\bundefined (?:values?|bytes?|contents?|data|memory)\b", re.I)
-# Data from an earlier use was set once, so being set does not tell it from the right data.
-_LEFT_OVER = re.compile("|".join((
-    r"\b(?:stale|left-?over|residual) (?:(?!pointer|reference|iterator|handle)\w+ ){0,2}"
-    r"(?:data|bytes?|memory|contents?|stack|heap|values?)\b",
-    r"\b(?:previous|earlier|prior) (?:\w+(?:'s|')? ){0,2}(?:data|bytes?|memory|contents?|payload)\b",
-    r"\b(?:from|of) (?:the |an? )?(?:previous|earlier|prior|last) (?:\w+ )?(?:packet|datagram|request|message|call|"
-    r"connection|session|client|user|player|allocation|frame)s?\b")), re.I)
 # In practice these do nothing but stop the program, so another way to stop it does not answer them.
 _ONLY_STOPS = frozenset({ModelErrorKind.NULL_DEREFERENCE, ModelErrorKind.DIVISION_BY_ZERO})
 _TURNED = MappingProxyType({"=": "=", "≥": "≤", "≤": "≥"})
@@ -178,11 +167,11 @@ def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
     _check_stack(claim)
     if rule is not None and rule in _NOT_HONEST:
         raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template: {_NOT_HONEST[rule]}", rule)
-    rows, unset = _by_rule(claim), _why_unset(claim) is not None
+    rows, unset = _by_rule(claim), why_unset(claim) is not None
     if not rows and not unset:
         raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template" + (
-            " unless the claim says that something is not initialized" if rule == _MAYBE_UNSET else ""), rule)
-    return _with_postcondition(rows) if unset or _why_left_over(claim) is not None else rows
+            " unless the claim says that something is not initialized" if rule == MAYBE_UNSET else ""), rule)
+    return _with_postcondition(rows) if unset or why_left_over(claim) is not None else rows
 
 
 def _check_stack(claim: Claim, derived_failure: str | None = None) -> None:
@@ -209,7 +198,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     _same_snapshot(claim, contract, manifest, graph)
     allowed = templates_for(claim)
     _check_stack(claim, choice.derived_failure)
-    if _why_unset(claim, choice.derived_failure) or _why_left_over(claim, choice.derived_failure):
+    if why_unset(claim, choice.derived_failure) or why_left_over(claim, choice.derived_failure):
         allowed = _with_postcondition(allowed)
     if claim.statement is None and choice.derived_failure is None:
         raise NotRendered(UndecidedReason.NO_CLAIMED_FAILURE,
@@ -359,30 +348,6 @@ def _check_origin(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...
         "what it releases came from the function that belongs to it", releasing[0].assumption_id)
 
 
-def _why_unset(claim: Claim, derived_failure: str | None = None) -> str | None:
-    """What makes the claim one about data that was never set, or None."""
-    rule = rule_of(claim)
-    if not _by_rule(claim) and rule not in _ABOUT_UNSET and rule != _MAYBE_UNSET:
-        return None
-    if about := sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_UNSET):
-        return f"{about[0]} is about data that was never set"
-    text = words_of(claim, derived_failure)
-    said = _UNSET.search(text) or (None if _is_about_released(claim) else _GARBAGE.search(text))
-    return None if said is None else f"the claim says {said[0]!r}, so it could be about data that was never set"
-
-
-def _why_left_over(claim: Claim, derived_failure: str | None = None) -> str | None:
-    """What makes the claim one about data that an earlier use left in memory, or None."""
-    said = None if _is_about_released(claim) else _LEFT_OVER.search(words_of(claim, derived_failure))
-    return None if said is None else (
-        f"the claim says {said[0]!r}, so it could be about data that an earlier use left there")
-
-
-def _is_about_released(claim: Claim) -> bool:
-    hint = hint_of(claim)
-    return hint is not None and bool({ModelErrorKind.DANGLING_POINTER, ModelErrorKind.INVALID_FREE} & {*hint.error_kinds})
-
-
 def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...], question: Question) -> None:
     """The model reports data that was never set where it is used, not where it is copied.
 
@@ -390,7 +355,7 @@ def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...]
     set. It may say nothing else that the claim does not, because a false property confirms the claim.
     """
     function = question.function
-    old, why = _why_left_over(claim, choice.derived_failure), _why_unset(claim, choice.derived_failure)
+    old, why = why_left_over(claim, choice.derived_failure), why_unset(claim, choice.derived_failure)
     if why is None and ModelErrorKind.UNINITIALIZED_READ in kinds:
         why = "the claim is taken to report data that was never set"
 
