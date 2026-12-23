@@ -122,17 +122,17 @@ def test_model_whose_outside_functions_are_unknown_is_refused() -> None:
 
 
 def test_function_that_ends_the_program_needs_no_assumption() -> None:
-    def ending(scene: Scene) -> Scene:
-        row = left_open("assert_failed", "void (ptr, i32, ptr)", ends=True)
-        functions = tuple(replace(f, assumption_ids=(*f.assumption_ids, row.assumption_id)) if f.function_id == "parse"
-                          else f for f in scene.manifest.functions)
-        return replace(scene, manifest=replace(
-            scene.manifest, functions=functions,
-            generated_assumptions=(*scene.manifest.generated_assumptions, row)))
+    assert calling(RECV).ending("assert_failed").statement(NO_UB) == calling(RECV).statement(NO_UB)
+    assert "can call recv outside the model" in why(calling(None).ending("assert_failed")).explanation
+    assert why(Scene.of(outside={}).ending("assert_failed")).reason is R.TOOL_FAILURE
 
-    assert ending(calling(RECV)).statement(NO_UB) == calling(RECV).statement(NO_UB)
-    assert "can call recv outside the model" in why(ending(calling(None))).explanation
-    assert why(ending(Scene.of(outside={}))).reason is R.TOOL_FAILURE
+
+def test_accepted_stop_is_no_answer_of_a_function_outside_the_model() -> None:
+    scene = calling(RECV).ending("assert_failed")
+    source = scene.statement(replace(NO_UB, may_abort=True)).source
+    assert "| .aborted w => s w" in source and "by' = \"assert_failed\"" in source
+    answers = source.split("Answer")[1].split("instance")[0]
+    assert ".aborted" not in answers and "| _ => False" in answers
 
 
 def test_reading_says_what_is_assumed_about_each_function() -> None:

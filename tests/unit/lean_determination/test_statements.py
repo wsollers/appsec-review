@@ -291,3 +291,96 @@ def test_reading_says_that_an_exception_is_accepted_and_what_that_leaves_out() -
     assert "In the exact notation: u8(out) = 1 → n.toNat ≥ 2" in granted
     assert "Part of the effect is about the returned value and is not checked when it throws." in granted
     assert "If it throws, this is true of the memory it leaves" in reading(LARGEST)
+
+
+STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
+REFUSES = Property(T.GUARDED_EFFECT, effect="result.toInt = 0", guard="n.toNat ≥ 2", may_abort=True)
+STOPPING = Scene.of(*NEEDS).ending("assert_failed", "_ZSt9terminatev", "abort")
+
+
+@pytest.mark.parametrize("asked", [
+    STOPS, REFUSES, replace(ensures(COPIED), may_abort=True),
+    Property(T.BOUNDED_OUTPUT, measure="result.toNat", bound="100", may_abort=True)],
+    ids=lambda row: row.template.value)
+def test_stop_is_accepted_only_when_chosen_and_only_in_functions_that_end_the_program(asked: Property) -> None:
+    plain = STOPPING.statement(replace(asked, may_abort=False)).source
+    assert plain == Scene.of(*NEEDS).statement(replace(asked, may_abort=False)).source
+    assert "| .aborted .. => isFalse" in plain and "Stopped" not in plain
+    chosen = STOPPING.statement(asked).source
+    assert body(chosen, "Stopped") == " ∨ ".join(
+        f'by\' = "{name}"' for name in ("abort", "assert_failed", "std::terminate"))
+    assert body(chosen, "Holds").endswith("Stopped")
+    assert body(chosen, "Claimed") == body(plain, "Claimed")
+    for end in (".ub ..", ".threw ..", ".stuck ..", ".outOfFuel"):
+        assert f"| {end} => isFalse" in chosen
+
+
+def test_stop_and_exception_are_separate_choices() -> None:
+    both = STOPPING.statement(replace(THROWS, may_abort=True)).source
+    assert body(both, "Holds").endswith("Stopped") and "Thrown mem'" in body(both, "Holds")
+    assert "| .threw _ a => t a" in both and "| .aborted w => s w" in both
+    assert "| .aborted .. => isFalse" in STOPPING.statement(THROWS).source
+    assert "| .threw .. => isFalse" in STOPPING.statement(STOPS).source
+
+
+@pytest.mark.parametrize("scene", [
+    Scene.of(*NEEDS), Scene.of(*NEEDS).ending("longjmp", "pthread_exit", "my_longjmp"),
+    Scene.of(*NEEDS).ending("assert_failed", function_id="serve"),
+], ids=["compiled-out", "program-goes-on", "only-in-a-caller"])
+def test_stop_is_not_accepted_when_nothing_in_reach_ends_the_program(scene: Scene) -> None:
+    with pytest.raises(NotRendered, match="may_abort: nothing that .* can reach ends the program"):
+        scene.statement(STOPS)
+
+
+def test_stop_in_a_called_function_is_accepted_too() -> None:
+    assert '"assert_failed"' in Scene.of(*NEEDS).ending("assert_failed", function_id="read_u16").statement(STOPS).source
+
+
+@pytest.mark.parametrize("asked", [
+    replace(GRANTED, may_throw=False, may_abort=True),
+    replace(REFUSES, effect="result.toNat = u8(out)"),
+    replace(LARGEST, may_throw=False, may_abort=True),
+], ids=["effect-in-memory", "compared-with-memory", "allocated"])
+def test_effect_in_memory_cannot_be_checked_after_a_stop(asked: Property) -> None:
+    STOPPING.statement(replace(asked, may_abort=False))
+    with pytest.raises(NotRendered, match="may_abort: the model does not record memory") as refused:
+        STOPPING.statement(asked)
+    assert refused.value.reason is V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE
+
+
+def test_normal_return_has_to_occur_too_when_a_stop_is_accepted() -> None:
+    source = STOPPING.statement(STOPS).source
+    assert definition(source, "situations").endswith("1")
+    assert body(source, "Situation") == "(which' = 0 ∧ True)"
+    assert body(source, "StoppedSituation") == "Stopped by' ∧ (False)"
+    # A stop can show that a failing guard was noticed. The effect needs a return.
+    refusing = body(STOPPING.statement(REFUSES).source, "StoppedSituation")
+    assert "which' = 1" in refusing and "which' = 0" not in refusing and "which' = 2" not in refusing
+
+
+def test_reading_says_that_the_program_may_stop() -> None:
+    row = claim(Target())
+
+    def reading(asked: Property) -> str:
+        made = row if asked.template is T.NO_UNDEFINED_BEHAVIOR else replace(row, cwe=None, hint=None)
+        return "\n".join(STOPPING.reading(made, STOPPING.frozen(
+            made, asked, claimed_error_kinds=(V.ModelErrorKind.OUT_OF_BOUNDS_READ,))).lines)
+
+    off, on = reading(NO_UB), reading(STOPS)
+    for part in ("by returning normally or by stopping the program", "THE PROGRAM MAY STOP.",
+                 "assert_failed (called by parse) and std::terminate (called by parse)",
+                 "can be a denial of service", "It does not show that the code is safe.",
+                 "enters the statement as a place where the program may stop",
+                 "The function returns normally, without a stop of the program.",
+                 "An exception, a stop of the program anywhere else and anything",
+                 "Stopping the program counts as avoiding the failure."):
+        assert part in on and part not in off
+    after = reading(replace(ensures(COPIED), may_abort=True))
+    assert "If the program stops, nothing is claimed about the result or about memory." in after
+    assert "What the call had already changed in memory before the program stopped is not checked." in after
+    refusing = reading(REFUSES)
+    assert "If the program stops, nothing is returned, so the effect counts as not having happened." in refusing
+    assert "On a normal return or a stop of the program: It is not true that" in refusing
+    both = reading(replace(THROWS, may_abort=True))
+    assert "by returning normally, by throwing an exception or by stopping the program" in both
+    assert "without an exception or a stop of the program" in both

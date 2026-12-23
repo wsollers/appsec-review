@@ -30,6 +30,10 @@ class Property:
 
     ``may_throw`` accepts an exception that leaves the function as a second way to end properly, as
     in code that rejects bad input by throwing. Without it an exception makes the statement false.
+
+    ``may_abort`` accepts that the whole program stops, as at a failed assertion that the analysed
+    build contains. A proof then says that the claimed failure cannot happen, but the program may
+    stop, which can itself be a denial of service. Without it a stop makes the statement false.
     """
 
     template: PropertyTemplate
@@ -39,6 +43,7 @@ class Property:
     measure: str | None = None
     bound: str | None = None
     may_throw: bool = False
+    may_abort: bool = False
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> Property:
@@ -46,6 +51,7 @@ class Property:
         names = ("ensures", "effect", "guard", "measure", "bound")
         result = cls(read.enum("template", PropertyTemplate),
                      may_throw=read.optional("may_throw", read.boolean) or False,
+                     may_abort=read.optional("may_abort", read.boolean) or False,
                      **{name: read.optional(name, read.text) for name in names})
         read.done()
         given = {name for name in names if getattr(result, name) is not None}
@@ -100,7 +106,8 @@ class ClaimMapping:
 class FrozenProposition(Document):
     """``for every input the contract allows, the model returns normally and the property holds``.
 
-    A property with ``may_throw`` accepts an exception as well as a normal return.
+    A property with ``may_throw`` accepts an exception as well as a normal return, and one with
+    ``may_abort`` accepts that the program stops.
 
     Every template is false when the model reports undefined behaviour or stops at a limit, so an
     earlier fault can never make a later property hold vacuously.
