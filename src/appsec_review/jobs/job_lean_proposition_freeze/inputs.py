@@ -8,6 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from appsec_review.jobs.artifacts import (
+    LEAN_CLAIM_SET,
+    LEAN_COMPONENT_CONTRACT,
+    LEAN_MODEL_MANIFEST,
+    LEAN_MODEL_PACKAGE,
+    LEAN_SNAPSHOT_INVENTORY,
+)
 from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings, PreviousRound
 from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
 from appsec_review.lean.determination.claims import Claim, ClaimSet
@@ -22,25 +29,13 @@ from appsec_review.lean.determination.reuse import earlier_claims
 from appsec_review.lean.determination.triage import ModeledComponent
 from appsec_review.lean.determination.upkeep import ClaimUpkeep, UpkeepPlan, plan_upkeep
 from appsec_review.lean.extract.library import support_digest
-from appsec_review.runtime import Artifact, JobContext
+from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import ResolvedInput
 
-_MODEL_JOB = "job_lean_model_generation"
+CONSUMES = (LEAN_CLAIM_SET, LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_PACKAGE)
+_MODEL_JOB = LEAN_MODEL_MANIFEST.job
 # Statements do not depend on the proof checker or its settings. The job that decides plans again with them.
 _NO_CHECKER = Tool("not-used-for-statements", "0", "0" * 64)
-
-
-@dataclass(frozen=True, slots=True)
-class InputArtifacts:
-    claims: Artifact
-    contract: Artifact
-    inventory: Artifact
-    manifest: Artifact
-    package: Artifact
-
-    @property
-    def all(self) -> tuple[Artifact, ...]:
-        return (self.claims, self.contract, self.inventory, self.manifest, self.package)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,15 +109,15 @@ def previous_rounds(configuration: Mapping[str, Any]) -> tuple[PreviousRound, ..
     return ModelGenerationSettings.from_mapping(job["settings"]).previous_rounds if job else ()
 
 
-def load_contracts(context: JobContext, artifacts: InputArtifacts) -> tuple[ComponentContract, ...]:
-    contracts = tuple(ComponentContract.from_mapping(row.read_json()) for row in context.inputs(artifacts.contract))
+def load_contracts(context: JobContext) -> tuple[ComponentContract, ...]:
+    contracts = tuple(ComponentContract.from_mapping(row.read_json()) for row in context.inputs(LEAN_COMPONENT_CONTRACT))
     if len({row.contract_id for row in contracts}) != len(contracts):
         raise ValueError("two published component contracts have the same ID")
     return tuple(sorted(contracts, key=lambda row: row.contract_id))
 
 
-def load_claims(context: JobContext, artifacts: InputArtifacts) -> ClaimSet | None:
-    rows = context.inputs(artifacts.claims)
+def load_claims(context: JobContext) -> ClaimSet | None:
+    rows = context.inputs(LEAN_CLAIM_SET)
     if len(rows) > 1:
         raise ValueError(f"expected one claim set, found {len(rows)}")
     return ClaimSet.from_mapping(rows[0].read_json()) if rows else None
@@ -144,12 +139,12 @@ def _modules(manifest: ModelManifest, package: Iterable[ResolvedInput]) -> dict[
     return {row.module: found[row.path, row.sha256] for row in manifest.modules}
 
 
-def load_components(context: JobContext, artifacts: InputArtifacts, contracts: tuple[ComponentContract, ...],
+def load_components(context: JobContext, contracts: tuple[ComponentContract, ...],
                     ) -> tuple[tuple[Component, ...], tuple[ComponentContract, ...]]:
-    manifests = [ModelManifest.from_mapping(row.read_json()) for row in context.inputs(artifacts.manifest)]
+    manifests = [ModelManifest.from_mapping(row.read_json()) for row in context.inputs(LEAN_MODEL_MANIFEST)]
     inventories = {row.ref: row for row in (
-        SnapshotInventory.from_mapping(item.read_json()) for item in context.inputs(artifacts.inventory))}
-    package = context.inputs(artifacts.package)
+        SnapshotInventory.from_mapping(item.read_json()) for item in context.inputs(LEAN_SNAPSHOT_INVENTORY))}
+    package = context.inputs(LEAN_MODEL_PACKAGE)
     strays = [row.manifest_id for row in manifests if row.contract not in {item.ref for item in contracts}]
     if strays:
         raise ValueError(f"model {strays[0]} belongs to no published component contract")

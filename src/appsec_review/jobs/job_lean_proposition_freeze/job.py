@@ -38,8 +38,8 @@ from .author import Author
 from .compiler import Compiler
 from .freeze import Done, Freezer
 from .inputs import (
+    CONSUMES,
     Component,
-    InputArtifacts,
     Inputs,
     load_claims,
     load_components,
@@ -175,20 +175,20 @@ def _publish(unit: UnitContext, inputs: Inputs, done: tuple[Done, ...], spent: C
     return document
 
 
-def _unit(artifacts: InputArtifacts, repository_root: Path, infer: Infer,
+def _unit(repository_root: Path, infer: Infer,
           runner_factory: Callable[..., Any] | None) -> Callable[[UnitContext], Mapping[str, Any]]:
     def freeze(unit: UnitContext) -> Mapping[str, Any]:
         job = unit.job
         settings = PropositionFreezeSettings.from_mapping(job.config.settings)
-        contracts = load_contracts(job, artifacts)
+        contracts = load_contracts(job)
         if not contracts:
             return {"terminal_status": ProducerStatus.NOT_APPLICABLE.value, "sha256": None, "gaps": []}
-        claims = load_claims(job, artifacts)
+        claims = load_claims(job)
         if claims is None:
             return {"terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value, "sha256": None, "gaps": [
                 producer_gap(GapCode.INPUT_UNAVAILABLE, "no claim set was published, so there is nothing to freeze",
                              unit_id=unit.unit_id)]}
-        components, unmodeled = load_components(job, artifacts, contracts)
+        components, unmodeled = load_components(job, contracts)
         rounds = load_rounds(repository_root, previous_rounds(resolved_configuration(job.run_root)), claims,
                              components)
         inputs = Inputs(claims, components, unmodeled, rounds)
@@ -202,55 +202,53 @@ def _unit(artifacts: InputArtifacts, repository_root: Path, infer: Infer,
     return freeze
 
 
-def _validate_output(artifacts: InputArtifacts) -> Callable[[JobContext, Mapping[str, Any] | None], None]:
-    def validate(context: JobContext, result: Mapping[str, Any] | None) -> None:
-        """Every claim has exactly one readable record, and the round items name it."""
-        if result is None:
-            raise ValueError("the job reported no result")
-        expected = result["outputs"][UNIT_ID]["sha256"]
-        frozen, unfrozen = (sorted(context.output_dir(row).glob("*.json"))
-                            for row in (LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT))
-        if expected is None:
-            if frozen or unfrozen:
-                raise ValueError("records were published without round items")
-            return
-        document = json.loads(context.output_file(LEAN_FREEZE_ROUND_ITEMS, LEAN_FREEZE_ROUND_ITEMS.pattern)
-                              .read_bytes())
-        if canonical_json_sha256(document) != expected:
-            raise ValueError("the round items changed after they were written")
-        items = FreezeRoundItems.from_mapping(document)
-        if items.run_id != context.run_id:
-            raise ValueError("the round items belong to another run")
-        records: dict[Any, Any] = {}
-        for path, kind in [*((row, FrozenProposition) for row in frozen),
-                           *((row, DeterminationResult) for row in unfrozen)]:
-            record = kind.from_mapping(json.loads(path.read_bytes()))
-            if path.stem != record.ref.sha256:
-                raise ValueError(f"{path.name} is not named after its record")
-            if isinstance(record, DeterminationResult) and (
-                    record.outcome is not Outcome.UNDECIDED or record.proposition is not None):
-                raise ValueError(f"{path.name} decides a claim, which this job must not do")
-            records[record.ref] = record
-        claims = load_claims(context, artifacts)
-        if claims is None or sorted(row.claim.id for row in items.claims) != sorted(
-                row.claim_id for row in claims.claims):
-            raise ValueError("the round items do not list every claim exactly once")
-        named = {row.record: row for row in items.claims}
-        if set(named) != set(records) or len(named) != len(items.claims):
-            raise ValueError("a claim does not have exactly one record")
-        for ref, row in named.items():
-            if records[ref].claim != row.claim or isinstance(records[ref], FrozenProposition) != (
-                    row.undecided_reason is None):
-                raise ValueError(f"the record of {row.claim.id} does not match its row")
-    return validate
+def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> None:
+    """Every claim has exactly one readable record, and the round items name it."""
+    if result is None:
+        raise ValueError("the job reported no result")
+    expected = result["outputs"][UNIT_ID]["sha256"]
+    frozen, unfrozen = (sorted(context.output_dir(row).glob("*.json"))
+                        for row in (LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT))
+    if expected is None:
+        if frozen or unfrozen:
+            raise ValueError("records were published without round items")
+        return
+    document = json.loads(context.output_file(LEAN_FREEZE_ROUND_ITEMS, LEAN_FREEZE_ROUND_ITEMS.pattern)
+                          .read_bytes())
+    if canonical_json_sha256(document) != expected:
+        raise ValueError("the round items changed after they were written")
+    items = FreezeRoundItems.from_mapping(document)
+    if items.run_id != context.run_id:
+        raise ValueError("the round items belong to another run")
+    records: dict[Any, Any] = {}
+    for path, kind in [*((row, FrozenProposition) for row in frozen),
+                       *((row, DeterminationResult) for row in unfrozen)]:
+        record = kind.from_mapping(json.loads(path.read_bytes()))
+        if path.stem != record.ref.sha256:
+            raise ValueError(f"{path.name} is not named after its record")
+        if isinstance(record, DeterminationResult) and (
+                record.outcome is not Outcome.UNDECIDED or record.proposition is not None):
+            raise ValueError(f"{path.name} decides a claim, which this job must not do")
+        records[record.ref] = record
+    claims = load_claims(context)
+    if claims is None or sorted(row.claim.id for row in items.claims) != sorted(
+            row.claim_id for row in claims.claims):
+        raise ValueError("the round items do not list every claim exactly once")
+    named = {row.record: row for row in items.claims}
+    if set(named) != set(records) or len(named) != len(items.claims):
+        raise ValueError("a claim does not have exactly one record")
+    for ref, row in named.items():
+        if records[ref].claim != row.claim or isinstance(records[ref], FrozenProposition) != (
+                row.undecided_reason is None):
+            raise ValueError(f"the record of {row.claim.id} does not match its row")
 
 
-def build_job(artifacts: InputArtifacts, *, infer: Infer = default_infer,
+def build_job(*, infer: Infer = default_infer,
               runner_factory: Callable[..., Any] | None = None, repository_root: Path = ROOT) -> Job:
-    units = (Unit(UNIT_ID, _unit(artifacts, repository_root, infer, runner_factory)),)
+    units = (Unit(UNIT_ID, _unit(repository_root, infer, runner_factory)),)
     return Job(
         JOB_ID, "lean_proposition_freeze", UnitExecutor(units).execute, units=units,
-        produces=PRODUCES, consumes=artifacts.all, target_access=TargetAccess.CHECKOUT,
+        produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.CHECKOUT,
         dispatch=DispatchClass.REVIEW_GRAPH, input_validators=(_validate_input,),
-        output_validators=(_validate_output(artifacts),), schema_identity=LEAN_FREEZE_ROUND_ITEMS.schema,
+        output_validators=(_validate_output,), schema_identity=LEAN_FREEZE_ROUND_ITEMS.schema,
     )

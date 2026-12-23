@@ -189,3 +189,13 @@ max_output_tokens = 256000
 max_queries = 0
 max_turns = 2
 timeout_seconds = 900
+
+[jobs.job_lean_proposition_freeze.settings.models.default]
+provider = "copilot-sdk"
+model = "claude-sonnet-5.5"
+reasoning = "high"
+max_input_tokens = 800000
+max_output_tokens = 256000
+max_queries = 0
+max_turns = 2
+timeout_seconds = 900

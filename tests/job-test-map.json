@@ -600,6 +600,14 @@
       "acceptance": [],
       "live": []
     },
+    "job_lean_proposition_freeze": {
+      "unit": [
+        "tests/unit/job_lean_proposition_freeze/test_contract.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_lean_formalization": {
       "unit": [
         "tests/unit/job_lean_formalization/test_lean_formalization.py",
