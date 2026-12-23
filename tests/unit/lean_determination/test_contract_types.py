@@ -18,7 +18,13 @@ from appsec_review.lean.determination.component import (
     split_name,
 )
 from appsec_review.lean.determination.identity import Dependency
-from appsec_review.lean.determination.model import FunctionCorrespondence, check_manifest
+from appsec_review.lean.determination.model import (
+    CallPlace,
+    FunctionCorrespondence,
+    ModelManifest,
+    UncheckedLimit,
+    check_manifest,
+)
 from appsec_review.lean.determination.proposition import used_assumptions
 from appsec_review.lean.determination.vocabulary import DependencyKind as K
 from tests.unit.lean_determination.examples import FACT, HOLDS, PATH, Target, buffered, closed, sha
@@ -181,3 +187,33 @@ def test_most_inputs_have_to_be_judged_before_a_model_counts_as_tested(compared:
     else:
         with pytest.raises(ValueError):
             FunctionCorrespondence.from_mapping(raw)
+
+
+def test_a_manifest_without_unchecked_limits_differs_from_one_that_found_none() -> None:
+    manifest = Target().manifest
+    rows = {row.function_id: row for row in manifest.functions}
+    limits = (UncheckedLimit(PATH, 7, None, V.LimitAccess.ADDRESS, CallPlace(None, None)),
+              UncheckedLimit(None, None, None, V.LimitAccess.WRITE, None))
+
+    def read(found: tuple[UncheckedLimit, ...] | None) -> tuple[UncheckedLimit, ...] | None:
+        given = replace(manifest, functions=tuple({**rows, "parse": replace(rows["parse"], unchecked_limits=found)}.values()))
+        assert ("unchecked_limits" in str(given.to_dict())) is (found is not None)
+        row = closed(given).function("parse")
+        assert row is not None
+        return row.unchecked_limits
+
+    assert read(None) is None and read(()) == () and read(limits) == limits
+
+
+@pytest.mark.parametrize("limits, message", [
+    ([{"source_path": PATH, "line": None}], "source_path and line are given together"),
+    ([{"source_path": None, "line": None, "column": 3}], "column requires a line"),
+    ([{"called_from": {"source_path": None, "line": 3}}], "source_path and line are given together"),
+    ([{}, {}], "must not contain duplicates"),
+])
+def test_an_unchecked_limit_names_a_whole_place_once(limits: list[dict[str, Any]], message: str) -> None:
+    raw = Target().manifest.to_dict()
+    place = {"source_path": PATH, "line": 7, "column": None, "access": "write", "called_from": None}
+    raw["functions"][0]["unchecked_limits"] = [{**place, **row} for row in limits]
+    with pytest.raises(ValueError, match=message):
+        ModelManifest.from_mapping(raw)

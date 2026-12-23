@@ -710,8 +710,7 @@ class _Runs(_Asked):
     def context(self, cid: str) -> Case:
         case = self.case(cid)
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
-        return Case(len(case.buffers), private, self.comparer.library.replaced(self.start.key), self.locate,
-                    self.comparer.unwatched([self.plan]))
+        return Case(len(case.buffers), private, self.comparer.library.replaced(self.start.key), self.locate)
 
     def use(self, site: tuple[str, int]) -> frozenset[ModelErrorKind]:
         """How the code uses an element address that the model blames."""
