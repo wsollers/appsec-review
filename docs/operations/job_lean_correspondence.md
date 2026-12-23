@@ -58,9 +58,22 @@ allocations, or when the function ends with an exception whose destructor is the
 ### Functions that call code outside the model
 
 A model has no code for a function outside it. The compiled program runs the real function, and the
-comparison records what each call read, wrote, created, released and returned. The model gets these answers in
-the same order. A different call, or a different number of calls, is a disagreement. `replaced` in the
-record lists the functions that answered and how often.
+comparison records what each call wrote, created, released and returned. The model gets these answers in
+the same order. `replaced` in the record lists the functions that answered and how often.
+
+At each call the arguments and the memory behind them must agree:
+
+- **Bytes that were never set** count too, also in local variables. If the program stored a value and the model
+  did not, that is a disagreement. A zero byte in a local variable that the model never set can be padding, which
+  the compiler may clear. Such an input is inconclusive.
+- **Pointers.** If the model does not show the block behind a pointer, for example an exception object, the
+  compiled program must not have a null pointer or another object there.
+- **The number of calls**, also before an error. Only errors that the compiled program cannot notice, such as an
+  index past the end of an array inside a structure, may stop the model after fewer calls. The model may never
+  make more calls than the program.
+
+The deliberately wrong models of such a function always include three about the outside code: its answer is off
+by one, what it writes is lost, and it gets a changed argument.
 
 Some functions are never run, because they use the network, files or time, start programs or run other code of the
 target, as `exit` does with its handlers.
@@ -113,7 +126,11 @@ The native side is an unoptimized test build and never the shipped program. Both
 source and the same compiler arguments, those of the project's own build. If these optimize, `-O0` is added
 after them, for the model and for the native side. The comparison then adds:
 
-- AddressSanitizer and UndefinedBehaviorSanitizer in one build, and MemorySanitizer in a second one.
+- AddressSanitizer and UndefinedBehaviorSanitizer in one build, and MemorySanitizer in a second one. If the model
+  stops because a value was never set, MemorySanitizer must confirm the place. If the other build stopped at
+  another error, which may have come first, the input is inconclusive.
+- A fixed pattern in all memory that was never set: new heap storage, and local variables whenever their lifetime
+  starts or ends. A byte that only one side has set is therefore visible.
 - `-D__always_inline__=__unused__`, which gives functions of the C++ library code of their own when the
   library asks for them to be compiled into their callers only.
 - A changed setting of the C++ library that compiles `std::string` into the program. The installed library
