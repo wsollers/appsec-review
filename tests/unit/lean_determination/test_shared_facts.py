@@ -197,12 +197,13 @@ def test_an_object_that_a_caller_makes_starts_with_what_the_caller_promises() ->
     assert f"True from the start: {start.statement}" in asked.request.reading
 
 
-def unreceived(name: str = "object", fact: str | None = None, apart: str | None = None) -> Target:
+def unreceived(name: str = "object", fact: str | None = None, apart: str | None = None,
+               function: str = "buffer_add") -> Target:
     """``buffer_add`` keeps the fact about an object that it does not receive."""
     condition = ExternalAssumption(
         "apart", V.AssumptionKind.CALLER_OBLIGATION, "The output is not part of a buffer.", V.Guarantor.CALLER, "serve",
         V.FormalRole.HYPOTHESIS, apart or f"separate({name}, 4, p, 64)", V.AuthorKind.HUMAN, (), ())
-    wording = FactWording("buffer_add", fact or f"u32({name}) ≤ 4", name, "apart")
+    wording = FactWording(function, fact or f"u32({name}) ≤ 4", name, "apart")
     target = buffered(keepers={"wordings": (wording,)})
     return replace(target, facts=(*target.facts, condition))
 
@@ -221,6 +222,13 @@ def test_fact_about_an_object_that_a_function_does_not_receive_is_asked_about_ev
     assert "Input object" not in reading and "object stands for every address there may be" in reading
     others = [row.statement for name, row in needs.items() if name != "buffer_add"]
     assert all(row is not None and "stands for every address" not in "\n".join(row.reading) for row in others)
+
+
+def test_function_does_not_make_a_fact_true_of_an_object_that_it_does_not_receive() -> None:
+    target = unreceived(function="buffer_new")
+    problems = {row.function_id: row.problem for row in fact_needs(
+        ("buffer-count",), target.contract, target.manifest, target.graph)}
+    assert "Buffer::Buffer does not receive object" in str(problems["buffer_new"]) and problems["buffer_add"] is None
 
 
 @pytest.mark.parametrize("changes, words", [

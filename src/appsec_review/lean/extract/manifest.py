@@ -43,6 +43,7 @@ from appsec_review.lean.determination.model import (
     VariableStart,
 )
 from appsec_review.lean.determination.outside import ends_program
+from appsec_review.lean.determination.searching import ProgramSearch, names_to_search
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -66,6 +67,7 @@ from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .limits import Limits
+from .names_used import NamesUsed
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
 from .starts import variable_starts
@@ -681,6 +683,11 @@ class _Builder:
         return code.programs(self.contract, {row.function_id: row.key for row in rows if row.key in self.graph.rows},
                              lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
 
+    def searches(self, code: NamesUsed, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramSearch, ...]:
+        """What each program uses of the names that a condition of the contract, or of a model, rules out."""
+        names = names_to_search((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
+        return code.searches(self.contract, names, {row.function_id: row.key for row in rows if row.key in self.graph.rows})
+
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         table = self.library.table((t.unit, t.symbol)) or Table()
@@ -771,7 +778,7 @@ class _Builder:
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
             error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition),
-            self.registers(t),
+            self.registers(t), self.limits.uses_stored_pointers(definition),
         )  # fmt: skip
 
     def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
@@ -886,6 +893,7 @@ def build_manifest(
     exceptions: Exceptions | None = None,
     libraries: Sequence[LinkedLibrary] = (),
     different: Mapping[Key, str] | None = None,
+    uses: NamesUsed | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -898,7 +906,8 @@ def build_manifest(
     saves reading its code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked``
     returned. ``different`` has the functions for which the build has other code than a model would describe,
     with the reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no
-    model. Without it, nothing here shows that the models describe the code of the build.
+    model. Without it, nothing here shows that the models describe the code of the build. ``uses`` searches the
+    same build for the names that a condition says no program uses. Without it, the libraries are not searched.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -961,6 +970,7 @@ def build_manifest(
         uncaught_exceptions=make.uncaught(exceptions, rows, used),
         variable_starts=starts,
         named_functions=named,
+        searches=make.searches(uses or NamesUsed(exceptions, "nobody looked at them"), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), start_modules,
                         {ids[key]: make.sites(key) for key in sorted(modeled)})

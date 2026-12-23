@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.lean.compare.descriptions import KEPT, CallChecks, applying, check_calls, lean_module, without_place
+from appsec_review.lean.compare.descriptions import KEPT, CallChecks, applying, check_calls, lean_module, lean_modules, without_place
 from appsec_review.lean.compare.judge import Case, Run, parse
 from appsec_review.lean.compare.run import read_runs
 from appsec_review.lean.determination.model import ModelVariable
@@ -153,6 +153,14 @@ def test_two_returned_values_are_passed_on_as_a_pair() -> None:
 def test_a_description_says_whether_it_leaves_out_exceptions(silent: bool) -> None:
     text = lean_module(0, described("void ()", "returns or ends"), silent)
     assert f"leavesOutThrows := {str(silent).lower()}\n" in text
+
+
+def test_descriptions_import_the_definitions_they_share() -> None:
+    texts = [described("void (ptr)", f"returns; changes arg1, {size}") for size in (1, 2)]
+    modules = lean_modules([0, 1], texts, ())
+    own, shared = [modules.pop(f"Described{n}") for n in (0, 1)], modules
+    assert shared and all(f"import {name}\n" in text for name in shared for text in own)
+    assert [text.count("def taken'") for text in (*own, *shared.values())] == [0, 0, 1]
 
 
 def test_a_truth_value_is_passed_on_as_one() -> None:

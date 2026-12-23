@@ -230,6 +230,7 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
 
 
 def test_transport_is_tool_free_and_records_usage(sdk):
+    sdk.capabilities = SimpleNamespace(limits=SimpleNamespace(max_output_tokens=128_000))
     result = copilot_sdk.send(request(), timeout_seconds=5)
     assert result.proposal == VALUE
     assert (result.input_tokens, result.output_tokens, result.cache_tokens) == (10, 20, 3)
@@ -245,6 +246,102 @@ def test_transport_is_tool_free_and_records_usage(sdk):
     assert options["model_capabilities"].limits.max_output_tokens == 200
     assert sdk.prompt["task"] == "registered guidance"
     assert sdk.closed
+
+
+def _limits(**known):
+    return SimpleNamespace(limits=SimpleNamespace(**known))
+
+
+def _reported(prompt, output):
+    from copilot.session_events import AssistantUsageData
+
+    return AssistantUsageData(model="claude-haiku-5.5", input_tokens=1, output_tokens=1,
+                              max_prompt_tokens=prompt, max_output_tokens=output)
+
+
+@pytest.mark.parametrize("model_limits,configured,sent", [
+    pytest.param({"max_prompt_tokens": 936_000, "max_output_tokens": 128_000}, (200_000, 32_768), (200_000, 32_768),
+                 id="within-the-model"),
+    pytest.param({"max_prompt_tokens": 136_000, "max_output_tokens": 64_000}, (200_000, 256_000), (136_000, 64_000),
+                 id="capped-at-the-model"),
+    pytest.param({"max_context_window_tokens": 200_000, "max_output_tokens": 64_000}, (200_000, 256_000),
+                 (136_000, 64_000), id="window-shared-with-the-output"),
+    pytest.param({"max_prompt_tokens": 936_000}, (200_000, 32_768), (200_000, None), id="unknown-output-maximum"),
+])
+def test_configured_limits_are_sent_capped_at_what_the_model_allows(sdk, model_limits, configured, sent):
+    sdk.capabilities = _limits(**model_limits)
+    copilot_sdk.send(replace(request(), max_input_tokens=configured[0], max_output_tokens=configured[1]),
+                     timeout_seconds=5)
+    limits = sdk.options["model_capabilities"].limits
+    assert (limits.max_prompt_tokens, limits.max_output_tokens) == sent
+
+
+@pytest.mark.parametrize("reported,expected", [
+    pytest.param((1000, 200), {"input": (1000, "applied"), "output": (200, "applied")}, id="applied"),
+    pytest.param((900, 100), {"input": (900, "capped"), "output": (100, "capped")}, id="model-allows-less"),
+    pytest.param((1000, 32_000), {"input": (1000, "applied"), "output": (32_000, "not_applied")}, id="fixed-higher"),
+    pytest.param((1000, None), {"input": (1000, "applied"), "output": (None, "not_applied")}, id="none-sent"),
+    pytest.param(None, {"input": (None, "unknown"), "output": (None, "unknown")}, id="nothing-reported"),
+])
+def test_call_record_says_which_limits_were_in_effect(sdk, tmp_path, reported, expected):
+    from appsec_review.inference import infer
+    from appsec_review.inference.execution import CallContext, Execution
+    from appsec_review.observability.events import PipelineLog
+
+    if reported is not None:
+        sdk.usage = False
+        sdk.session_events = (_reported(*reported),)
+    execution = Execution(timeout_seconds=30, max_calls=1, context=CallContext(
+        tmp_path, "run", "job_inference_security_review", "attempt_0001", "step", "task"))
+    execution.call(infer, request(), timeout_seconds=30)
+    want = {name: {"configured": {"input": 1000, "output": 200}[name], "in_effect": value, "status": status}
+            for name, (value, status) in expected.items()}
+    path, = (tmp_path / "data/inference-executions").rglob("*.json")
+    assert json.loads(path.read_bytes())["model_limits"] == want
+    done, = [event for event in PipelineLog(tmp_path).read()[0] if event["event_type"] == "MODEL_CALL_COMPLETED"]
+    assert done["details"]["model_limits"] == want
+
+
+def test_output_limit_the_runtime_cannot_apply_is_dropped_and_recorded(sdk, monkeypatch):
+    import copilot
+    from copilot.session_events import SessionErrorData
+
+    sdk.capabilities = _limits(max_prompt_tokens=936_000, max_output_tokens=128_000)
+    message = "Execution failed: Output token limit 32000 exceeds the advertised maximum of 200 tokens"
+
+    class FixedOutput(copilot.CopilotClient):
+        async def create_session(self, **options):
+            session = await super().create_session(**options)
+            if options["model_capabilities"].limits.max_output_tokens is not None:
+                async def refuse(_prompt, *, timeout):
+                    options["on_event"](SimpleNamespace(agent_id=None, data=SessionErrorData(message=message)))
+                    raise RuntimeError(f"Session error: {message}")
+                session.send_and_wait = refuse
+            return session
+
+    monkeypatch.setattr(copilot, "CopilotClient", FixedOutput)
+    sdk.usage = False
+    sdk.session_events = (_reported(1000, 32_000),)
+    result = copilot_sdk.send(request(), timeout_seconds=30)
+    assert result.proposal == VALUE
+    assert (sdk.session_count, sdk.sends, sdk.starts) == (2, 1, 1)
+    assert result.model_limits["output"] == {"configured": 200, "in_effect": 32_000, "status": "not_applied"}
+
+
+def test_prompt_over_the_limit_reports_its_size_and_the_limit(sdk):
+    from copilot.session_events import SessionErrorData
+    from appsec_review.inference.errors import PromptLimitExceeded
+
+    message = "Execution failed: Request exceeds the model's prompt budget after reserving output (1400 tokens; limit 1000)"
+    sdk.capabilities = _limits(max_prompt_tokens=936_000, max_output_tokens=128_000)
+    sdk.session_events = (SessionErrorData(message=message),)
+    sdk.failure = RuntimeError(f"Session error: {message}")
+    with pytest.raises(PromptLimitExceeded) as refused:
+        copilot_sdk.send(request(), timeout_seconds=5)
+    error = refused.value
+    assert (error.code, error.tokens, error.cap, error.dimension) == ("model_token_cap", 1400, 1000, "input")
+    assert error.model_limits["input"] == {"configured": 1000, "in_effect": 1000, "status": "applied"}
+    assert error.model_limits["output"]["status"] == "unknown"
 
 
 def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
