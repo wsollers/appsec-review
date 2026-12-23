@@ -151,7 +151,7 @@
     },
     "function_fingerprint": {
       "type": "object",
-      "description": "Digests leave out paths, line numbers and debug data. start_line and end_line may be missing only when compiler_generated is true, and source_path only when they are missing too. A row with outside set is never target code. unit is set only when the linkage name alone is ambiguous; callees then use linkage_name@unit.",
+      "description": "Digests leave out paths, line numbers and debug data. start_line and end_line may be missing only when compiler_generated is true, and source_path only when they are missing too. A row with outside set is never target code. unit is set only when the linkage name alone is ambiguous; callees then use linkage_name@unit. interface_sha256 covers the types of the parameters, the result and the variables that the function uses, following pointers once; a missing one is unknown, never equal.",
       "additionalProperties": false,
       "required": [
         "linkage_name",
@@ -270,6 +270,13 @@
         },
         "has_indirect_calls": {
           "type": "boolean"
+        },
+        "interface_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     },

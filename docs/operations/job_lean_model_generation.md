@@ -339,6 +339,43 @@ code could be such a caller.
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
 
+### What happened to each function
+
+The list `functions` in the same file has one row for each function of the target that the component has
+now or had in its previous round. The table above says which records still count. This list says what
+changed in the source:
+
+| `change` | Meaning |
+| --- | --- |
+| `unchanged` | Its code, the types it works on and everything it calls are the same. It may have moved to other lines. |
+| `changed` | One of these is different, or it cannot be told. `causes` and `reason` say what. |
+| `added` | The previous build does not have it. |
+| `removed` | The build does not have it any more. If another function may be its new name, `reason` says so. |
+| `newly_refused` | It had a model and has none now. `reason` starts with what the translator cannot model. |
+| `newly_modeled` | It is in the previous round without a model and has one now. |
+
+| Cause | What is different |
+| --- | --- |
+| `representation` | its own compiled code |
+| `types` | the layout of a type in its code |
+| `interface` | the type of a parameter, its result or a variable it uses, including members and enumeration values |
+| `build` | the compiler or its options |
+| `callee` | a function it calls, directly or through others. `changed_callees` names up to 10. |
+| `pointer_call` | the functions that a call through a pointer can reach |
+| `normalization` | how inventories describe code, so nothing can be compared |
+
+- **Calls through a pointer:** the inventory does not say which function such a call reaches, so any other
+  function whose address is taken puts the caller in doubt. It is `unchanged` only if it has the same model
+  as before, because the model covers the functions that the call can reach. Otherwise it is `changed`.
+  `summary.json` counts these functions apart, as `changed:pointer_call`.
+- **Copies of library functions:** the inventory can choose another compiled copy of a library function
+  when a file is added. If the copy has the same content, its callers are unchanged.
+- **Older rounds:** a round saved before inventories had `interface_sha256` does not say which types a
+  function used. All its functions count as changed once, with the cause `interface`.
+- **New code outside the components:** `new_functions_outside_components` in `summary.json` lists the
+  functions of the target that the previous rounds did not have and that no contract names. A gap names
+  the first 20.
+
 ## Settings
 
 | Setting | Meaning |
@@ -402,6 +439,7 @@ full error.
 | --- | --- | --- |
 | `input_unavailable` with `no usable contract is for target` | The run's target name begins with the target name of some contracts, but is not the same. No model is published. | Set [`target`](#settings) to the name in the contracts if it is the same target. |
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
+| `producer_reported_gap` with `that the previous round did not have` | The target has new functions that no component names. | Read `new_functions_outside_components` in `summary.json`. Add those that matter to a contract. |
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
@@ -453,7 +491,7 @@ folder name.
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
 | `lean_model_package` | `<component>/**/*.lean`: the models and the `CxxModel` library they import |
 | `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
-| `lean_model_round_items` | `<component>/model-round-items.json`: the table above |
+| `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
 | `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |
 
 `capture/` has the IR and the exact command of every file. `lean/` has the compiled modules.
@@ -461,7 +499,8 @@ folder name.
 `summary.json` has one row for each component. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the
 build contains more than once. The contract then has to say which `unit` it means. Its `not_modeled`
-lists the contract functions without a model, with the reason and `blocked_by`.
+lists the contract functions without a model, with the reason and `blocked_by`. Its `since_previous_round`
+counts the functions by what happened to them, and is null without a previous round.
 
 <!-- generated:begin job=job_lean_model_generation -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
