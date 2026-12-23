@@ -1,0 +1,145 @@
+"""A small C-like language, and a compiler and a Lean for it that need no container.
+
+Each line of a source file is one function of one argument: ``low and 1``, ``next call low``,
+``print call puts``, or ``wait asm``. A file whose first word is ``error`` does not compile.
+"""
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+import hashlib
+from pathlib import Path
+from typing import Any
+
+from appsec_review.jobs.cpp_index_scopes import IndexScope
+from appsec_review.jobs.job_lean_model_generation.job import LeanTools
+from appsec_review.jobs.job_lean_model_generation.project import (
+    Project, compile_project, open_project, origins_of,
+)
+from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool
+from appsec_review.lean.determination.inventory import CallGraph
+from appsec_review.lean.extract.capture import Capture, CapturedUnit
+from appsec_review.lean.extract.inventory import Program, build_inventory
+from appsec_review.lean.extract.manifest import draft_contract
+from appsec_review.lean.extract.regions import SourceRegions
+from appsec_review.lean.runner import LeanCommandOutcome
+from tests.unit.job_lean_model_generation.harness import scope_of
+
+COMMIT, TARGET, PROFILE = "a" * 40, "example/packets", "debug"
+IMAGE = OutsideSource("build-image:1", hashlib.sha256(b"image").hexdigest())
+LEAN = Tool("lean", "Lean (version 4.37.1)", hashlib.sha256(b"lean").hexdigest())
+HEAD = """target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-linux-gnu"
+"""
+DEBUG = """!llvm.dbg.cu = !{{!0}}
+!llvm.module.flags = !{{!2}}
+!0 = distinct !DICompileUnit(language: DW_LANG_C11, file: !1, producer: "clang", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)
+!1 = !DIFile(filename: "/target/{path}", directory: "/target")
+!2 = !{{i32 2, !"Debug Info Version", i32 3}}
+!3 = !DISubroutineType(types: !4)
+!4 = !{{!5, !5}}
+!5 = !DIBasicType(name: "unsigned int", size: 32, encoding: DW_ATE_unsigned)
+"""
+
+
+def compiled_form(path: str, text: str) -> str:
+    """The front-end IR of one source file."""
+    rows = [(line, *words.split(maxsplit=2)) for line, words in enumerate(text.splitlines(), 1) if words.strip()]
+    here = {name for _, name, *_ in rows}
+    body, debug = [HEAD], [DEBUG.format(path=path)]
+    for line, name, kind, *rest in rows:
+        scope, place = 100 + 2 * line, 101 + 2 * line
+        steps = {
+            "and": lambda: f"  %r = and i32 %x, {rest[0]}, !dbg !{place}\n",
+            "call": lambda: f"  %r = call i32 @{rest[0]}(i32 noundef %x), !dbg !{place}\n",
+            "asm": lambda: f'  %r = call i32 asm "nop", "=r,r"(i32 %x), !dbg !{place}\n',
+        }
+        body.append(f"define dso_local i32 @{name}(i32 noundef %x) !dbg !{scope} {{\nentry:\n{steps[kind]()}"
+                    f"  ret i32 %r, !dbg !{place}\n}}\n")
+        debug.append(f'!{scope} = distinct !DISubprogram(name: "{name}", scope: !1, file: !1, line: {line}, type: !3, '
+                     f"scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)\n"
+                     f"!{place} = !DILocation(line: {line}, column: 1, scope: !{scope})\n")
+    outside = sorted({rest[0] for _, _, kind, *rest in rows if kind == "call"} - here)
+    body.extend(f"declare i32 @{name}(i32 noundef)\n" for name in outside)
+    return "\n".join([*body, *debug])
+
+
+@dataclass
+class FakeNative:
+    image: OutsideSource = IMAGE
+
+    def capture(self, project: Project, work: Path) -> Capture:
+        units = {}
+        for number, unit in enumerate(project.units):
+            text = (project.source_root / unit.path).read_text("utf-8")
+            if text.startswith("error"):
+                units[unit.path] = CapturedUnit(unit.path, unit.argv, unit.directory, None, None, text.strip())
+                continue
+            ir = work / f"{number:04d}.ll"
+            ir.write_text(compiled_form(unit.path, text), "utf-8")
+            digest = hashlib.sha256(ir.read_bytes()).hexdigest()
+            units[unit.path] = CapturedUnit(unit.path, unit.argv, unit.directory, digest, ir, "")
+        return Capture(project.source_root, {"clang++-18": "clang version 18"}, units,
+                       {str(host): target for host, target in project.mounts.items()})
+
+    def regions(self, captured: Capture, work: Path) -> SourceRegions:
+        return SourceRegions({}, tuple(sorted(path for path, unit in captured.units.items() if unit.error)))
+
+
+@dataclass
+class FakeLean:
+    """Accepts every module, except those whose text contains a word of ``refuse``."""
+
+    refuse: Collection[str] = ()
+    compiled: list[str] = field(default_factory=list)
+    tool_id: str = "tool-lean"
+
+    def lean_flags(self) -> tuple[str, ...]:
+        return ("-DmaxHeartbeats=1",)
+
+    def execute(self, argv: Sequence[str], *, target_mount_dir: Path, scratch_dir: Path,
+                environment: Mapping[str, str]) -> LeanCommandOutcome:
+        for level in sorted((scratch_dir / "build").glob("level-*")):
+            for name in level.read_text().split():
+                text, out = (scratch_dir / f"{name}.lean").read_text(), scratch_dir / "out" / name
+                self.compiled.append(name)
+                if any(word in text for word in self.refuse):
+                    out.with_name(out.name + ".failed").touch()
+                    out.with_name(out.name + ".log").write_text("type mismatch")
+                    continue
+                out.with_name(out.name + ".olean").write_text(text)
+                want = out.with_name(out.name + ".want").read_text()
+                out.with_name(out.name + ".stamp").write_text(f"{want}\n{hashlib.sha256(text.encode()).hexdigest()}\n")
+        return LeanCommandOutcome(True, "succeeded", 0, "", "", None)
+
+
+def lean(runner: FakeLean | None = None, tool: Tool = LEAN) -> Any:
+    return lambda _repository, _run, _settings, _folder: LeanTools(runner or FakeLean(), tool)
+
+
+def project_in(case: Path, files: Mapping[str, str], flags: Sequence[str] = (), build: str = "built") -> IndexScope:
+    """An accepted project with one compile command for each file, and one generated file in its build folder."""
+    for name, text in files.items():
+        path = case / "source" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    (case / "build").mkdir(parents=True)
+    (case / "build" / "config.h").write_text(build, encoding="utf-8")
+    commands = [{"target_path": name, "directory": "/scratch/build",
+                 "arguments": ["clang", *flags, "-c", f"/scratch/source/{name}"]} for name in files]
+    return scope_of(case, commands)
+
+
+def scopes(files: Mapping[str, str], flags: Sequence[str] = (), unavailable: Mapping[str, str] | None = None) -> Any:
+    return lambda run_root: (None, [project_in(run_root / "data" / "case", files, flags)], unavailable or {})
+
+
+def contract_for(folder: Path, files: Mapping[str, str], entries: Collection[str], name: str = "packets") -> dict[str, Any]:
+    """A contract without assumptions for the functions ``entries`` of a project."""
+    project = open_project(project_in(folder / "draft", files), folder / "draft-tool-io")
+    program = Program(compile_project(FakeNative(), project, folder / "draft-work"))
+    snapshot = SnapshotRef.from_mapping({"target": TARGET, "snapshot_id": COMMIT, "content_algorithm": None,
+                                         "content_sha256": None, "git_sha": COMMIT})
+    graph = CallGraph(build_inventory(program, snapshot, PROFILE, origins_of(project, IMAGE), "draft"))
+    keys = [key for key, row in graph.rows.items() if row.linkage_name in entries and row.outside is None]
+    return draft_contract(name, "Packet helpers", snapshot, PROFILE, graph, keys).to_dict()

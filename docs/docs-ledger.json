@@ -585,6 +585,14 @@
       "subsystem": "code intelligence"
     },
     {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/architecture/ddnet-udp-components.md",
+      "reason": "Components, contracts and modeling limits of the DDNet UDP stack for generated Lean models.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "architecture",
@@ -2662,6 +2670,14 @@
       "kind": "operations",
       "path": "docs/operations/job_lean_history.md",
       "reason": "Canonical operational job contract for job_lean_history.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/job_lean_model_generation.md",
+      "reason": "Canonical operational job contract for job_lean_model_generation.",
       "subsystem": "scanners and evidence collection"
     },
     {

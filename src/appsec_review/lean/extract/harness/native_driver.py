@@ -86,15 +86,25 @@ def layout(binary: str) -> tuple[dict[int, set[str]], list[int]]:
     return functions, sorted(calls)
 
 
+def installed(library: str) -> bool:
+    """Whether the image can link ``-l<name>``. Clang prints a path only for a file it finds."""
+    names = [f"lib{library.removeprefix('-l')}.{kind}" for kind in ("so", "a")]
+    return any(run(["clang++-18", f"-print-file-name={name}"], ".")[1].strip() != name for name in names)
+
+
 def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
-    """Compile the target units and link them with the runtime. Returns an error record on failure."""
+    """Compile the target units and link them with the runtime. Returns an error record on failure.
+
+    A library the image lacks is left out. Code that needs it then calls address zero, and those cases
+    count as failed."""
     objects = []
-    for item in request["units"]:
+    for n, item in enumerate(request["units"]):
         out = str(Path(f"{name}-{item['output']}").resolve())
         code, text = run([*item["argv"], *sanitize, "-c", "-o", out], item["cwd"])
         if code:
             return {"error": f"native build of {item['name']} failed", "detail": text}
-        edits = ["--redefine-sym", "main=lx_target_main"]
+        # Units of different programs can be linked together, and each has its own main.
+        edits = ["--redefine-sym", f"main=lx_target_main_{n}"]
         edits += [f"--globalize-symbol={s}" for s in item["globalize"]]
         code, text = run(["objcopy", *edits, out], ".")
         if code:
@@ -104,7 +114,7 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
         ["clang++-18", "-std=gnu++17", "-O1", "-g", "-fno-omit-frame-pointer", sanitize[0],
          "-I.", "-c", request["runtime"], "-o", f"{name}-runtime.o"],
         ["clang++-18", "-no-pie", *sanitize[:2], "-Wl,--unresolved-symbols=ignore-all", "-o", name, *objects,
-         f"{name}-runtime.o", *request["libraries"]],
+         f"{name}-runtime.o", *filter(installed, request["libraries"])],
     ):
         code, text = run(argv, ".")
         if code:

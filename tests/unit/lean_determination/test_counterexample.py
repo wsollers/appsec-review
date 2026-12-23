@@ -99,6 +99,9 @@ some:                                             ; preds = %entry
 """
 #: The model of the source with ``n + 1024`` as the index.
 FAR = IR.replace("  %idxprom = zext i32 %n to i64", "  %far = add i32 %n, 1024, !dbg !20\n  %idxprom = zext i32 %far to i64", 1)
+#: The model of the source with ``peer(row, n)`` as the index. No unit defines ``peer``.
+PEER = IR.replace("  %idxprom = zext i32 %n to i64", "  %m = call i32 @peer(ptr noundef %row, i32 noundef %n), !dbg !20\n"
+                  "  %idxprom = zext i32 %m to i64", 1).replace("!llvm.dbg.cu", "declare i32 @peer(ptr, i32)\n\n!llvm.dbg.cu", 1)
 STATEMENT = LeanStatement("Determination.T", "Determination.T.statement", ("CxxModel", "Model.row"), "-- the statement")
 
 Words = tuple[int, int]  # bytes in the buffer after the pointer, and n
@@ -222,8 +225,8 @@ def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K =
                               source_path=UNIT, start_line=start, end_line=end)
                       for name, start, end in (("item", 1, 3), ("last_item", 5, 8)))
     contract = replace(target.contract, functions=(
-        ContractFunction("item", role, "item", "item", UNIT, 1, 3, ()),
-        ContractFunction("last_item", FunctionRole.ENTRY, "last_item", "last_item", UNIT, 5, 8, ())))
+        ContractFunction("item", role, "item", "item", None, UNIT, 1, 3, ()),
+        ContractFunction("last_item", FunctionRole.ENTRY, "last_item", "last_item", None, UNIT, 5, 8, ())))
     entries = (Entry("last_item", (UNIT, "last_item"), replace(STATEMENT, module="Determination.L",
                                                                constant="Determination.L.statement")),) if entry else ()
     return Question(comparer(tmp, **settings), (UNIT, "item"), row, frozen, functions[:1], contract, entries)
@@ -377,10 +380,11 @@ def test_assumptions_are_contradictory_only_when_lean_proves_it(tmp_path: Path) 
 def test_assumptions_count_as_satisfied_only_when_every_situation_happens(tmp_path: Path) -> None:
     missed = search(question(tmp_path / "a", occurs="10"), FEW)
     assert missed.assumptions is Assumptions.SITUATION_NOT_REACHED
-    assert missed.satisfiability is not None and not missed.satisfiability.satisfiable
+    assert missed.satisfiability is not None
+    assert (missed.satisfiability.satisfiable, missed.satisfiability.exercised) == (True, False)
     assert set(missed.exercised) == {"normal return", "situation 0"}
     reached = search(question(tmp_path / "b", occurs="11"), FEW)
-    assert reached.satisfiability is not None and reached.satisfiability.satisfiable
+    assert reached.satisfiability is not None and reached.satisfiability.exercised
     assert set(reached.exercised) == {"normal return", "situation 0", "situation 1"}
     assert all([v.name for v in values] == ["row", "n", "case"] for values in reached.exercised.values())
 
@@ -415,7 +419,8 @@ def test_a_failure_of_an_internal_function_is_replayed_from_an_entry(tmp_path: P
     result = search(question(tmp_path, entry=True), FEW)
     example = result.counterexample
     assert example is not None and example.native is not None
-    assert (example.native.level, example.native.reproduced) == (ReproductionLevel.COMPONENT_ENTRY, True)
+    assert (example.native.level, example.native.started_at, example.native.reproduced) == (
+        ReproductionLevel.COMPONENT_ENTRY, "last_item", True)
     assert "Called from last_item with row = " in example.native.observation
     assert {example.log_sha256, example.native.log_sha256} <= {C._digest(file) for file in result.files}
 
@@ -485,6 +490,18 @@ def test_a_variant_without_the_claimed_failure_gives_no_check(tmp_path: Path, co
     result = sensitivity(question(tmp_path, **{"lean": careful, **settings}), replace(FEW, edits=2))
     assert result.check is None
     assert {a.result for a in result.attempts} == {why}
+
+
+def test_a_function_that_calls_code_outside_the_model_gives_only_reasons(tmp_path: Path, compiled: Any) -> None:
+    compiled(FAR)  # the edit removes the outside call, so the variant itself could be run
+    asked = question(tmp_path)
+    project = Project()
+    project.add_unit(UNIT, PEER)
+    asked.comparer.library = Library(project)
+    found, varied = search(asked, FEW), sensitivity(asked, FEW)
+    assert "calls peer" in found.reason
+    assert (found.counterexample, found.as_claimed, found.satisfiability, varied.check) == (None, False, None, None)
+    assert varied.attempts and all("calls peer" in a.detail for a in varied.attempts)
 
 
 # -- edits

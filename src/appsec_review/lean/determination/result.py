@@ -61,7 +61,17 @@ class ProofEvidence:
 
 @dataclass(frozen=True, slots=True)
 class NativeReproduction:
+    """One run of the compiled code.
+
+    ``started_at`` is the contract function that was called, or for ``program`` the outside
+    interface the input came through. ``setup`` names the contract assumptions about state,
+    configuration or call order that the run put in place itself. ``reproduced`` also means that
+    the inputs met the preconditions of the function the run started at.
+    """
+
     level: ReproductionLevel
+    started_at: str
+    setup: tuple[str, ...]
     reproduced: bool
     observation: str
     binary_sha256: str
@@ -70,10 +80,27 @@ class NativeReproduction:
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> NativeReproduction:
         read = Fields(raw, where)
-        result = cls(read.enum("level", ReproductionLevel), read.boolean("reproduced"), read.text("observation"),
+        result = cls(read.enum("level", ReproductionLevel), read.identifier("started_at"),
+                     read.scalars("setup", "identifier"), read.boolean("reproduced"), read.text("observation"),
                      read.sha256("binary_sha256"), read.sha256("log_sha256"))
         read.done()
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class RunUse:
+    """What a decision owes to where its native run started, besides the statement itself."""
+
+    entry: str | None = None
+    setup: tuple[str, ...] = ()
+    program: bool = False
+
+    @classmethod
+    def of(cls, native: NativeReproduction | None) -> RunUse:
+        if native is None or native.level is ReproductionLevel.FUNCTION_HARNESS:
+            return cls()
+        program = native.level is ReproductionLevel.PROGRAM
+        return cls(None if program else native.started_at, tuple(sorted(native.setup)), program)
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,19 +137,26 @@ class Counterexample:
 
 @dataclass(frozen=True, slots=True)
 class SatisfiabilityCheck:
-    """An input that meets every precondition and hypothesis, so the statement is not vacuous."""
+    """Inputs that show the statement is not vacuous.
+
+    ``satisfiable`` says that one meets every precondition and hypothesis. ``exercised`` says that
+    such an input also reaches the situation the statement is about, for example the guarded effect.
+    """
 
     proposition_sha256: str
     satisfiable: bool
+    exercised: bool
     inputs: tuple[NamedValue, ...]
     log_sha256: str
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> SatisfiabilityCheck:
         read = Fields(raw, where)
-        result = cls(read.sha256("proposition_sha256"), read.boolean("satisfiable"),
+        result = cls(read.sha256("proposition_sha256"), read.boolean("satisfiable"), read.boolean("exercised"),
                      read.items("inputs", NamedValue.from_mapping, limit=256), read.sha256("log_sha256"))
         read.done()
+        if result.exercised and not result.satisfiable:
+            raise ValueError(f"{where} cannot reach the situation without an input that is allowed")
         return result
 
 
@@ -172,9 +206,10 @@ class AssumptionUse:
 
 @dataclass(frozen=True, slots=True)
 class CheckUse:
-    """The independent answer about the statement or one assumption, or none when it was not asked.
+    """The independent answer about one subject, or none when it was not asked.
 
-    It is the judgement of the model named in ``record``, never a person's approval.
+    It is the judgement of the model named in ``record``, never a person's approval. Input limits
+    have the answer ``cannot_tell`` without a record when nothing is known to call the function.
     """
 
     subject: CheckSubject
@@ -189,7 +224,8 @@ class CheckUse:
                      read.optional("answer", lambda name: read.enum(name, CheckAnswer)),
                      read.optional("record", lambda name: read_ref(read, name)))
         read.done()
-        if (result.answer is None) != (result.record is None):
+        by_rule = result.subject is CheckSubject.INPUT_LIMITS and result.answer is CheckAnswer.CANNOT_TELL
+        if (result.answer is None) != (result.record is None) and not by_rule:
             raise ValueError(f"{where} requires answer and record together")
         return result
 
@@ -386,6 +422,14 @@ class DeterminationResult(Document):
             raise ValueError("a carried result must repeat the previous decision at no cost")
         if self.basis is DecisionBasis.RECHECKED and self.outcome is Outcome.UNDECIDED:
             raise ValueError("an undecided result has no evidence to recheck")
+
+    @property
+    def run_use(self) -> RunUse:
+        """Empty unless the decision rests on a native run, so a refutation never depends on input limits."""
+        used = RunUse.of(self.counterexample.native if self.counterexample else None)
+        if used == RunUse() and self.undecided_reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
+            return RunUse(entry=self.undecided_subject)
+        return used
 
     @property
     def level(self) -> CorrespondenceLevel:
