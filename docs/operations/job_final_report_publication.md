@@ -318,6 +318,9 @@ it was.
 - Findings undecided for the same reason, in one group with the text of the reason once.
 - For each refuted finding, the statement and what it rests on, in separate groups: proved, judged by an
   agent, described functions of the target, and libraries that are assumed to work as documented.
+- For each refuted finding that relies on a proof about an object, that this takes for granted that no memory
+  error happened earlier in the same run of the program. Nobody checks that. If Lean confirmed a memory
+  error in the same program, the page names it there. The decision stays as it is.
 - Links to the records behind each decision. They stay inside the run folder.
 - Findings that were refuted only because the reported input never arrives, as an agent judged. The code
   may well fail on that input. The page counts them and marks each one, because the decision is wrong if

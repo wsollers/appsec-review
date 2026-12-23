@@ -101,6 +101,59 @@ def test_a_refutation_shows_its_statement_and_each_kind_of_support() -> None:
     assert "<summary>The statement in Lean</summary>" in text
 
 
+ERROR = V.StandingAssumption.NO_EARLIER_MEMORY_ERROR.text
+V2 = data.anchor_of("V-2")
+TAKEN_FOR_GRANTED = "Of these, taking for granted that no memory error happened earlier"
+
+
+def with_second(run: Run, **changes: Any) -> Run:
+    """``full_run()`` with a changed confirmation of ``V-2``."""
+    packet, *others = run.bundles
+    results = tuple(replace(row, **{name: change(getattr(row, name)) for name, change in changes.items()})
+                    if row.claim.id == "V-2" else row for row in packet.results)
+    return replace(run, bundles=(replace(packet, results=results), *others))
+
+
+def test_a_refutation_with_a_proof_about_an_object_says_what_that_takes_for_granted() -> None:
+    text = page(decisions(full_run()))
+    basis = section(text, "Refuted").split("**What it rests on**")[1].split("<details>")[0]
+    assert f"and checked by nobody:** {ERROR}\n" in basis
+    assert (f"  - Confirmed memory error in the same program (`server`): [V-2](#{V2}) (out of bounds read). "
+            "Whether that can happen before the code of this finding runs was not examined. It does not change "
+            "the decision.") in basis
+    assert (text.count(ERROR), count(text, TAKEN_FOR_GRANTED)) == (1, "1")
+    limits = section(text, "Refuted").split("**What it rests on**")[0]
+    assert "memory error" not in limits and "V-2" not in limits
+
+
+def test_a_refutation_without_a_proof_about_an_object_takes_nothing_for_granted() -> None:
+    target = Target()
+    first, second = claim(target), claim(target, claim_id="V-2", title="Read past the end of a short reply")
+    one, two = freeze(target, first), freeze(target, second)
+    text = page(decisions(make_run(target, (first, second), (Decided(target, (
+        refuted(target, first, one), confirmed(target, second, two)), (one, two)),), ())))
+    assert ERROR not in text and "Confirmed memory error" not in text
+    assert count(text, TAKEN_FOR_GRANTED) == "0"
+
+
+@pytest.mark.parametrize(("programs", "kind", "expected"), [
+    (("server",), V.ModelErrorKind.INVALID_FREE, f"in the same program (`server`): [V-2](#{V2}) (invalid free)"),
+    ((), V.ModelErrorKind.INVALID_FREE, "where the records do not say whether it is the same program: "
+                                        f"[V-2](#{V2}) (invalid free)."),
+    (("client",), V.ModelErrorKind.INVALID_FREE, None),
+    (("server",), V.ModelErrorKind.SIGNED_OVERFLOW, None),
+    (("server",), None, None),
+], ids=("same", "unknown", "other", "arithmetic", "property"))
+def test_only_confirmed_memory_errors_that_can_be_in_the_same_program_are_named(
+        programs: tuple[str, ...], kind: V.ModelErrorKind | None, expected: str | None) -> None:
+    run = with_second(full_run(), build=lambda build: replace(build, programs=programs),
+                      counterexample=lambda shown: replace(shown, model_error=kind))
+    text = section(page(decisions(run)), "Refuted")
+    assert ERROR in text
+    assert ("Confirmed memory error" in text) == (expected is not None)
+    assert expected is None or f"Confirmed memory error {expected}" in text
+
+
 def test_a_finding_that_is_not_real_only_because_its_input_never_arrives_says_so() -> None:
     target = Target()
     first, second = claim(target), claim(target, claim_id="V-2")

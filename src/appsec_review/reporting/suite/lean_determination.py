@@ -30,12 +30,21 @@ from appsec_review.lean.determination.vocabulary import (
     AssumptionSupport,
     DependencyKind,
     Guarantor,
+    ModelErrorKind,
     Outcome,
     RemainingEffect,
     UndecidedReason,
 )
 
 from ..lean_marks import NO_DECISION, FindingMark, LeanMarks, LeanReportError
+
+#: Failures in which code reads, writes or frees memory wrongly. A broken rule of a called function counts,
+#: because the record does not say whether that function then touches memory it must not.
+MEMORY_ERRORS = frozenset({
+    ModelErrorKind.OUT_OF_BOUNDS_READ, ModelErrorKind.OUT_OF_BOUNDS_WRITE, ModelErrorKind.NULL_DEREFERENCE,
+    ModelErrorKind.DANGLING_POINTER, ModelErrorKind.INVALID_FREE, ModelErrorKind.UNINITIALIZED_READ,
+    ModelErrorKind.CALLEE_PRECONDITION,
+})
 
 
 class Ground(StrEnum):
@@ -130,6 +139,17 @@ class FindingDecision:
     def limits(self) -> tuple[str, ...]:
         return limits_of(self.result)
 
+    @property
+    def programs(self) -> frozenset[str]:
+        """The programs that contain the claimed code. Empty when the records do not say."""
+        return frozenset(self.result.build.programs if self.result.build else ())
+
+    @property
+    def memory_error(self) -> ModelErrorKind | None:
+        """The memory error that a confirmation reproduced."""
+        shown = self.result.counterexample if self.result.outcome is Outcome.CONFIRMED else None
+        return shown.model_error if shown and shown.model_error in MEMORY_ERRORS else None
+
     def function_name(self, key: str) -> str:
         return self.function_names.get(key, key)
 
@@ -203,6 +223,13 @@ class LeanDecisions:
     @property
     def refutations(self) -> RefutationCount:
         return RefutationCount.of(row.result for row in self.findings)
+
+    def memory_errors_beside(self, row: FindingDecision) -> tuple[
+            tuple[FindingDecision, ...], tuple[FindingDecision, ...]]:
+        """The confirmed memory errors in a program of this finding, and those whose program is not known to differ."""
+        found = [other for other in self.findings if other.memory_error]
+        return (tuple(other for other in found if other.programs & row.programs),
+                tuple(other for other in found if not (other.programs and row.programs)))
 
     @property
     def libraries(self) -> Mapping[LibraryCopy, int]:
