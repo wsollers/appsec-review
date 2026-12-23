@@ -431,6 +431,32 @@ def test_a_ruled_out_input_is_accepted_only_by_a_yes_to_both_questions(
     assert found["by_passed_by"]["on_a_rare_path"]["accepted"] == accepted
 
 
+def test_refutations_on_facts_about_objects_are_listed_beside_memory_findings_of_the_same_program() -> None:
+    def about(key: str, real: bool, program: str, *, memory: bool = False) -> Label:
+        return label(key, real, programs=frozenset({program}), memory=memory)
+
+    fact = {"object_facts": True}
+    rows = (
+        case(about=about("A", False, "one"), pipeline=says_refuted("A", **fact)),
+        case(about=about("B", True, "one"), pipeline=says_refuted("B", **fact)),
+        case(about=about("C", True, "one", memory=True), pipeline=undecided("C"), sanitizers=says_confirmed("C")),
+        case(about=about("D", False, "two"), pipeline=says_refuted("D", **fact)),
+        case(about=about("E", True, "two", memory=True), pipeline=undecided("E")),
+        case(about=about("F", True, "three", memory=True), pipeline=says_refuted("F", **fact)),  # Alone in its program.
+        case(about=about("G", False, "three"), pipeline=says_refuted("G"), cbmc=says_confirmed("G")))
+    found = score([FindingSet("L", "demo", "fix_history", 0, rows, {})])
+    shown = found["refutations"][0]["object_facts"]["certain"]
+    assert {name: (row["count"], row["of"]) for name, row in shown.items()} == {
+        "object_facts": (2, 4), "others": (0, 1), "confirmed": (1, 2), "real": (1, 3)}
+    assert [row["object_facts"] for row in found["wrong_refutations"]] == [True, True]
+    plain = [replace(row, answers={name: replace(said, object_facts=False) for name, said in row.answers.items()})
+             for row in rows]
+    other = score([FindingSet("L", "demo", "fix_history", 0, tuple(plain), {})])
+    assert (found["verdicts"], found["safety"]) == (other["verdicts"], other["safety"])
+    title = "Refutations that rest on a fact about an object"
+    assert [title in render({**row, "corrections": []}) for row in (found, other)] == [True, False]
+
+
 def test_answer_cannot_say_callers_rule_out_the_input_without_naming_callers() -> None:
     with pytest.raises(ValueError, match="without judged_callers"):
         Answer.from_mapping({"finding_id": "F", "outcome": "refuted", "callers_rule_out_input": True}, "cbmc")
@@ -736,6 +762,7 @@ def test_bundle_refutation_that_rests_on_a_proved_fact_is_read_without_problems(
     whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
     found = answers_from_parts("list-1", [[whole]], LISTED).rows["V-1"]
     assert (found.outcome, found.assumptions, found.problems, found.judged_callers) == ("refuted", YES, (), True)
+    assert found.object_facts
 
 
 def test_bundle_shows_a_duty_that_may_be_object_state_as_an_unsupported_assumption() -> None:
@@ -1061,7 +1088,9 @@ def files(tmp_path: Path) -> Path:
     """A root with one published list, and a private folder with its labels and answers."""
     root, private = tmp_path / "root", tmp_path / "private"
     keys = ("F-1", "F-2")
-    listed = write(root / "data/lists/r0.json", {"findings": [{"finding_id": key} for key in keys]})
+    listed = write(root / "data/lists/r0.json", {"findings": [
+        {"finding_id": key, "snapshot_id": "v1", "cwe": cwe, "locations": [{"path": f"{folder}/a.cpp"} for folder in folders]}
+        for key, cwe, folders in zip(keys, ("CWE-787", "CWE-125"), (("src",), ("src", "app")), strict=True)]})
     labels = write(private / "labels.json", {"schema": LABELS_SCHEMA, "list_id": "L-r0", "labels": [
         {"finding_id": key, "label": name, "certainty": sure, "stratum": "in_scope", "key": key}
         for key, name, sure in zip(keys, ("real", "not_real"), ("certain", "judgment"), strict=True)]})
@@ -1098,6 +1127,8 @@ def test_harder_cases_do_not_take_the_second_agents_evidence_as_their_own(
     manifest = json.loads((files / "private/manifest.json").read_text(encoding="utf-8"))
     sets, disagreements = load_sets(manifest, files / "private", files / "root", ())
     assert sets[0].cases[1].label.evidence_kind == kind
+    assert [(row.label.memory, sorted(row.label.programs)) for row in sets[0].cases] == [
+        (True, ["demo/v1/src"]), (False, ["demo/v1/app", "demo/v1/src"])]
     assert disagreements == {"L-r0": 1}
 
 

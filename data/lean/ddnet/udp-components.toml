@@ -527,14 +527,12 @@ guarantor = "operating_system"
 repeated = "differs"
 statement = """`fclose` ends an open stream, releases its `FILE` object and returns 0 or `EOF`, which is -1. The object is
 released even if it returns `EOF`. A `FILE` of the GNU C library has 216 bytes and is the start of a block from malloc.
-While the stream is open, the upper half of its first four bytes is 0xFBAD. This covers a stream for a regular file, in a
-process without a limit on the size of files. With another stream or with such a limit, writing the rest can end the
-program."""
+While the stream is open, the upper half of its first four bytes is 0xFBAD. A failed write of the rest can end the program
+with a signal instead (SIGPIPE, SIGXFSZ)."""
 why = """C standard library (C17 7.21.5.1), and the GNU C library of the build for the `FILE` object. io_close calls it
-(src/base/io.cpp:226-229). CNetBase::CloseLog closes the two files of the network log with it, which the engine creates
-(engine.cpp:33-53)."""
-refs = ["src/base/io.cpp:226-229", "src/engine/shared/network.cpp:517-532", "src/engine/shared/engine.cpp:33-53"]
-lean = """returns; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF;
+(src/base/io.cpp:226-229). CNetBase::CloseLog closes the two files of the network log with it (network.cpp:517-532)."""
+refs = ["src/base/io.cpp:226-229", "src/engine/shared/network.cpp:517-532"]
+lean = """returns or ends; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF;
 changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1"""
 
 # ------------------------------------------------------------- how a deployed DDNet can differ from this build
