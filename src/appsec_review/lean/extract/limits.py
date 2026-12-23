@@ -17,8 +17,10 @@ member is the end of the memory, which the model checks. ``Limits.checked`` uses
 parameters. It holds only if the contract says nothing about bytes outside the object, which
 ``determination/member_bounds.py`` has to check.
 
-A call out of the model can use everything around a pointer that it gets. A call through a pointer is
-one only if a function that an assumption describes, or a library rule, can be behind it. A modeled
+A call out of the model can use everything around a pointer that it gets, unless the contract describes
+the function. A result then covers only calls that the description fits, and the function is taken to use
+just the memory that the description names, see ``outside_uses.py``. Each of these ranges has to stay in
+the part that its pointer was formed from. A call through a pointer is a call out of the model only if a function that an assumption describes, or a library rule, can be behind it. A modeled
 function there has places of its own. At every other address the model may do anything at all, so no
 proof covers a call that can reach one.
 
@@ -33,12 +35,14 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property, reduce
 from math import inf, isinf
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from . import contracts
 from .library import Key, Library
 from .llir import Instr, IRSyntaxError, Layout, Type, Value
 from .loops import Fixed, distance, runs
+from .outside_uses import ENDING, Range, Uses
 from .pointees import HINT, Declared, Pointees, Types, empty
 from .ssa import Phi, callee_name, promote
 from .statics import GlobalData
@@ -158,6 +162,9 @@ class Deferred:
 
 
 Path = tuple[tuple[str, float, float], ...]
+#: What the contract says about functions outside the model, by name and the type they are called with.
+Described = Mapping[tuple[str, str], Uses]
+UNDESCRIBED: Described = MappingProxyType({})
 #: A register, or an address that is known without running the code.
 Operand = str | Reach
 
@@ -191,8 +198,10 @@ class Step:
     kind: str = ""
     dbg: int | None = None
     target: Key | None = None
-    #: The type of the function that a call through a pointer expects.
+    #: The type of the function that a call out of the model or through a pointer expects.
     type: str = ""
+    #: The function that a call out of the model leads to.
+    symbol: str = ""
     arguments: tuple[Argument, ...] = ()
     #: Set if callers can decide about the access.
     deferred: Deferred | None = None
@@ -607,7 +616,12 @@ class _Reader:
             self.add("through", *given, dst=result, dbg=ins.dbg, type=call_type(ins))
             return
         if target is None:
-            self.add("outside", *given, dst=result, dbg=ins.dbg)
+            told = tuple(
+                self.told(v, x, at) for v, x, at in zip(a, given, ins.info["attrs"], strict=True)
+            )
+            symbol, ends = self.p.outside_name(self.key[0], name), self.t.ends_program(name, ins)
+            self.add("outside", *given, dst=result, kind="ends" if ends else "", dbg=ins.dbg,
+                     type=call_type(ins), symbol=symbol, arguments=told)  # fmt: skip
             return
         passed = tuple(
             self.argument(v, at, types[k] if k < len(types) else None)
@@ -622,6 +636,15 @@ class _Reader:
             return Argument()
         left = self.t.member_limit(self.plain(v))
         return Argument(self.own_pointer(v), self.operand(v), self.standing(v, target), inf if left is None else left)
+
+    def told(self, v: Value, x: Operand, attrs: dict[str, Any]) -> Argument:
+        """What a call out of the model says about one parameter, whose pointer counts as ``x`` if nothing
+        tells how much of it is used."""
+        if v.ty[0] == "int":
+            return Argument(high=self.length(v))
+        if v.ty != ("ptr",) or "byval" in attrs or "sret" in attrs:
+            return Argument(at=x)
+        return Argument(at=self.operand(v), standing=self.standing(v, None))
 
     def own_number(self, v: Value) -> int | None:
         """The parameter of this function that the number ``v`` is."""
@@ -905,6 +928,18 @@ class Limits:
         at = value(a.at)
         return (at if a.standing is None or size <= a.standing[0] else at.part(a.standing[1])).covers(size)
 
+    @staticmethod
+    def fits(row: Range, call: Step, value: Callable[[Operand], Reach], given: list[Reach]) -> bool:
+        """Whether memory that a function outside the model uses stays in the part that the argument points into."""
+        a = call.arguments[row.argument]
+        size = row.constant + sum(times * call.arguments[n].high for n, times in row.lengths)
+        if isinf(size):
+            return not given[row.argument].limited
+        at = value(a.at)
+        if a.standing is not None and (row.offset < 0 or row.offset + size > a.standing[0]):
+            at = at.part(a.standing[1])
+        return at.moved(row.offset, row.offset).covers(size)
+
     def run(
         self,
         key: Key,
@@ -915,14 +950,17 @@ class Limits:
         results: dict[Key, _Cell],
         loose: bool,
         strict: bool,
+        described: Described,
     ) -> _Outcome:
         steps = self.body(key)
         returned = [reduce(Reach.join, (results[k].value for k in self.targets(s, root)), NOTHING) for s in steps]
         away = [s.op == "outside" or (s.op == "through" and s.type in self.leaving(root)) for s in steps]
         inside = tuple((x, out) for s, x, out in zip(steps, returned, away, strict=True) if s.op in ("call", "through"))
-        known = (key, loose, strict, params, memory, text, inside)
+        uses = [None if strict or s.op != "outside" else ENDING if s.kind == "ends" else described.get((s.symbol, s.type))
+                for s in steps]  # fmt: skip
+        known = (key, loose, strict, params, memory, text, inside, tuple(uses) if any(uses) else None)
         if known not in self._known:
-            self._known[known] = self._run(key, steps, params, memory, text, returned, away, loose, strict)
+            self._known[known] = self._run(key, steps, params, memory, text, returned, away, uses, loose, strict)
         return self._known[known]
 
     def _run(
@@ -934,6 +972,7 @@ class Limits:
         text: Reach,
         returned: list[Reach],
         away: list[bool],
+        uses: list[Uses | None],
         loose: bool,
         strict: bool,
     ) -> _Outcome:
@@ -955,10 +994,19 @@ class Limits:
             It can get one as an argument or find one in memory through any pointer it gets."""
             return any(x.limited for x in given) or (memory.limited and any(x != NOTHING for x in given))
 
+        def leaves(s: Step, use: Uses | None, given: list[Reach]) -> bool:
+            """Whether a call that is ``exposed`` may leave a part, as far as the description tells."""
+            if use is None or (use.memory and memory.limited):
+                return True
+            named = {row.argument for row in use.ranges}
+            return any(x.limited and n not in named for n, x in enumerate(given)) or not all(
+                self.fits(row, s, value, given) for row in use.ranges
+            )
+
         changed = True
         while changed:
             changed = False
-            for s, back, out in zip(steps, returned, away, strict=True):
+            for s, back, out, use in zip(steps, returned, away, uses, strict=True):
                 new: Reach | None = None
                 values = [value(x) for x in s.src]
                 if s.op in ("join", "give"):
@@ -978,18 +1026,19 @@ class Limits:
                     new = (UNKNOWN if strict else OUTSIDE).join(back)
                     if out and exposed(values):
                         new = UNKNOWN
-                        stored.add(UNKNOWN)
+                        if leaves(s, use, values) or (use is not None and use.stores):
+                            stored.add(UNKNOWN)
                 if s.dst is not None and new is not None:
                     changed |= cells.setdefault(s.dst, _Cell()).add(new)
         calls: list[tuple[Key, tuple[Reach, ...]]] = []
         touched: list[tuple[int | None, str]] = []
         left: list[tuple[Deferred, int | None]] = []
         later = () if loose else self.deferred(key)
-        for s, out in zip(steps, away, strict=True):
+        for s, out, use in zip(steps, away, uses, strict=True):
             values = [value(x) for x in s.src]
             if s.op == "touch" and s.deferred not in later and not values[0].covers(s.size):
                 touched.append((s.dbg, s.kind))
-            elif out and exposed(values):
+            elif out and exposed(values) and leaves(s, use, values):
                 touched.append((s.dbg, "outside_call"))
             elif s.op == "call":
                 assert s.target is not None
@@ -1013,38 +1062,44 @@ class Limits:
                 found[n] = t.size
         return found
 
-    def checked(self, key: Key) -> tuple[list[Place], dict[int, int]]:
+    def checked(self, key: Key, described: Described = UNDESCRIBED) -> tuple[list[Place], dict[int, int]]:
         """The unchecked accesses if some parameters point to one whole object each, and these parameters.
 
-        Each parameter that is named takes a place off the list."""
+        Each parameter that is named takes a place off the list. ``described`` has the functions outside the
+        model whose description every proof about ``key`` has to fulfil."""
         key = self.library.canonical(key)
-        found = self.places(key)
+        found = self.places(key, None, described)
         own = self.objects(key) if found else {}
-        fewer = self.places(key, own) if own else found
+        fewer = self.places(key, own, described) if own else found
         if not _sites(fewer) < _sites(found):
             return found, {}
         for n in tuple(own):
             others = {k: size for k, size in own.items() if k != n}
-            if _sites(self.places(key, others)) == _sites(fewer):
+            if _sites(self.places(key, others, described)) == _sites(fewer):
                 own = others
         return fewer, own
 
-    def places(self, key: Key, own: Mapping[int, int] | None = None) -> list[Place]:
+    def places(
+        self, key: Key, own: Mapping[int, int] | None = None, described: Described = UNDESCRIBED
+    ) -> list[Place]:
         """The unchecked accesses in ``key`` and in everything it calls.
 
         ``own`` has the parameters of ``key`` that point to one whole object, with its size."""
-        return self._places(self.library.canonical(key), strict=False, own=own)
+        return self._places(self.library.canonical(key), strict=False, own=own, described=described)
 
     def uses_stored_pointers(self, key: Key) -> bool:
         """Whether ``key``, or anything it calls, may access memory through a pointer that it reads from memory,
         makes from a number, or gets from outside the model.
 
         All other accesses go through an argument of ``key``, the name of a variable, or what the code creates itself.
+        What a contract says about functions outside the model makes no difference here.
         Releasing memory is no access. An unchecked access counts, because nothing is certain about its pointer."""
         key = self.library.canonical(key)
         return bool(self._places(key, strict=False) or self._places(key, strict=True))
 
-    def _places(self, key: Key, strict: bool, own: Mapping[int, int] | None = None) -> list[Place]:
+    def _places(
+        self, key: Key, strict: bool, own: Mapping[int, int] | None = None, described: Described = UNDESCRIBED
+    ) -> list[Place]:
         closure = self.library.closure(key)
         nodes = dict(self.reached(key, key))
         table = self.library.table(key)
@@ -1068,7 +1123,7 @@ class Limits:
             changed = False
             for node in order:
                 params = tuple(c.value for c in given[node])
-                out = self.run(node, key, params, memory.value, text.value, results, node in loose, strict)
+                out = self.run(node, key, params, memory.value, text.value, results, node in loose, strict, described)
                 outcomes[node] = out
                 changed |= results[node].add(out.result) | memory.add(out.memory) | text.add(out.text)
                 for target, values in out.calls:
