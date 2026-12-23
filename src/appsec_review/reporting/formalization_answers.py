@@ -282,14 +282,17 @@ class _Run:
             row.depends_on for part in bundles for row in part.correspondences if row.ref in tested))
             for row in rows if row.kind in (DependencyKind.CHECKER, DependencyKind.SETTINGS, DependencyKind.ENVIRONMENT)}
         proved = {use.proof for part in everything for use in part.facts if use.proof and use.problem is None}
-        checker = result.proof.checker if result.proof else next(
-            (row.proof.checker for part in bundles for row in part.fact_proofs if row.ref in proved and row.proof), Tool(
-                next((row.subject for row in result.depends_on if row.kind is DependencyKind.CHECKER), "none"), "",
-                digests.get(DependencyKind.CHECKER, "")))
+        proofs = [*([result.proof] if result.proof else ()),
+                  *(row.proof for part in bundles for row in part.fact_proofs if row.ref in proved and row.proof)]
+        checker = next((row.checker for row in proofs), Tool(
+            next((row.subject for row in result.depends_on if row.kind is DependencyKind.CHECKER), "none"), "",
+            digests.get(DependencyKind.CHECKER, "")))
+        library = next((row.library_sha256 for row in proofs if row.library_sha256), None)
         states = {name: DecisionState(
             part.contract, part.manifest, self.graphs[name], {row.function_id: row for row in part.correspondences},
             checker, digests.get(DependencyKind.SETTINGS, ""), digests.get(DependencyKind.ENVIRONMENT, ""),
-            self.checks[name], index_facts(part.fact_proofs, checker)) for name, part in self.bundles.items()}
+            self.checks[name], index_facts(part.fact_proofs, checker, library), proof_library_sha256=library)
+            for name, part in self.bundles.items()}
         return replace(states.pop(contract_id), others=states)
 
     def assumed(self, contract_id: str, result: DeterminationResult) -> Iterable[

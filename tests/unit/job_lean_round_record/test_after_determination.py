@@ -86,7 +86,7 @@ def test_a_decision_is_kept_over_three_runs(tmp_path: Path) -> None:
         assert saved.status["terminal_status"] == "SUCCEEDED" and saved.run.record.complete
         assert saved.where == {"V-1": "packet", "V-2": "packet"}
         bundle, = saved.rounds
-        assert set(bundle.sources) == {row.proof.proof_source_sha256 for row in ran.results.values()}
+        assert set(bundle.sources) == {key for row in ran.results.values() for key in row.proof.source_sha256s}
         assert not bundle.moves
 
 

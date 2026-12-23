@@ -1112,7 +1112,7 @@ def score_manifest(path: Path, root: Path) -> dict[str, Any]:
     corrections = manifest.get("corrections", [])
     sets, disagreements = load_sets(manifest, path.parent, root)
     shown = {item.list_id for item in sets}
-    exposures = [row for row in _load(root / REGISTRY_PATH)[0].get("exposures", []) if row["list_id"] in shown]
+    exposures = [row for row in _load(root / REGISTRY_PATH)[0].get("exposures", []) if row["list_id"] in {*shown, "all"}]
     result = {"schema": SCORE_SCHEMA, "second_label_disagreements": disagreements, "corrections": corrections,
               "exposures": exposures,
               "no_result": [{"list_id": known["list_id"], **{name: row[name] for name in ("run_id", "no_result")}}
