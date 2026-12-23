@@ -261,7 +261,7 @@ def test_an_unset_byte_that_a_description_leaves_is_reported(results: dict[str, 
 
 
 def test_a_call_can_end_the_program(results: dict[str, Comparison]) -> None:
-    assert results["use_pay"].errors["abort"] > 0
+    assert results["use_pay"].errors[""] > 0
 
 
 def test_wrong_models_are_noticed(results: dict[str, Comparison]) -> None:

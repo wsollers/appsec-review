@@ -325,7 +325,11 @@ def same_memory(
             elif start == 0 or name[0] == "f":
                 raise NotLinked(name[2:])
         elif name not in model.regions:
-            return None  # A stack or exception block, which neither side prints.
+            # The model prints no stack or exception block. Natively, a stack address is in no block.
+            there = native.regions.get(n[0]) if n else None
+            if there is None or there.stack or not there.live:
+                return None
+            return f"{where}: native has a block for this pointer, the model does not"
         if n is None:
             return f"{where}: model has a pointer, native does not"
         if off != n[1]:
