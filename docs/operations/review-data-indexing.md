@@ -190,7 +190,7 @@ can share those flags and remain graph producers. Feed snapshots are external ac
 maintenance does not need to publish a completed instance in every review run.
 
 The producer-consumer matrix distinguishes `available`, `supplied` and observed `read`
-identities across all 51 registered jobs, including CBMC, disabled graph jobs, maintenance and
+identities across all 60 registered jobs, including CBMC and ESBMC, disabled graph jobs, maintenance and
 internal transactions; `cited` remains unknown because framework reads do not attest model
 reasoning. Only eligible producers enter the publication-stage audit.
 See [job input contracts](../architecture/job-input-contracts.md) for missing/partial policies.

@@ -253,8 +253,8 @@
 \vspace{7mm}
 
 \noindent
-\statcard{54}{Registered semantic jobs\\(48 enabled in dev graph)}{evidence-accent}\hfill
-\statcard{51}{Enabled catalog images\\(4 base, 11 build, 36 tool)}{result-accent}\hfill
+\statcard{60}{Registered semantic jobs\\(49 enabled in dev graph)}{evidence-accent}\hfill
+\statcard{52}{Enabled catalog images\\(4 base, 11 build, 37 tool)}{result-accent}\hfill
 \statcard{31}{Bounded retrieval tools\\(in-process + MCP stdio)}{response-accent}\hfill
 \statcard{17}{Shipped model profiles\\(4 Claude CLI, 13 Copilot SDK)}{feedback-accent}
 
@@ -330,7 +330,7 @@ Companion documents: \code{docs/developer-guide.pdf} (repository engineering ref
     \rowcolor{panel} \textbf{\color{brand}Goal} & \textbf{\color{brand}Start Here} & \textbf{\color{brand}Key Topics Covered} \\
     \midrule
     Understand the platform \& guarantees & Sec.\ \ref{sec:problem}--\ref{sec:arch} & Six architectural invariants, 6-stage pipeline, immutable run store, three-cohort AI review \\
-    Check language \& analyzer coverage & Sec.\ \ref{sec:tooling} & 51 enabled container images, 19 analyzer families, 14 ecosystems, 31 bounded retrieval tools \\
+    Check language \& analyzer coverage & Sec.\ \ref{sec:tooling} & 52 enabled container images, 19 analyzer families, 14 ecosystems, 31 bounded retrieval tools \\
     Pick a runtime model profile & Sec.\ \ref{sec:profiles} & All 17 profiles, tri-family \code{copilot-prod-neon} / \code{hybrid} routing, \code{ship\_blocking} distinctness \\
     Set up a host for the first time & Sec.\ \ref{sec:day1} & Linux/WSL2 \code{ext4} custody, auth isolation, image build/pin/sign, feed sync, Dagster bootstrap \\
     Launch, monitor, or recover a review & Sec.\ \ref{sec:day2} & Target prep, Dagster \& CLI launch, live dashboard, source freeze, topological job restart \\
@@ -408,10 +408,10 @@ Engineering and security teams face two opposite failure modes when reviewing la
 
 \subsection{Registered Job Inventory and Dispatch Boundaries}
 
-The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{54 semantic jobs} across three dispatch classes:
+The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{60 semantic jobs} across three dispatch classes:
 
 \begin{itemize}
-  \item \textbf{\code{review\_graph} (52 jobs; 48 enabled in the dev recipe, 4 opt-in):} The \code{wave1\_review} DAG follows each job's \code{Artifact} declarations and scheduling barriers. The opt-in jobs are \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} (\code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}) and \code{job\_lean\_history}.
+  \item \textbf{\code{review\_graph} (58 jobs; 49 enabled in the dev recipe, 9 opt-in):} The \code{wave1\_review} DAG follows each job's \code{Artifact} declarations and scheduling barriers. The opt-in jobs are \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} (\code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}), \code{job\_lean\_history}, \code{job\_lean\_claim\_intake}, \code{job\_lean\_model\_generation}, \code{job\_lean\_correspondence}, \code{job\_lean\_proposition\_freeze} and \code{job\_lean\_statement\_check}. \code{job\_esbmc\_analysis} is on by default; \code{--no-esbmc} or \code{APPSEC\_REVIEW\_ESBMC=false} leaves it out.
   \item \textbf{\code{internal\_transaction} (1 job):} \code{job\_build\_iteration} executes bounded internal build-probe iterations on behalf of project build discovery rather than as a standalone top-level review node.
   \item \textbf{\code{maintenance} (1 job):} \code{job\_third\_party\_data\_sync} refreshes offline NVD, CISA KEV, OSV, EPSS, MITRE CWE/CAPEC/ATT\&CK, Grype, and \code{cve-bin-tool} snapshots (nightly at \code{00:00 UTC} under Dagster or on demand via \code{appsec-review run job\_third\_party\_data\_sync --trigger manual}).
 \end{itemize}
@@ -463,7 +463,7 @@ Figure~\ref{fig:pipeline-flow} shows the six sequential pipeline stages from con
 
     \node[sbox=result-accent] (s3) at (-4.3, -2.95) {
       {\fontsize{8.0}{9.8}\selectfont\bfseries\color{result-accent}Stage 3: Analyze \& Formalize}\\[2pt]
-      \code{tree\_sitter\_ast} (AST+CFG) $\to$ \code{change\_context}; \code{lean\_formalization} (async SHA-256 excerpt check + \code{coverage.md} + \code{tool-lean} \code{.olean} cache); \code{evidence\_collection}; \code{artifact\_security}; \code{binary\_evidence}; \code{cpp\_compiled} $\to$ \code{clang\_static}, \code{cpp\_symbol\_index}, \code{post\_build\_security}; \code{codeql\_analysis} $\to$ opt-in \code{cbmc\_analysis}; \code{dependency\_intelligence}
+      \code{tree\_sitter\_ast} (AST+CFG) $\to$ \code{change\_context}; \code{lean\_formalization} (async SHA-256 excerpt check + \code{coverage.md} + \code{tool-lean} \code{.olean} cache); \code{evidence\_collection}; \code{artifact\_security}; \code{binary\_evidence}; \code{cpp\_compiled} $\to$ \code{clang\_static}, \code{cpp\_symbol\_index}, \code{post\_build\_security}; \code{codeql\_analysis} $\to$ \code{esbmc\_analysis}, opt-in \code{cbmc\_analysis}; \code{dependency\_intelligence}
     };
 
     \node[sbox=evidence-accent] (s4) at (4.3, -2.95) {
@@ -551,7 +551,7 @@ Before inference workers launch, Stage 4 builds explicit architectural and contr
     % Cohort 2 & 3
     \node[box=result-accent, text width=7.55cm] (c2) at (-4.1, -2.55) {
       \textbf{\color{result-accent}Cohort 2: Lane A (\code{lead\_review})}\\[2pt]
-      Corroborated SAST, CodeQL, CSA, Infer, CBMC, SCA reachability, CI + med/low exploration reserve $\to$ \code{red\_team\_analyst}
+      Corroborated SAST, CodeQL, CSA, Infer, ESBMC/CBMC, SCA reachability, CI + med/low exploration reserve $\to$ \code{red\_team\_analyst}
     };
     \node[box=feedback-accent, text width=7.55cm] (c3) at (4.1, -2.55) {
       \textbf{\color{feedback-accent}Cohort 3: Lane B (\code{hunt\_review})}\\[2pt]
@@ -623,7 +623,7 @@ missing and unknown describe metadata only, not proof or source equivalence.
 
 \subsection{Container Image Catalog Overview}
 
-\code{containers/catalog.toml} declares \textbf{68 entries} (\textbf{51 enabled runtime images} across \code{base} (\code{4}), \code{buildenv} (\code{11}), and \code{tool} (\code{36}, including manual \code{tool-lean}), plus \textbf{17 non-enabled migration and deferral entries} across \code{replacement} (\code{8}), \code{redesign} (\code{4}), \code{build-asset} (\code{1}, \code{audit-doc-convert} deferred), and \code{retired} (\code{4})), built networkless (\code{--network none}) after hash-pinned asset verification via \code{containers/build.py} (Table~\ref{tab:catalog-overview}).
+\code{containers/catalog.toml} declares \textbf{69 entries} (\textbf{52 enabled runtime images} across \code{base} (\code{4}), \code{buildenv} (\code{11}), and \code{tool} (\code{37}, including manual \code{tool-lean} and \code{tool-esbmc}), plus \textbf{17 non-enabled migration and deferral entries} across \code{replacement} (\code{8}), \code{redesign} (\code{4}), \code{build-asset} (\code{1}, \code{audit-doc-convert} deferred), and \code{retired} (\code{4})), built networkless (\code{--network none}) after hash-pinned asset verification via \code{containers/build.py} (Table~\ref{tab:catalog-overview}).
 
 \begin{table}[htbp]
   \centering
@@ -634,7 +634,7 @@ missing and unknown describe metadata only, not proof or source equivalence.
     \midrule
     \code{base} & 4 & \code{base-ubuntu}, \code{base-python}, \code{base-php}, \code{base-jre} --- pinned shared OS and language runtime bases \\
     \code{buildenv} & 11 & \code{buildenv-native-toolchain}, \code{audit-buildenv-cpp}, \code{audit-buildenv-msvc}, \code{audit-buildenv-rust-wasm}, \code{audit-buildenv-dotnet}, \code{audit-buildenv-go}, \code{audit-buildenv-java}, \code{audit-buildenv-php}, \code{audit-buildenv-python}, \code{audit-buildenv-typescript}, \code{audit-buildenv-android} --- isolated hermetic build and compiler-capture environments \\
-    \code{tool} & 36 & Security scanners, compilers/AST extractors, \code{tool-lean} (Lean 4.37.1 + \code{lean4checker} + Mathlib \code{.olean} cache) and \code{tool-cbmc} formal verifiers, decompilers, \code{tool-exe-viewer} (\code{peelf\_viewer} v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer \\
+    \code{tool} & 37 & Security scanners, compilers/AST extractors, \code{tool-lean} (Lean 4.37.1 + \code{lean4checker} + Mathlib \code{.olean} cache), \code{tool-esbmc} and \code{tool-cbmc} formal verifiers, decompilers, \code{tool-exe-viewer} (\code{peelf\_viewer} v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer \\
     Out-of-catalog CodeQL & Local & Built via \code{containers/tools/codeql/build-source-image.sh} on Linux/WSL from hash-verified GitHub CodeQL CLI, extractors, coding-standard packs, and custom graph-export queries \\
     \bottomrule
   \end{tabularx}
@@ -674,7 +674,8 @@ missing and unknown describe metadata only, not proof or source equivalence.
   \textbf{Clang Static Analyzer \& Tidy} & \code{tool-clang-static-analysis} & \code{job\_clang\_static\_analysis} & Enabled & Path-sensitive Clang Static Analyzer + \code{clang-tidy} bugprone/security/CERT diagnostics (\code{clang\_static\_observations}) \\
   \textbf{C/C++ Symbol Index} & \code{tool-clangd-indexer} & \code{job\_cpp\_symbol\_index} & Enabled & Build-accurate \code{clangd} definitions, references, call hierarchy, and macro/type relations (\code{clangd\_symbols}) \\
   \textbf{Lean 4 Formalization \& Finding Check} & \code{tool-lean} (\code{manual}, Lean 4.37.1, \code{lean4checker}, Mathlib \code{.olean}) & \code{job\_lean\_formalization}, \code{job\_lean\_finding\_verification} & Enabled (\code{NOT\_APPLICABLE} w/o \code{formalization/}) & Python \code{check-sources.sh} SHA-256 excerpt check, \code{coverage.md} scope/fidelity map, sealed \code{.olean} cache, \code{COUNTEREXAMPLE\_CHECKED} witnesses, \code{SOURCE\_PROPERTY\_PROVEN} vs.\ \code{MODEL\_PROVEN} verdicts \\
-  \textbf{Bounded Model Checking} & \code{tool-cbmc} & \code{job\_cbmc\_analysis} & \textbf{Disabled} (opt-in: \code{--cbmc}) & Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (\code{cbmc\_results}) \\
+  \textbf{Bounded Model Checking (C, modern C++)} & \code{tool-esbmc} (\code{manual}, ESBMC 8.9) & \code{job\_esbmc\_analysis} & Enabled (a gap w/o the image; off: \code{--no-esbmc}) & Finding-seeded checks of single C and C++ functions: counterexample candidates, and bounded passes with their bounds, branches reached, stubs and known false-pass conditions (\code{esbmc\_results}) \\
+  \textbf{Bounded Model Checking (C, C++98)} & \code{tool-cbmc} & \code{job\_cbmc\_analysis} & \textbf{Disabled} (opt-in: \code{--cbmc}) & Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (\code{cbmc\_results}) \\
   \textbf{Sanitizer Build Readiness} & \code{buildenv-native-toolchain} / \code{audit-buildenv-cpp} & \code{job\_sanitizer\_build} & Enabled & Isolated \code{ASan}/\code{UBSan} native rebuild verification and ELF instrumentation inventory (\code{sanitizer\_build\_index}; never executes binaries) \\
   \textbf{Debug Symbol Indexing} & Build LLVM readers / \code{tool-native-cpp} & \code{job\_debug\_symbol\_indexing} & Enabled & Build-bound DWARF and native PDB symbol/address/inlining tables (\code{normalized\_symbols}) \\
   \textbf{Headless Binary Dissection \& Flows} & \code{tool-exe-viewer} (\code{peelf\_viewer} v1.1.0) & \code{job\_post\_build\_security\_assessment}, \code{job\_detailed\_finding\_report} & Enabled & Offline \code{--clr}, \code{--rtti}, \code{--trace-to} (\code{peelf\_trace/1}), and \code{--dissect} (\code{peelf\_dissection/1}) first-party \code{BINARY\_FUNCTION} indexing, \code{M*} rows, \code{PocBrief} \code{compiled\_functions}, remediation binary facts, Club \code{module\_binary\_dissection}, \code{binary-evidence} skill routing, and \code{3b}/\code{3c} diagrams \\
@@ -711,7 +712,7 @@ missing and unknown describe metadata only, not proof or source equivalence.
   \bottomrule
   \endlastfoot
 
-  \textbf{C / C++ (Linux)} & \code{project\_build} + \code{language\_build} + \code{sanitizer\_build} (\code{compile\_commands}) & Semgrep, OpenGrep, SEI CERT, Cppcheck & \code{cpp} + CERT + graph & Tree-sitter, \code{clangd}, Clang AST, LLVM IR, Alt.\ CPG (+ opt-in SVF/Joern) & CSA, \code{clang-tidy}, Infer, opt-in CBMC (\code{--cbmc}), DWARF, Blint, \code{cve-bin-tool}, Native SBOM & Clang AST policy + object/\code{-fsyntax-only} replay \\
+  \textbf{C / C++ (Linux)} & \code{project\_build} + \code{language\_build} + \code{sanitizer\_build} (\code{compile\_commands}) & Semgrep, OpenGrep, SEI CERT, Cppcheck & \code{cpp} + CERT + graph & Tree-sitter, \code{clangd}, Clang AST, LLVM IR, Alt.\ CPG (+ opt-in SVF/Joern) & CSA, \code{clang-tidy}, Infer, ESBMC, opt-in CBMC (\code{--cbmc}), DWARF, Blint, \code{cve-bin-tool}, Native SBOM & Clang AST policy + object/\code{-fsyntax-only} replay \\
   \textbf{C / C++ (Windows MSVC)} & Opt-in commissioned Windows MSVC worker & Semgrep, OpenGrep, SEI CERT, Cppcheck & \code{cpp} (when captured) & Tree-sitter AST/CFG, Alt.\ CPG & Native PDB symbols (\code{--compiler-target msvc}), PE Blint & Static/lexical checks (or Linux Clang unit) \\
   \textbf{Java / Kotlin (JVM)} & Gradle \& Maven (\code{jvm\_build\_actions} + bytecode) & Semgrep, OpenGrep, CERT, PMD, SpotBugs, MobSFScan & \code{java} + graph & Tree-sitter AST/CFG, Alt.\ CPG & Archive/JAR indexing, SCA call reachability & Lexical policy + blinded semantic review \\
   \textbf{Python} & Isolated \code{python} buildenv + wheel/venv & Semgrep, OpenGrep & \code{python} + graph & Tree-sitter AST/CFG, Alt.\ CPG & Python \code{ast} syntax check + SCA reachability & Python AST check + blinded semantic review \\
@@ -942,6 +943,9 @@ scripts/review-start.sh --profile copilot-carbon-prod --target appsec-multi-vuln
 # Optional: enable CBMC bounded model checking (--cbmc) or skip it per run (--no-cbmc):
 scripts/stack-restart.sh --profile copilot-prod-hybrid --cbmc
 scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln --cbmc
+
+# ESBMC is on by default; leave it out of one run:
+scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln --no-esbmc
 \end{lstlisting}
 \end{codepanel}
 
