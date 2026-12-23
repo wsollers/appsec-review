@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from appsec_review.container_runtime.executor import ImageUnavailableError
+from appsec_review.jobs.job_lean_model_generation.other_code import side
 from appsec_review.jobs.job_lean_model_generation.other_projects import (
     Files,
     OtherProject,
@@ -23,6 +24,7 @@ from appsec_review.lean.determination.inventory import CodeLines
 from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.determination.other_builds import OtherBuild
 from appsec_review.lean.extract import library
+from appsec_review.lean.extract.inventory import Origins
 from tests.unit.job_lean_model_generation import fakes
 from tests.unit.job_lean_model_generation.fakes import FakeNative, cmake
 from tests.unit.job_lean_model_generation.harness import Outcome, scope_of
@@ -257,6 +259,14 @@ UNKNOWN_FILE = ("not_compared", "it calls SSL_write, and it is not known which l
 def test_a_library_call_is_the_same_only_with_the_same_library_file(
         jobs: Bench, main: Sequence[LinkedLibrary], other: Sequence[LinkedLibrary], result: tuple[str, str | None]) -> None:
     assert signed(jobs, "sign call SSL_write\n", main, other) == result
+
+
+def test_a_system_root_stands_only_for_a_library_that_is_not_known(tmp_path: Path) -> None:
+    _, graph = fakes.compiled(tmp_path, CODE)
+    built = side(graph, LIBC, Origins(tmp_path, {"/": IMAGE, "/sysroot": OutsideSource("the sysroot folder", "5" * 64)}))
+    here = side(graph, LIBC, Origins(tmp_path, {"/": IMAGE}))
+    assert built.provider("puts") == here.provider("puts") == LIBC[0].sha256
+    assert (built.provider("SSL_write"), here.provider("SSL_write")) == ("5" * 64, None)
 
 
 def test_a_package_in_place_of_the_targets_own_replacement_is_different(jobs: Bench) -> None:

@@ -23,12 +23,13 @@ from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest
 from appsec_review.lean.determination.other_builds import OtherBuild
 from appsec_review.lean.determination.vocabulary import BuildComparisonResult
 from appsec_review.lean.extract.build_difference import BuildComparison
+from appsec_review.lean.extract.build_image import BuildImageError
 from appsec_review.lean.extract.capture import Capture
 from appsec_review.lean.extract.inventory import Origins, Program, build_inventory
 from appsec_review.lean.extract.manifest import assumption_name, outside_id
 
 from .other_projects import Files, OtherProject, ProjectBuild, build_of, is_project, may_compile
-from .project import SYSROOT, NativeTools, Project, compile_project, library_files, origins_of
+from .project import SYSROOT, NativeTools, Project, compile_project, origins_of
 
 FORCED = ("-include", "-imacros")
 INTRINSIC = "llvm."
@@ -42,14 +43,17 @@ Pair = tuple[str, str]
 
 @dataclass(frozen=True)
 class Side:
-    """The compiled code of one project, and which library file has each function that it only calls."""
+    """The compiled code of one project, and which library file has each function that it only calls.
+
+    Where no file is known, the system root that the project was built with stands for it.
+    """
 
     graph: CallGraph
     providers: Mapping[str, str]
     sysroot: str | None = None
 
     def provider(self, symbol: str) -> str | None:
-        return self.sysroot or self.providers.get(symbol)
+        return self.providers.get(symbol) or self.sysroot
 
     @cached_property
     def at(self) -> Mapping[tuple[str, int], tuple[str, ...]]:
@@ -290,7 +294,10 @@ class OtherProjects:
         levels = as_built(project, captured, tools, folder / "as-built")
         program, origins = Program(captured), origins_of(project, tools.image)
         graph = CallGraph(build_inventory(program, self.snapshot, other.root, origins, f"inventory:{other.build_unit_id}"))
-        libraries = library_files(tools, project, program, folder / "libraries")
+        try:
+            libraries = tools.libraries(project, program, folder / "libraries")
+        except BuildImageError:
+            libraries = ()
         done = tuple(sorted(captured.units.keys() - program.incomplete.keys()))
         return OtherCode(other, build, Pairs(self.ours, side(graph, libraries, origins), frozenset(changed(levels, program, done))),
                          done, {path: one_line(reason) for path, reason in sorted(program.incomplete.items())})
