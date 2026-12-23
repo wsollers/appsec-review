@@ -350,7 +350,7 @@ class Target:
         return tuple(closed(replace(DescriptionTests(
             tests_id(name, record), record.snapshot, DocumentRef(name, described[name].content_sha256),
             record.native_build, "random", 7, 40, 2, (), None, sha("transcript"), Cost(container_ms=5),
-            basis=basis_of(described[name], self.component, record)), **(special.get(function_id) or {})))
+            basis=basis_of(described[name], self.contract, record)), **(special.get(function_id) or {})))
             for function_id, record in sorted(self.compared.correspondences.items())
             if special.get(function_id, {}) is not None
             for name in needed(self.manifest, function_id, described))

@@ -590,20 +590,35 @@ def _elsewhere(function: ModelFunction, contract: ComponentContract, manifest: M
                 "its limits says where", called.assumption_id)
     found = []
     for name, (table, users) in sorted(tables.items()):
-        row = table.elsewhere_for(function.function_id)
-        if row is None:
+        if table.elsewhere_for(function.function_id) is None:
             raise NotRendered(
                 UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                 f"{function.qualified_name} can reach {' and '.join(item.removeprefix(PREFIX) for item in users)}, which "
                 f"changes memory elsewhere, and assumption {name} does not say what that is for this function. Add a row for "
                 "it, with 'changes nothing' if none of that memory is within its reach", name)
-        try:
-            read = Elsewhere.read(name, row.lean_expr, scope, tuple(
-                (item, _fact_for(index[item], function.function_id, scope)) for item in row.keeps))
-        except ExpressionError as error:
-            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"assumption {name}: {error}", name) from error
-        found.append(replace(read, described=tuple(users)))
+        found.append(replace(_changed_by(table, function, contract, manifest, scope), described=tuple(users)))
     return tuple(found)
+
+
+def _changed_by(table: ExternalAssumption, function: ModelFunction, contract: ComponentContract, manifest: ModelManifest,
+                scope: Scope) -> Elsewhere:
+    """The row that this function has in the table. Raises ``NotRendered``.
+
+    The facts that a call keeps are proved for the functions it runs. Each of these proofs takes the facts for granted that
+    its function relies on. So all of them have to hold when the call is made, and the row has to name them.
+    """
+    name, row, index = table.assumption_id, table.elsewhere_for(function.function_id), assumption_index(contract, manifest)
+    assert row is not None
+    try:
+        for run in row.runs:
+            if left := sorted(item for item in {*used_assumptions(run, contract, manifest)} - {*row.keeps}
+                              if item in index and index[item].internal):
+                raise ExpressionError(f"keeps: {run} relies on {' and '.join(left)}, so the calls keep these facts only as "
+                                      "long as that holds too. Add it to keeps")
+        return Elsewhere.read(name, row.lean_expr, scope, tuple(
+            (item, _fact_for(index[item], function.function_id, scope)) for item in row.keeps))
+    except ExpressionError as error:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"assumption {name}: {error}", name) from error
 
 
 def _fact_for(fact: ExternalAssumption, function_id: str, scope: Scope) -> Term:
@@ -681,6 +696,43 @@ def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,
     home = next((row for row in libraries if row.words.library_id == found.words.library_id), None)
     return (*((home.reading(),) if home is not None else ()), *found.reading(), *found.warnings(),
             *(home.words.glossary(found.terms) if home is not None else ()), *shared_glossary(found.terms))
+
+
+def describe_elsewhere(table: ExternalAssumption, contract: ComponentContract, manifest: ModelManifest) -> tuple[str, ...]:
+    """What a statement about each function takes from this assumption about memory changed elsewhere, in words.
+
+    Empty for every other assumption. Raises ``NotRendered`` if a row of it has no exact meaning.
+    """
+    if not table.elsewhere:
+        return ()
+    index, libraries = assumption_index(contract, manifest), described_libraries(contract.libraries)
+    called = _and(dict.fromkeys(without_type(name).removeprefix(PREFIX) for name, row in sorted(index.items())
+                                if table.assumption_id in row.limits))
+    lines: list[str] = []
+    for row in table.elsewhere:
+        same: dict[Elsewhere, list[str]] = {}
+        for item in row.function_ids:
+            function = manifest.function(item)
+            if function is None or not function.modeled:
+                lines.append(f"{function.qualified_name if function else item} has no model, so no statement is about it.")
+                continue
+            parameters = _signature(function, manifest)[1]
+            try:
+                scope = scope_with(libraries, parameters, variables=tuple(part.name for part in function.variables),
+                                   functions=manifest.function_names, registers=function.registers)
+            except ExpressionError as error:
+                raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
+            same.setdefault(_changed_by(table, function, contract, manifest, scope), []).append(function.qualified_name)
+        for read, names in same.items():
+            lines += read.reading(" or ".join(dict.fromkeys(names)), called, "; ".join(
+                f"{index[item].statement} Here that is: {say(term)}. In the exact notation: {show(term)}"
+                for item, term in read.keeps))
+        if row.runs:
+            runs = [part.qualified_name if (part := manifest.function(item)) else item for item in row.runs]
+            lines.append(f"The facts are kept because the call changes this memory only through {_and(runs)}. For "
+                         f"{'that function' if len(runs) == 1 else 'these functions'}, it is proved apart from this "
+                         "question that the facts still hold afterwards, provided that its own conditions are met.")
+    return tuple(lines)
 
 
 def _places_to_stop(function: ModelFunction, manifest: ModelManifest,
@@ -1281,7 +1333,7 @@ def _when_not_returned(question: Question, when: str) -> Iterator[str]:
 def _assumed(question: Question, proposition: FrozenProposition, contract: ComponentContract,
              manifest: ModelManifest) -> Iterator[str]:
     names = {item: f"assumption {number}" for number, item in enumerate(sorted(proposition.assumption_ids), 1)}
-    elsewhere = {*used_assumptions(proposition.function_id, contract, manifest, proposition.other_versions)} - {
+    others = {*used_assumptions(proposition.function_id, contract, manifest, proposition.other_versions)} - {
         *used_assumptions(question.function.function_id, contract, manifest)}
     if not question.preconditions:
         yield "Nothing about the input."
@@ -1333,7 +1385,7 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
         calls |= {row.assumption_id: f"{calls[row.assumption_id]} and as a place where the program may stop"
                   for row in question.outside if row.ends}
     for item, name in names.items():
-        if item in elsewhere:
+        if item in others:
             continue
         assumption = known[item]
         users = [str(number) for number, (need, _) in enumerate(question.preconditions, 1)

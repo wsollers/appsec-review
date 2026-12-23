@@ -279,7 +279,7 @@ class ComponentUpdate:
             saved = {row.tests_id: row for row in previous.description_tests}
         rows = descriptions(state)
         for name, record in list(kept.items()):
-            if outdated := outdated_answers(record, rows, saved):
+            if outdated := outdated_answers(state.contract, record, rows, saved):
                 del kept[name]
                 self.planned[name] = replace(
                     self.planned[name], action=UpkeepAction.REDO,

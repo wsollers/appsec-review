@@ -626,6 +626,10 @@ def _check_elsewhere(functions: Mapping[str, ContractFunction],
             if wrong := sorted(item for item in row.keeps if item not in assumptions or not assumptions[item].internal):
                 raise ValueError(f"contract assumption {name} names {wrong} in keeps, which must each be a "
                                  "data_invariant of this contract")
+            if unlisted := [(item, run) for item in row.keeps for run in row.runs
+                            if (keepers := assumptions[item].keepers) is None or run not in keepers.listed]:
+                raise ValueError(f"contract assumption {name} says that a call keeps {unlisted[0][0]} because it only runs "
+                                 f"{unlisted[0][1]}, which has to be among the functions that keep or establish it")
         if table.elsewhere and any(name in row.assumption_ids for function in functions.values()
                                    for row in function.preconditions):
             raise ValueError(f"contract assumption {name} has elsewhere, so no precondition can name it")

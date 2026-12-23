@@ -526,7 +526,7 @@ def recorded_calls(ground: Grounds, state: DecisionState) -> tuple[tuple[str, De
     """The descriptions used here that real calls can contradict, with what they say. None if nobody looked."""
     described, found = checkable_descriptions(state.contract, state.manifest), state.description_tests
     return tuple((name, None if found is None else found.get(
-        description_sha256(described[name]), DescriptionRecord(name))) for name in ground.assumption_ids
+        description_sha256(described[name], state.contract), DescriptionRecord(name))) for name in ground.assumption_ids
         if name in described)
 
 
