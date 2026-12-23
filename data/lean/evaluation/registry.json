@@ -76,6 +76,11 @@
       "list_id": "smoke-cpp-r0",
       "snapshot_id": "smoke-cpp-r0",
       "sha256": "e46e6bcc2cf692ea731b6c17ab697dc5c2b4ca15400c5c075d72a12e2ae233dd"
+    },
+    {
+      "list_id": "smoke-cpp-hard-r0",
+      "snapshot_id": "smoke-cpp-hard-r0",
+      "sha256": "851c85e0b08fe07833b7123cd29046c759248371cdb521604c02fd0a09f89bf0"
     }
   ],
   "exposures": [

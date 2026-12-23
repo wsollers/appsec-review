@@ -533,8 +533,11 @@ until the runs are finished, because comparing them would show what changed betw
 The [list for the registered Smoke C++ findings](../../data/lean/evaluation/smoke-cpp-r0-entries.json) is fixed
 too. A script copied it from the 19 contracts for `60a3030`: 140 entry functions, and 201 others that count as
 internal. It goes by function ID, so a later change to a contract's text does not change it. It is public because
-it only repeats what the contracts say. The list for the harder cases follows once every file they touch has a
-contract.
+it only repeats what the contracts say.
+
+The [list for the harder cases](../../data/lean/evaluation/smoke-cpp-hard-r0-entries.json) is made the same way from
+the contracts for `944563f`: 259 entry functions and 480 internal ones. A function that only a contract for `60a3030`
+lists comes from there, with its line numbers moved to `944563f`. A run chooses between contracts in the same way.
 
 **The input-limit question** is asked once per entry function: do the stated inputs leave out a limit that
 the source enforces?
@@ -1347,3 +1350,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Recorded that the design session, which had read the Smoke C++ list without labels, wrote five weakness types that were added to the pipeline's mapping, and that the session working on the determination job saw four file names from the evaluation folder. Recorded how the review of DDNet ended, including the code fix made while it ran. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Recorded that three more sessions saw parts of the evaluation files: a diff of the registry, its name and line count, and a few lines of the scoring code and of this plan. None saw a finding or a label, by the coordinating session's account. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: a finding whose harness could not be written because the writing session was blocked or not started is "not tested" and not "undecided". Comparisons with the best non-Lean check use only findings it tested, and need at least 30 of them. For Smoke C++ this concerns 63 of 75 findings, so that comparison can't be decided. This makes "has value" harder to reach, and rule 3 needs the same 30 findings. No numeric threshold changed. The report now has the supporting calculation on Smoke C++ that this plan always promised. KLEE is no baseline for now. A registered run needs five more fixes, and the scorer refuses a run on other source than its list. Recorded that the session comparing models with the native code now reads the source of the harder cases | As above. No pipeline or tool result on any finding existed. Harnesses for 12 Smoke C++ findings had been written, and none had been run |
+| 2026-12-23 | Published the entry list for the harder Smoke C++ cases and its hash. It repeats what the public contracts say and names no case. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
