@@ -156,7 +156,7 @@
       "function_id": "LogHandler::handle",
       "role": "internal",
       "qualified_name": "LogHandler::handle",
-      "linkage_name": null,
+      "linkage_name": "_ZN10LogHandler6handleEPcPKc",
       "source_path": "src/synthetic.cpp",
       "start_line": 19,
       "end_line": 19,
