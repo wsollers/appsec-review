@@ -143,6 +143,7 @@ _OTHER = _table(
     ("_ZNSt12out_of_rangeC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt12length_errorC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
     ("_ZNSt16invalid_argumentC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", _FIRST),
+    ("_ZNSt6chrono3_V212steady_clock3nowEv _ZNSt6chrono3_V212system_clock3nowEv", _KEEPS),
     ("crc32 adler32", _KEEPS),
 )  # fmt: skip
 #: A member of std::string can write to the string and its text, and the string holds the address of its own text.
