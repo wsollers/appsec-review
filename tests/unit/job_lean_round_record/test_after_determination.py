@@ -62,7 +62,9 @@ def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, **sett
                 for folder in [ran.folder(artifact)]}
 
     saved = record(root, Upstream(given.target, given.claims, given.places, propositions=given.statements,
-                                  unfrozen=given.settled, checker=checker().agent, real=files), previous)
+                                  unfrozen=given.settled, checker=checker().agent, real=files,
+                                  gaps=frozenset({job_lean_fact_proof.JOB_ID} if settings.get("facts_failed") else ())),
+                   previous)
     assert isinstance(saved, Outcome)
     ran, = done
     assert {row.claim.id: row for part in saved.parts.values() for row in part.results} == ran.results
@@ -103,6 +105,12 @@ def test_the_proofs_of_two_contracts_are_kept_and_counted_once(tmp_path: Path) -
         assert [row.cost for row in items] == [row.item.cost for row in sorted(ran.facts, key=lambda row: row.contract_id)]
         assert saved.run.record.cost.model_calls == len(ran.writer.requests) + len(ran.given.statements)
     assert [row.disposition for row in items].count(Disposition.REUSED) == 3
+
+
+def test_a_run_whose_job_for_facts_failed_twice_is_saved(tmp_path: Path) -> None:
+    ran, saved = one_run(tmp_path, shared_given(shared_place()), source=BUFFER_SOURCE, facts_failed=True)
+    assert ran.decided == {"V-1": ("undecided", "internal_fact_not_proved")}
+    assert not any(part.fact_proofs for part in saved.parts.values()) and not saved.run.record.complete
 
 
 def test_a_tool_failure_is_saved_and_tried_again(tmp_path: Path) -> None:

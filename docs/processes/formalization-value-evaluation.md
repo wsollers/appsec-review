@@ -532,12 +532,24 @@ until the runs are finished, because comparing them would show what changed betw
 
 The [list for the registered Smoke C++ findings](../../data/lean/evaluation/smoke-cpp-r0-entries.json) is fixed
 too. A script copied it from the 19 contracts for `60a3030`: 140 entry functions, and 201 others that count as
-internal. It goes by function ID, so a later change to a contract's text does not change it. It is public because
-it only repeats what the contracts say.
+internal. It is public because it only repeats what the contracts say.
 
 The [list for the harder cases](../../data/lean/evaluation/smoke-cpp-hard-r0-entries.json) is made the same way from
 the contracts for `944563f`: 259 entry functions and 480 internal ones. A function that only a contract for `60a3030`
 lists comes from there, with its line numbers moved to `944563f`. A run chooses between contracts in the same way.
+
+**Contracts can still change after a list is fixed.** So a script compares the two whenever a run is named, before the
+run starts, and refuses to name it if they don't fit:
+
+- It compares source file, compiled name and role. A changed condition or line number makes no difference.
+- A function in the contracts that the list lacks, or that has another role there, is a refusal. If several contracts
+  list a function, the one that answers in the run is compared. A contract for another commit may name functions that
+  this source doesn't have. These are left out.
+- A function on the list without a contract is a refusal for the two Smoke C++ lists, which were copied from contracts.
+  The DDNet lists were made from the source alone, so there it is only reported. Findings about it stay undecided.
+- **A list is corrected only before the run starts.** The registry gets the hash of the new list, and the old entry
+  stays with the reason in `replaced`. Whoever made the list decides the role of a new function, not the evaluator.
+  For the Smoke C++ lists, the script copies it from the contract.
 
 **The input-limit question** is asked once per entry function: do the stated inputs leave out a limit that
 the source enforces?
@@ -788,6 +800,11 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
   lacks. This baseline uses both unchanged:
   - image `sha256:1a271c287379e94443679011dd3df15476bc39ec424361c44b2b91830b653c47`
   - header `sha256:9eb069c6c7b2de316c68c9af758538de0a8c358c2d7ec980ec79c9756f937ede`, from commit `09e32352e`
+
+  The image lacks the headers of OpenSSL, SQLite, libpng and OpenGL. If a DDNet file fails because a header is
+  missing, the session tries it once more with the build image's `usr/include/<platform>` and `usr/include`, each
+  given with `--idirafter` after all other include paths. The parallel job does the same since `db189ba01`. With them
+  it reads 113 of the 140 files of DDNet 20.2.1, and 103 without. The code in the table below needs none of them.
 - **What the two tools can read.** Before any search, a check that only parsed files was run on Smoke
   C++, the four DDNet snapshots and DDNet 20.2.1. It tested no property and looked at no finding.
 
@@ -1139,9 +1156,11 @@ for each finding.
 
 - **The run that counts is named before it starts**, in the `runs` field of its list in `registry.json`, with its
   `run_id` and `pipeline_commit`. There is one for each list, and for the DDNet list one for each version of the
-  code. The scorer refuses a run that is not named there.
-- **The pipeline commit is stated, not checked.** A run records what its own code was, but not as a commit.
-- **The pipeline commit must contain these fixes.** The evaluator checks this when naming the run.
+  code. The scorer refuses a run that is not named there. `scripts/formalization-name-run.py` writes the entry.
+- **The pipeline commit is stated, not checked.** A run records what its own code was, but not as a commit. The
+  script takes the commit from the checkout that the run will use, and refuses one with uncommitted changes.
+- **The pipeline commit must contain these fixes.** They are listed as `required_commits` in the registry, and the
+  script refuses a checkout without them.
 
   | Commit | Without it |
   |---|---|
@@ -1150,9 +1169,10 @@ for each finding.
   | `f6e148ac6e8a8bb903fae63fc463aaff5e833589` | A finding could go to a contract that was not chosen for the run's commit |
   | `4386ab2a3f635aa9951587b246f9e0ed9ef90f84` | A run on changed files could still name the commit as its source |
   | `384f27476aa62d543f54cf74daeceeb6e2a5d4db` | Contracts could lose conditions about library functions that are compiled into the target |
+  | `3e7054630bd8519c8487fc946ad7babdaf3f2b2c` | A contract for files that the source doesn't have was reported as a gap. The contracts for both Smoke C++ commits are in one folder. A C++ project inside another could be used instead of the outer one |
 
   A DDNet run also needs a fix for the job that builds the target, which can't handle DDNet's build files yet. Its
-  commit is added here before the first DDNet run.
+  commit is added here before the first DDNet run. Until then the script refuses every DDNet run.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1163,6 +1183,10 @@ for each finding.
   it was started. It is no result: the registry records why in `no_result`, the report lists it, and a newly named run
   takes its place. This depends only on settings and contracts, never on what a run decided. A run that found
   contracts but got no model from them counts.
+- **The contracts must be the ones compared with the entry list.** The registry records the hash of that list
+  (`entries_sha256`) and one hash over all contract files and library descriptions (`contracts_sha256`). A run saves
+  the same hash of what it read, and the scorer refuses a run where they differ. If a repair changes a contract, the
+  comparison is made again and the new hash is registered before the run continues.
 - **Any other run is reported beside it**, marked as made after results were known. It never replaces it.
 - **Trial runs of the jobs don't use a registered list.** If one did, the report says so.
 
@@ -1189,6 +1213,8 @@ again, without seeing what the stopped attempt had decided.
 - **The report lists every attempt of the Lean jobs**: how it ended, how long it took, its model calls and tokens, and
   which findings it counts for. The calls of an attempt that did not end come from the run's event log. If that log has
   none, the report says "none recorded". An attempt that counts for nothing is not part of the cost per decision.
+  `job_lean_fact_proof`, which proves facts about objects, counts as deciding and not as building models. These proofs
+  were part of `job_lean_determination` before.
 - **The same holds for CBMC, ESBMC and the sanitizers.** A search that used up its budget has ended.
 
 ### The command
@@ -1199,7 +1225,15 @@ again, without seeing what the stopped attempt had decided.
 python scripts/formalization-score.py <manifest.json> --output <folder>
 ```
 
-The output shows which findings are real, so the script refuses a folder inside a source repository.
+Before a run starts, `scripts/formalization-name-run.py` compares its contracts with the entry list and names it in
+the registry. `--repair` does the same for a named run that continues with a new commit:
+
+```bash
+python scripts/formalization-name-run.py <list_id> <run_id> --snapshot <version> --entries <entry list> \
+  --source <target source> --pipeline <checkout> --target <setting> --contracts-dir <setting>
+```
+
+The output of the scorer shows which findings are real, so it refuses a folder inside a source repository.
 It writes `score.md` for reading and `score.json` with every figure.
 
 The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths are relative to it.
@@ -1351,3 +1385,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Recorded that three more sessions saw parts of the evaluation files: a diff of the registry, its name and line count, and a few lines of the scoring code and of this plan. None saw a finding or a label, by the coordinating session's account. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: a finding whose harness could not be written because the writing session was blocked or not started is "not tested" and not "undecided". Comparisons with the best non-Lean check use only findings it tested, and need at least 30 of them. For Smoke C++ this concerns 63 of 75 findings, so that comparison can't be decided. This makes "has value" harder to reach, and rule 3 needs the same 30 findings. No numeric threshold changed. The report now has the supporting calculation on Smoke C++ that this plan always promised. KLEE is no baseline for now. A registered run needs five more fixes, and the scorer refuses a run on other source than its list. Recorded that the session comparing models with the native code now reads the source of the harder cases | As above. No pipeline or tool result on any finding existed. Harnesses for 12 Smoke C++ findings had been written, and none had been run |
 | 2026-12-23 | Published the entry list for the harder Smoke C++ cases and its hash. It repeats what the public contracts say and names no case. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: contracts may still change, so a script compares them with the entry list when a run is named, and the scorer refuses a run that read other contracts. Added `3e7054630` to the required commits. Said that the new job for proving facts counts as deciding. The DDNet sessions may give ESBMC the build image's headers, as the parallel job does. Rules for findings, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed, and no DDNet baseline session had started |
