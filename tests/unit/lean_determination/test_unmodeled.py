@@ -16,7 +16,7 @@ from appsec_review.lean.determination.claims import Alert, Claim
 from appsec_review.lean.determination.failures import NOT_HONEST
 from appsec_review.lean.determination.mapping import templates_for
 from appsec_review.lean.determination.proposition import FrozenProposition
-from appsec_review.lean.determination.render import NotRendered, describe
+from appsec_review.lean.determination.render import NotRendered
 from appsec_review.lean.determination.rules import CODEQL_RULES, CWE_HINTS
 from appsec_review.lean.determination.unmodeled import may_wait, names_fault, never_ends, not_modeled
 from tests.unit.lean_determination.examples import (
@@ -370,22 +370,22 @@ def test_only_a_variant_that_was_still_running_shows_that_an_endless_loop_would_
     endless, overrun = about(ENDLESS), claim(target)
 
     def problems(row: Claim, kinds: tuple[V.ModelErrorKind, ...], **changes: Any) -> tuple[str, ...]:
-        proposition = freeze(target, row, claimed_error_kinds=kinds)
-        proposition = replace(proposition, reading=describe(
-            proposition, row, target.contract, target.manifest).lines)
+        proposition = freeze(target, row, claimed_error_kinds=kinds, claimed_endings=() if kinds else (V.RunEnding.NEVER_ENDS,))
         result = refuted(target, row, proposition)
         assert result.sensitivity is not None
         result = replace(result, sensitivity=replace(result.sensitivity, **changes))
         assert closed(result) == result
         return check_determination(result, row, proposition, target.checked(row, proposition))
 
-    ran_on = {"model_error": None, "still_running": True}
+    ran_on = {"model_error": None, "ending": V.RunEnding.NEVER_ENDS}
     assert problems(endless, (), **ran_on) == ()
     assert problems(endless, (), model_error=None) == (missing,)
+    assert problems(endless, (), model_error=None, ending=V.RunEnding.ABORTS) == (missing,)
     assert problems(endless, ()) == (missing,)
     assert problems(endless, (), **ran_on, native=native(reproduced=False)) == (missing,)
     assert problems(overrun, (K.OUT_OF_BOUNDS_READ,), **ran_on) == (missing,)
-    assert missing in problems(about("parse has a problem."), (), **ran_on)
+    assert problems(about("parse has a problem."), (), **ran_on) == (
+        "neither the rule nor the words of the claim say that a call never ends, and the statement names no fault",)
 
 
 @pytest.mark.parametrize(("symbol", "waits"), [
