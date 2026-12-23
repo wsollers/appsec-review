@@ -438,9 +438,14 @@ lean = """returns; requires terminated(arg1) ∧ terminated(arg2)
 ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat"""
 
 [[exclusion]]
-subject = "Calls that only the DDNet client makes"
-reason = """This contract describes the dedicated server. The client's files are not compiled here, so a condition on callers is
-checked against the server's callers and the demo code only."""
+subject = "Callers in the game client and in the tools"
+reason = """Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The
+game client and the tools of DDNet also use the UDP code, but they are not compiled here."""
+
+[[exclusion]]
+subject = "Limits on arguments that no condition states"
+reason = """The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions
+may have any value."""
 
 [[exclusion]]
 subject = "Inline functions of the UDP headers that no file of the server calls"

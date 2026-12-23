@@ -55,6 +55,8 @@ CONTROLS = (
     Control("a right shift goes left", "pure", "lshr", PURE["shl"]),
     Control("a boolean is negated", "pure", "not", "{0}"),
     Control("a true flag becomes zero", "pure", "b2i", "(b2i {w} (!{0}))"),
+    Control("a constant address is eight bytes off", "pure", "address", "(Ptr.loc (.glob {0}) ({1} + 8))"),
+    Control("a function address is one byte off", "pure", "function", "(Ptr.loc (.code {0}) 1)"),
 )
 
 
