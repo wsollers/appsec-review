@@ -301,7 +301,9 @@ def for_assumption(code: Code, assumption: ExternalAssumption) -> Selection:
     """
     shown, kind = _Shown(code), DependencyKind
     about = [row for row in assumption.describes if row.kind in CODE_DEPENDENCIES]
-    named = tuple(dict.fromkeys(row.subject for row in about if row.kind is not kind.PROGRAM))
+    compiled = tuple(row.subject for row in assumption.describes
+                     if row.kind is kind.LIBRARY and row.subject in code.graph.rows)
+    named = tuple(dict.fromkeys((*(row.subject for row in about if row.kind is not kind.PROGRAM), *compiled)))
     relying = _relying(code, assumption.assumption_id)
 
     def subjects(how: DependencyKind) -> tuple[str, ...]:
@@ -322,7 +324,7 @@ def for_assumption(code: Code, assumption: ExternalAssumption) -> Selection:
         shown.callers(listed, all_of_them=False)
     shown.callers(subjects(kind.DIRECT_CALLERS), all_of_them=False)
     shown.callers(subjects(kind.TRANSITIVE_CALLERS), all_of_them=True)
-    known = [key for key in subjects(kind.FUNCTION_CLOSURE) if key in code.graph.rows]
+    known = [key for key in (*subjects(kind.FUNCTION_CLOSURE), *compiled) if key in code.graph.rows]
     shown.functions(_nearest_first(known, code.graph.callees), "which the function in question calls")
     threads = assumption.kind is AssumptionKind.CONCURRENCY
     if subjects(kind.PROGRAM):
