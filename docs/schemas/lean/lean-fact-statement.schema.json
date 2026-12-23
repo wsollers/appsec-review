@@ -69,7 +69,7 @@
       "items": {
         "type": "string",
         "minLength": 1,
-        "maxLength": 10000,
+        "maxLength": 40000,
         "pattern": "\\S"
       },
       "description": "The statement in words, worked out by code from its parts."

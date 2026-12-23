@@ -124,6 +124,61 @@
         ],
         "meaning": "The JSON value r was made from, if r may only refer to it. That value then has to be valid when another value is made from r. It is null if r owns its value.",
         "result": "pointer"
+      },
+      {
+        "name": "truth",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          }
+        ],
+        "meaning": "The boolean in the value. It means nothing for other kinds.",
+        "result": "truth"
+      },
+      {
+        "name": "whole",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          }
+        ],
+        "meaning": "The 64 bits of the integer in a value of kind number_integer or number_unsigned. A negative one is stored in two's complement. They mean nothing for other kinds.",
+        "result": "bits64"
+      },
+      {
+        "name": "real",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          }
+        ],
+        "meaning": "The number in a value of kind number_float. It means nothing for other kinds.",
+        "result": "double"
+      },
+      {
+        "name": "bytes",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          }
+        ],
+        "meaning": "How many bytes the text of a string value has. It means nothing for other kinds.",
+        "result": "number"
+      },
+      {
+        "name": "zero_free",
+        "parameters": [
+          {
+            "name": "p",
+            "type": "json"
+          }
+        ],
+        "meaning": "The text of a string value has no zero byte. It means nothing for other kinds.",
+        "result": "truth"
       }
     ],
     "stand_in": null
@@ -342,7 +397,7 @@
         }
       ],
       "statement": "get<bool>() returns the boolean in the value at arg1. It throws exactly if that value is of another kind.",
-      "lean_expr": "returns or throws; requires json(arg1); ensures kind(arg1) = boolean; thrown kind(arg1) ≠ boolean",
+      "lean_expr": "returns or throws; requires json(arg1); ensures kind(arg1) = boolean ∧ (result → truth(arg1)) ∧ (truth(arg1) → result); thrown kind(arg1) ≠ boolean",
       "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17174 and line 266 of the analysed header."
     },
     {
@@ -353,8 +408,8 @@
           "compiled": "i64 (ptr)"
         }
       ],
-      "statement": "get<int64_t>() returns the number in the value at arg1 as a signed 64-bit number. It throws exactly if the value is not a number. For number_float the conversion is undefined unless the number fits, so that kind is left out here.",
-      "lean_expr": "returns or throws; requires kind(arg1) ≠ number_float; ensures kind(arg1) = number_integer ∨ kind(arg1) = number_unsigned; thrown kind(arg1) ≠ number_integer ∧ kind(arg1) ≠ number_unsigned",
+      "statement": "get<int64_t>() returns the number in the value at arg1 as a signed 64-bit number, and throws exactly if there is none. An unsigned number of 2^63 or more gives the signed number with the same bits, as every compiler in use converts it. A floating-point number loses its fraction. If it is not finite or does not fit then, the conversion is undefined, so such a call is not covered.",
+      "lean_expr": "returns or throws; requires json(arg1) ∧ (kind(arg1) = number_float → -9223372036854775808 ≤ trunc(real(arg1)) ∧ trunc(real(arg1)) ≤ 9223372036854775807); ensures (kind(arg1) = number_integer ∨ kind(arg1) = number_unsigned ∨ kind(arg1) = number_float) ∧ (kind(arg1) ≠ number_float → result.toNat = whole(arg1).toNat) ∧ (kind(arg1) = number_float → result.toInt = trunc(real(arg1))); thrown kind(arg1) ≠ number_integer ∧ kind(arg1) ≠ number_unsigned ∧ kind(arg1) ≠ number_float",
       "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17174 and line 266 of the analysed header."
     },
     {
@@ -541,6 +596,10 @@
           "compiled": "void (ptr, ptr)"
         },
         {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRA2_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
           "symbol": "_ZN8nlohmann6detail8json_refC2IRA3_KcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
           "compiled": "void (ptr, ptr)"
         },
@@ -595,6 +654,10 @@
         {
           "symbol": "_ZN8nlohmann6detail8json_refC2IRPKcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISA_NS_4jsonEEsr3stdE18is_constructible_vISB_S8_EEiE4typeELi0EEEOS8_",
           "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IPKcTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS9_NS_4jsonEEsr3stdE18is_constructible_vISA_S7_EEiE4typeELi0EEEOS7_",
+          "compiled": "void (ptr, ptr)"
         }
       ],
       "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the C string that is pointed to by the pointer at arg2. It throws if memory runs out.",
@@ -621,11 +684,19 @@
       "entry_id": "ref_from_int",
       "symbols": [
         {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IiTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS7_NS_4jsonEEsr3stdE18is_constructible_vIS8_S5_EEiE4typeELi0EEEOS5_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
           "symbol": "_ZN8nlohmann6detail8json_refC2IRiTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS8_NS_4jsonEEsr3stdE18is_constructible_vIS9_S6_EEiE4typeELi0EEEOS6_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IjTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS7_NS_4jsonEEsr3stdE18is_constructible_vIS8_S5_EEiE4typeELi0EEEOS5_",
           "compiled": "void (ptr, ptr)"
         }
       ],
-      "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the int at arg2. It throws if memory runs out.",
+      "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the 32-bit integer at arg2. It throws if memory runs out.",
       "lean_expr": "returns or throws; makes ref(arg1); requires initialized(arg2, 4); ensures refers(arg1) = null",
       "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
     },
@@ -650,6 +721,10 @@
         },
         {
           "symbol": "_ZN8nlohmann6detail8json_refC2IRmTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS8_NS_4jsonEEsr3stdE18is_constructible_vIS9_S6_EEiE4typeELi0EEEOS6_",
+          "compiled": "void (ptr, ptr)"
+        },
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2IRKmTnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vIS9_NS_4jsonEEsr3stdE18is_constructible_vISA_S7_EEiE4typeELi0EEEOS7_",
           "compiled": "void (ptr, ptr)"
         },
         {
@@ -679,6 +754,102 @@
       ],
       "statement": "json_ref(value) makes a reference at arg1 that owns a JSON value made from the std::array of three doubles at arg2. It throws if memory runs out.",
       "lean_expr": "returns or throws; makes ref(arg1); requires initialized(arg2, 24); ensures refers(arg1) = null",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
+    },
+    {
+      "entry_id": "json_get_double",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json3getIdEET_v",
+          "compiled": "double (ptr)"
+        }
+      ],
+      "statement": "get<double>() returns the number in the value at arg1, and throws exactly if there is none. A stored double comes back as it is, also if it is not finite. An integer gives a double next to it, of which only the range is described here.",
+      "lean_expr": "returns or throws; requires json(arg1); ensures (kind(arg1) = number_integer ∨ kind(arg1) = number_unsigned ∨ kind(arg1) = number_float) ∧ (kind(arg1) = number_float → result = real(arg1)) ∧ (kind(arg1) = number_integer → -9223372036854775808 ≤ trunc(result) ∧ trunc(result) ≤ 9223372036854775808) ∧ (kind(arg1) = number_unsigned → 0 ≤ trunc(result) ∧ trunc(result) ≤ 18446744073709551616); thrown kind(arg1) ≠ number_integer ∧ kind(arg1) ≠ number_unsigned ∧ kind(arg1) ≠ number_float",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17174 and line 266 of the analysed header."
+    },
+    {
+      "entry_id": "json_get_string",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json3getINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEEET_v",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "get<std::string>() returns a copy of the string in the value at arg2. arg1 is where the result goes. It throws if that value is of another kind, or if memory runs out.",
+      "lean_expr": "returns or throws; makes string(arg1); requires json(arg2); ensures kind(arg2) = string ∧ (bytes(arg2) < 18446744073709551616 → u64(arg1 + 8) = bytes(arg2) ∧ (zero_free(arg2) → strlen(ptr(arg1)) = bytes(arg2)))",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17174 and line 266 of the analysed header."
+    },
+    {
+      "entry_id": "json_element_unsigned",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4jsonixEm",
+          "compiled": "ptr (ptr, i64)"
+        }
+      ],
+      "statement": "operator[](index) of a constant value gives the element with that number. In 3.7.3 the behaviour is undefined if there is none, so it has to exist.",
+      "lean_expr": "returns; requires kind(arg1) = array ∧ arg2.toNat < count(arg1); ensures result = item(arg1, arg2.toNat) ∧ inside(json(arg1), json(result))",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17760 and line 237 of the analysed header."
+    },
+    {
+      "entry_id": "json_from_unsigned",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4jsonC2ImTnNSt9enable_ifIXaaaasr3stdE13is_integral_vIT_Entsr3stdE9is_same_vIS3_bEsr3stdE13is_unsigned_vIS3_EEiE4typeELi0EEES3_",
+          "compiled": "void (ptr, i64)"
+        }
+      ],
+      "statement": "json(unsigned long) makes the unsigned number arg2 at arg1. It does not throw.",
+      "lean_expr": "returns; makes json(arg1); ensures kind(arg1) = number_unsigned ∧ whole(arg1).toNat = arg2.toNat",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L15843 and line 100 of the analysed header."
+    },
+    {
+      "entry_id": "json_from_string",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4jsonC2ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json(const std::string&) makes a string value at arg1 with the text of the std::string at arg2. It throws if memory runs out.",
+      "lean_expr": "returns or throws; makes json(arg1); requires has_text(arg2); ensures kind(arg1) = string ∧ bytes(arg1) = old(u64(arg2 + 8)) ∧ (old(terminated(ptr(arg2))) ∧ old(strlen(ptr(arg2))) = old(u64(arg2 + 8)) → zero_free(arg1))",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L15843 and line 107 of the analysed header."
+    },
+    {
+      "entry_id": "json_member_or_new",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann4jsonixEPKc",
+          "compiled": "ptr (ptr, ptr)"
+        }
+      ],
+      "statement": "operator[](key) of a value that may change gives the member whose name is the C string at arg2, and adds a null member of that name if there is none. A null value becomes an object first. For every other kind it throws. It can also throw if memory runs out. The value at arg1 is then known to be valid only if it was not null: 3.7.3 changes the kind of a null value before it allocates the object.",
+      "lean_expr": "returns or throws; alters json(arg1); requires has_c_text(arg2); ensures (old(kind(arg1)) = null ∨ old(kind(arg1)) = object) ∧ kind(arg1) = object ∧ key(arg1, old(c_text(arg2))) < count(arg1) ∧ result = item(arg1, key(arg1, old(c_text(arg2)))) ∧ inside(json(arg1), json(result)); thrown old(kind(arg1)) ≠ null → json(arg1)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L17888 and line 228 of the analysed header. The state after an exception follows from the code there and from the guarantees of std::map::operator[]."
+    },
+    {
+      "entry_id": "json_dump",
+      "symbols": [
+        {
+          "symbol": "_ZNK8nlohmann4json4dumpB5cxx11Ev",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "dump() writes the value at arg2 as JSON text. arg1 is where the result goes. Nothing is said about the text, because the two libraries write some values differently. It throws if memory runs out, and 3.7.3 also if a string in the value is not valid UTF-8.",
+      "lean_expr": "returns or throws; makes string(arg1); requires json(arg2)",
+      "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L16560 and line 305 of the analysed header."
+    },
+    {
+      "entry_id": "ref_from_moved_string",
+      "symbols": [
+        {
+          "symbol": "_ZN8nlohmann6detail8json_refC2INSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEETnNSt9enable_ifIXaaaantsr3stdE9is_same_vINSt5decayIT_E4typeES1_Entsr3stdE9is_same_vISD_NS_4jsonEEsr3stdE18is_constructible_vISE_SB_EEiE4typeELi0EEEOSB_",
+          "compiled": "void (ptr, ptr)"
+        }
+      ],
+      "statement": "json_ref(std::string&&) makes a reference at arg1 that owns a string value with the text of the std::string at arg2. That std::string may be moved from, and stays valid, also if memory runs out.",
+      "lean_expr": "returns or throws; makes ref(arg1); alters string(arg2); ensures refers(arg1) = null; thrown string(arg2)",
       "documentation": "https://github.com/nlohmann/json/blob/v3.7.3/single_include/nlohmann/json.hpp#L11121 and line 650 of the analysed header."
     }
   ]
