@@ -28,11 +28,12 @@ from appsec_review.lean.determination.counterexample import (
     version_evidence,
 )
 from appsec_review.lean.determination.facts import FactStatement
+from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.library import LeanBuild, Library
-from appsec_review.lean.extract.translate import Project
+from appsec_review.lean.extract.translate import Project, Translated
 from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import ROOT
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
@@ -89,8 +90,12 @@ def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB) -
 
     ``limit`` is what else the contract says about an input that confirms a finding.
     """
+    library = asked.comparer.library
+    model = library.translated(asked.key)
+    assert isinstance(model, Translated)
+    held = tuple(ModelVariable(row.name, row.symbol, "unsigned int", row.size, row.constant) for row in model.state.values())
     scene = Scene.of(need, *([limit] if limit else []), parameters=ROW, result="BitVec 8",
-                     model=asked.comparer.library.module(asked.key).name)
+                     model=library.module(asked.key).name, variables=held)
     parse = scene.contract.function("parse")
     assert parse is not None
     needs = tuple(replace(row, confirms_only=row.lean_expr == limit) for row in parse.preconditions)
@@ -152,6 +157,30 @@ def test_padding_that_nobody_writes_is_no_failure(tmp_path: Path) -> None:
     result = search(about(asked, "plain(row, 1) /\\ n.toNat = 0", said=ensures("u8(row + 1) = old(u8(row + 1))")), FEW)
     assert not result.reason and result.allowed and not result.disagreements
     assert not result.failing and "leaves unset" in result.unset
+
+
+def test_a_failure_that_needs_a_variable_is_confirmed(tmp_path: Path) -> None:
+    """The bound is enough while ``skip`` is 0, so the failure needs other contents on both sides."""
+    text = SOURCE.replace("char item", "static unsigned skip; char item").replace("row[n]", "row[n + skip]").replace(
+        "return 0;", "return skip = 0;")
+    assert text.count("skip") == 3
+    asked = replace(question(tmp_path / "records"), comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ())))
+    result = search(about(asked, "plain(row, n.toNat + 1)"), FEW)
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and result.as_claimed and example is not None
+    assert next(v.value for v in example.inputs if v.name == "variables").startswith("skip")
+
+
+def test_a_statement_about_code_with_a_variable_fails_on_a_variant(tmp_path: Path) -> None:
+    """The variable is only written. Reading it can fail, because the statement allows unset bytes in it."""
+    text = SOURCE.replace("char item", "static unsigned last; char item").replace("row[n]", "last = n, row[n]")
+    assert text.count("last = n") == text.count("unsigned last;") == 1
+    asked = about(replace(question(tmp_path / "records"), comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ()))),
+                  "plain(row, n.toNat + 1)")
+    result, seeded = search(asked, FEW), sensitivity(asked, FEW)
+    assert not result.reason and not result.failing and not result.disagreements
+    assert result.assumptions is Assumptions.SATISFIED
+    assert seeded.check is not None, [(a.edit.what, a.result) for a in seeded.attempts]
 
 
 def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None:

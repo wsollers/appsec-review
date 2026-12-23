@@ -109,6 +109,10 @@ some:                                             ; preds = %entry
 """
 #: The model of the source with ``n + 1024`` as the index.
 FAR = IR.replace("  %idxprom = zext i32 %n to i64", "  %far = add i32 %n, 1024, !dbg !20\n  %idxprom = zext i32 %far to i64", 1)
+#: The model of the source with ``n + skip`` as the index, for a variable ``skip``.
+SKIP = IR.replace("  %idxprom = zext i32 %n to i64", "  %s = load i32, ptr @skip, align 4, !dbg !20\n"
+                  "  %m = add i32 %n, %s, !dbg !20\n  %idxprom = zext i32 %m to i64", 1).replace(
+                      "define", "@skip = dso_local global i32 0, align 4\n\ndefine", 1)
 #: The model of the source with ``peer(row, n)`` as the index. No unit defines ``peer``.
 PEER = IR.replace("  %idxprom = zext i32 %n to i64", "  %m = call i32 @peer(ptr noundef %row, i32 noundef %n), !dbg !20\n"
                   "  %idxprom = zext i32 %m to i64", 1).replace("!llvm.dbg.cu", "declare i32 @peer(ptr, i32)\n\n!llvm.dbg.cu", 1)
@@ -414,6 +418,14 @@ def test_a_failure_that_needs_another_open_result_is_found_and_native_code_decid
         assert "Mem.pick returns 255" in next(v.value for v in example.inputs if v.name == "open results")
         # Each input counts once. What the native code does with it is one of the possible results.
         assert result.cases <= FEW.cases and not result.disagreements and not result.unmatched
+
+
+def test_the_inputs_say_what_the_variables_held(tmp_path: Path) -> None:
+    example = search(question(tmp_path, ir=SKIP), FEW).counterexample
+    assert example is not None
+    given = {v.name: v.value for v in example.inputs}
+    held = re.search(r" g:skip 4 4 (\w{8}) ", given["case"])
+    assert held is not None and given["variables"] == f"skip = bytes {bytes.fromhex(held[1]).hex(' ')}"
 
 
 def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_results(tmp_path: Path) -> None:

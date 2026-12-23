@@ -31,8 +31,8 @@ from itertools import islice, zip_longest
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from appsec_review.lean.compare.inputs import Buffer, parameters
 from appsec_review.lean.compare.inputs import Case as Input
-from appsec_review.lean.compare.inputs import parameters
 from appsec_review.lean.compare.judge import Case, Run, judge, parse
 from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, step_limit
 from appsec_review.lean.compare.variables import places
@@ -318,7 +318,8 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
            limited: bool = False) -> str:
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
-    ``imports`` are the model's modules by name. Every variable they use starts as zeros.
+    ``imports`` are the model's modules by name. A variable they use holds what the case says, and
+    zeros if the case does not have it.
     ``limited`` says that the statement's file also defines ``Limits``.
     """
     names, args = [], []
@@ -679,6 +680,15 @@ def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
         for n, case in enumerate(plan.cases)])
 
 
+def _contents(buffer: Buffer) -> str:
+    """What a variable holds before the call. The whole case has the contents of a large one."""
+    if len(buffer.data) > 32:
+        return f"{len(buffer.data)} bytes"
+    held = "bytes " + " ".join("??" if x is None else f"{x:02x}" for x in buffer.data)
+    return held + "".join(f", from byte {at} the address of byte {off} of buffer {to}"
+                          for at, (to, off) in sorted(buffer.links.items()))
+
+
 @dataclass
 class _Asked:
     """Cases of one function, with what a statement says about them in the model.
@@ -742,6 +752,9 @@ class _Asked:
             value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
                 f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes")
             out.append(NamedValue(f"{prefix}{name}"[:200], value))
+        if variables:
+            held = "; ".join(f"{name} = {_contents(case.buffers[n])}" for n, name in sorted(variables.items()))
+            out.append(NamedValue(f"{prefix}variables", held if len(held) <= 4000 else f"{held[:4000]} ..."))
         if pick := cid.partition("?")[2]:
             each = "the number of earlier picks" if pick == "n" else pick
             out.append(NamedValue(f"{prefix}open results", f"Mem.pick returns {each}, and 0 gives another run"))
