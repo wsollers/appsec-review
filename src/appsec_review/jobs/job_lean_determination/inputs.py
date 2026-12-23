@@ -1,0 +1,181 @@
+"""What the published records of this run and of earlier rounds say about each claim."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType
+from typing import Any
+
+from appsec_review.jobs.artifacts import (
+    LEAN_CLAIM_SET,
+    LEAN_COMPONENT_CONTRACT,
+    LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_FROZEN_PROPOSITION,
+    LEAN_FUNCTION_CORRESPONDENCE,
+    LEAN_MODEL_GENERATION_TOOL_IO,
+    LEAN_MODEL_MANIFEST,
+    LEAN_MODEL_PACKAGE,
+    LEAN_SNAPSHOT_INVENTORY,
+    LEAN_STATEMENT_CHECK,
+    LEAN_UNFROZEN_RESULT,
+)
+from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
+from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
+    Component,
+    EarlierRound,
+    load_components,
+    load_contracts,
+    load_rounds,
+    previous_rounds,
+)
+from appsec_review.lean.determination.claims import Claim, ClaimSet
+from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.identity import Agent, Tool
+from appsec_review.lean.determination.model import FunctionCorrespondence
+from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.result import DeterminationResult
+from appsec_review.lean.determination.statement_check import StatementCheck, index_checks
+from appsec_review.lean.determination.upkeep import plan_upkeep
+from appsec_review.runtime import JobContext
+
+CONSUMES = (
+    LEAN_CLAIM_SET, LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_PACKAGE,
+    LEAN_MODEL_GENERATION_TOOL_IO, LEAN_FUNCTION_CORRESPONDENCE, LEAN_CORRESPONDENCE_ROUND_ITEMS,
+    LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_STATEMENT_CHECK,
+)
+#: Stands for the native environment of a component whose models were not compared. No real one has it.
+_NOT_COMPARED = "0" * 64
+
+
+@dataclass(frozen=True, slots=True)
+class Ground:
+    """One component with everything current that a decision about it can rest on.
+
+    ``folder`` is the name of the component in every published artifact.
+    """
+
+    component: Component
+    folder: str
+    state: DecisionState
+
+    @property
+    def contract_id(self) -> str:
+        return self.component.contract.contract_id
+
+    @property
+    def compared(self) -> bool:
+        return self.state.native_environment_sha256 != _NOT_COMPARED
+
+
+def contract_of(row: EarlierRound) -> str | None:
+    """The contract an earlier round was about. Null for claims that no contract covered."""
+    return row.contract_id if hasattr(row, "contract_id") else row.bundle.contract.contract_id
+
+
+def round_id_of(row: EarlierRound) -> str:
+    return row.round_id if hasattr(row, "round_id") else row.bundle.record.round_id
+
+
+@dataclass(frozen=True, slots=True)
+class Inputs:
+    """``statements`` and ``settled`` divide the claims: each has a frozen statement or a finished result."""
+
+    claims: ClaimSet
+    grounds: Mapping[str, Ground]
+    unmodeled: tuple[ComponentContract, ...]
+    rounds: tuple[EarlierRound, ...]
+    statements: Mapping[str, FrozenProposition] = field(default_factory=dict)
+    settled: Mapping[str, DeterminationResult] = field(default_factory=dict)
+
+    def earlier(self, claim: Claim, contract_id: str | None) -> EarlierRound | None:
+        """The round whose decision about the claim this run continues, when several had the claim."""
+        known = [row for row in self.rounds if row.decision(claim) is not None]
+        return min(known, key=lambda row: (contract_of(row) != contract_id, row.statement(claim) is None),
+                   default=None)
+
+
+def _compared(context: JobContext) -> dict[str, tuple[dict[str, Any], dict[str, FunctionCorrespondence]]]:
+    """What the comparison published for each component folder."""
+    records: dict[str, dict[str, FunctionCorrespondence]] = {}
+    for row in context.inputs(LEAN_FUNCTION_CORRESPONDENCE):
+        record = FunctionCorrespondence.from_mapping(row.read_json())
+        records.setdefault(PurePosixPath(row.relative_path).parent.as_posix(), {})[record.function_id] = record
+    found = {}
+    for row in context.inputs(LEAN_CORRESPONDENCE_ROUND_ITEMS):
+        folder = PurePosixPath(row.relative_path).parent.as_posix()
+        found[folder] = row.read_json(), records.get(folder, {})
+    return found
+
+
+def standing_checks(context: JobContext, rounds: Iterable[EarlierRound], checker: Agent) -> dict[str, StatementCheck]:
+    """The answers of the current checking agent. The worst answer it ever gave to a question stands."""
+    rows = [row for earlier in rounds for row in getattr(earlier.bundle, "statement_checks", ())]
+    known = {row.ref for row in rows}
+    current = [StatementCheck.from_mapping(row.read_json()) for row in context.inputs(LEAN_STATEMENT_CHECK)]
+    return index_checks([*rows, *(row for row in current if row.ref not in known)], checker)
+
+
+def _by_claim(rows: Iterable[Any], what: str) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+    for row in rows:
+        if row.claim.id in found:
+            raise ValueError(f"claim {row.claim.id} has two {what}")
+        found[row.claim.id] = row
+    return found
+
+
+def _planned(row: EarlierRound, grounds: Mapping[str, Ground], checker: Agent) -> EarlierRound:
+    """The upkeep of a round, planned again with what this job really checks and searches with."""
+    ground = grounds.get(contract_of(row) or "")
+    if row.plan is None or ground is None:
+        return row
+    current = replace(ground.state, correspondences={}, facts={})
+    return replace(row, plan=plan_upkeep(row.bundle, current, outside_digests(ground.component.manifest), checker))
+
+
+def load_inputs(context: JobContext, configuration: Mapping[str, Any], claims: ClaimSet, *,
+                proof_checker: Callable[[], Tool], statement_checker: Agent, settings_sha256: str) -> Inputs:
+    """Everything this job reads. ``proof_checker`` starts a container, so it is asked only when needed."""
+    folders = {ComponentContract.from_mapping(row.read_json()).contract_id:
+               PurePosixPath(row.relative_path).parent.as_posix() for row in context.inputs(LEAN_COMPONENT_CONTRACT)}
+    components, unmodeled = load_components(context, load_contracts(context))
+    rounds = load_rounds(Path(context.repository_root), previous_rounds(configuration), claims, components)
+    compared = _compared(context)
+    checks = standing_checks(context, rounds, statement_checker)
+    grounds = {}
+    for component in components:
+        contract_id = component.contract.contract_id
+        items, records = compared.get(folders[contract_id], ({}, {}))
+        if items.get("manifest") != {"id": component.manifest.manifest_id, "sha256": component.manifest.ref.sha256}:
+            items, records = {}, {}
+        grounds[contract_id] = Ground(component, folders[contract_id], DecisionState(
+            component.contract, component.manifest, component.graph, records, proof_checker(), settings_sha256,
+            items.get("native_environment_sha256", _NOT_COMPARED), checks))
+    inputs = Inputs(
+        claims, MappingProxyType(grounds), unmodeled,
+        tuple(_planned(row, grounds, statement_checker) for row in rounds),
+        _by_claim((FrozenProposition.from_mapping(row.read_json())
+                   for row in context.inputs(LEAN_FROZEN_PROPOSITION)), "statements"),
+        _by_claim((DeterminationResult.from_mapping(row.read_json())
+                   for row in context.inputs(LEAN_UNFROZEN_RESULT)), "results without a statement"))
+    _require_complete(inputs)
+    return inputs
+
+
+def _require_complete(inputs: Inputs) -> None:
+    """Every claim has exactly one of the two, and each is about this claim and this model."""
+    refs = {row.claim_id: row.ref for row in inputs.claims.claims}
+    both = set(inputs.statements) & set(inputs.settled)
+    neither = set(refs) - set(inputs.statements) - set(inputs.settled)
+    if both or neither:
+        raise ValueError(f"{len(both)} claims have a statement and a result, {len(neither)} have neither")
+    for row in (*inputs.statements.values(), *inputs.settled.values()):
+        if refs.get(row.claim.id) != row.claim:
+            raise ValueError(f"a published record is about claim {row.claim.id}, which differs in the claim set")
+    for claim_id, row in inputs.statements.items():
+        ground = inputs.grounds.get(row.contract.id)
+        if ground is None or (row.contract, row.model) != (
+                ground.component.contract.ref, ground.component.manifest.ref):
+            raise ValueError(f"the statement of claim {claim_id} is about another contract or model")
