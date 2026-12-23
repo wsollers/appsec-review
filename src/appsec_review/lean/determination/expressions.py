@@ -905,6 +905,14 @@ def lean_condition(term: Term) -> str:
     return text
 
 
+def decidable_by(long: bool) -> str:
+    """How Lean finds out that conditions are decidable. It gives up on a long one unless it is led through its parts."""
+    if not long:
+        return "infer_instance"
+    parts = "".join(f"    | with_reducible refine @instDecidable{row} _ _ ?_ ?_\n" for row in ("And", "Or", "Forall"))
+    return f"repeat' first\n{parts}    | infer_instance"
+
+
 def helpers(terms: Iterable[Term], also: Iterable[str] = ()) -> tuple[str, ...]:
     """The Lean definitions the terms use, and those named in ``also``, in a fixed order."""
     wanted = {*also, *(name for term in terms for row in term.walk()

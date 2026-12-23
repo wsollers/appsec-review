@@ -1616,5 +1616,23 @@
       "subject": "memory limits of the deployed server",
       "reason": "The deployment files set no memory limit for the game server. If an operator adds one, the assumption that every request for memory succeeds has to be checked again."
     }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat.",
+      "deployed": "gameserver/Dockerfile builds the server with the real nlohmann-json package.",
+      "source_paths": [
+        "third_party/studio_compat"
+      ],
+      "assumptions": []
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang without optimization.",
+      "deployed": "gameserver/Dockerfile builds the server with GCC and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
   ]
 }
