@@ -59,7 +59,16 @@ structure Block where
   align : Nat := 16
   live : Bool := true
   data : Array Byte
+  /-- For a thrown exception, the destructor that ends its life. -/
+  release : Ptr := .null
 deriving Repr, Inhabited
+
+/-- An exception that is being handled. `rethrown` is set while it leaves its handlers again. -/
+structure Caught where
+  p : Ptr
+  handlers : Nat := 1
+  rethrown : Bool := false
+deriving DecidableEq, Repr, Inhabited
 
 /-- `strict := false` disables only the checks that sanitizers cannot observe, so the comparison
 can continue past them. Every claim is made with the default, `true`.
@@ -72,6 +81,8 @@ structure Mem where
   allocs : Nat := 0
   oom : Nat → Nat → Bool := fun _ _ => false
   calls : Nat := 0
+  /-- The exceptions being handled, innermost first. -/
+  caught : List Caught := []
 deriving Inhabited
 
 inductive Outcome (α : Type) where

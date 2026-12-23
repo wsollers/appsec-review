@@ -100,7 +100,7 @@ def function_id(row: FunctionFingerprint) -> str:
 def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
-    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "recursion", "ssa", "statics", "translate")
+    names = ("capture", "contracts", "exceptions", "leanprint", "library", "llir", "mir", "recursion", "ssa", "statics", "translate")
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
 
 

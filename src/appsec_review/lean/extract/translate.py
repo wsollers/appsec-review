@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from . import contracts
+from . import contracts, exceptions
 from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
 from .recursion import Cycles
@@ -26,7 +26,7 @@ RESERVED = {
     *"namespace nomatch notation obtain of open opaque or partial postfix prefix private protected".split(),
     *"return section set_option show sorry structure suffices syntax termination_by then theorem this".split(),
     *"try unless unsafe universe using variable where while with catch finally true false not pure".split(),
-    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc StdString Zlib BitVec Int Nat".split(),
+    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc Exn StdString Zlib BitVec Int Nat".split(),
     *"addS subS mulS addU subU mulU udivC uremC sdivC sremC sdivExact shlC lshrC ashrC b2i Val".split(),
     *"loadInt storeInt loadPtr storePtr ptrAdd ptrIndex ptrField ptrAddRaw checkIndex checkRef".split(),
     *"Type Sort Prop Unit Bool List String Option Except break continue repeat assert matches nofun local".split(),
@@ -227,7 +227,6 @@ JUMPS = {
 }
 #: POSIX and C functions that end the program at once. They cannot throw, but glibc does not say so.
 EXITS = {"_exit", "_Exit", "quick_exit"}
-STD_TYPEINFO = re.compile(r"_ZTISt(\d+)(\w+)$")
 DIRECTIVE = re.compile(rb"%([-+ #0]*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|z|j|t)?([a-zA-Z%])")
 
 
@@ -795,12 +794,8 @@ class _Translator:
                 s.ty = "u"
             return ("invoke", s, ins.info["normal"], ins.info["unwind"])
         elif op == "landingpad":
-            for k, v in ins.info["clauses"]:
-                if k == "filter":
-                    raise Refuse("exception specification")
-                if k == "catch" and v.kind != "null":
-                    raise Refuse("typed exception handler", detail=str(v.data))
-            self.env[ins.name or ""] = E("tuple", ("p", "i32"), (var(exn or "exn", "p"), const(0, "i32")))
+            which = const(exceptions.chosen(ins), "i32")
+            self.env[ins.name or ""] = E("tuple", ("p", "i32"), (var(exn or "exn", "p"), which))
         elif op == "resume":
             return ("throw", mk("proj", "p", self.val(a[0]), data=0))
         elif op == "br":
@@ -898,11 +893,11 @@ class _Translator:
         if name.startswith("llvm."):
             return self.intrinsic(name, ins)
         if name == "__cxa_throw":
-            ti = ins.args[1]
-            m = STD_TYPEINFO.match(str(ti.data))
-            ty = f"std::{m.group(2)}" if m and len(m.group(2)) == int(m.group(1)) else str(ti.data)
+            ty = raw(f'"{exceptions.thrown_type(str(ins.args[1].data))}"')
             self.uses_contract(name)
-            return S("Libc.cxaThrow", None, "never", (self.val(ins.args[0]), raw(f'"{ty}"')), ins.dbg)
+            return S("Exn.raise", None, "never", (self.val(ins.args[0]), ty, self.val(ins.args[2])), ins.dbg)
+        if name == exceptions.RETHROW:
+            exceptions.check_rethrow(self.fn)
         if name in JUMPS:
             raise Refuse("jump out of the function", detail=name)
         if "returns_twice" in self.words(name, ins):
@@ -910,8 +905,6 @@ class _Translator:
         c = contracts.lookup(name)
         if c is not None:
             return self.contract(name, c, ins)
-        if name in ("__cxa_begin_catch", "__cxa_end_catch", "__cxa_rethrow"):
-            raise Refuse("exception handler")
         if name.startswith("__cxa_guard"):
             raise Refuse("function-local static with dynamic initialization")
         args: list[E] = []

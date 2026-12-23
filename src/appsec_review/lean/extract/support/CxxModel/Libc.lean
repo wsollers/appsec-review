@@ -250,11 +250,6 @@ def cxaFree (p : Ptr) (s : Site) : M Unit := fun m =>
   | .loc b _ => .ok () (m.modifyBlock b fun bl => { bl with live := false })
   | .null => .stuck "freeing a null exception" s
 
-def cxaThrow (p : Ptr) (ty : String) (s : Site) : M α := fun m =>
-  match p with
-  | .loc b _ => .threw p (m.modifyBlock b fun bl => { bl with kind := .exn ty })
-  | .null => .stuck "throwing a null exception" s
-
 /-! ## Formatted output with a constant format string -/
 
 inductive Fmt where
