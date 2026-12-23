@@ -3897,7 +3897,7 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sha256": "61c876e152d914ffd1a7b75e5f4ec71364d28fe4d4c84403f45c6f1a36a7d370",
       "sizes": []
     },
     {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from itertools import accumulate
 import json
 import os
 from pathlib import Path
@@ -517,6 +518,84 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                 raise
 
 
+_JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]|[^\s{}\[\]:,"]+', re.S)
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("repeated key")
+    return value
+
+
+def _joins_with_certainty(parts: Sequence[str]) -> bool:
+    """Whether the parts of a continued reply, put together, are certainly the answer the model meant.
+
+    Where the model continues, it can drop a space or repeat what it already wrote. Inside a string or number
+    nothing would show that, so a joint counts as certain only between JSON tokens, in one complete object without
+    a repeated key and without an array that starts again at a joint. Joints outside the object don't matter.
+    """
+    text = "".join(parts)
+    start = text.find("{")
+    try:
+        _, end = json.JSONDecoder(object_pairs_hook=_unique_keys).raw_decode(text, max(start, 0))
+    except ValueError:
+        return False
+    joints = [offset for offset in accumulate(map(len, parts[:-1])) if start < offset < end]
+    containers: list[tuple[int, list[tuple[int, int]] | None]] = []  # start; spans of the elements of an array
+    for token in _JSON_TOKEN.finditer(text, start, end):
+        first, last, kind = token.start(), token.end(), text[token.start()]
+        if kind in "{[":
+            containers.append((first, [] if kind == "[" else None))
+            continue
+        if kind in ":,":
+            continue
+        if kind in "}]":
+            first, _ = containers.pop()
+        elif any(first < joint < last or (joint == last and kind != '"') for joint in joints):
+            return False
+        elements = containers[-1][1] if containers else None
+        if elements is None:
+            continue
+        if elements and any(elements[-1][1] <= joint <= first for joint in joints):
+            value = json.loads(text[first:last])
+            if any(json.loads(text[begin:stop]) == value for begin, stop in elements):
+                return False
+        elements.append((first, last))
+    return True
+
+
+def _whole_answer(final: Any, usage: Sequence[Any],
+                  messages: Mapping[str, Sequence[Mapping[str, Any]]]) -> tuple[Any, bool]:
+    """The text of every reply that belongs to the final answer, and whether that is certainly all of it.
+
+    When a reply reaches the output limit, the Copilot runtime asks the model to continue. It reports only the last
+    reply as an assistant message; the text of the earlier ones is only in the raw ``message`` event of their call.
+    A reply that ended for any other reason, or with a tool call, is not part of the answer after it.
+    """
+    calls = [getattr(item, "api_call_id", None) for item in usage]
+    final_call = getattr(final, "api_call_id", None)
+    last = len(calls) - 1 - (calls[::-1].index(final_call) if final_call in calls else 0)
+    reasons = [getattr(item, "finish_reason", None) for item in usage]
+    complete = not usage or reasons[last] != "length"
+    parts = [final.content]
+    for index in range(last - 1, -1, -1):
+        if reasons[index] != "length":
+            break
+        reported = messages.get(calls[index], ())
+        if len(reported) != 1:
+            complete = False
+            break
+        if reported[0].get("tool_calls"):
+            break
+        if reported[0].get("content"):  # empty when the model was still reasoning at the limit
+            parts.insert(0, reported[0]["content"])
+    if len(parts) == 1:
+        return final.content, complete
+    texts = [part for part in parts if isinstance(part, str)]
+    return "".join(texts), complete and len(texts) == len(parts) and _joins_with_certainty(texts)
+
+
 async def _send_once(client: Any, catalog: Mapping[str, Any],
                      request: ModelRequest | ReviewModelRequest, timeout_seconds: float,
                      observation: ConnectionObservation) -> ModelResult:
@@ -529,6 +608,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         AssistantUsageData = session_events.AssistantUsageData
         session_error_cls = getattr(session_events, "SessionErrorData", None)
         session_warning_cls = getattr(session_events, "SessionWarningData", None)
+        raw_event_cls = getattr(session_events, "RawSessionEventData", None)
 
         model = catalog.get(request.model)
         if model is None or not _available(model):
@@ -548,6 +628,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         observation.peak_input_tokens = None
         observation.peak_output_tokens = None
         usage: list[AssistantUsageData] = []
+        messages: dict[str, list[Mapping[str, Any]]] = {}
         last_session_error: Any | None = None
 
         def classify_error(
@@ -569,6 +650,12 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             data = event.data
             if isinstance(data, AssistantUsageData):
                 usage.append(data)
+            elif raw_event_cls is not None and isinstance(data, raw_event_cls):
+                raw_event = data.raw if isinstance(data.raw, Mapping) else {}
+                message = raw_event.get("message")
+                if (raw_event.get("kind") == "message" and isinstance(message, Mapping)
+                        and message.get("role") == "assistant" and isinstance(message.get("apiCallId"), str)):
+                    messages.setdefault(message["apiCallId"], []).append(message)
             elif session_error_cls is not None and isinstance(data, session_error_cls):
                 last_session_error = data
                 error = classify_error(data)
@@ -719,7 +806,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                                           else "missing_model_identity", usage=totals)
             if data.tool_requests:
                 raise ModelOutputError("Copilot requested tools in a tool-free inference session")
-            raw = data.content
+            raw, complete = _whole_answer(data, usage, messages)
             usage_payload = totals if usage else None
             if isinstance(raw, str) and "{" not in raw:
                 raise_for_soft_cyber_refusal(
@@ -729,6 +816,10 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                     usage=usage_payload,
                 )
             try:
+                if not complete:
+                    raise ModelOutputError(
+                        "Copilot answer cut off at the output limit; its parts cannot be joined with certainty",
+                        failure_class="truncated_output", stop_reason="max_tokens")
                 proposal = wire_codec.reconstitute(parse_model_payload(raw, request.schema))
             except ModelOutputError as exc:
                 if isinstance(raw, str):
@@ -744,6 +835,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                     raw_response=bounded[:2 * 1024 * 1024].decode("utf-8", "ignore"),
                     rejected_output=bounded[:131072].decode("utf-8", "ignore"),
                     failure_class=exc.failure_class,
+                    stop_reason=exc.stop_reason,
                     usage=usage_payload,
                     raw_response_truncated=len(bounded) > 2 * 1024 * 1024,
                 )

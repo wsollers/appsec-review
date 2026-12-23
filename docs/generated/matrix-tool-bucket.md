@@ -35,6 +35,7 @@ Bindings are source declarations, not observed launches. Input compatibility is 
 | `tool-hadolint` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.configuration.hadolint_scan` | Undeclared; see gap | enabled | [T-157](../TODO.md) |
 | `tool-infer` | `scanner_observations` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-joern` | `dataflow` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
+| `tool-klee` | `scanner_observations` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-lean` | `review_products` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-mobsfscan` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.mobsfscan_scan` | `Java`, `Kotlin`, `Swift` | enabled | None |
 | `tool-native-cpp` | `build_and_deployment` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |

@@ -48,6 +48,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [hadolint tool image](../../containers/tools/hadolint/README.md) | images and deployment | current |
 | [infer tool image](../../containers/tools/infer/README.md) | images and deployment | current |
 | [tool-joern: pinned Joern/c2cpg runtime closure](../../containers/tools/joern/README.md) | images and deployment | current |
+| [Reusable KLEE tooling image](../../containers/tools/klee/README.md) | images and deployment | current |
 | [Reusable Lean 4 formalization and proof-checking image](../../containers/tools/lean/README.md) | images and deployment | current |
 | [mobsfscan tool image](../../containers/tools/mobsfscan/README.md) | images and deployment | current |
 | [native-cpp tool image](../../containers/tools/native-cpp/README.md) | images and deployment | current |
