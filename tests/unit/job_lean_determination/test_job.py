@@ -141,6 +141,12 @@ def test_a_search_that_casts_doubt_ends_the_claim(tmp_path: Path, found: dict[st
     assert not done.used("sensitivity") and not done.writer.requests
 
 
+def test_an_open_result_that_matches_no_run_is_reported_and_decides_nothing(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), searched=lambda _, statement: passes(statement, unmatched=("case 3: 1 and 2",)))
+    assert done.decided == {"V-1": ("refuted", None)}
+    assert "On 1 inputs whose result the language leaves open" in done.row().steps[0].detail
+
+
 def test_a_statement_that_no_changed_copy_breaks_is_not_proved(tmp_path: Path) -> None:
     done = run(tmp_path, one(), varied=lambda *_: SensitivityResult(None, ()))
     assert done.decided == {"V-1": ("undecided", "sensitivity_not_shown")} and not done.writer.requests
