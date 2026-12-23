@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests.integration.lean_determination.test_statements_compile import THROWS, compiled
+from tests.integration.lean_determination.test_statements_compile import STOPS, THROWS, compiled
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_outside import RECV, RECV_TYPE
 
@@ -51,6 +51,7 @@ STATEMENTS = {
     "WILD": taking().statement(NO_UB),
     "BLANK": taking("writable(out, cap.toNat)", text="returns; changes arg2, arg3.toNat").statement(NO_UB),
     "STILL": waiting("returns").statement(ensures("result.toInt = 0")),
+    "HALTED": waiting("returns").ending("assert_failed").statement(STOPS),
     "FROZEN": waiting("returns; ensures result.toInt = 5").statement(ensures("result.toInt = 0")),
     "ABSURD": waiting("returns; ensures result.toInt > 5 ∧ result.toInt < 3").statement(NO_UB),
     "MIXED": Scene.of(parameters=(("loud", "bool", "Bool"),), result="Bool", model="Model.t.mixed", outside={
@@ -64,6 +65,13 @@ open CxxModel
 def block (k : Kind) (l : List Byte) : Block := { kind := k, data := l.toArray }
 def room : Mem := { dyn := #[block .malloc [.undef, .undef]] }
 def P : Ptr := .loc (.dyn 0) 0
+
+-- A stop in outside code would meet the statement, so an assumption that the call returns has to rule it out.
+def halt : Ext := fun _ _ => M.aborted "assert_failed"
+example : HALTED.Holds halt 0 {} := by decide
+example : ¬ HALTED.Outside halt := by
+  intro h
+  exact h {} trivial
 
 -- Two looks at the clock may differ, unless the assumption fixes the answer.
 example : ¬ STILL.statement := by

@@ -91,6 +91,22 @@ def Model.t.next.run (r : Ptr) : M Unit := do
 def Model.t.never.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) :=
   Libc.throwStd "std::length_error" (site 0)
 """, "[]"),
+    # Ends the program on a failed assertion. Eight bytes read through null first, nine end it elsewhere.
+    "asserts": ("""
+def Model.t.asserts.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) := do
+  if n == 0#64 then Libc.noreturn "assert_failed" (site 4)
+  else if n == 9#64 then Libc.abort (site 4)
+  else if n == 8#64 then do let _ ← loadInt 1 Ptr.null 1 (site 0); Libc.noreturn "assert_failed" (site 4)
+  else if n == 7#64 then Libc.throwStd "std::length_error" (site 4)
+  else do
+    let l ← loadInt 1 p 1 (site 1)
+    storeInt 1 out l 1 (site 2)
+    pure (BitVec.setWidth 32 l)
+""", "[]"),
+    "ends": ("""
+def Model.t.ends.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) :=
+  Libc.noreturn "assert_failed" (site 0)
+""", "[]"),
 }
 EVERY_FACT = " ∧ ".join((
     "readable(p, 1)", "writable(p, 1)", "initialized(p, 1)", "plain(p, 1)", "aligned(p, 4)", "terminated(p)",
@@ -100,6 +116,8 @@ TWO = (("token", "const void *", "Ptr"), ("want", "const void *", "Ptr"))
 FUELED = (("fuel", "", "Nat"), *COPY)
 THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
 REJECTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", parameters=FUELED, model="Model.t.rejects")
+STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
+ASSERTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", model="Model.t.asserts").ending("assert_failed")
 LEFT = "distance(ptr(r), ptr(r + 8))"
 
 
@@ -133,6 +151,13 @@ STATEMENTS = {
         ensures(f"distance(old(ptr(r)), ptr(r)) = 1 ∧ {LEFT} = old({LEFT}) - 1")),
     "NOTNEG": reader(f"¬({LEFT} < 0)").statement(NO_UB),
     "BACK": reader(f"{LEFT} = -2").statement(NO_UB),
+    "ENDSNOT": ASSERTS.statement(NO_UB),
+    "ENDS": ASSERTS.statement(STOPS),
+    "ENDSTOO": ASSERTS.statement(replace(STOPS, may_throw=True)),
+    "ENDSPOST": ASSERTS.statement(replace(ensures("result.toNat = old(u8(p))"), may_throw=True, may_abort=True)),
+    "ENDSGUARD": ASSERTS.statement(Property(
+        T.GUARDED_EFFECT, effect="result.toNat = 5", guard="n.toNat = 2", may_abort=True)),
+    "ENDSONLY": Scene.of(parameters=COPY, model="Model.t.ends").ending("assert_failed").statement(STOPS),
 }
 VERDICTS = """
 open CxxModel
@@ -231,6 +256,40 @@ example : ¬ NEVER.exercised := by
   intro h
   obtain ⟨_, _, _, _, _, _, _, h⟩ := h 0 (by decide)
   exact h.elim
+
+-- A stop at a named place meets a statement only where that was chosen.
+example : ¬ ENDSNOT.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ENDS.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ENDS.Holds 0 (sent [5]) (P 0) 1#64 (P 1) 1#64 := by decide
+
+-- Undefined behavior before the stop, a stop anywhere else and an exception still break it.
+example : ENDS.Allowed (sent [1, 1, 1, 1, 1, 1, 1, 1]) (P 0) 8#64 (P 1) 1#64 := by decide
+example : ¬ ENDS.Holds 0 (sent [1, 1, 1, 1, 1, 1, 1, 1]) (P 0) 8#64 (P 1) 1#64 := by decide
+example : ¬ ENDS.Holds 0 (sent [1, 1, 1, 1, 1, 1, 1, 1, 1]) (P 0) 9#64 (P 1) 1#64 := by decide
+example : ¬ ENDS.Holds 0 (sent [1, 1, 1, 1, 1, 1, 1]) (P 0) 7#64 (P 1) 1#64 := by decide
+example : ENDSTOO.Holds 0 (sent [1, 1, 1, 1, 1, 1, 1]) (P 0) 7#64 (P 1) 1#64 := by decide
+example : ENDSTOO.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ¬ ENDSTOO.Holds 0 (sent [1, 1, 1, 1, 1, 1, 1, 1]) (P 0) 8#64 (P 1) 1#64 := by decide
+example : ¬ ENDSTOO.Holds 0 (sent [1, 1, 1, 1, 1, 1, 1, 1, 1]) (P 0) 9#64 (P 1) 1#64 := by decide
+example : ENDSPOST.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+
+-- A stop can show that the guard fails. It cannot show the effect or a normal return.
+example : ENDSGUARD.situations = 3 := rfl
+example : ¬ ENDSGUARD.Holds 0 (sent [5]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : ENDSGUARD.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ENDSGUARD.Occurs 1 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ¬ ENDSGUARD.Occurs 0 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ¬ ENDSGUARD.Occurs 2 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ¬ ENDSGUARD.Occurs 1 0 (sent [1, 1, 1, 1, 1, 1, 1, 1, 1]) (P 0) 9#64 (P 1) 1#64 := by decide
+example : ENDSGUARD.Occurs 0 0 (sent [5, 0]) (P 0) 2#64 (P 1) 1#64 := by decide
+example : ENDSGUARD.Occurs 2 0 (sent [5, 0]) (P 0) 2#64 (P 1) 1#64 := by decide
+
+-- A function that always stops meets the statement too, and fails the same check.
+example : ENDSONLY.statement := fun _ _ _ _ _ _ => ⟨0, rfl⟩
+example : ¬ ENDSONLY.exercised := by
+  intro h
+  obtain ⟨_, _, _, _, _, _, _, h⟩ := h 0 (by decide)
+  exact h.2.elim
 """
 
 

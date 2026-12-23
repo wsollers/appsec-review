@@ -17,6 +17,7 @@ from appsec_review.lean.determination.proposition import FrozenProposition, Lean
 from appsec_review.lean.determination.render import Question, Reading, describe, read_question, render_statement
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.extract import manifest as generator
+from appsec_review.lean.extract.contracts import LIBC
 from tests.unit.lean_determination.examples import Target, agent, sha
 
 T, K = V.PropertyTemplate, V.ModelErrorKind
@@ -30,10 +31,15 @@ def ensures(text: str) -> Property:
     return Property(T.POSTCONDITION, ensures=text)
 
 
-def left_open(symbol: str, compiled: str, ends: bool = False) -> ExternalAssumption:
-    """What the model generator writes about a function outside the model, or one that ``ends`` the program."""
+def left_open(symbol: str, compiled: str | None, ends: bool = False) -> ExternalAssumption:
+    """What the model generator writes about a function outside the model, or one that ``ends`` the program.
+
+    One without a compiled type has a rule in the support library.
+    """
     pins = [Dependency(V.DependencyKind.LIBRARY, symbol, sha("libc"))], "As installed in the image."
     stand_in = SimpleNamespace(pins=lambda unit, name: pins)
+    if compiled is None:
+        return generator._Outside.library(cast(Any, stand_in), "unit", symbol)
     write = generator._Outside.ending if ends else generator._Outside.external
     return write(cast(Any, stand_in), "unit", symbol, compiled)
 
@@ -74,6 +80,15 @@ class Scene:
                            functions=tuple(replace(row, **changes) if row.function_id == "parse" else row
                                            for row in manifest.functions))
         return cls(contract, manifest, graph)
+
+    def ending(self, *symbols: str, function_id: str = "parse") -> Scene:
+        """The same records if the function can call these, each of which never returns."""
+        rows = tuple(left_open(symbol, None if symbol in LIBC else "void (ptr)", ends=True) for symbol in symbols)
+        ids = tuple(row.assumption_id for row in rows)
+        return replace(self, manifest=replace(
+            self.manifest, generated_assumptions=(*self.manifest.generated_assumptions, *rows),
+            functions=tuple(replace(row, assumption_ids=(*row.assumption_ids, *ids))
+                            if row.function_id == function_id else row for row in self.manifest.functions)))
 
     def question(self, asked: Property) -> Question:
         function = self.manifest.function("parse")
