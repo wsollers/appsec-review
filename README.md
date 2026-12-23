@@ -58,6 +58,9 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 - **Collecting findings for Lean to decide:** [`job_lean_claim_intake`](docs/operations/job_lean_claim_intake.md)
   turns vulnerability lists, SARIF files and the run's own findings into one set of claims, and
   follows earlier claims to changed code. It is opt-in and decides nothing itself.
+- **Continuing after the code changed:** [`job_lean_round_record`](docs/operations/job_lean_round_record.md)
+  saves every claim with its result and evidence. A later run can start from there and keeps only what still
+  holds. It is opt-in.
 - **Lean 4 formalization & forked finding verification:** [`job_lean_formalization`](docs/operations/job_lean_formalization.md)
   verifies target `formalization/` Lake packages asynchronously off the indexing critical path
   (pure-Python `check-sources.sh` SHA-256 excerpt verification, `coverage.md` `Partial`/`Excluded`/`Unsupported`

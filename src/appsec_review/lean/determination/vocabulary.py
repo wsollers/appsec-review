@@ -130,6 +130,21 @@ class ReturnKind(StrEnum):
     UNKNOWN = "unknown"
 
 
+class UncaughtKind(StrEnum):
+    """Why an exception that leaves a function is not known to end the program at once.
+
+    With ``ends_late`` the program does end, but destructors further down the stack run first.
+    """
+
+    HANDLER = "handler"
+    ENDS_LATE = "ends_late"
+    UNKNOWN_CALLER = "unknown_caller"
+    NOT_CALLED = "not_called"
+    UNREAD = "unread"
+    CALLERS_NOT_CHECKED = "callers_not_checked"
+    TERMINATE_HANDLER = "terminate_handler"
+
+
 class ModelGeneration(StrEnum):
     MECHANICAL = "mechanical"
     AUTHORED = "authored"
@@ -171,6 +186,19 @@ class ModelLimitKind(StrEnum):
 class FunctionModelStatus(StrEnum):
     MODELED = "modeled"
     NOT_MODELED = "not_modeled"
+
+
+class LimitAccess(StrEnum):
+    """What a function does at a place where the model may not notice that a part of an object ends.
+
+    ``address`` goes from a pointer to a member of what it points to, and reads and writes nothing.
+    """
+
+    READ = "read"
+    WRITE = "write"
+    LIBRARY_CALL = "library_call"
+    OUTSIDE_CALL = "outside_call"
+    ADDRESS = "address"
 
 
 class NotModeledReason(StrEnum):

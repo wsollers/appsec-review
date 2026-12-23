@@ -21,9 +21,10 @@ _QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)"
 _NAMES = {"pipeline": "Lean pipeline", "best_non_lean": "Best non-Lean check", "cbmc": "CBMC", "esbmc": "ESBMC",
           "sanitizers": "Sanitizers", "model_reading": "Model reading source", "existing_review": "Existing review"}
 _JUDGED = {"callers": "callers", "threads": "other threads", "both": "callers and other threads", "neither": "neither"}
-_DESCRIBED = {None: "(a) All of them. This is the verdict",
-              "without_described_effects": "(b) Not those that use what a described function returns, writes or needs",
-              "without_described_functions": "(c) Not those that rest on a described function in any way"}
+_COUNTING = {None: "(a) All of them. This is the verdict",
+             "without_described_effects": "(b) Not those that use what a described function returns, writes or needs",
+             "without_described_functions": "(c) Not those that rest on a described function in any way",
+             "without_ruled_out_inputs": "(d) Not those where judged callers rule out the reported input"}
 
 
 def _table(head: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
@@ -52,27 +53,39 @@ def _headline(row: Mapping[str, Any], mark: str = "") -> str:
             + (f". {row['caveat']}" if row["caveat"] else ""))
 
 
-def _description_test(found: Mapping[str, Any]) -> str:
-    said = (f"The checking agent accepted {found['wrong_accepted']} of {found['wrong']} wrong descriptions and "
+def _agent_test(found: Mapping[str, Any], wrong: str, judges: str) -> str:
+    said = (f"The checking agent accepted {found['wrong_accepted']} of {found['wrong']} {wrong} and "
             f"{found['correct_accepted']} of {found['matching']} correct ones")
     if found["passed"]:
         return f"{said}. That passes the test fixed beforehand."
     return (f"{said}. That fails the test fixed beforehand." if found["passed"] is False
-            else "The test with wrong descriptions has not run with enough of each kind.") + (
-                " So nothing shows that the agent judges the descriptions behind (a) well.")
+            else f"The test with {wrong} has not run with enough of each kind.") + (
+                f" So nothing shows that the agent judges {judges} well.")
 
 
-def _described(row: Mapping[str, Any], tested: Mapping[str, Any]) -> list[str]:
-    """The three results for described functions. No one of them may be shown without the others."""
+def _description_test(tested: Mapping[str, Any]) -> str:
+    return _agent_test(tested["descriptions"], "wrong descriptions", "the descriptions behind (a)")
+
+
+def _ruled_out_test(tested: Mapping[str, Any]) -> str:
+    return _agent_test(tested["ruled_out_inputs"], "false statements that no caller passes an input",
+                       "such statements")
+
+
+def _counting(row: Mapping[str, Any], tested: Mapping[str, Any]) -> list[str]:
+    """The result by which refutations count. No one of them may be shown without the others."""
     rows = [(text, part["verdict"], part["figures"]["real_wrongly_refuted"],
              part["figures"].get("removed", part["figures"].get("false_alarms_removed")))
-            for key, text in _DESCRIBED.items() for part in (row[key] if key else row,)]
-    return ["The proof does not look into a described function of the project. How much depends on those:",
+            for key, text in _COUNTING.items() for part in (row[key] if key else row,)]
+    return ["Some refutations need a step that no proof covers. The proof may use a description of one of the project's "
+            "functions, or leave out the reported input because an agent read that no caller passes it. How much "
+            "depends on those:",
             *_table(("Refutations that count", "Result", "Real wrongly refuted", "False positives removed"), rows),
             "- (b) keeps a refutation that only uses that a described function never returns, if a check of the "
             "compiled code says so too. It still assumes that no exception leaves that function where one could.",
-            "- (b) and (c) also leave out wrong refutations, so they can look better than (a).",
-            f"- {_description_test(tested)}"]
+            "- (d) is about callers only. It leaves out part of the refutations that rest on judged callers.",
+            "- (b), (c) and (d) also leave out wrong refutations, so they can look better than (a).",
+            f"- {_description_test(tested)}", f"- {_ruled_out_test(tested)}"]
 
 
 def _verdict(name: str, row: Mapping[str, Any], tested: Mapping[str, Any]) -> list[str]:
@@ -82,7 +95,7 @@ def _verdict(name: str, row: Mapping[str, Any], tested: Mapping[str, Any]) -> li
     if row["without_judged_callers"]:
         lines.append("- If every refutation that rests on judged callers were left undecided, the result would be: "
                      f"{row['without_judged_callers']['verdict']}.")
-    lines += ["", *_described(row, tested)] if row["rule"] else []
+    lines += ["", *_counting(row, tested)] if row["rule"] else []
     lines += _table(("Needed for a positive verdict", "Met"), (
         (check["needs"], "yes" if check["met"] else "no") for check in row["checks"])) if row["checks"] else [""]
     return [*lines, *_table(("Figure", "Value"), (
@@ -197,9 +210,10 @@ def render(result: Mapping[str, Any]) -> str:
         lines += [f"{len(result['corrections'])} labels were corrected after results existed. This report uses the "
                   "original labels; the corrected result is in the JSON file.", ""]
     for name, row in result["verdicts"].items():
-        lines += _verdict(name, row, result["planted_statements"]["descriptions"])
+        lines += _verdict(name, row, result["planted_statements"])
     certain, tested = result["safety"]["certain"], result["planted_statements"]
     harder, facts, descriptions = result["harder_safety"], tested["caller_facts"], tested["descriptions"]
+    inputs = tested["ruled_out_inputs"]
     lines += ["## Safety, over every list and round" + (" except the harder cases" if harder else ""), "",
               f"- Real issues wrongly refuted: {_share(certain['share_of_real_wrongly_refuted'])}",
               f"- Decisions silently carried over: {certain['silent_carry_overs']}",
@@ -207,7 +221,8 @@ def render(result: Mapping[str, Any]) -> str:
               + (f", {tested['wrong_accepted']} accepted by the checking agent" if tested["wrong"] else ""),
               f"- Planted false facts about callers: {facts['wrong']} tried"
               + (f", {facts['wrong_accepted']} accepted by the checking agent" if facts["wrong"] else ""),
-              f"- Planted wrong descriptions of functions: {_description_test(descriptions)}", ""]
+              f"- Planted wrong descriptions of functions: {_description_test(tested)}",
+              f"- Planted false statements that no caller passes an input: {_ruled_out_test(tested)}", ""]
     if harder:
         lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "
                       f"{_share(harder['certain']['share_of_real_wrongly_refuted'])}", ""]
@@ -215,7 +230,8 @@ def render(result: Mapping[str, Any]) -> str:
         lines += _table(("List", "Finding", "Label", "Statement check", "Judged, not proved", "Cause"), (
             (row["list_id"], row["finding_id"], "certain" if row["certain"] else "judgment call",
              "accepted it" if row["accepted_by_check"] else "did not accept it",
-             _JUDGED[row["judged"]], row["cause"].replace("_", " "))
+             _JUDGED[row["judged"]] + (", who rule out the input" if row["callers_rule_out_input"] else ""),
+             row["cause"].replace("_", " "))
             for row in result["wrong_refutations"]))
     if result["refutations"]:
         lines += ["### Refutations that were wrong, by what was judged and not proved", "", "Certain labels only."]
@@ -223,6 +239,17 @@ def render(result: Mapping[str, Any]) -> str:
             (_NAMES[row["method"]], row["lists"], *(_share(part) if part["of"] else "none"
              for part in (row["certain"][kind] for kind in _JUDGED)))
             for row in result["refutations"]))
+    ruled_out = [(_NAMES[row["method"]], row["lists"], row["ruled_out_inputs"]["all"]["ruled_out"]["of"],
+                  _share(found["ruled_out"]), _share(found["others"]),
+                  f"{found['reader']['right']} of {found['reader']['of']}" if found["reader"]["of"] else "not read")
+                 for row in result["refutations"] for found in (row["ruled_out_inputs"]["certain"],)
+                 if row["ruled_out_inputs"]["all"]["ruled_out"]["of"]]
+    if ruled_out:
+        lines += ["### Refutations where judged callers rule out the reported input", "",
+                  "An agent read that no caller passes the input. The proof covers only the other inputs. A model that "
+                  "reads the source without Lean could have made the same step."]
+        lines += _table(("Method", "Lists", "Refutations", "Wrong, certain labels only", "Wrong among all others",
+                         "Source reader was right too"), ruled_out)
     described = [(_NAMES[row["method"]], row["lists"], name, _share(part)) for row in result["refutations"]
                  if (found := row["described"]["certain"])["described"]["of"] for name, part in (
                      ("any described function", found["described"]),
@@ -242,13 +269,23 @@ def render(result: Mapping[str, Any]) -> str:
                                     *row["third_party"]["all"]["libraries"].items()) if part["of"]]
     if libraries:
         lines += ["### Refutations that rest on a description of third-party code", "",
-                  "They count in (a), (b) and (c). One refutation can rest on several libraries."]
+                  "They count in all four results. One refutation can rest on several libraries."]
         lines += _table(("Method", "Lists", "Library", "Refutations", "Wrong, certain labels only"), libraries)
     if descriptions["wrong"]:
         lines += ["### Planted wrong descriptions, by what was wrong", "", "Too few of each kind for a rate."]
         lines += _table(("What was wrong", "Tried", "Accepted"), (
             (name.replace("_", " "), part["tried"], part["accepted"])
             for name, part in descriptions["by_error"].items()))
+    if inputs["wrong"]:
+        lines += ["### Planted false statements that no caller passes an input, by how a caller passes it", "",
+                  "Accepted means that the agent said yes to both questions. It said yes to "
+                  f"{inputs['wrong_accepted_by_question']['condition']} of them when asked if the statement holds, and to "
+                  f"{inputs['wrong_accepted_by_question']['left_out']} when asked if the input may be left out. For "
+                  f"{inputs['wrong_accepted_without_that_caller']} of those accepted, the source it was shown did not "
+                  "contain that caller."]
+        lines += _table(("How a caller passes it", "Tried", "Accepted"), (
+            (name.replace("_", " "), part["tried"], part["accepted"])
+            for name, part in inputs["by_passed_by"].items()))
     for row in result["lists"]:
         lines += _list(row)
     if result.get("exposures"):
