@@ -11,7 +11,7 @@ is measured again.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import astuple, dataclass, field
+from dataclasses import astuple, dataclass, field, fields
 from functools import lru_cache
 import hashlib
 import json
@@ -131,7 +131,7 @@ class SavedUnit:
     classes: Sequence[tuple[str, int]]
     build: str = ""
     addresses: frozenset[str] = frozenset()
-    #: internal, start, representation, types, calls, addresses, indirect
+    #: Whether each function is internal, where it starts, and every field of its `Definition`.
     bodies: dict[str, Sequence[Any]] = field(default_factory=dict)
     #: What `touched` says about each function.
     touched: dict[str, tuple[frozenset[str], frozenset[str]]] = field(default_factory=dict)
@@ -150,10 +150,9 @@ class SavedProgram(Program):
             saved = self.saved[path]
             unit.__dict__["global_addresses"] = saved.addresses
             self.places[path] = SavedPlaces(unit.m, saved.places)
-            for name, (internal, start, representation, types, calls, addresses, indirect) in saved.bodies.items():
+            for name, (internal, start, *definition) in saved.bodies.items():
                 self.bodies[path, name] = _Body(
-                    (path, name), name, internal, Definition(representation, types, calls, addresses, indirect),
-                    saved.build, start)
+                    (path, name), name, internal, Definition(*definition), saved.build, start)
                 if not internal:
                     self._where.setdefault(name, []).append((path, name))
             for alias in unit.m.aliases:
@@ -279,8 +278,8 @@ def measure(capture: Capture) -> Iterator[tuple[str, dict[str, Any]]]:
     program = Program(capture, Project(units=units_of(saved)))
     bodies: dict[str, dict[str, Any]] = {path: {} for path in rows}
     for (path, name), body in program.bodies.items():
-        d = body.definition
-        bodies[path][name] = [body.internal, body.start, d.representation, d.types, sorted(d.calls), sorted(d.addresses), d.indirect]
+        parts = [getattr(body.definition, part.name) for part in fields(Definition)]
+        bodies[path][name] = [body.internal, body.start, *(sorted(x) if isinstance(x, frozenset) else x for x in parts)]
     for path in list(rows):
         yield path, {**rows.pop(path), "bodies": bodies.pop(path), "addresses": sorted(program.digests[path].global_addresses),
                      "build": next((program.bodies[path, name].build for name in saved[path].module.defines), "")}
@@ -293,8 +292,8 @@ def restore(unit: CapturedUnit, row: Mapping[str, Any]) -> SavedUnit:
     return SavedUnit(
         SavedModule(unit, row["module"]), row["places"], [(name, ref) for name, ref in row["classes"]],
         row["build"], names(row["addresses"]),
-        {sys.intern(name): (internal, tuple(start) if start else None, representation, types, names(calls), names(addresses), indirect)
-         for name, (internal, start, representation, types, calls, addresses, indirect) in row["bodies"].items()},
+        {sys.intern(name): (internal, tuple(start) if start else None, *(names(x) if isinstance(x, list) else x for x in definition))
+         for name, (internal, start, *definition) in row["bodies"].items()},
         {sys.intern(name): (names(types), names(filled)) for name, (types, filled) in row["touched"].items()})
 
 
