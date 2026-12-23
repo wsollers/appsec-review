@@ -1081,7 +1081,8 @@ class ContractWriter:
 
         `established` names the functions that make it true, `ended` those that end it, and `kept` functions
         outside the classes that keep it. Every other constructor or destructor ends it, and every other member
-        keeps it. The classes are those named in `state`. `classes` names them instead when others matter: a
+        keeps it. A static member gets no object, so it is only listed if it is named here or has its own wording.
+        The classes are those named in `state`. `classes` names them instead when others matter: a
         subclass, a class whose functions reach the state from outside, or none. A name without template
         arguments stands for every instance. `Class::Name(pArgument)` names only the overloads with that parameter.
 
@@ -1107,7 +1108,9 @@ class ContractWriter:
         for f in self.functions:
             name = str(f.row.qualified_name)
             part = next((named[row] for row in names_of(f) if row in named), None)
-            if part or split_name(name)[0] in classes:
+            speaks = (f.row.key in self.wordings.get(item["id"], {}) or any(row[0] == "this_" for row in f.parameters)
+                      or any(applies(row[0], f) for row in item.get("wordings", ())))
+            if part or speaks and split_name(name)[0] in classes:
                 key = contract_function(f.row, f.role).function_id
                 part = part or ("ended_by" if constructed_class(name) else "kept_by")
                 rows[part].append(key)

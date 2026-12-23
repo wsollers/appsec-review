@@ -129,6 +129,23 @@ def test_a_fact_names_the_functions_that_make_keep_and_end_it(udp_model, monkeyp
         writer.keepers({**fact, "ended": ["CRing::Grow"]})
 
 
+def test_a_static_member_is_listed_only_with_words_of_its_own(udp_model, monkeypatch):
+    pointer = SimpleNamespace(name="", attrs={})
+    functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name), role="internal",
+                                 parameters=[(item, "Ptr", pointer) for item in names])
+                 for name, names in (("CRing::First", ["this_"]), ("CRing::Hash", ["pText"]), ("CRing::Empty", ["pRing"]))]
+    monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
+    writer = udp_model.ContractWriter(SimpleNamespace(functions=functions, members=SimpleNamespace(value=str)),
+                                      {"id": "ring", "macros": {}})
+    fact = {"id": "ROOM", "state": ["CRing.m_Size"]}
+
+    assert writer.keepers(fact)["kept_by"] == ["CRing::First"]
+    assert writer.keepers({**fact, "kept": ["CRing::Hash"]})["kept_by"] == ["CRing::First", "CRing::Hash"]
+    worded = writer.keepers({**fact, "wordings": [["CRing::Empty", "1 ≤ u32(pRing)"]]})
+    assert worded["kept_by"] == ["CRing::First", "CRing::Empty"]
+    assert worded["wordings"] == [{"function_id": "CRing::Empty", "lean_expr": "1 ≤ u32(pRing)"}]
+
+
 def test_a_fact_can_name_one_overload_by_a_parameter(udp_model, monkeypatch):
     pointer = SimpleNamespace(name="", attrs={})
     functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name="CRing::Set", key=key), role="internal",
