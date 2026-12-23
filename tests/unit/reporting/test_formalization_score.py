@@ -36,6 +36,7 @@ from appsec_review.reporting.formalization_score import (
     decide_value,
     exact_interval,
     is_right,
+    load_sets,
     is_silent_carry_over,
     mcnemar_p,
     outcome_of,
@@ -248,11 +249,27 @@ def test_refutations_on_judged_callers_count_in_full_and_are_shown_apart() -> No
     assert (row["verdict"], row["without_judged_callers"]["verdict"]) == ("No value as built", "Has value")
     assert found["safety"]["certain"]["real_wrongly_refuted"] == 2
     [shown] = found["refutations"]
-    assert [(shown["certain"][name]["count"], shown["certain"][name]["of"]) for name in ("judged_callers", "others")] == [
-        (2, 3), (0, 19)]
+    assert [(shown["certain"][name]["count"], shown["certain"][name]["of"]) for name in ("callers", "threads", "both", "neither")] == [
+        (2, 3), (0, 0), (0, 0), (0, 19)]
     text = render({**found, "corrections": []})
     assert "rests on judged callers were left undecided, the result would be: Has value." in text
     assert "Planted false facts about callers: 1 tried, 1 accepted" in text
+
+
+def test_threads_and_callers_are_labelled_apart() -> None:
+    kinds = {"callers": (True, False), "threads": (False, True), "both": (True, True), "neither": (False, False)}
+
+    def scored(*names: str) -> dict[str, Any]:
+        return score([FindingSet("L", "ddnet", "fix_history", 0, tuple(
+            case(real=True, about=label(name), pipeline=says_refuted(
+                name, judged_callers=kinds[name][0], judged_threads=kinds[name][1])) for name in names), {})])
+
+    found = scored(*kinds)
+    [shown] = found["refutations"]
+    assert {name: row["count"] for name, row in shown["certain"].items()} == dict.fromkeys(kinds, 1)
+    assert [row["judged"] for row in found["wrong_refutations"]] == list(kinds)
+    assert found["verdicts"]["value"]["without_judged_callers"] is not None
+    assert scored("threads", "neither")["verdicts"]["value"]["without_judged_callers"] is None
 
 
 def test_leaving_judged_refutations_undecided_adds_no_silent_carry_over() -> None:
@@ -391,7 +408,7 @@ def test_bundle_keeps_a_refused_check_apart_from_missing_evidence() -> None:
 
     good = read(made)
     assert (good.outcome, good.statement, good.assumptions, good.problems) == ("refuted", YES, YES, ())
-    assert good.judged_callers  # Its assumption is an obligation of the caller.
+    assert (good.judged_callers, good.judged_threads) == (True, False)  # Its assumption is a duty of the caller.
     refused = read(refuted(target, row, proposition, state=target.checked(row, proposition, NO)), statement=NO)
     assert (refused.statement, refused.problems, refused.stale_check) == (NO, (), False)
     unproved = read(replace(made, proof=None))
@@ -551,6 +568,19 @@ def run(files: Path, output: Path) -> int:
     return main([str(files / "private/manifest.json"), "--root", str(files / "root"), "--output", str(output)])
 
 
+@pytest.mark.parametrize(("source", "kind"), [("fix_history", "source_reading"), ("harder_cases", None)])
+def test_harder_cases_do_not_take_the_second_agents_evidence_as_their_own(
+        files: Path, source: str, kind: str | None) -> None:
+    path = files / "root/data/lean/evaluation/registry.json"
+    registry = json.loads(path.read_text(encoding="utf-8"))
+    registry["rounds"][0]["source"] = source
+    write(path, registry)
+    manifest = json.loads((files / "private/manifest.json").read_text(encoding="utf-8"))
+    sets, disagreements = load_sets(manifest, files / "private", files / "root", ())
+    assert sets[0].cases[1].label.evidence_kind == kind
+    assert disagreements == {"L-r0": 1}
+
+
 @pytest.fixture
 def outside(files: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The test folder is inside this repository, so pretend that no parent folder is one."""
@@ -571,6 +601,20 @@ def test_command_scores_the_original_and_the_corrected_labels(files: Path, outsi
     report = (outside / "score.md").read_text(encoding="utf-8")
     assert "Real issues wrongly refuted: 1 of 1" in report and "1 labels were corrected" in report
     assert "Cost not measured: Lean pipeline." in report and "$0.00" not in report
+
+
+def test_a_list_that_is_not_published_yet_is_read_from_the_private_folder(files: Path, outside: Path) -> None:
+    (files / "root/data/lists/r0.json").rename(files / "private/r0.json")
+    for path, change in ((files / "root/data/lean/evaluation/registry.json",
+                          lambda raw: raw["rounds"][0].update(list_path=None)),
+                         (files / "private/manifest.json", lambda raw: raw["sets"][0].update(list="r0.json"))):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        change(raw)
+        write(path, raw)
+    assert run(files, outside) == 0
+    write(files / "private/r0.json", {"findings": []})
+    with pytest.raises(ValueError, match="not the registered one"):
+        run(files, outside)
 
 
 def test_command_refuses_changed_labels_and_output_inside_a_repository(files: Path, outside: Path) -> None:
