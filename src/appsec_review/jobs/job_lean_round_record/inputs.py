@@ -36,6 +36,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_UNFROZEN_RESULT,
 )
+from appsec_review.jobs.job_lean_determination.inputs import published_documents
 from appsec_review.jobs.job_lean_determination.records import DeterminationRoundItems, FactRoundItems
 from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB, ModelGenerationSettings
@@ -117,7 +118,7 @@ class Published:
 
 
 def _read(context: JobContext, artifact: Artifact, read: Callable[[Mapping[str, Any]], _Row]) -> tuple[_Row, ...]:
-    return tuple(read(row.read_json()) for row in context.inputs(artifact))
+    return tuple(map(read, published_documents(context, artifact)))
 
 
 def _one(context: JobContext, artifact: Artifact, read: Callable[[Mapping[str, Any]], _Row]) -> _Row | None:
@@ -279,7 +280,7 @@ def _job_states(context: JobContext, shared: Mapping[str, Cost]) -> tuple[JobSta
         states.append(JobState(
             artifact.job, _status(context, artifact.job),
             tuple(GapCount(code, gaps[code]) for code in sorted(gaps)),
-            tuple(sorted({canonical_json_sha256(row.read_json()) for row in context.inputs(artifact)})),
+            tuple(sorted(set(map(canonical_json_sha256, published_documents(context, artifact))))),
             shared.get(artifact.job, FREE)))
     return tuple(states)
 

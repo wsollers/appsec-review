@@ -1454,6 +1454,21 @@ def lean_condition(term: Term) -> str:
     return text
 
 
+# Lean gives up on conditions with more parts than this, and sooner if one of them is repeated for each index.
+_LONG, _LONG_REPEATED = 200, 100
+
+
+def is_long(terms: Iterable[Term]) -> bool:
+    """Whether Lean has to be led through the parts of these conditions to see that they are decidable."""
+    rows = tuple(terms)
+    return _size(rows) > _LONG or any(
+        _size((row,)) > _LONG_REPEATED for term in rows for row in term.walk() if row.op in _REPEATED)
+
+
+def _size(terms: Iterable[Term]) -> int:
+    return sum(1 for term in terms for _ in term.walk())
+
+
 def decidable_by(long: bool, terms: Iterable[Term]) -> str:
     """How Lean finds out that conditions are decidable. It gives up on a long one unless it is led through its parts."""
     if not long:

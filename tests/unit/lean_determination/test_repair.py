@@ -5,7 +5,7 @@ the changed input themselves and do not use the module's own reading of a condit
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,10 +13,12 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.compare.inputs import Case
+from appsec_review.lean.compare.variables import places
 from appsec_review.lean.determination import counterexample as C
 from appsec_review.lean.determination import stated
 from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.determination.counterexample import Entry
+from appsec_review.lean.determination.model import ModelVariable
 from tests.unit.lean_determination.scenes import NO_UB, Scene
 from tests.unit.lean_determination.test_counterexample import UNIT, comparer
 
@@ -77,15 +79,41 @@ entry:
 !71 = !{!72}
 !72 = !DITemplateTypeParameter(name: "_Tp", type: !16)
 """
+#: The same with ``void (*text)()`` and with ``void (*tag)()`` and a pointer to a virtual table in the frame.
+HOOKED = IR.replace("!34 = !DIDerivedType(tag: DW_TAG_const_type, baseType: !15)", "!34 = !DISubroutineType(types: !35)\n!35 = !{null}").replace(
+    "baseType: !52, size: 64, offset: 512", "baseType: !31, size: 64, offset: 512").replace(
+    'name: "name", scope: !40', 'name: "_vptr$frame", scope: !40').replace("elements: !41)", 'elements: !41, identifier: "_ZTS5frame")').replace(
+    "define", "@_ZTV5frame = dso_local constant { [3 x ptr] } { [3 x ptr] [ptr null, ptr null, ptr @hook] }, align 8\n"
+    "define dso_local void @hook() !dbg !11 {\n  ret void, !dbg !21\n}\n\ndefine", 1) + """
+!11 = distinct !DISubprogram(name: "hook", scope: !1, file: !1, line: 5, type: !34, scopeLine: 5, spFlags: DISPFlagDefinition, unit: !0)
+!21 = !DILocation(line: 5, column: 1, scope: !11)
+"""
+#: The same with the variables ``int tries; frame *first; char title[8];`` and ``hidden``, an ``int`` without debug information.
+VARIABLES = {"tries": 4, "first": 8, "title": 8, "hidden": 4}
+STATIC = IR.replace("define", """@tries = dso_local global i32 0, align 4, !dbg !80
+@first = dso_local global ptr null, align 8, !dbg !82
+@title = dso_local global [8 x i8] zeroinitializer, align 1, !dbg !84
+@hidden = dso_local global i32 0, align 4
+
+define""", 1).replace("  store i8 0, ptr %f", """  %a = load i32, ptr @tries, align 4, !dbg !20
+  %b = load ptr, ptr @first, align 8, !dbg !20
+  %c = load i8, ptr @title, align 1, !dbg !20
+  %d = load i32, ptr @hidden, align 4, !dbg !20
+  store i8 0, ptr %f""", 1) + "".join(f"""
+!{n} = !DIGlobalVariableExpression(var: !{n + 1}, expr: !DIExpression())
+!{n + 1} = distinct !DIGlobalVariable(name: "{name}", scope: !0, file: !1, line: 3, type: !{of}, isLocal: false, isDefinition: true)
+""" for n, name, of in ((80, "tries", 16), (82, "first", 30), (84, "title", 52)))
 F, TEXT, N, S, V = range(5)
 PARAMETERS = (("f", "frame *", "Ptr"), ("text", "const char *", "Ptr"), ("n", "size_t", "BitVec 64"),
               ("s", "const std::string &", "Ptr"), ("v", "const std::vector<int> &", "Ptr"))
 Check = Callable[[Case], bool]
 
 
-def cases(tmp: Path, *needs: str, limit: str = "", count: int = 200) -> tuple[list[Case], list[Case]]:
+def cases(tmp: Path, *needs: str, limit: str = "", count: int = 200, ir: str = IR,
+          variables: Mapping[str, int] | None = None) -> tuple[list[Case], list[Case]]:
     """The cases that are changed for a statement with these conditions, and those that are not."""
-    scene = Scene.of(*needs, parameters=PARAMETERS, result="Unit")
+    scene = Scene.of(*needs, parameters=PARAMETERS, result="Unit", variables=tuple(
+        ModelVariable(name, name, "", size, False) for name, size in (variables or {}).items()))
     if limit:
         row = scene.contract.functions[0]
         assert row.function_id == "parse"
@@ -93,7 +121,7 @@ def cases(tmp: Path, *needs: str, limit: str = "", count: int = 200) -> tuple[li
         contract = replace(scene.contract, functions=(
             replace(row, preconditions=(*row.preconditions, known)), *scene.contract.functions[1:]))
         scene = replace(scene, contract=contract, manifest=replace(scene.manifest, contract=contract.ref))
-    found = C.planned(comparer(tmp, ir=IR), Entry("item", (UNIT, "item"), scene.statement(NO_UB)), count, 1).cases
+    found = C.planned(comparer(tmp, ir=ir), Entry("item", (UNIT, "item"), scene.statement(NO_UB)), count, 1).cases
     return found[1::2], found[::2]
 
 
@@ -222,6 +250,44 @@ def test_library_objects_and_typed_fields_stay_possible(tmp_path: Path, monkeypa
                 assert old.data[at + 80:at + 85] == new.data[at + 80:at + 85]
                 to = new.links.get(at + 88)
                 assert to is None or to[1] % 96 == len(case.buffers[to[0]].data) % 96 == 0
+
+
+def test_pointers_to_functions_and_virtual_tables_stay_what_they_are(tmp_path: Path) -> None:
+    changed, _ = cases(tmp_path, "ptr(f) = text \\/ ptr(f) = null \\/ u64(f) = 7 \\/ u64(f + 72) = 9",
+                       "text != null \\/ text = f", "ptr(f + 64) != ptr(f)", "readable(text, 9) \\/ n.toNat = 4242", ir=HOOKED)
+    frames = [(b, at) for case in changed for b in case.buffers for at in range(0, len(b.data) - 95, 96) if at in b.links]
+    assert {case.args[TEXT] for case in changed} == {("p", "f:hook", 0), ("n", 0, 0)} and len(frames) > 60
+    assert {b.links[at] for b, at in frames} == {("g:_ZTV5frame", 16)}
+    assert {b.links.get(at + 64) for b, at in frames} == {("f:hook", 0), None}
+    assert sum(number(case, F, 72) == 9 and case.args[N][1] == 4242 for case in changed) > 60
+
+    cleared, before = cases(tmp_path / "null", "text = null /\\ f != null /\\ ptr(f + 64) = null", ir=HOOKED)
+
+    def met(case: Case) -> bool:
+        return case.args[TEXT][0] == "n" and link(case, F, 64) is None and number(case, F, 64) == 0
+    assert sum(map(met, cleared)) > 60 > sum(map(met, before))
+
+
+def test_variables_meet_conditions_and_keep_their_size_and_kind(tmp_path: Path) -> None:
+    changed, generated = cases(
+        tmp_path, "i32(variable(tries)) = 4242", "f != null", "ptr(variable(first)) = f",
+        "terminated(variable(title))", "strlen(variable(title)) = 5", "i32(variable(hidden)) = 7",
+        "readable(variable(title), 9) \\/ from_malloc(variable(title)) \\/ n.toNat = 9", ir=STATIC, variables=VARIABLES)
+
+    def held(case: Case, name: str) -> bytes | None:
+        data = case.buffers[places(case)[f"g:{name}"]].data
+        return None if None in data else bytes(data)  # type: ignore[arg-type]
+
+    def met(case: Case) -> bool:
+        first = case.buffers[places(case)["g:first"]].links.get(0)
+        return (held(case, "tries") == (4242).to_bytes(4, "little") and case.args[F] == ("p", *(first or ("", 0)))
+                and (held(case, "title") or b"").find(b"\0") == 5 and case.args[N][1] == 9)
+
+    assert sum(map(met, changed)) >= 60 and not any(map(met, generated))
+    assert all(len(case.buffers[places(case)[f"g:{name}"]].data) == size
+               for case in changed for name, size in VARIABLES.items())
+    # Without its type it is not known which numbers it can hold.
+    assert sum(held(case, "hidden") == (7).to_bytes(4, "little") for case in changed) < 10
 
 
 def test_changes_are_repeatable_and_leave_a_statement_without_conditions_alone(tmp_path: Path) -> None:
