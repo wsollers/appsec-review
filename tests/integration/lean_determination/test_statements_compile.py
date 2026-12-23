@@ -178,6 +178,9 @@ HOLLOW = Scene.of("writable(out, 8)", model="Model.t.hollow")
 LEFT = "distance(ptr(r), ptr(r + 8))"
 
 
+SIZE = "u8(r + 2 + i)"
+
+
 def reader(*needs: str, model: str = "Model.t.next") -> Scene:
     return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model=model)
 
@@ -268,6 +271,18 @@ STATEMENTS = {
                       "total(i, 4, u8(r + 20 * i) if u8(r + 20 * i + 1) = 0 ∧ i > 0) = 1").statement(NO_UB),
     "SUMMED": Scene.of(*NEEDS, model="Model.t.checked").statement(
         ensures("result.toInt ≥ 0 → total(i, 2, u8(out + i) if i < result.toNat) = old(total(i, 2, u8(p + 2 + i)))")),
+    "ROW": reader(f"chained(i, u8(r), 2, {SIZE})").statement(NO_UB),
+    "NOROW": reader(f"¬chained(i, u8(r), 2, {SIZE})").statement(NO_UB),
+    "NINES": reader(f"chained(i, u8(r), 2, {SIZE}, u8(r + 1 + i) = 9)").statement(NO_UB),
+    "OTHERS": reader(f"¬chained(i, u8(r), 2, {SIZE}, u8(r + 1 + i) = 9)").statement(NO_UB),
+    "SIGNED": reader("chained(i, i8(r), 1, i8(r + 1 + i))").statement(NO_UB),
+    "ENTRIES": Scene.of(*NEEDS, model="Model.t.checked").statement(
+        ensures("result.toInt ≥ 0 → chained(i, result.toNat, 1, u8(out + i), u8(out + i) = 1 → result.toNat = 3)")),
+    "RING": reader("chained(i, distance(ptr(r), ptr(r + 8)), 24, i32(ptr(r) + i + 20), aligned(ptr(r) + i, 8) ∧ "
+                   "ptr(ptr(r) + i + 8) = ptr(r) + i + i32(ptr(r) + i + 20) ∧ "
+                   "(i32(ptr(r) + i + 16) = 0 → plain(ptr(r) + i + 24, 1)))").statement(NO_UB),
+    "TALL": reader(*("chained(i, u8(r), 20, u8(r + i), " + " ∧ ".join(
+        f"u8(r + i + {number}) {sign}" for number in range(1, 20)) + ")" for sign in ("< 99", "> 7"))).statement(NO_UB),
     "ENDSNOT": ASSERTS.statement(NO_UB),
     "ENDS": ASSERTS.statement(STOPS),
     "ENDSTOO": ASSERTS.statement(replace(STOPS, may_throw=True)),
@@ -514,6 +529,56 @@ example (m : Mem) (r : Ptr) (h : SUMIF.Allowed m r) (one : (number' m r 1).getD 
   simpa [total', one] using h.2.2.2
 example (m : Mem) (r : Ptr) (h : SUMMANY.Allowed m r) :
     total' 256 (fun i => ((number' m (moved' r i) 1).getD 0 : Int)) ≤ 256 := h.2.2.2
+
+-- Entries fill the range exactly. Each has at least its fixed part, and what is read of each has to be there.
+example : ROW.Allowed (mem [bytes [0]]) (P 0) ∧ ROW.Allowed (mem [bytes [5, 9, 2, 9, 3, 0]]) (P 0) := by decide
+example : ∀ l ∈ [[2, 9, 0], [3, 9, 1, 2, 0], [4, 9, 2, 9, 3, 0], [6, 9, 2, 9, 3, 0, 0], [4, 9, 2], []],
+    ¬ ROW.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[2, 9, 0], [3, 9, 1, 2, 0], [4, 9, 2, 9, 3, 0], [6, 9, 2, 9, 3, 0, 0]],
+    NOROW.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[0], [5, 9, 2, 9, 3, 0], [4, 9, 2], []], ¬ NOROW.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[255], [254, 1, 1], [3, 1, 255, 1], [128, 1]], ¬ SIGNED.Allowed (mem [bytes l]) (P 0) := by decide
+example : SIGNED.Allowed (mem [bytes [3, 1, 2, 0]]) (P 0) := by decide
+
+-- The condition holds for every entry. Only entries that are reached have to be there.
+example : NINES.Allowed (mem [bytes [0]]) (P 0) ∧ NINES.Allowed (mem [bytes [5, 9, 2, 9, 3, 0]]) (P 0) := by decide
+example : ∀ l ∈ [[5, 8, 2, 9, 3, 0], [5, 9, 2, 8, 3, 0], [4, 9, 2, 9, 3, 0]], ¬ NINES.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[5, 8, 2, 9, 3, 0], [5, 9, 2, 8, 3, 0], [4, 9, 2, 9, 3, 0]], OTHERS.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[0], [5, 9, 2, 9, 3, 0], [4, 9, 2]], ¬ OTHERS.Allowed (mem [bytes l]) (P 0) := by decide
+
+-- It can be said of what a function wrote, and each part of it has to occur.
+def filled (l : List Nat) : Mem := mem [bytes (l.length :: 0 :: l), bytes [0, 0, 0]] tab
+example : ENTRIES.Holds 0 (filled [1, 2, 0]) (P 0) 5#64 (P 1) 3#64 := by decide
+example : ¬ ENTRIES.Holds 0 (filled [1, 1, 2]) (P 0) 5#64 (P 1) 3#64 := by decide
+example : ¬ ENTRIES.Holds 0 (filled [1, 1]) (P 0) 4#64 (P 1) 3#64 := by decide
+example : ENTRIES.situations = 3 := rfl
+example : (List.range 3).map (fun i => decide (ENTRIES.Occurs i 0 (filled [1, 2, 0]) (P 0) 5#64 (P 1) 3#64)) = [true, true, true] := by
+  decide
+example : ¬ ENTRIES.Occurs 1 0 (filled []) (P 0) 2#64 (P 1) 3#64 ∧ ¬ ENTRIES.Occurs 2 0 (filled [2, 0]) (P 0) 4#64 (P 1) 3#64 := by
+  decide
+
+-- Entries with pointers and a header, as in a ring buffer.
+def entry (next : Ptr) (free size : Nat) : List Byte :=
+  List.replicate 8 .undef ++ ptrBytes next ++ (bytes [free, 0, 0, 0, size, 0, 0, 0]).data.toList ++ List.replicate (size - 24) (.val 5)
+def ring (l : List Byte) (last : Int := l.length) : Mem :=
+  mem [{ kind := .new, data := (ptrBytes (P 1) ++ ptrBytes (P 1 last)).toArray }, { kind := .malloc, data := l.toArray }]
+example : RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 56) 1 24)) (P 0) := by decide
+example : RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 56) 1 24) 32) (P 0) := by decide
+example : ¬ RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 56) 1 24) 40) (P 0) := by decide
+example : ¬ RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 48) 1 24)) (P 0) := by decide
+example : ¬ RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 56) 0 24)) (P 0) := by decide
+
+-- A long condition and many entries can still be run.
+example : TALL.Allowed (mem [bytes (20 :: List.replicate 19 8)]) (P 0) := by decide
+example : ¬ TALL.Allowed (mem [bytes (20 :: List.replicate 18 8 ++ [99])]) (P 0) := by decide
+example : ¬ TALL.Allowed (mem [bytes (20 :: List.replicate 18 8 ++ [7])]) (P 0) := by decide
+def many : Mem := mem [{ kind := .malloc, data := (Array.range 1048560).map fun i => .val (if i % 24 = 20 then 24 else 0) }]
+def steps (n low : Int) : Bool :=
+  let size i := ((number' many (moved' (P 0) (i + 20)) 4).getD 0 : Int)
+  chained' n low size (fun _ => true) && chainThere' n low size (fun i => (number' many (moved' (P 0) (i + 20)) 4).isSome)
+#guard steps 1048560 24
+#guard !steps 1048559 24
+#guard !steps 1048560 25
 
 -- Its negation needs one index, and each of them can be the one that matters.
 example : ANY.Holds 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide

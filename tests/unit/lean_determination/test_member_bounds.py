@@ -43,6 +43,13 @@ def reasons(*needs: str, only_past_end: bool = False, **changes: Any) -> tuple[s
     return unseen(scene(*needs, **changes).question(NO_UB), only_past_end=only_past_end)
 
 
+def test_entries_tie_the_pointers_that_their_condition_and_their_size_compare() -> None:
+    assert not reasons("chained(i, n.toNat, 8, u32(p + i))")
+    for need in ("chained(i, n.toNat, 8, u32(p + i), distance(p + i, ptr(out)) = 8)",
+                 "chained(i, n.toNat, 8, distance(p + i, ptr(out + i)))"):
+        assert reasons(need)
+
+
 @pytest.mark.parametrize(("rule", "statement"), [
     ("CWE-787", "The name is copied."),
     ("CWE-119", "The name is copied."),

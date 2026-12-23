@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.expressions import Scope, condition, situations, truth
+from appsec_review.lean.determination.expressions import Scope, condition, show, situations, truth
 from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
@@ -82,6 +82,19 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("total(i, 4, u8(out + i)) ≤ 1020", "always true"),
     ("total(i, 4, i32(out + 4 * i) if result.toNat > i) > 8589934588", "never true"),
     ("total(i, 4, u8(out + i) if result.toNat > i) ≥ 0", "always true"),
+    ("chained(i, 0, 4, u32(out + i))", "never more than 0"),
+    ("chained(i, 0 - n.toNat, 4, u32(out + i))", "never more than 0"),
+    ("chained(i, result.toNat, n.toNat, u32(out + i))", "has to be written as a number"),
+    ("chained(i, result.toNat, 0, u32(out + i))", "at least 1"),
+    ("chained(n, result.toNat, 4, u32(out + n))", "n already has a meaning"),
+    ("chained(i, i, 4, u32(out + i))", "i is not a parameter"),
+    ("chained(i, result.toNat, 4, u32(out + i)) ∧ i = 0", "i is not a parameter"),
+    ("chained(i, result.toNat, 4, u32(out))", "does not use i"),
+    ("chained(i, result.toNat, 4, i + 4)", "reads no memory"),
+    ("chained(i, result.toNat, 256, u8(out + i))", "never as much as 256"),
+    ("chained(i, result.toNat, 1, u8(out + i), u8(out + i) < 256)", "always true"),
+    ("chained(i, result.toNat, 1, u8(out + i), i < 0)", "never true"),
+    ("chained(i, result.toNat, 1, u8(out + i), 1)", "a condition is needed"),
 ], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
         "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
         "input-only", "impossible-case", "chain", "pointer-order", "distance-from-one-pointer",
@@ -91,7 +104,11 @@ def test_spelling_does_not_change_the_statement() -> None:
         "every-named-like-a-parameter", "index-outside-its-every", "every-always-true", "every-false-for-one-index",
         "too-many-ways", "sum-of-an-unknown-number", "sum-too-often", "sum-without-its-index", "sum-of-constants",
         "sum-of-conditions", "sum-if-always", "sum-if-never", "sum-if-memory-is-there", "sum-if-pointers-are-equal",
-        "sum-below-its-maximum", "sum-over-its-maximum", "sum-of-nothing-is-zero"])
+        "sum-below-its-maximum", "sum-over-its-maximum", "sum-of-nothing-is-zero",
+        "entries-in-nothing", "entries-in-less-than-nothing", "entry-of-an-unknown-smallest-size", "entry-of-no-size",
+        "entry-named-like-a-parameter", "end-that-depends-on-the-entry", "entry-outside-its-condition", "same-entry-each-time",
+        "entries-without-memory", "entry-never-large-enough", "entry-condition-always-true", "entry-condition-never-true",
+        "entry-condition-is-a-number"])
 def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(*NEEDS).statement(ensures(text))
@@ -204,6 +221,42 @@ def test_sum_is_exact_and_needs_only_the_numbers_that_count() -> None:
             "from 0 to 2 for which [the unsigned 32-bit number stored at (p + (8 × i) bytes) is at least n (unsigned)]) is at most "
             "4294967296") in text
     assert "total(i, n, E if C): The sum of the number E" in text and "every(i, n, C):" not in text
+
+
+def test_entries_that_follow_each_other_need_what_is_read_for_each_of_them() -> None:
+    row = claim(Target())
+    scene = Scene.of("chained(i, n.toNat, 8, i32(p + i + 4), u8(p + i) = 1 → readable(ptr(p + i + 8), 4))")
+    allowed = definition(scene.statement(NO_UB).source, "Allowed")
+    size, kind, place = (f"number' mem' (moved' {at}) {many}" for at, many in (
+        ("(moved' p (i'' : Int)) (4 : Int)", 4), ("p (i'' : Int)", 1), ("(moved' p (i'' : Int)) (8 : Int)", 8)))
+    ends = f"(BitVec.toNat n : Int) 8 (fun i'' => (BitVec.toInt (BitVec.ofNat 32 (({size}).getD 0))))"
+    is_one = f"((({kind}).getD 0 : Nat) : Int) = (1 : Int)"
+    there = f"(({size}).isSome = true) ∧ ((({kind}).isSome = true) ∧ (({is_one}) → "
+    assert f"(chainThere' {ends} (fun i'' => decide ({there}" in allowed
+    assert f"(chained' {ends} (fun i'' => decide (({is_one}) → (readable' mem' " in allowed
+    assert place not in allowed and "(pointer' mem' (moved' (moved' p (i'' : Int)) (8 : Int))).isSome = true" in allowed
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert ("entries follow each other without a gap from 0 to exactly [n (unsigned)], or there are none and it is 0, where the "
+            "entry that starts at i is [the signed 32-bit number stored at ((p + i bytes) + 4 bytes)] long and that is at "
+            "least 8, and for each of them, [if [the unsigned 8-bit number stored at (p + i bytes) equals 1] then ") in text
+    assert "chained(i, n, k, E, C): Entries follow each other without a gap." in text and "every(i, n, C):" not in text
+
+
+def test_entries_and_the_condition_on_each_of_them_have_to_occur() -> None:
+    text = "chained(i, n.toNat, 2, u8(p + i + 1), u8(p + i) = 7 → u8(p + i + 1) = 4)"
+    row, scene = claim(Target(), cwe="CWE-20", hint=None), Scene.of(*NEEDS)
+    occurs = [show(case) for case in situations(condition(text, Scope((("p", "Ptr"), ("n", "BitVec 64")))))]
+    assert occurs == ["0 < n.toNat", "chained(i, n.toNat, 2, u8(p + i + 1)) ∧ "
+                                     "¬chained(i, n.toNat, 2, u8(p + i + 1), ¬(u8(p + i) = 7))"]
+    asked = ensures("result.toInt ≥ 0 → chained(i, result.toNat, 2, u8(out + i + 1), u8(out + i) = 7 → u8(out + i + 1) = 4)")
+    assert "def situations : Nat := 3\n" in scene.statement(asked).source
+    warnings = scene.reading(row, scene.frozen(row, asked)).warnings
+    assert any(line.startswith("Nothing is claimed when this is false: u8(out + i) = 7. Here i is ") for line in warnings)
+    assert any(line.startswith("Nothing is claimed about any entry when result.toNat is 0, in chained(") for line in warnings)
+    broken = ensures("¬chained(i, result.toNat, 2, u8(out + i))")
+    assert any(line.startswith("There is more than one way to meet ¬(chained(") or
+               line.startswith("There is more than one way to meet ¬chained(")
+               for line in scene.reading(row, scene.frozen(row, broken)).warnings)
 
 
 @pytest.mark.parametrize(("text", "cases", "warned"), [

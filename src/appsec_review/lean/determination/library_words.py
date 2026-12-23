@@ -35,7 +35,7 @@ from .vocabulary import AnswerKind, TypeForm
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
 _OBJECTS = "CxxObjects"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_TAKEN = frozenset({*FACTS, *KEYWORDS, "every", "total", "if", "format"})
+_TAKEN = frozenset({*FACTS, *KEYWORDS, "every", "total", "chained", "if", "format"})
 _OWN = ("at", "inside", "apart", "distinct", "text", "c_text", "has_text", "has_c_text", "size", "each")
 # The bytes a value has when the compiled code passes it in registers.
 _REGISTER = {"Ptr": (8, "CxxModel.ptrBytes {0}"),
@@ -372,6 +372,9 @@ class LibraryWords:
 
     def uses(self, term: Term, given: tuple[Term, ...] = ()) -> Iterator[tuple[Thing, tuple[Term, ...]]]:
         """The memory a condition reads, and when it does. Reading ``A ∨ B`` stops at A if that holds."""
+        if term.op == "chained":
+            raise ExpressionError(f"{show(term, False)} cannot be used about a call into a described library: how far the "
+                                  "entries reach is not worked out there")
         if term.op in ("→", "∨"):
             left, right = term.args
             yield from self.uses(left, given)

@@ -198,6 +198,10 @@ def _said(term: Term, holds: bool = True, without: Term | None = None) -> Iterat
             yield from _said(row, holds, without)
     elif term.op == "each":
         yield from _said(term.args[1], holds, without)
+    elif term.op == "chained":
+        yield replace(term, args=term.args[:2]), holds
+        for row in term.args[2:]:
+            yield from _said(row, holds, without)
     else:
         yield term, holds
 

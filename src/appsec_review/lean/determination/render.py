@@ -1272,7 +1272,9 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
         return
     asked = question.term("guard") if question.template is PropertyTemplate.GUARDED_EFFECT else claimed
     for row in dict.fromkeys(openings(asked)):
-        if row.op != "→":
+        if row.op == "chained":
+            yield f"Nothing is claimed about any entry when {show(row.args[0], False)} is 0, in {show(row, False)}.{_each(row)}"
+        elif row.op != "→":
             yield f"There is more than one way to meet {show(row, False)}. Each has to answer the finding.{_each(row)}"
         else:
             extra = "" if has_output(row.args[0]) else (
@@ -1292,7 +1294,8 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
 
 
 def _each(term: Term) -> str:
-    return "".join(f" Here {row.name} is any number from 0 to {row.high}."
+    return "".join(f" Here {row.name} is any number from 0 to {row.high}." if row.high is not None else
+                   f" Here {row.name} is any number that the condition around it is about."
                    for row in sorted(indices(term), key=lambda row: row.name))
 
 
