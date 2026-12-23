@@ -44,7 +44,7 @@ def test_a_decision_names_what_it_rests_on(tmp_path: Path) -> None:
         name: row.outcome.value for name, row in done.results.items()} == {"V-1": "refuted", "V-2": "undecided"}
     [result] = rows["V-1"]["results"]
     record = done.results["V-1"]
-    assert result["evidence"]["proof"]["proof_source_sha256"] == record.proof.proof_source_sha256
+    assert result["evidence"]["proof"]["modules"][0]["sha256"] == record.proof.modules[0].sha256
     assert set(result["evidence"]) == {"proof", "satisfiability", "sensitivity"}
     assert (rows["V-1"]["this_round"]["route"], rows["V-1"]["this_round"]["disposition"]) == (
         done.row().route.value, done.row().item.disposition.value)
