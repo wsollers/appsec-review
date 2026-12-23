@@ -20,7 +20,7 @@ import hashlib
 from pathlib import Path
 import re
 
-from .expressions import BLOCK, ExpressionError, Scope, helpers
+from .expressions import BLOCK, DOUBLE, ExpressionError, Scope, helpers
 from .libraries import LibraryDescriptions, LibraryQuestion, LibraryUse
 from .library_calls import LibraryCall
 from .library_words import LibraryWords
@@ -182,7 +182,8 @@ def _type(words: LibraryWords, kind: str) -> str:
 def _answer(asked: LibraryQuestion) -> str:
     if asked.values is not None:
         return f"{asked.name}_answer'"
-    return {AnswerKind.TRUTH: "Bool", AnswerKind.NUMBER: "Nat", AnswerKind.POINTER: _POINTER}[asked.result]
+    return {AnswerKind.TRUTH: "Bool", AnswerKind.NUMBER: "Nat", AnswerKind.POINTER: _POINTER,
+            AnswerKind.BITS: "BitVec 64", AnswerKind.DOUBLE: f"CxxModel.{DOUBLE}"}[asked.result]
 
 
 def _stays(words: LibraryWords, asked: LibraryQuestion) -> str:

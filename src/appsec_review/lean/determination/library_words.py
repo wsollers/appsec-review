@@ -246,7 +246,8 @@ class LibraryWords:
                 parser.want(parser.implication(), N) if row.type == "number" else
                 parser.want(parser.implication(), Sort.TEXT) if row.type == "text" else self._value(parser, row.type))
         parser.need(")")
-        return self.question(asked, tuple(args), parser.before)
+        term = self.question(asked, tuple(args), parser.before)
+        return parser.read(term, "BitVec 64") if term.sort is Sort.BITS else term
 
     # Building
 
@@ -362,8 +363,9 @@ class LibraryWords:
             gives, text, kind = Sort.CHOICE, f"({value})", f"{self.module}.{asked.name}_answer'"
         elif asked.result is AnswerKind.NUMBER:
             gives, text, low = N, f"(({value} : Nat) : Int)", 0
-        elif asked.result is AnswerKind.POINTER:
-            gives, text = P, f"({value})"
+        elif asked.result is not AnswerKind.TRUTH:
+            gives = {AnswerKind.POINTER: P, AnswerKind.BITS: Sort.BITS, AnswerKind.DOUBLE: Sort.REAL}[asked.result]
+            text = f"({value})"
         shown = ", ".join(f"{{{number}}}" for number in range(len(args)))
         return Term("fact", gives, args, name=asked.name, before=before, low=low, meaning=Fact(
             tuple(row.sort for row in args), gives, text, f"{asked.name}({shown})", asked.meaning,
