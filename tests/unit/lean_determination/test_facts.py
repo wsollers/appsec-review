@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import FactWording, Precondition
 from appsec_review.lean.determination.facts import (
     FactNeed,
@@ -46,7 +45,7 @@ def test_a_proof_that_uses_a_fact_says_that_it_assumes_no_earlier_memory_error()
     rows = stated(buffered())
     assert {name: [item.value for item in row.standing_assumptions] for name, row in rows.items()} == {
         "buffer_add": ["no_earlier_memory_error"], "buffer_new": [], "parse": ["no_earlier_memory_error"]}
-    silent = {key: value for key, value in plain(rows["parse"]).items() if key != "standing_assumptions"}
+    silent = {key: value for key, value in rows["parse"].to_dict().items() if key != "standing_assumptions"}
     with pytest.raises(ValueError, match="must say what that takes for granted"):
         FactStatement.from_mapping(silent)
 

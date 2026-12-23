@@ -256,7 +256,8 @@ def derived(claim: Claim, proposition: FrozenProposition, state: DecisionState, 
         "build": build_use(claim, proposition, state),
         "remaining_effects": remaining_effects(proposition) if outcome is Outcome.REFUTED else (),
         "ruled_out_inputs": ruled_out_inputs(proposition, state) if outcome is Outcome.REFUTED else None,
-        "standing_assumptions": relying_on_facts(outcome is Outcome.REFUTED and bool(ground.facts)),
+        "standing_assumptions": relying_on_facts(
+            outcome is Outcome.REFUTED and bool(ground.facts or ground.parts)),
     }
 
 

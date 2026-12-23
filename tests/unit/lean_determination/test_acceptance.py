@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.acceptance import (
     check_complete,
     check_determination,
@@ -18,7 +17,7 @@ from appsec_review.lean.determination.acceptance import (
     undecided,
 )
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import BuildDifference, Precondition, Program
+from appsec_review.lean.determination.component import BuildDifference, FactKeepers, Precondition, Program
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import Cost, SourceLocation
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
@@ -294,7 +293,9 @@ def test_a_refutation_says_what_was_proved_and_whose_duty_was_only_judged() -> N
 
 
 def test_a_refutation_that_relies_on_a_fact_says_that_it_assumes_no_earlier_memory_error() -> None:
-    for target, relies in ((buffered(), True), (shared(), True), (Target(), False)):
+    only_ends = replace(FACT, keepers=FactKeepers(("net::Buffer",), (), (), ("parse",), contracts=("buffers",)))
+    for target, relies in ((buffered(), True), (shared(), True), (shared(packet={"facts": (only_ends,)}), True),
+                           (Target(), False)):
         target, row, proposition, state = case(target)
         result = refuted(target, row, proposition)
         assert result.standing_assumptions == ((V.StandingAssumption.NO_EARLIER_MEMORY_ERROR,) if relies else ())
@@ -303,7 +304,7 @@ def test_a_refutation_that_relies_on_a_fact_says_that_it_assumes_no_earlier_memo
         assert check_determination(other, row, proposition, state) == (
             "result does not say what relying on a fact about an object takes for granted",)
         with pytest.raises(ValueError, match="says what that takes for granted"):
-            DeterminationResult.from_mapping(plain(other))
+            DeterminationResult.from_mapping(other.to_dict())
     target, row, proposition, _ = case(buffered())
     assert confirmed(target, row, proposition).standing_assumptions == ()
 
