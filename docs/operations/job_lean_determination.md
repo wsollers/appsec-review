@@ -138,7 +138,7 @@ stated, the claim stays undecided and the result says what was missing.
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
 | `total_seconds` | When this time is over, claims that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. The profiles for real runs give each of the two jobs 12 hours. See [How long it takes](#how-long-it-takes). |
-| `models.default` | The model that writes proofs, with its limits. An answer longer than `max_output_tokens` is usually lost and counts as a try. |
+| `models.default` | The model that writes proofs, with its limits. Through Copilot, Claude Opus gets at most 32,000 tokens for one answer, its reasoning included, also if more is set here. |
 | `retry` | Attempts when a model call fails or its answer cannot be read. |
 
 [`job_lean_fact_proof`](job_lean_fact_proof.md) searches with the same model, tries and limits. Earlier
