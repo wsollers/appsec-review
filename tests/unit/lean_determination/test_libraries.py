@@ -344,6 +344,9 @@ def test_a_tested_function_says_which_calls_were_answered_for_it():
     record = next(iter(Target().state.correspondences.values()))
     row = ReplacedCalls("json_at", "external:json_at", 90, 10)
     assert closed(replace(record, tested=replace(record.tested, replaced=(row,)))).tested.replaced == (row,)
+    unjudged = replace(record, tested=replace(record.tested, unjudged_controls=("a store is dropped",)))
+    assert closed(unjudged).tested.unjudged_controls == ("a store is dropped",)
+    assert "unjudged_controls" not in record.to_dict()["tested"], "older records keep their identity"
     with pytest.raises(ValueError, match="no assumption describes"):
         type(record).from_mapping(replace(record, tested=replace(
             record.tested, replaced=(replace(row, assumption_id=None),))).to_dict())

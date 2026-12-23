@@ -13,7 +13,12 @@ from appsec_review.lean.compare.record import GENERATOR, Harness
 from appsec_review.lean.compare.run import Comparison
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.description_tests import basis_of, checkable_descriptions, tests_id
+from appsec_review.lean.determination.description_tests import (
+    basis_of,
+    checkable_descriptions,
+    description_sha256,
+    tests_id,
+)
 from appsec_review.lean.determination.expressions import ExpressionError
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.library_module import described_libraries
@@ -29,6 +34,8 @@ from appsec_review.lean.extract.inventory import printable
 
 #: How the reason begins when another round can still check the calls.
 LATER = "not checked in this round: "
+#: The reason when the comparison ran and could have checked the calls.
+NEVER_CALLED = "no compared input called it"
 #: The longest input a contradiction holds. The transcript has every input.
 LONGEST_CASE = 10_000
 
@@ -90,6 +97,8 @@ def from_comparison(state: DecisionState, harness: Harness, row: Described, reco
     """What the calls recorded in one comparison say about one description."""
     checks = result.described.get(row.assumption.assumption_id)
     why = row.why or result.reason or (checks.not_run if checks else "the comparison did not report on it")
+    if checks and not (why or checks.checked or checks.not_covered or checks.undecided):
+        why = NEVER_CALLED
     if checks is None or why:
         return not_run(state, row, record, why, cost)
     return DescriptionTests(
@@ -104,6 +113,23 @@ def from_comparison(state: DecisionState, harness: Harness, row: Described, reco
 
 def _case(text: str) -> str:
     return printable(text, LONGEST_CASE) if len(text) <= LONGEST_CASE else f"case {text.split()[0]} of the transcript"
+
+
+def outdated_answers(record: FunctionCorrespondence, rows: Mapping[str, Described],
+                     saved: Mapping[str, DescriptionTests]) -> tuple[str, ...]:
+    """The descriptions that answers in ``record`` were chosen from and that may say something else now.
+
+    Such answers only show that the function was compared with what the old text allows. Recorded answers came from
+    the real function, so they are as good under any text.
+    """
+    replaced = record.tested.replaced if record.tested else ()
+    out = []
+    for name in sorted({row.assumption_id for row in replaced if row.chosen and row.assumption_id}):
+        old, row = saved.get(tests_id(name, record)), rows.get(name)
+        if (old is None or old.basis is None or row is None
+                or old.basis.description_sha256 != description_sha256(row.assumption)):
+            out.append(name)
+    return tuple(out)
 
 
 def still_stands(state: DecisionState, row: Described, record: FunctionCorrespondence,

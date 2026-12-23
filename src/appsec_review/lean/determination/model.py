@@ -960,7 +960,8 @@ class ReplacedCalls:
 
     ``symbol`` is the name that the models use, with the file when the function is not exported.
     ``recorded`` counts answers that the real function had given to the same call. ``chosen`` counts
-    answers that were picked because they satisfy the description.
+    answers that were picked because they satisfy the description. Both count agreed inputs only, so a
+    function with neither was never part of the evidence.
     """
 
     symbol: str
@@ -992,8 +993,9 @@ class TestedEvidence:
     a fault or stops at a limit.
 
     Negative controls are deliberately wrong models that behaved differently on some input. The
-    comparison must catch every one. ``unexercised_controls`` behaved the same on every input, so
-    they say nothing about the comparison and are not counted.
+    comparison must catch every one. ``unexercised_controls`` behaved the same on every input, and
+    ``unjudged_controls`` behaved differently only on inputs without a verdict. Neither says anything
+    about the comparison, so they are not counted.
     """
 
     generator: str
@@ -1011,6 +1013,7 @@ class TestedEvidence:
     unexercised_controls: tuple[str, ...]
     transcript_sha256: str
     replaced: tuple[ReplacedCalls, ...] = optional_field(())
+    unjudged_controls: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> TestedEvidence:
@@ -1024,7 +1027,8 @@ class TestedEvidence:
             read.integer("negative_controls"), read.integer("negative_controls_detected"),
             read.scalars("undetected_controls", "text"), read.scalars("unexercised_controls", "text"),
             read.sha256("transcript_sha256"),
-            read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping)) or (),
+            read.optional("replaced", lambda name: read.items(name, ReplacedCalls.from_mapping, limit=MODEL_LIST_LIMIT)) or (),
+            read.optional("unjudged_controls", lambda name: read.scalars(name, "text")) or (),
         )
         read.done()
         unique_by(result.replaced, lambda row: row.symbol, f"{where}.replaced")

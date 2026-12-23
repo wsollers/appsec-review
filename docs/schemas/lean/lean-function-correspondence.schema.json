@@ -552,10 +552,22 @@
         },
         "replaced": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "$ref": "#/$defs/replaced_calls"
           }
+        },
+        "unjudged_controls": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Deliberately wrong models that differed, but only on inputs that could not be judged."
         }
       }
     },
