@@ -14,15 +14,18 @@ from functools import partial
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
 from appsec_review.lean.determination.result import NamedValue, NativeReproduction
+from appsec_review.lean.determination.reuse import UNFINISHED
 from appsec_review.lean.determination.statement_check import start_problem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
+    AssumptionSupport,
     CheckAnswer,
     CheckSubject,
     DecisionBasis,
     ModelErrorKind,
     Outcome,
     ReproductionLevel,
+    RunEnding,
     StandingAssumption,
     UndecidedReason,
 )
@@ -210,7 +213,7 @@ def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     for row in record.without_round:
         yield ("No saved round for contract ", Code(row.contract.id), f": {row.explanation}")
     counts = Counter(row.result.undecided_reason for row in decisions.findings)
-    for reason in (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK, UndecidedReason.NOT_REACHED):
+    for reason in UNFINISHED:
         if counts[reason]:
             yield (many(counts[reason], "finding"), " undecided for the reason ",
                    Link(reason_text(reason).label, f"#{_reason_anchor(reason)}"), ".")
@@ -367,6 +370,10 @@ def _rests_on(row: FindingDecision, answers: Answers) -> Iterator[Line | Bullets
     proved = sum(fact.proof is not None for _, fact in row.facts)
     yield (Strong("Proved: "), "the statement itself" + (
         f", and {many(proved, 'proof')} that the target's own objects are as it needs them." if proved else "."))
+    if searched := row.resting_on(Ground.SEARCHED):
+        yield (Strong("Confirmed by a search of every program and of what it links: "),
+               f"{many(len(searched), 'assumption')}.")
+        yield Bullets(tuple(map(_reliance_line, searched)))
     judged = [item for item in row.reliances if item.judged]
     yield (Strong("Judged by an agent and not proved: "), f"{many(len(judged), 'assumption')} about the target.")
     if judged:
@@ -438,6 +445,8 @@ def _reliance_line(item: Reliance) -> Line:
         out.append(" The analysed build has no such caller.")
     if item.text and item.text.ends_by_exception:
         out.append(" Calls that throw are left out, because an exception that nothing catches ends the program.")
+    if item.ground is Ground.SEARCHED and item.use.support is not AssumptionSupport.SEARCHED:
+        out.append(" The search of the programs did not confirm this.")
     if item.callers:
         out += [" Asked about these callers: ", *codes(item.callers), "."]
     if item.contract_id:
@@ -446,7 +455,7 @@ def _reliance_line(item: Reliance) -> Line:
 
 
 _GROUND_WORDS = {
-    Ground.PROVED: "Proved", Ground.JUDGED: "Judged by an agent", Ground.DESCRIBED: "Described function of the target",
+    Ground.PROVED: "Proved", Ground.SEARCHED: "Searched for in the programs", Ground.JUDGED: "Judged by an agent", Ground.DESCRIBED: "Described function of the target",
     Ground.LIBRARY: "Library, assumed", Ground.OTHER: "Assumed, outside the target's code",
 }
 
@@ -537,6 +546,11 @@ _LEVELS = {
     ReproductionLevel.COMPONENT_ENTRY: "from an entry function of the component",
     ReproductionLevel.PROGRAM: "in the target's own program",
 }
+_ENDINGS = {
+    RunEnding.NEVER_ENDS: "the call does not end",
+    RunEnding.ABORTS: "it stops the program",
+    RunEnding.THROWS: "an exception leaves the function",
+}
 
 
 def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
@@ -584,6 +598,8 @@ def _native_lines(row: FindingDecision) -> Iterator[Line]:
     yield (Strong("Failing input: "), *_values(found.inputs))
     if found.model_error:
         yield f"In the model it leads to: {words(found.model_error)}."
+    if found.ending:
+        yield f"In the model {_ENDINGS.get(found.ending) or words(found.ending)}."
     native: NativeReproduction | None = found.native
     if native is None:
         yield "The compiled code was not run with it."

@@ -14,13 +14,14 @@ proved, for exactly this text.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 import hashlib
 from pathlib import Path
 import re
 
-from .expressions import BLOCK, ExpressionError, Scope, helpers
+from .expressions import DOUBLE, ExpressionError, Scope, is_long
+from .helper_module import NAMESPACE, shared_modules
 from .libraries import LibraryDescriptions, LibraryQuestion, LibraryUse
 from .library_calls import LibraryCall
 from .library_words import LibraryWords
@@ -28,7 +29,6 @@ from .outside import EXT, Signature
 from .proposition import StatementModule, LeanStatement
 from .vocabulary import AnswerKind
 
-LONG = 200  # conditions with more parts than this need another way to decide them
 SUPPORT = Path(__file__).resolve().parent / "support"
 OBJECTS = "CxxObjects"
 _MEMORY, _POINTER, _OWNS = "CxxModel.Mem", "CxxModel.Ptr", "CxxObjects.Owns"
@@ -67,19 +67,19 @@ def libraries_behind(statement: LeanStatement, uses: Iterable[LibraryUse]) -> tu
     return tuple(row.words.library_id for row in described_libraries(uses) if row.name in needed)
 
 
-def lean_modules(libraries: Iterable[LibraryModule]) -> tuple[StatementModule, ...]:
-    """What a statement about these libraries has to be compiled with."""
+def lean_modules(libraries: Iterable[LibraryModule], *, shared: bool = False) -> tuple[StatementModule, ...]:
+    """What a statement about these libraries has to be compiled with. With ``shared`` it uses ``OBJECTS`` in any case."""
     rows = tuple(StatementModule(row.name, row.source) for row in libraries)
-    return (StatementModule(OBJECTS, _objects()), *rows) if rows else ()
+    return (StatementModule(OBJECTS, _objects()), *rows) if rows or shared else ()
 
 
 def scope_with(libraries: tuple[LibraryModule, ...], parameters: tuple[tuple[str, str], ...],
-               result: str | None = None, *, variables: tuple[str, ...] = ()) -> Scope:
+               result: str | None = None, *, variables: tuple[str, ...] = (), functions: tuple[str, ...] = ()) -> Scope:
     """What a condition can name. Raises ``ExpressionError`` if two libraries share a word."""
     if not libraries:
-        return Scope(parameters, result, variables=variables)
+        return Scope(parameters, result, variables=variables, functions=functions)
     first, *others = (row.words for row in libraries)
-    return first.along_with(others).scope(parameters, result, variables)
+    return first.along_with(others).scope(parameters, result, variables, functions)
 
 
 @lru_cache(maxsize=64)
@@ -105,6 +105,8 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
     if use.sha256 != library.identity_sha256 or use.terms != library.terms:
         raise ExpressionError(f"the contract does not use this version of library {library.library_id}")
     module = library_module(use)
+    # There is no other library here, and a short name keeps the statement of a large library within its limit.
+    words = replace(module.words, variable="library'")
     calls: list[tuple[LibraryCall, tuple[str, ...]]] = []
     for row in library.functions:
         kinds: dict[str, list[str]] = {}
@@ -112,18 +114,16 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
             kinds.setdefault(item.compiled, []).append(item.symbol)
         for kind, symbols in kinds.items():
             try:
-                call = LibraryCall.read(row.entry_id, Signature.of(symbols[0], kind), (), row.lean_expr, module.words)
+                call = LibraryCall.read(row.entry_id, Signature.of(symbols[0], kind), (), row.lean_expr, words)
             except ExpressionError as error:
                 raise ExpressionError(f"{row.entry_id}: {error}") from error
             calls.extend([(call, tuple(symbols))] if not call.ends else [
-                (LibraryCall.read(row.entry_id, Signature.of(symbol, kind), (), row.lean_expr, module.words), (symbol,))
+                (LibraryCall.read(row.entry_id, Signature.of(symbol, kind), (), row.lean_expr, words), (symbol,))
                 for symbol in symbols])
-    words, imports = module.words, ("CxxModel", module.name)
-    parts = [f"deriving instance DecidableEq for {BLOCK}",
-             *helpers((term for call, _ in calls for term in call.terms), (row for call, _ in calls for row in call.helpers))]
+    parts = [f"open {NAMESPACE}"]
     met = [f"Outside{number} {words.variable} ext'" for number in range(len(calls))]
     for number, (call, symbols) in enumerate(calls):
-        parts.extend(call.definitions(number, sum(1 for term in call.terms for _ in term.walk()) > LONG, symbols))
+        parts.extend(call.definitions(number, is_long(call.terms), symbols))
         for name, text in call.possible(number):
             parts.append(text)
             met.append(f"{name} {words.variable}")
@@ -131,12 +131,15 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
                  f"def statement : Prop :=\n  ∃ ({words.variable} : {module.name}.Meaning) (ext' : {EXT}),\n"
                  f"    {module.name}.Lawful {words.variable} ∧ {module.name}.Rich {words.variable} ∧\n    " + " ∧\n    ".join(met))
     body = "\n\n".join(parts)
+    shared = shared_modules(body)
+    imports = ("CxxModel", *(row for row, _ in shared), module.name)
     head = "".join(f"import {row}\n" for row in imports)
-    name = f"StandIn.{module.name.partition('.')[2]}_{hashlib.sha256(body.encode()).hexdigest()[:16]}"
+    name = f"StandIn.{module.name.partition('.')[2]}_{hashlib.sha256((head + body).encode()).hexdigest()[:16]}"
     return LeanStatement(name, f"{name}.statement", imports,
                          f"{head}\nset_option autoImplicit false\nset_option linter.unusedVariables false\n"
                          "set_option maxRecDepth 10000\nset_option synthInstance.maxSize 10000\n"
-                         f"set_option synthInstance.maxHeartbeats 200000\n\nnamespace {name}\n\n{body}\n\nend {name}\n", lean_modules((module,)))
+                         f"set_option synthInstance.maxHeartbeats 200000\n\nnamespace {name}\n\n{body}\n\nend {name}\n",
+                         (*(StatementModule(*row) for row in shared), *lean_modules((module,))))
 
 
 def _source(words: LibraryWords) -> str:
@@ -182,7 +185,8 @@ def _type(words: LibraryWords, kind: str) -> str:
 def _answer(asked: LibraryQuestion) -> str:
     if asked.values is not None:
         return f"{asked.name}_answer'"
-    return {AnswerKind.TRUTH: "Bool", AnswerKind.NUMBER: "Nat", AnswerKind.POINTER: _POINTER}[asked.result]
+    return {AnswerKind.TRUTH: "Bool", AnswerKind.NUMBER: "Nat", AnswerKind.POINTER: _POINTER,
+            AnswerKind.BITS: "BitVec 64", AnswerKind.DOUBLE: f"CxxModel.{DOUBLE}"}[asked.result]
 
 
 def _stays(words: LibraryWords, asked: LibraryQuestion) -> str:

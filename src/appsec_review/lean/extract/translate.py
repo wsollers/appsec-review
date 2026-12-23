@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from . import atomics, contracts, floats, formats
+from . import atomics, contracts, exceptions, floats, formats
 from .held import Held, Registers, registers
 from .llir import BasicBlock, Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
@@ -21,6 +21,9 @@ from .statics import GlobalData, Statics, Storage, Unit, is_internal
 
 SEVERAL_DEFINITIONS = "call to a function with several different definitions"
 PADDED = "aggregate passed in registers with padding"
+MEMBER_POINTER = "pointer to a member function"
+#: A pointer to a member function: which function, and what to add to the address of the object.
+MEMBER_WORDS: Type = ("struct", False, (("int", 64), ("int", 64)))
 IDENT = re.compile(r"[^A-Za-z0-9_]+")
 RESERVED = {
     *"abbrev and at attribute axiom by calc case class def deriving do else end example exists extends".split(),
@@ -28,7 +31,7 @@ RESERVED = {
     *"namespace nomatch notation obtain of open opaque or partial postfix prefix private protected".split(),
     *"return section set_option show sorry structure suffices syntax termination_by then theorem this".split(),
     *"try unless unsafe universe using variable where while with catch finally true false not pure".split(),
-    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc StdString Zlib BitVec Int Nat".split(),
+    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc Exn StdString StdTree Zlib BitVec Int Nat".split(),
     *"addS subS mulS addU subU mulU udivC uremC sdivC sremC sdivExact shlC lshrC ashrC b2i Val".split(),
     *"loadInt storeInt loadPtr storePtr ptrAdd ptrIndex ptrField ptrAddRaw checkIndex checkRef".split(),
     *"Type Sort Prop Unit Bool List String Option Except break continue repeat assert matches nofun local".split(),
@@ -36,7 +39,7 @@ RESERVED = {
     *"macro_rules elab_rules decreasing_by nat_lit dbg_trace coinductive hiding renaming constant".split(),
     *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none Ext".split(),
     *"Fp loadFp storeFp fpBits fpToSigned fpToUnsigned fpMulAdd".split(),
-    *"checkBool throwPtr openAnswer decide loadHeld storeHeld Held".split(),
+    *"checkBool throwPtr openAnswer decide loadHeld storeHeld Held memberBit memberSlot".split(),
 }
 
 
@@ -80,6 +83,12 @@ class Translated:
     unread: set[str] = field(default_factory=set)
     #: Constants that the function can reach, also through addresses in other constants.
     globals: dict[str, GlobalData] = field(default_factory=dict)
+    #: Classes of the program that it, or anything it calls, throws.
+    thrown: dict[str, exceptions.Thrown] = field(default_factory=dict)
+    #: The destructors that its handlers can run, by address.
+    releases: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: Rules that need the classes of arriving exceptions.
+    handling: list[str] = field(default_factory=list)
     #: The types of the functions it calls through pointers, and the functions whose address it takes.
     through: set[str] = field(default_factory=set)
     code: set[str] = field(default_factory=set)
@@ -303,7 +312,6 @@ JUMPS = {
 GUARDS = ("_ZGV", "__tls_guard")
 #: POSIX and C functions that end the program at once. They cannot throw, but glibc does not say so.
 EXITS = {"_exit", "_Exit", "quick_exit"}
-STD_TYPEINFO = re.compile(r"_ZTISt(\d+)(\w+)$")
 
 
 def is_reference(attrs: dict[str, Any]) -> bool:
@@ -313,6 +321,11 @@ def is_reference(attrs: dict[str, Any]) -> bool:
 def is_held(e: E) -> bool:
     """Whether a value is a structure in a register that may only be passed on."""
     return isinstance(e.ty, str) and e.ty.startswith("h")
+
+
+def is_member_pointer(e: E, ty: Type) -> bool:
+    """Whether a value of the compiled type ``ty`` is a pointer to a member function, or its first word."""
+    return ty == ("int", 64) and e.ty == "p" or ty == MEMBER_WORDS and e.ty == ("p", "i64")
 
 
 def called(table: dict[str, tuple[str, ...]], name: str, ins: Instr) -> str:
@@ -554,6 +567,8 @@ class _Translator:
                 raise Refuse("indeterminate aggregate member")
             if is_held(e) and allow != "held":
                 raise Refuse(PADDED, detail=type_text(v.ty))
+            if is_member_pointer(e, v.ty) and allow not in ("held", "hole", "member"):
+                raise Refuse(MEMBER_POINTER)
             return e
         if v.kind == "int":
             return const(v.data, scalar(v.ty))
@@ -579,7 +594,21 @@ class _Translator:
             if size is not None and not 0 <= base.data[1] + off <= size:
                 raise Refuse("constant address outside its object")
             return E("glob", "p", (), (base.data[0], base.data[1] + off))
+        if v.kind == "agg" and v.ty == MEMBER_WORDS and allow in ("held", "member"):
+            function, adjustment = v.data
+            if function.kind == "ptrtoint" and adjustment.kind == "int":
+                e = self.val(function.data)
+                if e.op == "code":
+                    return E("tuple", ("p", "i64"), (e, const(adjustment.data, "i64")))
         raise Refuse(f"{v.kind} operand of type {type_text(v.ty)}")
+
+    def calls_member(self, ins: Instr) -> bool:
+        """Whether a load reads a pointer to a member function that the code then calls."""
+        if ins.ty != MEMBER_WORDS:
+            return False
+        parts = [use for _, _, use, _ in self.uses.get(ins.name or "", []) if use.op == "extractvalue"]
+        words = [use.name or "" for use in parts if use.info["index"] == [0]]
+        return any(use.op == "inttoptr" for word in words for _, _, use, _ in self.uses.get(word, []))
 
     def global_ref(self, symbol: str) -> E:
         at = self.p.statics.place(self.u.name, symbol)
@@ -764,6 +793,20 @@ class _Translator:
                 ty = ty[2][a.data]
         return left
 
+    def own_pointer(self, v: Value) -> int | None:
+        """The parameter of this function that ``v`` is, if the caller knows what it points into."""
+        for k, q in enumerate(self.fn.params):
+            if v.kind == "local" and v.data == q.name:
+                given = q.ty == ("ptr",) and k not in self.registers.pointers
+                return k if given and not {"byval", "sret"} & q.attrs.keys() else None
+        return None
+
+    def limit(self, v: Value) -> E:
+        """Bytes left in the array member that ``v`` decayed from, here or in the caller."""
+        left = self.member_limit(v)
+        k = self.own_pointer(v) if left is None else None
+        return onat(left) if k is None else E("limit", "N?", (), k)
+
     # -- memory
 
     def check_coerced(self, p: Value, ty: Type) -> None:
@@ -826,7 +869,9 @@ class _Translator:
             used = raw(f"[{', '.join(f'({off}, {size})' for off, size in spec.ranges)}]")
             self.out.copies.append((ins.dbg, spec.size, ()))
             return self.bind(ins.name or "x", "loadHeld", spec.ty, nat(spec.size), used, self.val(p), nat(al), dbg=ins.dbg)
-        self.check_coerced(p, ins.ty)
+        member = self.calls_member(ins)
+        if not member:
+            self.check_coerced(p, ins.ty)
         base = self.val(p)
         ty = self.m.expand(ins.ty)
         if ty[0] not in ("struct", "array"):
@@ -838,6 +883,7 @@ class _Translator:
         for off, t in self.lay.leaves(ty):
             q = self.bind("field", "ptrIndex", "p", base, const(off, "Z"), dbg=ins.dbg) if off else base
             a = min(al, off & -off) if off else al
+            t = ("ptr",) if member and not off else t
             out.append(self.load_scalar(ins.name or "x", q, t, a, ins.dbg))
         return E("tuple", tuple(e.ty for e in out), tuple(out))
 
@@ -857,6 +903,8 @@ class _Translator:
         assert ins.args
         v, p = ins.args
         e, base = self.val(v, "held"), self.val(p)
+        if v.ty == ("int", 64) and is_member_pointer(e, v.ty):
+            raise Refuse(MEMBER_POINTER)
         al = ins.info.get("align", 1)
         if is_held(e):
             self.emit("storeHeld", "u", nat(int(e.ty[1:])), base, e, nat(al), dbg=ins.dbg)
@@ -915,7 +963,8 @@ class _Translator:
             self.define(ins, E("ptrtoint", "i64", (self.val(a[0]),)))
         elif op == "inttoptr":
             x = self.env.get(a[0].data) if a[0].kind == "local" else None
-            if x is None or x.ty != "p":  # Only a parameter that ``Registers.pointers`` lists is a pointer already.
+            # A parameter that ``Registers.pointers`` lists, or the first word of a pointer to a member function.
+            if x is None or x.ty != "p":
                 raise Refuse("integer converted to a pointer")
             self.define(ins, x)
         elif op == "bitcast":
@@ -924,7 +973,9 @@ class _Translator:
             self.compare(ins)
         elif op == "select":
             assert ins.ty
-            self.define(ins, mk("ite", scalar(ins.ty), *(self.val(x) for x in a)))
+            member = ins.ty == MEMBER_WORDS
+            c, x, y = self.val(a[0]), *(self.val(v, "member" if member else "") for v in a[1:])
+            self.define(ins, mk("ite", x.ty if member and x.ty == y.ty else scalar(ins.ty), c, x, y))
         elif op == "alloca":
             if a and not (a[0].kind == "int" and a[0].data == 1):
                 raise Refuse("variable-length array")
@@ -959,6 +1010,8 @@ class _Translator:
                 parts = [E("hole", t) for t in tys]
             else:
                 x = self.val(a[0], "hole")
+                if is_member_pointer(x, ins.ty):
+                    raise Refuse(MEMBER_POINTER)
                 parts = list(x.args) if x.op == "tuple" else [mk("proj", t, x, data=i) for i, t in enumerate(tys)]
             parts[ins.info["index"][0]] = self.val(a[1])
             self.env[ins.name or ""] = E("tuple", tys, tuple(parts))
@@ -972,12 +1025,8 @@ class _Translator:
                 s.ty = "u"
             return ("invoke", s, ins.info["normal"], ins.info["unwind"])
         elif op == "landingpad":
-            for k, v in ins.info["clauses"]:
-                if k == "filter":
-                    raise Refuse("exception specification")
-                if k == "catch" and v.kind != "null":
-                    raise Refuse("typed exception handler", detail=str(v.data))
-            self.env[ins.name or ""] = E("tuple", ("p", "i32"), (var(exn or "exn", "p"), const(0, "i32")))
+            which = exceptions.selector(self, ins, exn or "exn")
+            self.env[ins.name or ""] = E("tuple", ("p", "i32"), (var(exn or "exn", "p"), which))
         elif op == "resume":
             return ("throw", mk("proj", "p", self.val(a[0]), data=0))
         elif op == "br":
@@ -1003,8 +1052,15 @@ class _Translator:
     def arith(self, ins: Instr) -> None:
         assert ins.args and ins.ty
         op, t = ins.op, scalar(ins.ty)
-        x, y = self.val(ins.args[0], "ptrtoint"), self.val(ins.args[1], "ptrtoint")
         dst = ins.name or "x"
+        word = self.env.get(ins.args[0].data) if ins.args[0].kind == "local" else None
+        if word is not None and is_member_pointer(word, ins.args[0].ty):
+            rule = {"and": "memberBit", "sub": "memberSlot"}.get(op)
+            if rule is None or ins.flags or ins.args[1] != Value("int", ("int", 64), 1):
+                raise Refuse(MEMBER_POINTER)
+            self.env[dst] = self.bind(dst, rule, "i64", word, dbg=ins.dbg)
+            return
+        x, y = self.val(ins.args[0], "ptrtoint"), self.val(ins.args[1], "ptrtoint")
         if x.op == "ptrtoint" or y.op == "ptrtoint":
             if op != "sub" or x.op != y.op or ins.flags:
                 raise Refuse("pointer converted to an integer")
@@ -1081,11 +1137,13 @@ class _Translator:
         if name.startswith("llvm."):
             return self.intrinsic(name, ins)
         if name == "__cxa_throw":
-            ti = ins.args[1]
-            m = STD_TYPEINFO.match(str(ti.data))
-            ty = f"std::{m.group(2)}" if m and len(m.group(2)) == int(m.group(1)) else str(ti.data)
+            ty = raw(f'"{exceptions.thrown_type(str(ins.args[1].data))}"')
             self.uses_contract(name)
-            return S("Libc.cxaThrow", None, "never", (self.val(ins.args[0]), raw(f'"{ty}"')), ins.dbg)
+            thrown = exceptions.describe(self.p, self.u.name, str(ins.args[1].data), ins.args[2])
+            exceptions.merge(self.out.thrown, [thrown] if thrown else [])
+            return S("Exn.raise", None, "never", (self.val(ins.args[0]), ty, self.val(ins.args[2])), ins.dbg)
+        if name == exceptions.RETHROW:
+            exceptions.check_rethrow(self.fn)
         if name in JUMPS:
             raise Refuse("jump out of the function", detail=name)
         if "returns_twice" in self.words(name, ins):
@@ -1093,9 +1151,8 @@ class _Translator:
         c = self.p.rule(self.u.name, name)
         if c is not None:
             return self.contract(name, c, ins)
-        if name in ("__cxa_begin_catch", "__cxa_end_catch", "__cxa_rethrow"):
-            raise Refuse("exception handler")
         args: list[E] = []
+        limits: list[E] = []
         target = self.p.find(self.u.name, name)
         outside = self.p.outside_name(self.u.name, name)
         if target is None and self.ends_program(name, ins):
@@ -1118,15 +1175,18 @@ class _Translator:
                     if e.op != "ptrtoint":
                         raise Refuse("integer converted to a pointer", detail=f"argument {i + 1} of {target[1]}")
                     args.append(e.args[0])
+                    limits.append(onat(None))
                     continue
                 e = self.argument(v, at, ins.dbg, registers.params[i] if i < len(registers.params) else None)
                 args.append(self.passed(e, at, ins.dbg))
+                limits.append(onat(None) if e.ty != "p" or "byval" in at else self.limit(v))
             if target not in self.out.callees:
                 self.out.callees.append(target)
             if sub is not None:
                 self.out.globals.update(sub.globals)
+                exceptions.merge(self.out.thrown, sub.thrown.values())
                 self.out.state.update(sub.state)
-            return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
+            return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg, tuple(limits)))
         if isinstance(ret, tuple) and len(ret) != 2:
             raise Refuse("external function returning an aggregate", detail=name)
         for v, at in zip(ins.args, ins.info["attrs"], strict=True):
@@ -1246,8 +1306,8 @@ class _Translator:
                 break
             out.append(self.argument(v, ins.info["attrs"][i], ins.dbg))
             if code == "d":
-                limits.append(onat(self.member_limit(v)))
-        if c.ret not in ("u", "never") and scalar(ins.ty) != c.ret:
+                limits.append(self.limit(v))
+        if c.ret not in ("u", "never") and self.result_type(ins.ty) != c.ret:
             raise Refuse("declaration that disagrees with its contract", detail=name)
         return self.result(ins, S(c.op, None, c.ret, (*out, *limits), ins.dbg))
 
@@ -1267,7 +1327,7 @@ class _Translator:
         copy = re.match(r"llvm\.(memcpy|memmove|memset)\.p0(?:\.p0)?\.i64$", name)
         if copy:
             op = copy.group(1)
-            lims = [onat(self.member_limit(v)) for v in (a[:1] if op == "memset" else a[:2])]
+            lims = [self.limit(v) for v in (a[:1] if op == "memset" else a[:2])]
             self.uses_contract(op)
             return S(f"Libc.{op}", None, "u", (*(self.val(v) for v in a[:3]), *lims), ins.dbg)
         if name == "llvm.ubsantrap":
@@ -1284,6 +1344,12 @@ class _Translator:
             return None
         if name.startswith(("llvm.expect.", "llvm.threadlocal.address.")):
             self.define(ins, self.val(a[0]))
+            return None
+        if name.startswith("llvm.eh.typeid.for"):
+            number = exceptions.type_ids(self.fn).get(str(a[0].data))
+            if number is None:
+                raise Refuse("exception type without a handler", detail=str(a[0].data))
+            self.define(ins, const(number, "i32"))
             return None
         if name.startswith("llvm.is.constant."):
             # An optimizer may know a value that this code does not show, so only a literal has a fixed answer.

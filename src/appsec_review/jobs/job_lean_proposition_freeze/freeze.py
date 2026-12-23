@@ -13,6 +13,7 @@ from appsec_review.lean.determination.answering import ContractChoice
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DependencyChange
+from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.identity import Cost, DocumentRef
 from appsec_review.lean.determination.mapping import Choice, compiled_code, freeze, templates_for
 from appsec_review.lean.determination.model import ModelFunction, assumption_index
@@ -455,7 +456,7 @@ class Freezer:
             return _Verdict(TryResult.TOOL_FAILED, printable(f"{type(error).__name__}: {error}"), R.TOOL_FAILURE)
         if verdict.again:
             session.rejected.append({"answer": reply.answered, "why": verdict.explanation, **(
-                {"lean": verdict.proposition.statement.source} if verdict.proposition else {})})
+                {"lean": with_definitions(verdict.proposition.statement)} if verdict.proposition else {})})
         return replace(verdict, proposition=None) if verdict.result is not TryResult.FROZEN else verdict
 
     def _check(self, work: Open, usable: Mapping[str, tuple[str, ...]], answer: Answer, reply: Reply,

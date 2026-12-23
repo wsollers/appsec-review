@@ -59,6 +59,10 @@ class Fields:
             return None
         return read(name)
 
+    def expression(self, name: str) -> str:
+        """A condition in the notation of ``expressions``. The names of functions in one can be long."""
+        return self.text(name, 8000)
+
     def text(self, name: str, limit: int = 2000) -> str:
         value = self.take(name)
         if (not isinstance(value, str) or not value.strip() or len(value) > limit
@@ -165,21 +169,24 @@ def unique_by(rows: tuple[T, ...], key: Callable[[T], str], where: str) -> dict[
     return indexed
 
 
-def optional_field(default: Any) -> Any:
-    """A field that documents leave out while it has its default, so that adding it changes no hash."""
-    return field(default=default, metadata={"optional": True})
+def optional_field(default: Any, name: str | None = None) -> Any:
+    """A field that documents leave out while it has its default, so that adding it changes no hash.
+
+    ``name`` is what documents call it where Python reserves that word.
+    """
+    return field(default=default, metadata={"optional": True, "name": name})
 
 
-def _shown(value: Any) -> list[str]:
-    return [item.name for item in fields(value)
-            if not item.metadata.get("optional") or getattr(value, item.name) != item.default]
+def _shown(value: Any) -> dict[str, Any]:
+    return {item.metadata.get("name") or item.name: getattr(value, item.name) for item in fields(value)
+            if not item.metadata.get("optional") or getattr(value, item.name) != item.default}
 
 
 def plain(value: Any) -> Any:
     if isinstance(value, StrEnum):
         return value.value
     if is_dataclass(value) and not isinstance(value, type):
-        return {name: plain(getattr(value, name)) for name in _shown(value)}
+        return {name: plain(item) for name, item in _shown(value).items()}
     if isinstance(value, Mapping):
         return {str(key): plain(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
@@ -203,4 +210,4 @@ class Document:
 
 def read_lines(read: Fields, name: str, minimum: int = 0) -> tuple[str, ...]:
     """Lines of text, which may be long and may repeat."""
-    return read.items(name, lambda item, at: Fields({"line": item}, at).text("line", 10_000), minimum=minimum)
+    return read.items(name, lambda item, at: Fields({"line": item}, at).text("line", 40_000), minimum=minimum)

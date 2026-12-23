@@ -1393,8 +1393,10 @@ def cmd_review_status(args: argparse.Namespace) -> int:
         finished = [step for step in detail.get("stepStats", []) if step["stepKey"].endswith("__finalize")
                     and step.get("status") == "SUCCESS"]
         current = [step["stepKey"] for step in detail.get("stepStats", []) if step.get("status") == "IN_PROGRESS"]
+        failed = [step["stepKey"] for step in detail.get("stepStats", []) if step.get("status") == "FAILURE"]
+        failed_note = f"; failed steps ({len(failed)}): {', '.join(failed[:8])}" if failed else ""
         say(f"active {run['runId']}: {len(watch.seen)}/{watch.total or '?'} jobs started, {len(finished)} finished; "
-            f"current steps: {', '.join(current[:8]) or '-'}")
+            f"current steps: {', '.join(current[:8]) or '-'}{failed_note}")
     return OK
 
 

@@ -32,6 +32,7 @@ from .dependencies import (
     proposition_dependencies,
     questions,
     rests_on_callers,
+    searched_for,
 )
 from .facts import entry_problems, misfiled_state, relying_on_facts
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
@@ -54,6 +55,7 @@ from .result import (
     SensitivityCheck,
     SharedPart,
 )
+from .searching import why_not_met
 from .statement_check import has_known_caller, input_limits_sha256, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled, why_may_wait
@@ -71,6 +73,7 @@ from .vocabulary import (
     Outcome,
     PropertyTemplate,
     RemainingEffect,
+    RunEnding,
     TraceStatus,
     UndecidedReason,
 )
@@ -106,31 +109,42 @@ def _within(site: SourceLocation, places: Iterable[SourceLocation]) -> bool:
     return False
 
 
-def _kind_matches(proposition: FrozenProposition, error: ModelErrorKind | None) -> bool:
-    """Whether a failure is the one the claim is about, not another fault in the same function.
+def _about_function(whole: SourceLocation, places: Iterable[SourceLocation]) -> bool:
+    """Whether one of these places is the function that ``whole`` covers, or a line of it."""
+    return any(row.path == whole.path and (
+        row.function is not None and row.function == whole.function if row.start_line is None
+        else whole.start_line is not None and whole.start_line <= row.start_line <= (whole.end_line or whole.start_line))
+        for row in places)
 
-    A claim without a kind of fault is about a call that never ends, which no counterexample shows.
+
+def _kind_matches(proposition: FrozenProposition, error: ModelErrorKind | None) -> bool:
+    """Whether a failure of a call that returned or broke off at a fault is the one the claim is about.
+
+    A claim without a kind of fault is about how a call ends, or about a result.
     """
     if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         return error in proposition.claimed_error_kinds
     return error is None or error in proposition.claimed_error_kinds
 
 
-def _variant_matches(claim: Claim, proposition: FrozenProposition, check: SensitivityCheck) -> bool:
-    """Whether the broken variant fails as claimed.
-
-    One that was still running at its limits counts only for a claim about a call that never ends. For
-    such a claim nothing else counts, not even an exception, which is no fault of the model either.
-    """
-    if check.still_running or not proposition.claimed_error_kinds and (
-            proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR):
-        return (check.still_running and not proposition.claimed_error_kinds
-                and never_ends(claim, proposition.mapping.derived_failure))
+def _variant_matches(proposition: FrozenProposition, check: SensitivityCheck) -> bool:
+    """Whether the broken variant fails as claimed. If it did not return, only how it ended counts."""
+    if check.ending is not None:
+        return check.ending in proposition.claimed_endings
     return _kind_matches(proposition, check.model_error)
 
 
 def counterexample_matches(claim: Claim, proposition: FrozenProposition, example: Counterexample) -> bool:
-    """A fault must be of the claimed kind and inside a claimed location; the rest is recorded only."""
+    """A failure must be of the claimed kind and inside a claimed location; the rest is recorded only.
+
+    A run that did not return is judged by how it ended alone, although it can make a property about the
+    result false as well. That a call never ends is not shown by a run that was stopped at a limit.
+    """
+    ending, site = example.ending, example.site
+    if ending is not None:
+        if ending not in proposition.claimed_endings or ending is RunEnding.NEVER_ENDS or site is None:
+            return False
+        return _within(site, claim.locations) if ending is RunEnding.ABORTS else _about_function(site, claim.locations)
     if not _kind_matches(proposition, example.model_error):
         return False
     return example.model_error is None or example.site is not None and _within(example.site, claim.locations)
@@ -168,9 +182,12 @@ def _callers(assumption: ExternalAssumption, ground: Grounds, state: DecisionSta
 
 def _support(assumption: ExternalAssumption, ground: Grounds,
              state: DecisionState) -> tuple[AssumptionSupport, tuple[str, ...]]:
-    """Whether this was proved, is judged from the target's own code, or is about something outside it."""
+    """Whether this was proved or searched for, is judged from the target's own code, or is about something outside it."""
     judged, name = AssumptionSupport.JUDGED, assumption.assumption_id
     kinds, graph = {row.kind for row in assumption.describes}, state.graph
+    if assumption.searched:
+        unmet = why_not_met(assumption, state.contract, state.manifest.searches)
+        return AssumptionSupport.ASSUMED if unmet else AssumptionSupport.SEARCHED, ()
     if assumption.internal:
         return AssumptionSupport.PROVED if name in ground.proved else judged, ()
     if assumption.kind is AssumptionKind.CALLER_OBLIGATION or not kinds.isdisjoint(_CALLERS):
@@ -337,7 +354,8 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in entry_problems(
         proposition.stated_functions, proposition.property.template, proposition.assumption_ids,
         state.contract, state.manifest, state.graph, state.others))
-    found.extend(Obstacle(R.ASSUMPTION_UNCONFIRMED, name, text) for name, text in _may_be_caught(ground, state))
+    found.extend(Obstacle(R.ASSUMPTION_UNCONFIRMED, name, text)
+                 for name, text in (*_limits_not_met(ground, state), *_may_be_caught(ground, state)))
     for part in ground.parts:
         found.extend(_shared_obstacles(part))
     found.extend(_left_out_stops(claim, proposition, ground, state))
@@ -368,11 +386,12 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
         yield Obstacle(UndecidedReason.STACK_USE_NOT_MODELED, STACK_ASSUMPTION, why)
     if about := not_modeled(claim, failure):
         yield Obstacle(about.reason, None, about.text)
-    kinds = proposition.claimed_error_kinds
-    if kinds and proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not names_fault(
-            claim, kinds, failure):
-        yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, f"{NOT_NAMED}: {', '.join(kinds)}")
-    why, endless = why_out_of_bounds(claim, kinds, failure), never_ends(claim, failure)
+    kinds, endless = proposition.claimed_error_kinds, never_ends(claim, failure)
+    if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not (
+            names_fault(claim, kinds, failure) if kinds else endless):
+        yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, f"{NOT_NAMED}: {', '.join(kinds)}" if kinds else (
+            "neither the rule nor the words of the claim say that a call never ends, and the statement names no fault"))
+    why = why_out_of_bounds(claim, kinds, failure)
     counted = _counts_memory(claim, proposition)
     if why is None and not endless and not counted:
         return
@@ -419,20 +438,49 @@ def _not_shown_possible(proposition: FrozenProposition, ground: Grounds,
             yield name, f"nothing shows that a library can behave as everything said about {name} requires"
 
 
+def _limits_not_met(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
+    """Conditions about the programs that the search of them does not confirm. Unknown counts as no."""
+    known = assumption_index(state.contract, state.manifest)
+    for row in searched_for(ground, state):
+        name = row.assumption_id
+        users = ", ".join(item for item in ground.assumption_ids if item in known and name in known[item].limits)
+        for text in why_not_met(row, state.contract, state.manifest.searches):
+            yield name, f"{name} is not shown to hold{f' for {users}' if users else ''}: {text}"
+
+
 def _may_be_caught(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
     """Descriptions that leave out exceptions although one may not end every program. Unknown counts as no."""
     for name in leaves_out_exceptions(ground, state):
-        start = f"{name} leaves out exceptions because they end the program, but"
-        answers = exception_answers(name, state)
-        if not answers:
-            yield name, f"{start} the contract lists no program"
-        for program, found in answers:
-            if found is None:
-                yield name, f"{start} nothing says what one does in program {program.program_id}"
-            elif not found.ends_at_once:
-                reason = found.reasons[0]
-                place = f" ({reason.source_path}:{reason.line})" if reason.source_path else ""
-                yield name, f"{start} that is not shown for program {program.program_id}: {reason.detail}{place}"
+        for text in _not_shown_to_end(name, state):
+            yield name, f"{name} leaves out exceptions because they end the program, but {text}"
+
+
+def _not_shown_to_end(name: str, state: DecisionState) -> Iterable[str]:
+    """Each program of the contract that an exception from this function is not shown to end."""
+    answers = exception_answers(name, state)
+    if not answers:
+        yield "the contract lists no program"
+    for program, found in answers:
+        if found is None:
+            yield f"nothing says what one does in program {program.program_id}"
+        elif not found.ends_at_once:
+            reason = found.reasons[0]
+            place = f" ({reason.source_path}:{reason.line})" if reason.source_path else ""
+            yield f"that is not shown for program {program.program_id}: {reason.detail}{place}"
+
+
+def why_no_program_ends(example: Counterexample, proposition: FrozenProposition,
+                        state: DecisionState) -> tuple[str, ...]:
+    """Why the exception of this failing input is not shown to end any program. Empty for every other failure."""
+    if example.ending is not RunEnding.THROWS or example.native is None:
+        return ()
+    left, started = example.version or proposition.function_id, example.native.started_at
+    if started != left:
+        return (f"the exception leaves {left}, but the run started in {started}, which can catch it",)
+    if any(found is not None and found.ends_at_once for _, found in exception_answers(left, state)):
+        return ()
+    return tuple(f"the exception leaves {left}, which confirms the finding only if it ends a program, but {text}"
+                 for text in _not_shown_to_end(left, state))
 
 
 def _left_out_stops(claim: Claim, proposition: FrozenProposition, ground: Grounds,
@@ -467,7 +515,7 @@ def _shared_obstacles(part: Part) -> Iterable[Obstacle]:
               for name, text in misfiled_state(ground.stated, state.contract, state.manifest)]
     texts += [f"function {item} has no correspondence evidence" for item in ground.functions
               if correspondence_use(item, state).level is CorrespondenceLevel.NONE]
-    texts += [text for _, text in _may_be_caught(ground, state)]
+    texts += [text for _, text in (*_limits_not_met(ground, state), *_may_be_caught(ground, state))]
     for text in texts:
         yield Obstacle(reason, part.facts[0], f"{where}, whose functions keep {', '.join(part.facts)}: {text}")
 
@@ -521,7 +569,7 @@ def _refutation_problems(result: DeterminationResult, claim: Claim, proposition:
         if sensitive.statement_sha256 != proposition.statement_sha256:
             yield f"sensitivity was checked with a different statement{where}"
         if not (sensitive.statement_fails and sensitive.native.reproduced
-                and _variant_matches(claim, proposition, sensitive)):
+                and _variant_matches(proposition, sensitive)):
             yield f"the statement was not shown to fail where the claimed issue is real{where}"
         modeled = state.manifest.function(name)
         if modeled is not None and sensitive.variant_model_sha256 == modeled.model_sha256:
@@ -552,6 +600,7 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim, propositio
     else:
         if problem := start_problem(example.native, state.contract):
             yield problem
+        yield from why_no_program_ends(example, proposition, state)
         start = state.contract.function(example.native.started_at)
         if start is not None and start.limits and example.satisfies_limits is not True:
             yield f"the run was not shown to keep to the limits that the contract sets for {start.function_id}"
@@ -590,6 +639,9 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
             example is None or example.native is None or not example.native.reproduced
             or start_problem(example.native, state.contract) is None):
         yield "the result keeps no failure that was seen only below an entry function"
+    if reason is UndecidedReason.EXCEPTION_MAY_BE_CAUGHT and (
+            example is None or not why_no_program_ends(example, proposition, state)):
+        yield "the result keeps no exception that is not shown to end a program"
 
 
 def _reading_problems(proposition: FrozenProposition, claim: Claim, state: DecisionState) -> Iterable[str]:

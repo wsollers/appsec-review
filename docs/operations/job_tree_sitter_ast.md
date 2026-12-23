@@ -36,10 +36,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L648) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L648) |
-| `parse` | `parse.dynamic_scopes` | 8 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L648) |
-| `plan` | `plan.route_scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L648) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L653) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L653) |
+| `parse` | `parse.dynamic_scopes` | 8 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L653) |
+| `plan` | `plan.route_scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L653) |
 
 ### Accepted input declarations
 
@@ -245,8 +245,14 @@ Source: [job](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py),
 2. Stage each bounded scope parser request (`max_nodes_per_file = 200000`,
    `max_nodes_per_scope = 5000000`) and record container execution artifacts under
    `TREE_SITTER_TOOL_IO` (`out/tree_sitter_tool_io/`).
-3. Invoke the parser container; nonzero exit, timeout, or OOM yields a failed scope carrying
-   explicit `appsec-review/tree-sitter-ast/1` schema metadata. Missing declared output, wrong
+3. Invoke the parser container. It holds every syntax node of a scope at once (about 420 MB per MB
+   of C++ source), so a scope can be within the planning limits and still not fit the container's
+   memory limit. A scope whose parser is killed for memory is halved by source bytes and parsed
+   again until each part fits or holds a single file. Each split writes a
+   `TREE_SITTER_SCOPE_SPLIT` event, the parts have their own scope ids and name the planned scope
+   in `split_from`, and `scope_count` counts the parts. Nonzero exit, timeout, or a single file
+   that does not fit yields a failed scope carrying explicit `appsec-review/tree-sitter-ast/1`
+   schema metadata and one gap per file without a syntax tree. Missing declared output, wrong
    grammar/image/lock identity, or malformed trusted structure raises an exception.
 4. Stream normalized file records into per-scope SQLite shards: `TREE_SITTER_NODE_SHARDS`
    (`out/tree_sitter_node_shards/*.sqlite`, `appsec-review/tree-sitter-normalizer/1`),
@@ -309,9 +315,11 @@ classification.
   metadata/file-byte/lane bounds, per-file/per-scope node limits (`max_nodes_per_file = 200000`,
   `max_nodes_per_scope = 5000000`), CFG bounds, parse diagnostics, and projection-specific
   limitations.
-- Tooling failure: parser failed exit/timeout/OOM. Input hash/schema/lock mismatch, source-domain
-  mixing, and missing/invalid declared parser output raise before `current` moves rather than
-  publishing gap evidence.
+- Tooling failure: `<path>: no syntax tree: container parser failed with exit <code> (<cause>)`,
+  one per missing file, where the cause is `out of memory`, `timeout` or `parser error`. Out of
+  memory appears only for a file that does not fit on its own. Input hash/schema/lock mismatch,
+  source-domain mixing, and missing/invalid declared parser output raise before `current` moves
+  rather than publishing gap evidence.
 
 Projection reasons live in `TREE_SITTER_COVERAGE` rows even when not duplicated into top-level
 reasons. Compare both surfaces; none is automatically on a walk's approved expected list.

@@ -21,6 +21,11 @@ def size (t : Ptr) (s : Site) : M (BitVec 64) := do loadInt 8 (← ptrAdd t 8 s)
 
 def empty (t : Ptr) (s : Site) : M Bool := do pure ((← size t s) == 0#64)
 
+/-- `operator std::string_view()`: the length, then the start of the text. -/
+def view (t : Ptr) (s : Site) : M (BitVec 64 × Ptr) := do
+  let p ← data t s
+  pure (← size t s, p)
+
 def begin_ (t : Ptr) (s : Site) : M Ptr := data t s
 
 def end_ (t : Ptr) (s : Site) : M Ptr := do
@@ -75,12 +80,21 @@ def create (want old : Nat) (s : Site) : M (Nat × Ptr) := do
     let p ← opNew .new (BitVec.ofNat 64 (cap + 1)) s
     pure (cap, p)
 
+/-- Characters that the library copies from one place to another. The standard assigns them one by one, so
+each must have been set. The library itself loads a single character, but copies more of them as bytes,
+which no check sees. -/
+def copied (bs : List Byte) (s : Site) : M (List Byte) := do
+  if bs.any (· matches .undef) then
+    if bs.length == 1 then M.ub .uninitRead s
+    else if (← M.getMem).strict then M.ub .libPrecondition s
+  pure bs
+
 /-- Move the contents to storage for at least `want` bytes, keeping `keep` bytes. -/
 def grow (t : Ptr) (want keep : Nat) (s : Site) : M Unit := do
   let old ← capacity t s
   let p ← data t s
   let (cap, q) ← create want old s
-  let bs ← readBytes p keep 1 s
+  let bs ← copied (← readBytes p keep 1 s) s
   writeBytes q 1 bs s
   dtor t s
   storePtr t q 8 s
@@ -114,11 +128,6 @@ def contents (o : Ptr) (s : Site) : M (List Byte) := do
   let p ← data o s
   readBytes p n.toNat 1 s
 
-def appendStr (t o : Ptr) (s : Site) : M Ptr := do
-  let bs ← contents o s
-  appendBytes t bs s
-  pure t
-
 def appendCstr (t src : Ptr) (lim : Option Nat) (s : Site) : M Ptr := do
   let r ← cstring src lim s
   appendBytes t (r.map .val) s
@@ -132,7 +141,7 @@ null pointer and leaves the new characters undefined. -/
 def given (src : Ptr) (n : Nat) (s : Site) (moves : Bool) : M (List Byte) := do
   if moves && src.isNull then
     if (← M.getMem).strict then M.ub .libPrecondition s else pure (List.replicate n .undef)
-  else readBytes src n 1 s
+  else copied (← readBytes src n 1 s) s
 
 /-- Put the `n` bytes that `src` reads in place of the `len` bytes at `pos`. The library checks the new
 length and gets storage before it reads the source, which learns whether the text moves. -/
@@ -146,13 +155,14 @@ def replaceWith (t : Ptr) (pos len n : Nat) (src : Bool → M (List Byte)) (s : 
     let last := sz - pos - len
     if new ≤ cap then
       let bs ← if n == 0 then pure [] else src false
-      let rest ← if last == 0 then pure [] else readBytes (← ptrAdd p (pos + len) s) last 1 s
+      let rest ← if last == 0 || len == n then pure []
+        else copied (← readBytes (← ptrAdd p (pos + len) s) last 1 s) s
       writeBytes (← ptrAdd p pos s) 1 (bs ++ rest) s
     else
       let (cap', q) ← create new cap s
-      let first ← if pos == 0 then pure [] else readBytes p pos 1 s
+      let first ← if pos == 0 then pure [] else copied (← readBytes p pos 1 s) s
       let bs ← if n == 0 then pure [] else src true
-      let rest ← if last == 0 then pure [] else readBytes (← ptrAdd p (pos + len) s) last 1 s
+      let rest ← if last == 0 then pure [] else copied (← readBytes (← ptrAdd p (pos + len) s) last 1 s) s
       writeBytes q 1 (first ++ bs ++ rest) s
       dtor t s
       storePtr t q 8 s
@@ -164,6 +174,12 @@ def appendN (t src : Ptr) (n : BitVec 64) (lim : Option Nat) (s : Site) : M Ptr 
   requiring (readable src n.toNat lim s) (do
     replaceWith t (← size t s).toNat 0 n.toNat (given src n.toNat s) s
     pure t) s
+
+def appendStr (t o : Ptr) (s : Site) : M Ptr := do
+  let n ← size o s
+  let p ← data o s
+  replaceWith t (← size t s).toNat 0 n.toNat (given p n.toNat s) s
+  pure t
 
 def appendFill (t : Ptr) (n : BitVec 64) (c : BitVec 8) (s : Site) : M Ptr := do
   replaceWith t (← size t s).toNat 0 n.toNat (fun _ => filled n.toNat c) s
@@ -193,7 +209,7 @@ def insertN (t : Ptr) (pos : BitVec 64) (src : Ptr) (n : BitVec 64) (lim : Optio
 
 def insertStr (t : Ptr) (pos : BitVec 64) (o : Ptr) (s : Site) : M Ptr :=
   requiring (discard (contents o s)) (do
-    insertWith t pos (← size o s).toNat (fun _ => contents o s) s) s
+    insertWith t pos (← size o s).toNat (fun _ => do copied (← contents o s) s) s) s
 
 /-- `resize(n, c)`: cut the text off, or add `c` until it has `n` characters. -/
 def resizeFill (t : Ptr) (n : BitVec 64) (c : BitVec 8) (s : Site) : M Unit := do
@@ -235,7 +251,9 @@ def toText (t : Ptr) (n : BitVec 64) (fs : List Fmt) (s : Site) : M Unit := do
 
 def ctorCopy (t o : Ptr) (s : Site) : M Unit := do
   bindInline t s
-  construct t (← contents o s) s
+  let p ← data o s
+  let n ← size o s
+  constructWith t n.toNat (do copied (← readBytes p n.toNat 1 s) s) s
 
 /-- For a null pointer libstdc++ throws; the standard does not allow one. -/
 def ctorCstr (t src : Ptr) (lim : Option Nat) (s : Site) : M Unit := do
@@ -247,18 +265,21 @@ def ctorCstrN (t src : Ptr) (n : BitVec 64) (lim : Option Nat) (s : Site) : M Un
   requiring (readable src n.toNat lim s) (do
     bindInline t s
     if src.isNull && n != 0#64 then throwStd "std::logic_error" s
-    else constructWith t n.toNat (readBytes src n.toNat 1 s) s) s
+    else constructWith t n.toNat (do copied (← readBytes src n.toNat 1 s) s) s) s
 
 def ctorFill (t : Ptr) (n : BitVec 64) (c : BitVec 8) (s : Site) : M Unit := do
   bindInline t s
   constructFill t n c s
 
-/-- Move construction leaves the source empty. -/
+/-- Move construction leaves the source empty. A short text is copied together with the zero after it. That is
+always more than the text, so the library never loads a single character of it, and no check sees one that
+was never set. The zero is no part of the text and needn't be set. -/
 def ctorMove (t o : Ptr) (s : Site) : M Unit := do
   let p ← data o s
   let n ← size o s
   if ← isLocal o p s then
     let bs ← readBytes p (n.toNat + 1) 1 s
+    if (← M.getMem).strict && (bs.take n.toNat).any (· matches .undef) then M.ub .libPrecondition s
     let buf ← ptrAdd t 16 s
     storePtr t buf 8 s
     writeBytes buf 1 bs s
@@ -268,17 +289,23 @@ def ctorMove (t o : Ptr) (s : Site) : M Unit := do
   storeInt 8 (← ptrAdd t 8 s) n 8 s
   init o s
 
-/-- Replace the contents, reusing the current storage when it is large enough. -/
-def assignBytes (t : Ptr) (bs : List Byte) (s : Site) : M Unit := do
+/-- Replace the contents with the `n` bytes that `src` reads once there is room for them. The current
+storage is kept when it is large enough. -/
+def assignWith (t : Ptr) (n : Nat) (src : M (List Byte)) (s : Site) : M Unit := do
   let cap ← capacity t s
-  if bs.length > cap then grow t bs.length 0 s
+  if n > cap then grow t n 0 s
   let p ← data t s
-  writeBytes p 1 bs s
-  setSize t bs.length s
+  writeBytes p 1 (← if n == 0 then pure [] else src) s
+  setSize t n s
+
+def assignBytes (t : Ptr) (bs : List Byte) (s : Site) : M Unit := assignWith t bs.length (pure bs) s
 
 def assign (t o : Ptr) (s : Site) : M Ptr := do
   if t == o then pure t
-  else assignBytes t (← contents o s) s; pure t
+  else
+    let n := (← size o s).toNat
+    assignWith t n (do copied (← readBytes (← data o s) n 1 s) s) s
+    pure t
 
 def assignCstr (t src : Ptr) (lim : Option Nat) (s : Site) : M Ptr := do
   assignBytes t ((← cstring src lim s).map .val) s; pure t
@@ -292,7 +319,7 @@ def assignMove (t o : Ptr) (s : Site) : M Ptr := do
   let q ← data o s
   if ← isLocal o q s then
     if t != o then
-      let bs ← contents o s
+      let bs ← copied (← contents o s) s
       if !bs.isEmpty then writeBytes p 1 bs s
       setSize t bs.length s
   else
@@ -313,7 +340,7 @@ def substr (r t : Ptr) (pos n : BitVec 64) (s : Site) : M Unit := do
   if pos.toNat > bs.length then throwStd "std::out_of_range" s
   else
     bindInline r s
-    construct r ((bs.drop pos.toNat).take n.toNat) s
+    construct r (← copied ((bs.drop pos.toNat).take n.toNat) s) s
 
 /-- Characters that are searched. The standard does not say in which order they are looked at, or that
 the search stops early, so each of them must be initialized. -/
@@ -419,6 +446,10 @@ def createAt (cap : Ptr) (old : BitVec 64) (s : Site) : M Ptr := do
 /-- `_S_copy_chars`: copy the characters from `b` up to `e`. -/
 def copyChars (d b e : Ptr) (s : Site) : M Unit := do
   let n ← ptrDiff e b s
-  if n == 0#64 then pure () else memcpy d b n none none s
+  if n == 0#64 then pure ()
+  else if n == 1#64 then writeBytes d 1 (← copied (← readBytes b 1 1 s) s) s
+  else
+    memcpy d b n none none s
+    discard (copied (← readBytes d n.toNat 1 s) s)
 
 end CxxModel.StdString

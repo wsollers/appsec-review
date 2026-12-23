@@ -44,7 +44,8 @@ The job has one step, `publish.decisions`.
    compiles the lemmas of that job again and offers them to its own proofs.
 3. **Search for a failing input:** Lean runs the model on many inputs. A failure confirms the claim
    only if the native build fails too, and the input limits of the entry function have a `yes` from the
-   [statement check](job_lean_statement_check.md).
+   [statement check](job_lean_statement_check.md). An exception confirms it only if it is shown to end at
+   least one program.
 4. **Proof search:** This runs only when nothing rules out a refutation in advance. A rejected
    assumption, an untested model or a caller that was not checked would rule it out. A model writes a
    Lean proof in [small pieces](#how-a-proof-is-made), and the proof checker examines it.
@@ -131,13 +132,13 @@ stated, the claim stays undecided and the result says what was missing.
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `workers` | Proof searches that run at the same time. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
+| `workers` | Proof searches that run at the same time. The default is 2, the Copilot profiles set 8. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
 | `tries_per_function` | Answers of the writer for each function of one statement, and for the statement itself. |
 | `proof_seconds` | Time for one statement, with all the lemmas it needs. No new answer is asked for after it. |
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
 | `total_seconds` | When this time is over, claims that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. The profiles for real runs give each of the two jobs 12 hours. See [How long it takes](#how-long-it-takes). |
-| `models.default` | The model that writes proofs, with its limits. |
+| `models.default` | The model that writes proofs, with its limits. Through Copilot, Claude Opus gets at most 32,000 tokens for one answer, its reasoning included, also if more is set here. |
 | `retry` | Attempts when a model call fails or its answer cannot be read. |
 
 [`job_lean_fact_proof`](job_lean_fact_proof.md) searches with the same model, tries and limits. Earlier
@@ -173,6 +174,11 @@ rounds, the Lean image and its limits come from the settings of
 
 Every model call is also in the run's telemetry as `MODEL_CALL_COMPLETED`, with its tokens.
 
+When the writer reaches the output limit, it continues in a second part. If the first part ended inside
+a string, the transport refuses the answer, because a character may be missing there. Lemmas that still
+form one complete answer are checked by Lean anyway. The telemetry then shows a failed call, and the entry
+in `tries` shows what Lean said.
+
 ## How long it takes
 
 Measured before proofs were made in small pieces, with `copilot-prod-opus-5.6`, 2 workers and two Lean
@@ -190,6 +196,10 @@ Almost all the time is the model writing. If half the claims need a proof, 250 c
 with 2 workers, plus the facts they rest on. More `workers` shorten this until the Lean containers are
 busy, at about 8 workers for one container.
 
+Eight simultaneous calls to `claude-opus-5.6` were all accepted at once and wrote as fast as two. The
+Copilot adapter allows 10 calls at a time for all jobs on the host. A call that waits for a free place
+loses that time from its `timeout_seconds`.
+
 ## Gaps
 
 The job ends with gaps that name each claim that a failure or a limit left open.
@@ -198,7 +208,10 @@ The job ends with gaps that name each claim that a failure or a limit left open.
   because of `tool_failure` and the job goes on.
 - **A fact is not proved:** The claims that rest on it are undecided because of
   `internal_fact_not_proved`. If `job_lean_fact_proof` published nothing at all although a claim needs a
-  fact, this job says so in a gap.
+  fact, this job says so in a gap. That is also what happens after that job crashed twice and the runtime
+  published placeholders for it. All other claims are decided as usual.
+- **Unproved facts were searched for with other settings:** The gap says that only running
+  `job_lean_fact_proof` again tries them with the current ones.
 - **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
   claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
   cut off because of `resource_limit`. The next run continues with both. The order in which claims get
@@ -228,6 +241,10 @@ the old attempt, but its model calls stay in the telemetry. A finished job is re
 settings and code stay the same. A repeated job does not prove the facts again, because they belong to
 `job_lean_fact_proof`.
 
+If you change the search settings of a run, for example the number of tries, this job uses the new values
+when it is repeated. The runtime does not repeat `job_lean_fact_proof` because of that. To try the unproved
+facts again too, restart from that job.
+
 A new run can keep decisions from an earlier round, as described under [Process](#process). Those come
 from the saved round that `job_lean_model_generation` names, not from an earlier attempt.
 
@@ -244,7 +261,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L142) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L143) |
 
 ### Accepted input declarations
 

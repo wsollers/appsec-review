@@ -23,29 +23,32 @@ import random
 import re
 import shutil
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from hashlib import sha256
-from itertools import islice, zip_longest
+from itertools import islice
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from appsec_review.lean.compare.inputs import Buffer, parameters
 from appsec_review.lean.compare.inputs import Case as Input
-from appsec_review.lean.compare.judge import Case, Run, judge, parse
+from appsec_review.lean.compare.judge import Case, Run, Verdict, ended_itself, judge, parse
 from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, step_limit
-from appsec_review.lean.compare.variables import places
+from appsec_review.lean.compare.variables import places, variables
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import pointee, sizeof, strip
+from appsec_review.lean.extract.held import Registers
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library, support_digest
 from appsec_review.lean.extract.llir import Function, IRSyntaxError, Module
+from appsec_review.lean.extract.manifest import model_digest
 from appsec_review.lean.extract.translate import Project, Refused, Translated
 from appsec_review.lean.left_files import is_regular, left_file_sha256
 
 from . import stated
 from .acceptance import counterexample_matches
 from .claims import Claim
+from .code_edits import Edit, candidate_edits
 from .component import ComponentContract
 from .expressions import ERRNO, ERRNO_STORAGE
 from .facts import FactStatement
@@ -61,7 +64,7 @@ from .vocabulary import (
     ModelErrorKind,
     PropertyTemplate,
     ReproductionLevel,
-    VariantKind,
+    RunEnding,
 )
 
 SUPPORT = Path(__file__).resolve().parent / "Counterexample.lean"
@@ -72,6 +75,13 @@ ANSWERED = ("ok", "ub", "threw", "aborted")
 NORMAL_RETURN = "normal return"
 #: Native runs for one variant. The model has already picked the inputs that look right.
 VARIANT_RUNS = 60
+#: The same for a claim that a call never ends, where each of them uses up its time.
+ENDLESS_RUNS = 5
+#: How often a variant for such a claim may go round a loop. An endless one stops only at this limit.
+ENDLESS_ROUNDS = 500
+#: The code of a native run that used up its 5 seconds of processor time. The other limits also stop a
+#: run when the host is busy or short of memory.
+TIME_USED = 1024
 #: The largest array, in bytes, that a number in a statement makes an input have.
 LARGEST = 70_000
 #: Deliberately wrong models are for judging a comparison. None is used here; the planner needs one.
@@ -183,7 +193,8 @@ class Failure:
     """How the statement failed on one input.
 
     ``kind`` and ``place`` come from the native report when the native run failed where the model
-    did, and otherwise from the model. ``kind`` is null when only the property failed.
+    did, and otherwise from the model. ``kind`` is null when only the property failed. ``ending`` says
+    how the call ended if it neither returned nor had undefined behaviour.
     """
 
     kind: ModelErrorKind | None
@@ -191,6 +202,7 @@ class Failure:
     reproduced: bool
     observation: str
     memory_build: bool = False
+    ending: RunEnding | None = None
 
 
 def in_target(file: str, line: int) -> Place | None:
@@ -199,10 +211,25 @@ def in_target(file: str, line: int) -> Place | None:
 
 def target_place(report: Mapping) -> Place | None:
     """The innermost target line of a report. Frames in system headers belong to their caller."""
-    if report.get("file"):
-        return in_target(report["file"], int(report["line"]))
-    places = (in_target(file, line) for _, file, line in report.get("frames", ()))
-    return next((p for p in places if p), None)
+    lines = [(report["file"], int(report["line"]))] if report.get("file") else []
+    lines += [(file, line) for _, file, line in report.get("frames", ())]
+    return next((place for file, line in lines if (place := in_target(file, line))), None)
+
+
+def stop_place(report: Mapping, noreturn: Callable[[str], bool]) -> Place | None:
+    """The target line that made the program stop itself.
+
+    A failed check often calls a function of the target that prints a message and never returns. The
+    line that called it is the one that decided to stop.
+    """
+    rows = [(name, place) for name, file, line in report.get("frames", ()) if (place := in_target(file, line))]
+    place = next((place for name, place in rows if not noreturn(name)), rows[0][1] if rows else None)
+    return place if place is not None and place[1] else None
+
+
+def aborted(native: Run) -> bool:
+    """Whether the native program stopped itself in a way that is no regular exit."""
+    return native.status == "report" and native.report.get("tool") != "exit" and ended_itself(native.report)
 
 
 #: Addresses that differ from run to run. Small ones say something, such as an offset from null.
@@ -239,27 +266,50 @@ def used_null(native: Run, place: Place | None) -> bool:
     return place is not None and place in (null_crash(native), null_crash(native.memory))
 
 
+def _ended(run: Run, native: Run, verdict: Verdict, refused: bool, noreturn: Callable[[str], bool]) -> Failure:
+    """An input on which the model has no undefined behaviour and the statement is false."""
+    ending = {"threw": RunEnding.THROWS, "aborted": RunEnding.ABORTS}.get(run.status)
+    if refused:
+        return Failure(None, None, False, f"Memory ran out under the {ALLOCATION_LIMIT_MB} MB limit of the test, "
+                       "which says nothing about a real run.", ending=ending)
+    if verdict.result not in ("value", "error"):
+        return Failure(None, None, False, f"Not reproduced: {verdict.why or verdict.result}; {said(native)}.", ending=ending)
+    if ending is not RunEnding.ABORTS:
+        how = "threw the same exception" if ending else "gave the same result"
+        return Failure(None, None, True, f"The native run {how}, which breaks the property.", ending=ending)
+    if not aborted(native):
+        return Failure(None, None, False, "The program ended itself with a regular exit. The property rules that out, "
+                       "but it is neither an abort nor a wrong result.")
+    place = stop_place(native.report, noreturn)
+    if place is None:
+        return Failure(None, None, False, f"The native run also stopped, but it does not say where: {said(native)}.", ending=ending)
+    return Failure(None, place, True, f"The native run also stopped, which breaks the property: {said(native)}.", ending=ending)
+
+
 def examine(run: Run, relaxed: Run | None, native: Run, case: Case, claimed: Collection[ModelErrorKind],
-            use=lambda site: ACCESS) -> Failure:
+            use=lambda site: ACCESS, *, endings: Collection[RunEnding] = (), refused: bool = False,
+            noreturn: Callable[[str], bool] = lambda name: False) -> Failure:
     """Combine what the model and the native build did on an input that breaks the statement.
 
     The kind is the native one. The model checks bounds before overlap and AddressSanitizer the
     other way round, so for a call that breaks both rules the model's kind could name a failure
     that the native run never showed. ``use`` says how an element address at a site is used.
+    ``endings`` are the claimed ones, ``refused`` says that memory ran out in the model, and
+    ``noreturn`` tells which functions never return.
     """
     verdict = judge(native, run, relaxed, case)
     if run.status != "ub":
-        if run.status == "threw" and "bad_alloc" in run.detail:
-            return Failure(None, None, False, f"Memory ran out under the {ALLOCATION_LIMIT_MB} MB limit of the test, "
-                           "which says nothing about a real run.")
-        if verdict.result in ("value", "error"):
-            how = {"threw": "threw the same exception", "aborted": "also stopped"}.get(run.status, "gave the same result")
-            return Failure(None, None, True, f"The native run {how}, which breaks the property.")
-        return Failure(None, None, False, f"Not reproduced: {verdict.why or verdict.result}; {said(native)}.")
+        return _ended(run, native, verdict, refused, noreturn)
     # With "<kind> after <kind>", the model went on past a rule that no sanitizer checks.
     last = relaxed if relaxed is not None and " after " in verdict.why else run
     assert run.site is not None and last.site is not None
     here = case.locate(last.site)
+    if RunEnding.ABORTS in endings and last.kind == "trap" and aborted(native) and not refused:
+        # Checks often stop with a trap instruction, which the model takes for undefined behaviour.
+        place = stop_place(native.report, noreturn)
+        if place is not None and here and target_place(native.report) == in_target(*here):
+            return Failure(None, place, True, f"The native run also stopped, which breaks the property: {said(native)}.",
+                           ending=RunEnding.ABORTS)
     if K.NULL_DEREFERENCE in claimed and last.kind == "nonnullArg":
         place = target_place(native.report) if verdict.result == "error" else here and in_target(*here)
         if used_null(native, place):
@@ -295,6 +345,7 @@ class Answer:
     ``within`` says whether the input keeps the limits that the contract sets only for a confirmation.
     It is empty for a function without any. ``unset`` says that the statement is false only because it
     reads bytes that the input leaves unset: it holds, or does not apply, once they have a value.
+    ``refused`` says that a heap request in the run failed because of the limit that the test sets.
     """
 
     allowed: bool
@@ -304,6 +355,7 @@ class Answer:
     relaxed: Run | None = None
     within: bool | None = None
     unset: bool = False
+    refused: bool = False
 
     @property
     def false(self) -> bool:
@@ -316,30 +368,47 @@ class Answer:
         return self.false and not self.unset
 
 
+def unreceived(statement: LeanStatement, space: str, translated: Translated) -> tuple[str, ...]:
+    """What a fact's statement calls the objects it is about that the function does not receive.
+
+    Each is one more pointer, after the function's own parameters.
+    """
+    return tuple(stated.read(statement, space).parameters)[len(translated.program.params):]
+
+
 def driver(statement: LeanStatement, space: str, translated: Translated, imports: Mapping[str, str], fuel: int,
-           limited: bool = False) -> str:
+           limited: bool = False, registers: Registers = Registers(), outside: bool = False) -> str:  # noqa: B008
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
     ``imports`` are the model's modules by name. A variable they use holds what the case says, and
     zeros if the case does not have it. ``errno`` starts as zero.
-    ``limited`` says that the statement's file also defines ``Limits``.
+    ``limited`` says that the statement's file also defines ``Limits``. ``outside`` says that the model
+    takes the behaviour of functions outside it. It gets none, so a run that calls one has no answer.
     """
     names, args = [], []
     for i, (_, ty) in enumerate(translated.program.params):
-        names.append(f".ptr x{i}" if ty == "p" else f".int _ x{i}")
-        args.append(f"x{i}" if ty == "p" else f"(BitVec.getLsbD x{i} 0)" if ty == "b"
+        held = registers.params[i] if ty[0] == "h" else None
+        names.append(f".ptr x{i}" if ty == "p" else f".fp {ty[1:]} x{i}" if ty[0] == "f"
+                     else f".held x{i}" if held else f".int _ x{i}")
+        args.append(f"x{i}" if ty[0] in "pf" else f"(BitVec.getLsbD x{i} 0)" if ty == "b"
+                    else f"(Held.ofBytes {held.size} [{', '.join(map(str, held.ranges))}] x{i})" if held
                     else f"(BitVec.setWidth {ty[1:]} x{i})")
+    for i, _ in enumerate(unreceived(statement, space, translated), len(args)):
+        names.append(f".ptr x{i}")
+        args.append(f"x{i}")
     ret = translated.program.ret
     parts = ret if isinstance(ret, tuple) else () if ret == "u" else (ret,)
     shown = []
     for k, ty in enumerate(parts):
         v = "r" if len(parts) == 1 else f"r.{k + 1}"
-        shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
+        shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b"
+                     else f".fp {ty[1:]} {v}" if ty[0] == "f" else f".held {v}.bytes.toList" if ty[0] == "h"
+                     else f".int {ty[1:]} {v}")
     modules = sorted(set(imports))
     zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
     if f'"{ERRNO}"' in statement.source:
         zeroed.append(f"({ERRNO_STORAGE} : List Storage).map Storage.zeroed")
-    on = " ".join(["mem", *args])
+    on, ran = " ".join(["mem", *args]), f"{'Ext.none ' if outside else ''}{fuel}"
     return "\n".join([
         "import Counterexample", *(f"import {m}" for m in sorted({*modules, statement.module})), "",
         "open CxxModel", "",
@@ -347,10 +416,10 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         f"  | [{', '.join(names)}] => some {{",
         f"      allowed := decide ({space}.Allowed {on})",
         *([f"      within := some (decide ({space}.Limits {on}))"] if limited else []),
-        f"      holds := decide ({space}.Holds {fuel} {on})",
-        f"      occurs := (List.range {space}.situations).map fun k => decide ({space}.Occurs k {fuel} {on})",
+        f"      holds := decide ({space}.Holds {ran} {on})",
+        f"      occurs := (List.range {space}.situations).map fun k => decide ({space}.Occurs k {ran} {on})",
         f"      outcome := Counterexample.showResult (fun {'r' if parts else '_'} => [{', '.join(shown)}])",
-        f"        ({space}.outcome {fuel} {on}) }}",
+        f"        ({space}.outcome {ran} {on}) }}",
         "  | _ => none", "",
         "def constants : List (String × Block) :=",
         "  " + (" ++ ".join([*(f"{m}.globals" for m in modules), *zeroed]) or "[]"), "",
@@ -373,7 +442,7 @@ def read_answers(lines: Iterable[str]) -> dict[str, Answer]:
                 unset.add(cid[:-1])
         else:
             out[cid] = Answer(allowed[0] == "1", holds == "1", tuple(c == "1" for c in occurs[:-1]), run,
-                              within=allowed[1] == "1" if len(allowed) > 1 else None)
+                              within=allowed[1] == "1" if len(allowed) > 1 else None, refused=occurs[-1] == "!")
     return {cid: replace(a, relaxed=again.get(cid), unset=cid in unset) for cid, a in out.items()}
 
 
@@ -397,27 +466,31 @@ class NotRun(Exception):
 def models(library: Library, keys: Iterable[Key]) -> dict[str, str]:
     """The Lean modules of some functions and of all they call. A function without a model adds none."""
     modeled = [key for key in keys if isinstance(library.translated(key), Translated)]
-    return {m.name: m.text for key in modeled for m in (library.module(k) for k in library.closure(key))}
+    return {name: text for key in modeled for name, text in library.texts(key).items()}
 
 
 def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
-             others: Mapping[str, str] | None = None, limited: bool = False) -> dict[str, Answer]:
-    """Run a statement on cases. ``others`` are modules it imports that the function itself does not use."""
+             others: Mapping[str, str] | None = None, limited: bool = False,
+             rounds: int | None = None) -> dict[str, Answer]:
+    """Run a statement on cases. ``others`` are modules it imports that the function itself does not use.
+
+    ``rounds`` is how often the model may go round a loop, if not as often as the comparison allows.
+    """
     library, build, statement = comparer.library, comparer.build, start.statement
     if any(row.name == OBJECTS for row in statement.modules):
         raise NotRun("not runnable", "the statement is about all possible contents of a library's objects")
     closure = models(library, [start.key])
-    build.add({**(others or {}), **closure, "Counterexample": SUPPORT.read_text(),
-               statement.module: statement.source})
+    build.add({**(others or {}), **closure, "Counterexample": SUPPORT.read_text(), **statement.sources})
     rejected = build.compile([*sorted(closure), "Counterexample", statement.module])
     if rejected:
         name, why = min(rejected.items(), key=lambda row: (row[1].startswith("imports "), row[0]))
         raise NotRun("rejected by Lean", f"{name}: {why[:1500]}")
     translated = library.translated(start.key)
     assert isinstance(translated, Translated)
-    fuel = step_limit(library, start.key)
+    fuel = rounds or step_limit(library, start.key)
     (build.folder / "CounterexampleDriver.lean").write_text(
-        driver(statement, start.space, translated, closure, fuel, limited))
+        driver(statement, start.space, translated, closure, fuel, limited, library.project.registers(*start.key),
+               library.entry(start.key).needs_ext))
     rows = [case.line(cid, 0) for cid, case in cases.items()]
     half = (len(rows) + 1) // 2
     commands, files = [], []
@@ -551,11 +624,18 @@ class Question:
                             if item.assumption_id in needed and item.kind in kinds))
 
     @property
+    def endless(self) -> bool:
+        """Whether the claim is that a call never ends. Its statement also says that every allowed call does."""
+        return not self.claimed and self.endings == {RunEnding.NEVER_ENDS}
+
+    @property
     def claimed(self) -> frozenset[ModelErrorKind]:
-        """The kinds the claim is about, which are all kinds when it is about any undefined behaviour."""
-        kinds = frozenset(self.proposition.claimed_error_kinds)
-        anything = self.proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not kinds
-        return frozenset(ModelErrorKind) if anything else kinds
+        return frozenset(self.proposition.claimed_error_kinds)
+
+    @property
+    def endings(self) -> frozenset[RunEnding]:
+        """How the claim says a call ends, if not by a return or undefined behaviour."""
+        return frozenset(self.proposition.claimed_endings)
 
     @property
     def folder(self) -> Path:
@@ -618,7 +698,7 @@ def numbers(start: Entry) -> tuple[tuple[int, ...], ...]:
     text = stated.text_of(start.statement, start.space)
     binders = re.search(r"^def Allowed \(\S+ : \S+\)(.*) : Prop :=$", text, re.M)
     near: dict[str, set[int]] = {name: set() for name in re.findall(r"\((\S+) : ", binders[1] if binders else "")}
-    for part in re.split("[???\n]", text):
+    for part in re.split("[\u2227\u2228\u2192\n]", text):
         found = set(map(int, re.findall(r"\((-?\d+) : Int\)", part)))
         for name in near.keys() & set(re.findall(r"[^\s()]+", part)):
             near[name] |= found
@@ -654,7 +734,7 @@ def fitted(case: Input, near: Sequence[Sequence[int]], module: Module, rows: Seq
             continue
         if kind == "i" and _any_value(module, row.type):
             args[n] = ("i", one(values) % (1 << 8 * sizeof(module, row.type)), 0)
-        if kind != "p" or buffers[x].links:
+        if kind != "p" or isinstance(x, str) or buffers[x].links:
             continue
         inside = pointee(module, row.type)
         if inside is not None and not _any_value(module, inside):
@@ -673,29 +753,68 @@ def fitted(case: Input, near: Sequence[Sequence[int]], module: Module, rows: Seq
     return Input(buffers, args)
 
 
+def with_object(case: Input, rng: random.Random) -> Input:
+    """The case with one more argument, which leads to an object that the function does not receive.
+
+    Most are new objects. Some are part of what the function does receive, because a statement
+    about every object has to say itself which ones it leaves out.
+    """
+    shared = [n for n, b in enumerate(case.buffers) if b.data and not b.private]
+    if shared and rng.random() < 0.25:
+        to = rng.choice(shared)
+        return replace(case, args=[*case.args, ("p", to, rng.randrange(len(case.buffers[to].data)) & ~7)])
+    at = min(places(case).values(), default=len(case.buffers))  # Variables stay behind all other buffers.
+
+    def moved(b: int | str) -> int | str:
+        return b if isinstance(b, str) else b + (b >= at)
+
+    size = 8 * rng.randint(1, 32)
+    buffers = [replace(b, links={k: (moved(to), off) for k, (to, off) in b.links.items()}) for b in case.buffers]
+    buffers.insert(at, Buffer("m", 16, list(rng.randbytes(size) if rng.random() < 0.5 else bytes(size))))
+    return replace(case, buffers=buffers, args=[
+        *((kind, moved(x), y) if kind == "p" else (kind, x, y) for kind, x, y in case.args), ("p", at, 0)])
+
+
 def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
     """Generated cases for a function. Every other one is changed to meet the conditions of its statement."""
     plan = comparer.plan(start.key, count, seed, CONTROLS)
-    near, said = numbers(start), stated.read(start.statement, start.space)
-    if isinstance(plan, Comparison) or not (any(near) or said.allowed or said.limits):
+    if isinstance(plan, Comparison):
         return plan
+    near, said = numbers(start), stated.read(start.statement, start.space)
+    objects = unreceived(start.statement, start.space, plan.translated)
     unit = comparer.library.project.units[plan.translated.unit]
     rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
+    held = {v.kind: v.type for v in variables(comparer.library.project.statics, comparer.library.state(start.key))
+            if v.type is not None and v.module is unit.module and types.size(v.type) == v.storage.size}
 
-    def aimed(case: Input, rng: random.Random) -> Input:
-        return repaired(fitted(case, near, unit.module, rows, rng), said, types, rows, rng)
+    def aimed(case: Input, n: int) -> Input:
+        rng = random.Random(f"{seed}:{n}")
+        if n % 2:
+            case = fitted(case, near, unit.module, rows, rng)
+        for _ in objects:
+            case = with_object(case, rng)
+        return repaired(case, said, types, [*rows, *(None for _ in objects)], rng, held) if n % 2 else case
 
-    return replace(plan, cases=[aimed(case, random.Random(f"{seed}:{n}")) if n % 2 else case
-                                for n, case in enumerate(plan.cases)])
+    return replace(plan, cases=[aimed(case, n) for n, case in enumerate(plan.cases)])
+
+
+def _bytes(raw: Iterable[int | None]) -> str:
+    return "bytes " + " ".join("??" if x is None else f"{x:02x}" for x in raw)
+
+
+def _named(target: str) -> str:
+    """What a pointer that leads to no buffer of the case points to, in words."""
+    kind, _, name = target.partition(":")
+    return f"{'function' if kind == 'f' else 'constant'} {name}"
 
 
 def _contents(buffer: Buffer) -> str:
     """What a variable holds before the call. The whole case has the contents of a large one."""
     if len(buffer.data) > 32:
         return f"{len(buffer.data)} bytes"
-    held = "bytes " + " ".join("??" if x is None else f"{x:02x}" for x in buffer.data)
-    return held + "".join(f", from byte {at} the address of byte {off} of buffer {to}"
-                          for at, (to, off) in sorted(buffer.links.items()))
+    return _bytes(buffer.data) + "".join(
+        f", from byte {at} the address of byte {off} of {_named(to) if isinstance(to, str) else f'buffer {to}'}"
+        for at, (to, off) in sorted(buffer.links.items()))
 
 
 @dataclass
@@ -746,21 +865,29 @@ class _Asked:
     def locate(self, site: tuple[str, int]) -> tuple[str, int] | None:
         return self.comparer.locate([self.plan])(site)
 
+    def value(self, case: Input, variables: Mapping[int, str], kind: str, x: int | str, y: int) -> str:
+        if kind == "p":
+            if isinstance(x, str):
+                return f"byte {y} of {_named(x)}" if y else _named(x)
+            block = f"variable {variables[x]}" if x in variables else f"buffer {x}"
+            return f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes"
+        if isinstance(x, str):  # a structure in a register
+            return _bytes(None if x[k] == "?" else int(x[k:k + 2], 16) for k in range(0, len(x), 2))
+        return "null" if kind == "n" else f"{x:#x}, the bits of a {y}-bit floating-point number" if kind == "f" else f"{x:#x}"
+
     def values(self, cid: str, prefix: str = "") -> tuple[NamedValue, ...]:
         """The arguments by name, and the whole case in the form the drivers read."""
         case, project = self.case(cid), self.comparer.library.project
         translated = self.comparer.library.translated(self.start.key)
         assert isinstance(translated, Translated)
         unit = project.units[translated.unit]
-        rows = parameters(unit.module, unit.layout, translated.function)
+        names = [f"{row.name or f'argument {n}'}{f' from byte {row.offset}' if row.offset else ''}"
+                 for n, row in enumerate(parameters(unit.module, unit.layout, translated.function))]
+        names += unreceived(self.start.statement, self.start.space, translated)
         variables = {number: kind[2:] for kind, number in places(case).items()}
         out = []
-        for n, (row, (kind, x, y)) in enumerate(zip(rows, case.args, strict=True)):
-            name = f"{row.name or f'argument {n}'}{f' from byte {row.offset}' if row.offset else ''}"
-            block = f"variable {variables[x]}" if x in variables else f"buffer {x}"
-            value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
-                f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes")
-            out.append(NamedValue(f"{prefix}{name}"[:200], value))
+        for name, (kind, x, y) in zip(names, case.args, strict=True):
+            out.append(NamedValue(f"{prefix}{name}"[:200], self.value(case, variables, kind, x, y)))
         if variables:
             held = "; ".join(f"{name} = {_contents(case.buffers[n])}" for n, name in sorted(variables.items()))
             out.append(NamedValue(f"{prefix}variables", held if len(held) <= 4000 else f"{held[:4000]} ..."))
@@ -781,7 +908,7 @@ class _Asked:
         first = {"function": self.start.function_id, "unit": self.start.key[0], "symbol": self.start.key[1],
                  "proposition": proposition_sha256,
                  "statement": sha256(self.start.statement.source.encode()).hexdigest(),
-                 "model": model_digest(self.comparer.library, self.start.key), **about}
+                 "model": model_digest(self.comparer.library, self.start.key, support_digest()), **about}
         rows = [first, *(self.row(cid) for cid in self.answers)]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
@@ -793,6 +920,7 @@ class _Runs(_Asked):
 
     question: Question = field(kw_only=True)
     root: Path = field(kw_only=True)
+    rounds: int | None = None
     native: dict[str, Run] = field(default_factory=dict)
     #: The number of each replayed case in the native build's own output.
     numbers: dict[str, str] = field(default_factory=dict)
@@ -802,7 +930,7 @@ class _Runs(_Asked):
         self.cases |= cases
         covered = models(self.comparer.library, (one.key for one in self.question.versions))
         self.answers |= evaluate(self.comparer, self.start, cases, {**(others or {}), **covered},
-                                 self.question.limited(self.start))
+                                 self.question.limited(self.start), self.rounds)
 
     def row(self, cid: str) -> dict[str, object]:
         native = self.native.get(cid)
@@ -834,9 +962,11 @@ class _Runs(_Asked):
     def context(self, cid: str) -> Case:
         case = self.case(cid)
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
-        variables, plans = places(case), [self.plan]
-        return Case(len(case.buffers) - len(variables), private, self.comparer.library.replaced(self.start.key),
-                    self.locate, variables, self.comparer.unwatched(plans), self.comparer.prints(plans))
+        variables, plans, library = places(case), [self.plan], self.comparer.library
+        result = library.project.registers(*self.start.key).result
+        used = frozenset(k for at, size in (result.ranges if result else ()) for k in range(at, at + size))
+        return Case(len(case.buffers) - len(variables), private, library.replaced(self.start.key), self.locate,
+                    variables, self.comparer.unwatched(plans), self.comparer.prints(plans), used)
 
     def use(self, site: tuple[str, int]) -> frozenset[ModelErrorKind]:
         """How the code uses an element address that the model blames."""
@@ -848,9 +978,22 @@ class _Runs(_Asked):
         return ACCESS
 
     def failure(self, cid: str) -> Failure:
-        answer = self.answers[cid]
-        return examine(answer.run, answer.relaxed, self.native.get(cid, Run("harness", "no result line")),
-                       self.context(cid), self.question.claimed, self.use)
+        answer, native = self.answers[cid], self.native.get(cid, Run("harness", "no result line"))
+        if answer.run.status == "fuel":
+            went_on = f"The model was still running after {self.rounds} rounds of a loop"
+            if native.status == "report" and native.report.get("code") == TIME_USED:
+                return Failure(None, None, True, f"{went_on}, and the native run used up its 5 seconds of processor time.",
+                               ending=RunEnding.NEVER_ENDS)
+            return Failure(None, None, False, f"Not reproduced: {went_on[0].lower()}{went_on[1:]}; {said(native)}.",
+                           ending=RunEnding.NEVER_ENDS)
+        return examine(answer.run, answer.relaxed, native, self.context(cid), self.question.claimed, self.use,
+                       endings=self.question.endings, refused=answer.refused, noreturn=self.noreturn)
+
+    def noreturn(self, name: str) -> bool:
+        """Whether every file that knows a function says that it never returns."""
+        known = [m for m in (unit.module for unit in self.comparer.library.project.units.values())
+                 if (found := m.resolve(name)) in m.defines or found in m.declares]
+        return bool(known) and all("noreturn" in m.function_attributes(name) for m in known)
 
     def differences(self) -> tuple[list[str], list[str]]:
         """The inputs on which the native run differs from the only run of the model, and from each of several.
@@ -875,11 +1018,18 @@ class _Runs(_Asked):
 
     def looks_claimed(self, answer: Answer) -> bool:
         """The model alone suggests the claimed failure. This picks inputs and decides nothing."""
+        if self.question.endless:
+            return answer.run.status == "fuel" and not answer.unset
         if not answer.broken:
             return False
-        if answer.run.status != "ub":
-            template = self.question.proposition.property.template
-            return self.start == self.question.start and template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+        endings, status = self.question.endings, answer.run.status
+        if RunEnding.ABORTS in endings and (status == "aborted" or answer.run.kind == "trap"):
+            return not answer.refused
+        if status != "ub":
+            # Nothing says where an exception or a wrong result came from, so only this function's own count.
+            plain = self.question.proposition.property.template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+            counts = {"ok": plain, "threw": RunEnding.THROWS in endings}.get(status, False)
+            return counts and not answer.refused and self.start == self.question.start
         runs = [r for r in (answer.run, answer.relaxed) if r is not None and r.status == "ub"]
         lines = {(p.path, n) for p in self.question.claim.locations if p.start_line
                  for n in range(p.start_line, (p.end_line or p.start_line) + 1)}
@@ -892,7 +1042,15 @@ class _Runs(_Asked):
                 return True
         return False
 
-    def site(self, place: Place | None) -> SourceLocation | None:
+    def site(self, failure: Failure) -> SourceLocation | None:
+        """Where it failed. Of an exception only the function that let it out is known."""
+        if failure.ending is RunEnding.THROWS:
+            row = next(f for f in self.question.functions if f.function_id == self.start.function_id)
+            return SourceLocation(row.source_path, row.start_line, row.end_line,
+                                  function=row.qualified_name) if row.source_path else None
+        return self.location(failure.place)
+
+    def location(self, place: Place | None) -> SourceLocation | None:
         if place is None:
             return None
         path, line = place
@@ -933,15 +1091,6 @@ def native_files(folder: Path) -> tuple[Path, ...]:
 
 def _digest(file: Path) -> str:
     return left_file_sha256(file)
-
-
-def model_digest(library: Library, key: Key) -> str:
-    """A digest of a function's model, everything it calls and the support library."""
-    modules = [library.module(k) for k in library.closure(key)]
-    h = sha256(support_digest().encode())
-    for m in sorted(modules, key=lambda m: m.name):
-        h.update(f"\0{m.name}\0{m.text}".encode())
-    return h.hexdigest()
 
 
 def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # noqa: B008
@@ -1092,8 +1241,8 @@ def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tupl
     rows = []
     for cid, failure in failures.items():
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), True, failure.kind,
-                                 runs.site(failure.place), log_sha256, runs.reproduction(failure),
-                                 version=question.version, satisfies_limits=runs.answers[cid].within)
+                                 runs.site(failure), log_sha256, runs.reproduction(failure), version=question.version,
+                                 satisfies_limits=runs.answers[cid].within, ending=failure.ending)
         matches = counterexample_matches(question.claim, question.proposition, example)
         rows.append(((not (failure.reproduced and matches), not failure.reproduced, not matches,
                       runs.answers[cid].within is False, runs.size(cid), cid), example))
@@ -1111,6 +1260,8 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
     the unchanged example with the reasons. A run that breaks the limits of its entry is used only when
     no other was found, and the reasons then say so.
     """
+    if example.ending is RunEnding.THROWS:
+        return example, ("a native run does not say where an exception was thrown, so none was followed from an entry",), ()
     library, notes = question.comparer.library, []
     beyond: tuple[Counterexample, tuple[Path, ...]] | None = None
     for n, entry in enumerate(question.entries):
@@ -1138,7 +1289,8 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
         broke_limits = False
         for cid in runs.native:
             failure, within = runs.failure(cid), runs.answers[cid].within
-            if failure.reproduced and (failure.kind, runs.site(failure.place)) == (example.model_error, example.site):
+            if failure.reproduced and (failure.kind, failure.ending, runs.site(failure)) == (
+                    example.model_error, example.ending, example.site):
                 native = runs.reproduction(failure)
                 inputs = ", ".join(f"{v.name} = {v.value}" for v in runs.values(cid) if v.name != "case")
                 said = f"{native.observation} Called from {entry.function_id} with {inputs}; case {cid} in the log."
@@ -1164,355 +1316,12 @@ def _outside(runs: _Runs, log_sha256: str) -> Counterexample | None:
             continue
         kinds, here = MODEL_KINDS[a.run.kind], runs.locate(a.run.site)
         kind = one_kind(kinds & runs.use(a.run.site) if kinds == ACCESS else kinds, question.claimed)
-        site = runs.site(here and in_target(*here))
+        site = runs.location(here and in_target(*here))
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), False, kind, site, log_sha256, None,
                                  version=question.version)
         if kind is not None and counterexample_matches(question.claim, question.proposition, example):
             return example
     return None
-
-
-# -- edits that make an issue real
-
-@dataclass(frozen=True)
-class Edit:
-    """A change to one file that keeps every line where it is."""
-
-    kind: VariantKind
-    path: str
-    line: int
-    what: str
-    changes: tuple[tuple[int, int, str], ...]
-
-    def apply(self, text: str) -> str:
-        for start, end, new in sorted(self.changes, reverse=True):
-            text = text[:start] + new + "\n" * text.count("\n", start, end) + text[end:]
-        return text
-
-
-class Token(NamedTuple):
-    text: str
-    start: int
-    end: int
-    line: int
-    kind: str
-
-
-TOKEN = re.compile(
-    r"""(?P<skip>\s+|//[^\n]*|/\*.*?\*/|^[ \t]*\#(?:\\.|[^\n\\])*)
-      |(?P<text>R"(?P<mark>[^(\s]*)\(.*?\)(?P=mark)"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')
-      |(?P<word>[A-Za-z_]\w*)
-      |(?P<number>\.?\d(?:[eEpP][+-]|[\w.]|'\w)*)
-      |(?P<sign>->|\+\+|--|<<=|>>=|<<|>>|[<>=!]=|&&|\|\||[-+*/%&|^]=|::|\.\.\.|.)""",
-    re.X | re.S | re.M,
-)
-EXITS = ("return", "break", "continue", "throw", "goto")
-KEYWORDS = frozenset((*EXITS, *"""if else for while do switch case default sizeof alignof new delete const constexpr
-    static struct class enum union void bool char short int long float double signed unsigned auto this nullptr true
-    false static_cast reinterpret_cast const_cast dynamic_cast catch try operator typename template""".split()))
-ASSIGN = frozenset("= += -= *= /= %= &= |= ^= <<= >>=".split())
-CLAMPS = re.compile(r"(?i)(min|max|clamp|minimum|maximum|limit)")
-CHECKS = re.compile(r"(?i)(?!static_)\w*assert\w*|D?CHECK\w*|ENSURE\w*|VERIFY\w*|REQUIRE\w*")
-
-#: How to make each kind of failure happen on a line: which part of the line to replace, and by what.
-_BEYOND = (("index", "({0}) + 1024"), ("pointer", "({0}) + 1"), ("argument", "({0}) + 1024"),
-           ("argument", "(char *)({0}) + 1024"), ("pointer", "({0}) + 1024"), ("member", "(this + 1)->{0}"))
-_FREED = (("pointer", "__builtin_free((void *)({0})), ({0})"), ("argument", "__builtin_free((void *)({0})), ({0})"),
-          ("deleted", "__builtin_free((void *)({0})), ({0})"))
-#: A null pointer in a variable. The compiler would turn a plain one into a constant address.
-_NULL = "__extension__ ({{ __typeof__(&*({0})) none = 0; none; }})"
-FAULTS: dict[ModelErrorKind, tuple[tuple[str, str], ...]] = {
-    K.OUT_OF_BOUNDS_READ: _BEYOND,
-    K.OUT_OF_BOUNDS_WRITE: _BEYOND,
-    K.NULL_DEREFERENCE: (("pointer", _NULL), ("argument", "0")),
-    K.DANGLING_POINTER: _FREED,
-    K.INVALID_FREE: (*_FREED[1:], ("pointer", "__builtin_free((char *)({0}) + 1), ({0})")),
-    K.UNINITIALIZED_READ: (("initial value", ""),),
-    K.MISALIGNED_ACCESS: (("pointer", "(__typeof__(&*({0})))((char *)({0}) + 1)"),),
-    K.SIGNED_OVERFLOW: (("sum", "{0} 2147483647 {0}"), ("sum", "{0} 9223372036854775807 {0}")),
-    K.DIVISION_BY_ZERO: (("quotient", "{0} 0 *"),),
-    K.INVALID_SHIFT: (("shift", "{0} 64 +"),),
-    K.INVALID_POINTER_ARITHMETIC: (("pointer", _NULL + " + 1"),),
-    K.UNREACHABLE_EXECUTED: (("argument", "__builtin_unreachable(), ({0})"), ("value", "__builtin_unreachable(), ({0})")),
-    K.CALLEE_PRECONDITION: (("argument", "0"), ("second argument", "(char *)({1}) + 1")),
-}
-WRONG_VALUES = (("value", "({0}) + 1"), ("value", "!({0})"), ("value", "0"))
-
-
-class _Code:
-    """The tokens of one file, without comments and preprocessor lines."""
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.tokens: list[Token] = []
-        self.pair: dict[int, int] = {}
-        line, at, opened = 1, 0, []
-        for m in TOKEN.finditer(text):
-            line, at = line + text.count("\n", at, m.start()), m.start()
-            if m.lastgroup == "skip":
-                continue
-            if m[0] in ("(", "[", "{"):
-                opened.append(len(self.tokens))
-            elif m[0] in (")", "]", "}") and opened:
-                self.pair[opened[-1]] = len(self.tokens)
-                self.pair[len(self.tokens)] = opened.pop()
-            self.tokens.append(Token(m[0], m.start(), m.end(), line, m.lastgroup or ""))
-
-    def at(self, i: int) -> str:
-        return self.tokens[i].text if 0 <= i < len(self.tokens) else ""
-
-    def said(self, lo: int, hi: int) -> str:
-        return self.text[self.tokens[lo].start:self.tokens[hi - 1].end] if lo < hi else ""
-
-    def change(self, lo: int, hi: int, new: str) -> tuple[int, int, str]:
-        return self.tokens[lo].start, self.tokens[hi - 1].end, new
-
-    def names(self, lo: int, hi: int) -> set[str]:
-        """Variables and members named in a range, not functions, types in casts or keywords."""
-        return {t.text for i, t in enumerate(self.tokens[lo:hi], lo)
-                if t.kind == "word" and t.text not in KEYWORDS and self.at(i + 1) not in ("(", "::")}
-
-    def split(self, lo: int, hi: int, mark: str) -> list[tuple[int, int]]:
-        """The parts of a range between marks that are not inside brackets."""
-        out, i, start = [], lo, lo
-        while i < hi:
-            if self.at(i) == mark:
-                out.append((start, i))
-                start = i + 1
-            i = self.pair.get(i, i) + 1 if self.at(i) in ("(", "[", "{") else i + 1
-        return [*out, (start, hi)]
-
-    def until(self, i: int, marks: Collection[str]) -> int:
-        """The first of some marks from ``i`` on, or the end of the enclosing bracket."""
-        while i < len(self.tokens) and self.at(i) not in marks and self.at(i) not in (")", "]", "}"):
-            i = self.pair.get(i, i) + 1 if self.at(i) in ("(", "[", "{") else i + 1
-        return i
-
-    def back(self, i: int, marks: Collection[str]) -> int:
-        """Where the expression that ends before ``i`` starts, going back to one of some marks."""
-        while i > 0 and self.at(i - 1) not in marks and self.at(i - 1) not in ("(", "[", "{", "}"):
-            i = self.pair.get(i - 1, i - 1) if self.at(i - 1) in (")", "]") else i - 1
-        return i
-
-    def statement(self, i: int) -> int:
-        """The end of the statement that starts at ``i``."""
-        word = self.at(i)
-        if word == "{":
-            return self.pair.get(i, i) + 1
-        if word in ("if", "for", "while", "switch"):
-            j = i + 2 if self.at(i + 1) == "constexpr" else i + 1
-            end = self.statement(self.pair.get(j, j) + 1)
-            return self.statement(end + 1) if word == "if" and self.at(end) == "else" else end
-        if word in ("do", "try", "else"):
-            i = self.statement(i + 1)
-        return self.until(i, (";",)) + 1
-
-    def primary(self, i: int) -> int:
-        """Where the expression with members, calls and elements that ends at ``i`` starts."""
-        while True:
-            if self.at(i) in (")", "]"):
-                i = self.pair.get(i, i)
-                if self.at(i) == "[" or self.tokens[i - 1].kind == "word" and self.at(i - 1) not in KEYWORDS:
-                    i -= 1
-                    continue
-                return i
-            if self.at(i - 1) not in ("->", ".", "::"):
-                return i
-            i -= 2
-
-
-def _forced(code: _Code, lo: int, hi: int, new: str) -> tuple[int, int, str]:
-    """A condition with a fixed value. What it does besides comparing still happens."""
-    acts = any(code.at(i) in ASSIGN | {"++", "--"} or code.at(i + 1) == "(" and code.tokens[i].kind == "word"
-               and code.at(i) not in KEYWORDS for i in range(lo, hi))
-    text = code.said(lo, hi)
-    return code.change(lo, hi, new if not acts else f"(({text}) {'||' if new == '1' else '&&'} {new})")
-
-
-class _Guard(NamedTuple):
-    """A check and the ways to remove it: each part of its condition, then all of it."""
-
-    line: int
-    names: set[str]
-    ways: tuple[tuple[int, int, str], ...]
-    whole: tuple[int, int, str] | None
-
-
-def _guards(code: _Code, lo: int, hi: int, lines: Collection[int]) -> Iterator[_Guard]:
-    for i in range(lo, hi):
-        word, line = code.at(i), code.tokens[i].line
-        if word in ("if", "while", "for"):
-            j = i + 2 if code.at(i + 1) == "constexpr" else i + 1
-            end = code.pair.get(j, j)
-            parts = code.split(j + 1, end, ";")
-            if code.at(j) != "(" or word == "for" and len(parts) != 3:
-                continue
-            a, b = parts[1] if word == "for" else parts[-1]
-            if a >= b:
-                continue
-            inside = any(t.line in lines for t in code.tokens[end + 1:code.statement(end + 1)])
-            itself = any(t.line in lines for t in code.tokens[i:end])
-            # The claimed line is reached through the body, or by not entering it.
-            values = ("1", "0") if itself else ("1",) if inside else ("0",)
-            ways = []
-            for value in values:
-                clauses = code.split(a, b, "&&" if value == "1" else "||")
-                ways += [_forced(code, *c, value) for c in clauses if len(clauses) > 1]
-            whole = [_forced(code, a, b, value) for value in values] if inside or not itself else []
-            yield _Guard(line, code.names(a, b), (*ways, *whole), whole[0] if whole else None)
-        elif word == "?":
-            a, b = code.back(i, (";", ",", ":", "return", *ASSIGN)), code.until(i + 1, (";", ","))
-            colon = code.until(i + 1, (":",))
-            if code.at(colon) == ":":
-                arms = [code.change(a, b, f"({code.said(*arm)})") for arm in ((i + 1, colon), (colon + 1, b))]
-                yield _Guard(line, code.names(a, b), tuple(arms), None)
-        elif code.tokens[i].kind == "word" and code.at(i + 1) in ("(", "<"):
-            j = i + 1
-            if code.at(j) == "<":
-                j = next((k + 1 for k in range(j, min(j + 8, hi)) if code.at(k) == ">"), j)
-            if code.at(j) != "(" or j not in code.pair:
-                continue
-            args, first = code.split(j + 1, code.pair[j], ","), code.primary(i)
-            if CLAMPS.fullmatch(word) and len(args) > 1:
-                ways = [code.change(first, code.pair[j] + 1, f"({code.said(*a)})") for a in args]
-                yield _Guard(line, code.names(j, code.pair[j]), tuple(ways), None)
-            elif CHECKS.fullmatch(word) and code.at(first - 1) in (";", "{", "}", ")", ":", "else"):
-                gone = code.change(first, code.pair[j] + 1, "((void)0)")
-                yield _Guard(line, code.names(j, code.pair[j]), (gone,), gone)
-        elif word in ("&", "%") and _operand(code, i - 1) and code.tokens[i + 1].kind in ("word", "number"):
-            end = i + 2
-            while code.at(end) in ("->", ".", "::"):
-                end += 2
-            yield _Guard(line, code.names(code.primary(i - 1), end), (code.change(i, end, ""),), None)
-
-
-def _operand(code: _Code, i: int) -> bool:
-    """Whether an operand ends here, so that a sign after it takes two operands."""
-    return code.at(i) in (")", "]") or code.tokens[i].kind != "sign" and code.at(i) not in KEYWORDS - {"this"}
-
-
-def _parts(code: _Code, lo: int, hi: int, lines: Collection[int]) -> dict[str, list[tuple[int, int, str]]]:
-    """The parts of the claimed lines that a fault can replace. The text is what ``{1}`` stands for."""
-    out: dict[str, list[tuple[int, int, str]]] = {}
-
-    def add(role: str, a: int, b: int, other: str = "") -> None:
-        if a < b and (a, b, other) not in out.setdefault(role, []):
-            out[role].append((a, b, other))
-
-    for i in (i for i in range(lo, hi) if code.tokens[i].line in lines):
-        word, before = code.at(i), _operand(code, i - 1)
-        if word == "(" and before and code.tokens[i - 1].kind == "word" and i in code.pair:
-            args = code.split(i + 1, code.pair[i], ",")
-            for a in args:
-                add("argument", *a)
-            if len(args) > 1:
-                add("second argument", *args[1], code.said(*args[0]))
-        elif word == "->":
-            add("pointer", code.primary(i - 1), i)
-        elif word == "[" and before and i in code.pair:
-            add("pointer", code.primary(i - 1), i)
-            add("index", i + 1, code.pair[i])
-        elif word == "*" and not before and (code.tokens[i + 1].kind == "word" or code.at(i + 1) == "("):
-            end = code.pair.get(i + 1, i + 1) + 1
-            while code.at(end) in ("->", ".", "[", "("):
-                end = code.pair.get(end, end + 1) + 1
-            add("pointer", i + 1, end)
-        elif word in ("+", "-", "*", "<<", "/", "%", ">>") and before:
-            add("sum" if word in "+-*" else "quotient" if word in "/%" else "shift", i, i + 1)
-        elif word in ("return", "delete") or word in ASSIGN:
-            start = i + 3 if code.at(i + 1) == "[" else i + 1
-            add("deleted" if word == "delete" else "value", start, code.until(start, (";", ",")))
-            if word in ASSIGN and code.back(i, (";",)) == i - 1:
-                add("member", i - 1, i)
-    used = {name for i in range(lo, hi) if code.tokens[i].line in lines for name in code.names(i, i + 1)}
-    for i in (i for i in range(lo, hi) if code.tokens[i].line not in lines):
-        if code.at(i) == "=":
-            start, end = code.back(i, (";",)), code.until(i, (";",))
-            if code.names(start, i) & used:
-                add("initial value", i if code.tokens[start + 1].kind == "word" or code.at(start + 1) == "*"
-                    else start, end)
-        elif code.at(i) == "memset" and i + 1 in code.pair and code.names(i + 1, code.pair[i + 1]) & used:
-            add("initial value", i, code.pair[i + 1] + 1)
-    return out
-
-
-def _faults(code: _Code, lo: int, hi: int, lines: Collection[int],
-            kinds: Collection[ModelErrorKind]) -> Iterator[tuple[str, tuple[int, int, str]]]:
-    parts = _parts(code, lo, hi, lines)
-    for row in zip_longest(*([FAULTS.get(k, ()) for k in sorted(kinds)] or [WRONG_VALUES])):
-        for role, template in filter(None, row):
-            found = parts.get(role, [])
-            if role == "argument" and K.OUT_OF_BOUNDS_WRITE not in kinds:
-                found = [*found[1:], *found[:1]]
-            for a, b, other in found:
-                new = template.format(code.said(a, b), other)
-                yield code.said(a, b), code.change(a, b, new if code.tokens[a].kind == "sign" and b == a + 1 or not new
-                                                   else f"({new})")
-
-
-def _hops(code: _Code, lo: int, hi: int, lines: Collection[int]) -> dict[str, int]:
-    """Names on the claimed lines, and names whose values reach them through that many assignments."""
-    hops = {name: 0 for i in range(lo, hi) if code.tokens[i].line in lines for name in code.names(i, i + 1)}
-    flows = [(code.names(code.back(i, (";", ",")), i), code.names(i, code.until(i, (";",))))
-             for i in range(lo, hi) if code.at(i) in ASSIGN]
-    for n in range(1, 5):
-        for target, source in flows:
-            if any(hops.get(name, n) < n for name in target):
-                for name in source:
-                    hops.setdefault(name, n)
-    return hops
-
-
-def candidate_edits(files: Mapping[str, str], functions: Sequence[ModelFunction], locations: Sequence[SourceLocation],
-                    kinds: Collection[ModelErrorKind]) -> Iterator[Edit]:
-    """Edits that could make the claimed failure happen: missing checks first, then faults put in.
-
-    Checks on the values used at the claimed place come before other checks, nearest first.
-    """
-    near: list[Edit] = []
-    together: list[Edit] = []
-    faults: list[Edit] = []
-    rest: list[Edit] = []
-    codes = {path: _Code(text) for path, text in files.items()}
-    for f in functions:
-        if f.source_path not in codes or f.start_line is None or f.end_line is None:
-            continue
-        path, code = f.source_path, codes[f.source_path]
-        inside = [i for i, t in enumerate(code.tokens) if f.start_line <= t.line <= f.end_line]
-        if not inside:
-            continue
-        lo, hi = inside[0], inside[-1] + 1
-        lines = {n for p in locations if p.path == path and p.start_line
-                 for n in range(p.start_line, (p.end_line or p.start_line) + 1) if f.start_line <= n <= f.end_line}
-        if not lines and any(p.path == path and not p.start_line and p.function == f.qualified_name for p in locations):
-            lines = set(range(f.start_line, f.end_line + 1))
-
-        def removed(guard: _Guard, change: tuple[int, int, str], path: str = path, code: _Code = code) -> Edit:
-            old = " ".join(code.text[change[0]:change[1]].split())[:300]
-            what = f"`{old}` replaced by `{' '.join(change[2].split())[:300]}`" if change[2] else f"`{old}` removed"
-            return Edit(VariantKind.GUARD_REMOVED, path, guard.line, what, (change,))
-
-        hops = _hops(code, lo, hi, lines)
-        guards = sorted(_guards(code, lo, hi, lines), key=lambda g: (
-            g.line > max(lines, default=0), min((hops.get(n, 9) for n in g.names), default=9), -g.line))
-        relevant = [g for g in guards if lines and g.line <= max(lines) and any(n in hops for n in g.names)]
-        near += [removed(g, way) for g in relevant for way in g.ways]
-        rest += [removed(g, way) for g in guards if g not in relevant for way in g.ways]
-        whole = tuple(g.whole for g in relevant if g.whole)
-        if len(whole) > 1:
-            together.append(Edit(VariantKind.GUARD_REMOVED, path, min(lines), "all checks on the values used here removed",
-                                 whole))
-        faults += [Edit(VariantKind.SEEDED_FAULT, path, code.text.count("\n", 0, change[0]) + 1,
-                        f"`{' '.join(old.split())[:300]}` replaced by `{' '.join(change[2].split())[:300]}`"
-                        if change[2] else f"`{' '.join(old.split())[:300]}` removed", (change,))
-                   for old, change in _faults(code, lo, hi, lines, kinds)] if lines else []
-    # Versions of a function share their lines, so each edit is found once for each of them.
-    near, faults = list(dict.fromkeys(near)), list(dict.fromkeys(faults))
-    seen = set()
-    for edit in (*near[:6], *together, *faults[:6], *near[6:], *faults[6:], *rest):
-        if (edit.path, edit.changes) not in seen:
-            seen.add((edit.path, edit.changes))
-            yield edit
 
 
 # -- variants
@@ -1573,9 +1382,22 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
     except (CaptureError, IRSyntaxError) as e:
         raise NotRun("did not compile", str(e)[:1500]) from e
     build = LeanBuild(comparer.build.runner, comparer.build.folder.with_name(comparer.build.folder.name + "-variants"))
-    return Comparer(Library(project, library.canonical),
+    return Comparer(Library(project, library.canonical, given=library.given),
                     Capture(old.source_root, new.compilers, {**old.units, **new.units}, new.mounts),
                     comparer.executor, build, folder)
+
+
+def _ending(question: Question, runs: _Runs, ids: Sequence[str]) -> list[str]:
+    """Those runs of a variant on whose input the unchanged code ends within the same number of rounds.
+
+    Any other loop may just be a long one, whatever the edit does.
+    """
+    covered = models(question.comparer.library, (one.key for one in question.versions))
+    plain = evaluate(question.comparer, question.start, {input_of(cid): runs.case(cid) for cid in ids}, covered,
+                     rounds=runs.rounds)
+    long = {input_of(cid) for cid, a in plain.items() if a.run.status not in ANSWERED}
+    ended = {input_of(cid) for cid in plain} - long
+    return [cid for cid in ids if input_of(cid) in ended]
 
 
 def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterable[Input], folder: Path,
@@ -1589,25 +1411,30 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
         translated = comparer.library.translated(key)
         if isinstance(translated, Refused):
             raise NotRun("not modeled", translated.reasons[0].construct)
-        digest = model_digest(comparer.library, key)
-        if digest == model_digest(library, key):
+        digest = model_digest(comparer.library, key, support_digest())
+        if digest == model_digest(library, key, support_digest()):
             return Attempt(edit, "same model", version=version), None
-        runs = _Runs(comparer, question.start, question=question, root=comparer.work / "edited")
+        runs = _Runs(comparer, question.start, question=question, root=comparer.work / "edited",
+                     rounds=ENDLESS_ROUNDS if question.endless else None)
         cases = runs.generate("variant", budget.cases, budget.seed)
         before = models(library, (one.key for one in question.versions))
         runs.ask(cases | {f"original.{i}": case for i, case in enumerate(original)}, before)
+        likely = sorted((cid for cid, a in runs.allowed.items() if runs.looks_claimed(a)),
+                        key=lambda cid: (runs.size(cid), cid))
+        if question.endless and likely:
+            likely = _ending(question, runs, likely)
+            if not likely:
+                return Attempt(edit, "original does not end either", version=version), None
     except NotRun as e:
         return Attempt(edit, e.stage, e.detail, version), None
-    broken = [cid for cid, a in runs.answers.items() if a.allowed and a.broken]
-    likely = sorted((cid for cid in broken if runs.looks_claimed(runs.answers[cid])),
-                    key=lambda cid: (runs.size(cid), cid))
     if not likely:
+        broken = [cid for cid, a in runs.allowed.items() if a.broken]
         kinds = Counter(runs.answers[cid].run.kind or "property" for cid in broken)
         ended = any(a.allowed and a.run.status in ANSWERED for a in runs.answers.values())
         result = "fails elsewhere" if broken else "statement holds" if ended else "no answer from Lean"
         return Attempt(edit, result, ", ".join(sorted(kinds)), version), None
     try:
-        runs.replay(likely, folder / "native", VARIANT_RUNS)
+        runs.replay(likely, folder / "native", ENDLESS_RUNS if question.endless else VARIANT_RUNS)
     except NotRun as e:
         return Attempt(edit, e.stage, e.detail, version), None
     log = folder / "variant.jsonl"
@@ -1615,11 +1442,12 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
     log_sha256 = _digest(log)
     example, as_claimed = _best(runs, {cid: runs.failure(cid) for cid in runs.native}, log_sha256)
     assert example is not None and example.native is not None
-    if not as_claimed:
+    # A limit is no proof that a call never ends, so this confirms no claim. It does show that the statement fails.
+    if not (as_claimed or question.endless and example.native.reproduced):
         return Attempt(edit, "not reproduced as claimed", example.native.observation, version), None
     return Attempt(edit, "fails as claimed", example.native.observation, version), SensitivityCheck(
         question.proposition.statement_sha256, edit.kind, None, f"{edit.path}:{edit.line}: {edit.what}"[:2000],
-        digest, True, example.model_error, example.native, log_sha256)
+        digest, True, example.model_error, example.native, log_sha256, ending=example.ending)
 
 
 def edits(question: Question, budget: Budget) -> Iterator[Edit]:
@@ -1628,7 +1456,7 @@ def edits(question: Question, budget: Budget) -> Iterator[Edit]:
     paths = {f.source_path for f in question.functions if f.source_path is not None and f.outside is None}
     files = {path: (root / path).read_text("utf-8", "surrogateescape") for path in sorted(paths)}
     yield from islice(candidate_edits(files, question.functions, question.claim.locations,
-                                      question.proposition.claimed_error_kinds), budget.edits)
+                                      question.proposition.claimed_error_kinds, question.endings), budget.edits)
 
 
 def sensitivity(question: Question, budget: Budget = Budget()) -> SensitivityResult:  # noqa: B008

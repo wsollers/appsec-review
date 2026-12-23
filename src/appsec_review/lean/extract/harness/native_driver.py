@@ -148,7 +148,10 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
     """Compile the target units and link them with the runtime. Returns an error record on failure.
 
     A library the image lacks is left out. Code that needs it then calls address zero, and those cases
-    count as failed."""
+    count as failed.
+
+    The target's static initializers do not run. A case sets every variable that its model reads, and all
+    cases start from one process, so an initializer that fails would end every one of them."""
     objects = []
     for n, item in enumerate(request["units"]):
         out = str(Path(f"{name}-{item['output']}").resolve())
@@ -158,6 +161,8 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
         # Units of different programs can be linked together, and each has its own main.
         edits = ["--redefine-sym", f"main=lx_target_main_{n}"]
         edits += [f"--globalize-symbol={s}" for s in item["globalize"]]
+        # The sanitizers' own initializers have a priority below 100, which programs may not use.
+        edits += [f"--remove-section={s}" for s in (".init_array*", "!.init_array.[0-9]", "!.init_array.[0-9][0-9]")]
         code, text = run(["objcopy", *edits, out], ".")
         if code:
             return {"error": "objcopy failed", "detail": text}
@@ -183,18 +188,19 @@ def report(text: str, code: int, binary: str) -> dict:
     a = memory or ASAN.search(text)
     if BROKEN.search(text):
         return {"tool": "broken", "message": text[:300], "frames": []}
-    if u:
-        return {"tool": "ubsan", "message": u.group(4)[:300], "frames": [], "file": u.group(1), "line": int(u.group(2))}
     frames = []
-    for line in text[a.start():].splitlines() if a else ():
+    start = u or a
+    for line in text[start.start():].splitlines() if start else ():
         m = FRAME.match(line)
         if m:
             if int(m.group(1)) != len(frames):
                 break
             frames.append((m.group(2), m.group(3)))
+    inside = [x for f, x in frames if os.path.basename(f) == os.path.basename(binary)][:16]
+    if u:
+        return {"tool": "ubsan", "message": u.group(4)[:300], "frames": inside, "file": u.group(1), "line": int(u.group(2))}
     if a:
-        inside = [x for f, x in frames if os.path.basename(f) == os.path.basename(binary)]
-        found = {"tool": "memory" if memory else "asan", "message": a.group(1)[:300], "frames": inside[:16]}
+        found = {"tool": "memory" if memory else "asan", "message": a.group(1)[:300], "frames": inside}
         access = ACCESS.search(text, a.end())
         if access:
             found["access"] = (access.group(1) or access.group(2)).lower()
@@ -214,7 +220,7 @@ def execute(request: dict, name: str) -> dict | None:
         "max_malloc_fill_size=2097152:malloc_fill_byte=190:print_scariness=0:print_legend=0:print_full_thread_history=0"
     )
     env["MSAN_OPTIONS"] = common
-    env["UBSAN_OPTIONS"] = "print_stacktrace=0:symbolize=0:halt_on_error=1:exitcode=78"
+    env["UBSAN_OPTIONS"] = "print_stacktrace=1:symbolize=0:halt_on_error=1:exitcode=78"
     passed = copies(name, request["copies"]) if name == "memory" else []
     Path(f"{name}.copies").write_text("\n".join([str(len(passed)), *passed]) + "\n")
     argv = [f"./{name}", request["cases"], *(f"{name}.{kind}" for kind in ("raw", "coverage", "stderr", "copies"))]
@@ -291,7 +297,8 @@ def compare(request: dict) -> dict:
 
 def main() -> int:
     request = json.loads(Path("request.json").read_text())
-    operations = {"capture": capture, "compare": compare, "regions": skipped.regions, "libraries": libraries.libraries}
+    operations = {"capture": capture, "compare": compare, "regions": skipped.regions, "libraries": libraries.libraries,
+                  "imports": libraries.imports}
     result = operations[request["operation"]](request)
     Path("result.json").write_text(json.dumps(result, sort_keys=True))
     return 0

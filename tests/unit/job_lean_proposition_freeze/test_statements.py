@@ -16,11 +16,12 @@ from appsec_review.jobs.artifacts import (
     LEAN_FROZEN_PROPOSITION,
     LEAN_PROPOSITION_FREEZE_TOOL_IO,
 )
-from appsec_review.jobs.job_lean_proposition_freeze import job as freeze_job
+from appsec_review.jobs.job_lean_proposition_freeze import freeze as freezing, job as freeze_job
 from appsec_review.jobs.job_lean_proposition_freeze.author import describe_question, read_answer
 from appsec_review.jobs.job_lean_proposition_freeze.freeze import candidate_functions
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component
 from appsec_review.jobs.job_lean_proposition_freeze.source import Shown
+from appsec_review.lean.determination import mapping
 from appsec_review.lean.determination.answering import choose_contracts
 from appsec_review.lean.determination.claims import Alert, Claim
 from appsec_review.lean.determination.identity import DocumentRef, NamedValue, SourceLocation
@@ -156,8 +157,8 @@ def test_after_lean_rejects_a_statement_only_its_expression_may_change(repositor
                    answer(template="bounded_output", measure="result.toNat", bound="n.toNat"),
                    ensures("result.toNat = n.toNat * 2", may_throw=True),
                    ensures("result.toNat = n.toNat * 3")])
-    lean = Lean(refuse=lambda name, text: "error: no such term" if name.startswith("Determination") and "3" not in
-                text.split("def statement", 1)[-1] else None)
+    lean = Lean(refuse=lambda name, text: "error: no such term" if name.startswith("Determination")
+                and "(3 : Int)" not in text else None)
     outcome = repository.freeze(target, [claim(target, **WRAPS)], model, lean, max_statement_tries=4)
     assert [row.result for row in outcome.row().tries] == ["compile_failed", "refused", "refused", "frozen"]
     assert "n.toNat * 3" in str(outcome.frozen["V-1"].property.ensures)
@@ -358,6 +359,17 @@ def test_a_statement_that_does_not_cover_a_named_failure_can_be_chosen_again(rep
     assert [row.result for row in outcome.row().tries] == ["refused", "frozen"]
     assert model.asked[1].summary["fixed"]["failure_classes"] == ["out_of_bounds"]
     assert "out_of_bounds" in model.asked[1].summary["rejected_answers"][0]["why"]
+
+
+def test_the_statement_library_refuses_a_statement_whose_failures_got_lost(
+        repository: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job checks the author's answer itself. This is the check behind it."""
+    target, model, lean = repository.target(), Model([named("out_of_bounds")]), Lean()
+    monkeypatch.setattr(freezing, "freeze", lambda claim, choice, *model_of: mapping.freeze(
+        claim, replace(choice, failure_classes=()), *model_of))
+    outcome = repository.freeze(target, [claim(target, **UNNAMED)], model, lean)
+    assert (outcome.frozen, outcome.row().undecided_reason) == ({}, "no_claimed_failure")
+    assert {(row.result, row.statement_sha256) for row in outcome.row().tries} == {("refused", None)}
 
 
 def test_the_author_sees_the_finding_and_nothing_that_suggests_an_outcome(repository: Bench) -> None:

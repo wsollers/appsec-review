@@ -94,7 +94,7 @@ To see the goals at some point, leave them open there, without `sorry`. Lean the
 
 ## Definitions in the statement
 
-`Allowed`, `Holds`, `outcome` and the other helpers are ordinary definitions. Open the namespace of the statement, which is `statement.constant` without `.statement`. Use `unfold` or `simp only` with their names, and introduce the variables of the statement in the order it lists them. Many of these names end in an apostrophe, for example `mem'`.
+`Allowed`, `Holds`, `outcome` and the other helpers are ordinary definitions. Open the namespace of the statement, which is `statement.constant` without `.statement`. What all statements share, for example `readable'`, `length'` and `returned'`, is in the module `Helpers.of_…` that the statement imports, in the namespace `Determination`. Open that one too, or write `Determination.readable'`. In a statement about a fact, `Holds` also accepts a run that stops at a use of an object that is gone: `usedGone' (outcome …) = true ∨ …`. Decide between the two sides where the run splits, not at the start. Use `unfold` or `simp only` with their names, and introduce the variables of the statement in the order it lists them. Many of these names end in an apostrophe, for example `mem'`.
 
 A lemma that names the statement or one of its helpers serves this statement only. State lemmas about the function without them where that is no extra work, because other proofs can then use them too.
 
@@ -170,7 +170,7 @@ theorem returns {n : BitVec 32} (hb : Blk m b K A k) (h : Nums m b o n.toNat) :
 The proof of a statement about a function with one checked addition, in one piece:
 
 ```json
-{"schema":"appsec-review/lean-proof-answer/2","answer":"lemmas","definitions":"open Determination.of_next_1a2b","lemmas":[{"name":"small","statement":"{n : BitVec 32} (h : n.toNat < 100) : n.toNat + 1 < 2 ^ 32","proof":"by omega","offered":false},{"name":"statement_holds","statement":null,"proof":"by\n  intro mem' n h\n  obtain ⟨_, _, hn⟩ := h\n  refine ⟨0, ?_⟩\n  have := small hn\n  simp [Holds, outcome, Model.next.run, addU, BitVec.uaddOverflow, returned', Claimed]\n  omega","offered":false}],"more":false,"needs":[],"missing":null,"rationale":"The contract keeps n below 100, so the addition does not overflow."}
+{"schema":"appsec-review/lean-proof-answer/2","answer":"lemmas","definitions":"open Determination Determination.of_next_1a2b","lemmas":[{"name":"small","statement":"{n : BitVec 32} (h : n.toNat < 100) : n.toNat + 1 < 2 ^ 32","proof":"by omega","offered":false},{"name":"statement_holds","statement":null,"proof":"by\n  intro mem' n h\n  obtain ⟨_, _, hn⟩ := h\n  refine ⟨0, ?_⟩\n  have := small hn\n  simp [Holds, outcome, Model.next.run, addU, BitVec.uaddOverflow, returned', Claimed]\n  omega","offered":false}],"more":false,"needs":[],"missing":null,"rationale":"The contract keeps n below 100, so the addition does not overflow."}
 ```
 
 A function that calls another one, about which nothing is proved yet:

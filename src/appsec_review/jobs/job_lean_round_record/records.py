@@ -38,15 +38,16 @@ def read_saved(run_folder: Path, rounds_folder: Path | None) -> tuple[SavedRun, 
 def published_run(context: JobContext) -> tuple[SavedRun, tuple[RoundBundle, ...]] | None:
     """What ``job_lean_round_record`` published in this run, or nothing if it saved no run.
 
-    Its status then says why: no contract is for the target, or none got a model.
+    Its status and gaps then say why: no contract is for the target, none got a model, or the round could not
+    be saved. In the last case the runtime leaves the folders of both artifacts empty.
 
     A later run uses the digests in its settings instead, through ``load_previous``.
     """
     runs, rounds = context.inputs(LEAN_RUN_RECORD), context.inputs(LEAN_ROUND_BUNDLE)
-    if not runs:
-        return None
-    if len(runs) != 1 or len(rounds) > 1:
+    if len(runs) > 1 or len(rounds) > 1:
         raise ValueError("this run has several run records")
+    if not runs or not (Path(runs[0].path) / RUN_NAME).is_file():
+        return None
     return read_saved(Path(runs[0].path), Path(rounds[0].path) if rounds else None)
 
 

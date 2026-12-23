@@ -16,7 +16,8 @@ import pytest
 from appsec_review.lean.compare.judge import Case, Run
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.determination import counterexample as C
-from appsec_review.lean.determination.component import ContractFunction, Precondition
+from appsec_review.lean.determination.code_edits import Edit, candidate_edits
+from appsec_review.lean.determination.component import ContractFunction, FactWording, Precondition
 from appsec_review.lean.determination.counterexample import (
     Assumptions,
     Budget,
@@ -34,22 +35,26 @@ from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ModelFunction
 from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.render import fact_question, render_statement
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     FactPart,
     FunctionRole,
     ModelErrorKind,
     ReproductionLevel,
+    RunEnding,
     VariantKind,
 )
-from appsec_review.lean.compare.inputs import Case as Input
+from appsec_review.lean.compare.inputs import Buffer, Case as Input
 from appsec_review.lean.extract.capture import Capture, CapturedUnit
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.translate import Project
+from tests.unit.lean_determination.examples import FACT as COUNTED
 from tests.unit.lean_determination.examples import Target, claim, freeze
 from tests.unit.lean_determination.scenes import NO_UB, Scene
 
 K = ModelErrorKind
+E = RunEnding
 UNIT = "src/row.c"
 #: Another file that compiles the same lines, as if they were in a header.
 SECOND = "src/other.c"
@@ -116,6 +121,40 @@ SKIP = IR.replace("  %idxprom = zext i32 %n to i64", "  %s = load i32, ptr @skip
 #: The model of the source with ``peer(row, n)`` as the index. No unit defines ``peer``.
 PEER = IR.replace("  %idxprom = zext i32 %n to i64", "  %m = call i32 @peer(ptr noundef %row, i32 noundef %n), !dbg !20\n"
                   "  %idxprom = zext i32 %m to i64", 1).replace("!llvm.dbg.cu", "declare i32 @peer(ptr, i32)\n\n!llvm.dbg.cu", 1)
+#: ``item(row, n, then, scale, mark)``, which first calls ``then``, or ``outer`` if ``n`` is 77.
+#: No unit defines ``outer``. A ``mark`` is ``bool on; int at;`` in a register.
+CARRIES = IR.replace("i32 noundef %n) !dbg !10 {\nentry:\n", "i32 noundef %n, ptr noundef %then, double noundef %scale, "
+                     "i64 %mark.coerce) !dbg !10 {\nentry:\n  %mark = alloca { i8, i32 }, align 4\n"
+                     "  store i64 %mark.coerce, ptr %mark, align 4, !dbg !20\n"
+                     "  call void @llvm.dbg.declare(metadata ptr %mark, metadata !43, metadata !DIExpression()), !dbg !20\n"
+                     "  %other = icmp eq i32 %n, 77, !dbg !20\n  %which = select i1 %other, ptr @outer, ptr %then, !dbg !20\n"
+                     "  call void %which(), !dbg !20\n", 1).replace(
+    "call signext i8 @item(ptr noundef %row, i32 noundef %n)", "add i8 0, 0").replace("line: 1, type: !12", "line: 1, type: !30").replace(
+    "define", "declare void @outer()\n"
+    "declare void @llvm.dbg.declare(metadata, metadata, metadata)\n"
+    "define dso_local void @hook() !dbg !41 {\n  ret void, !dbg !42\n}\n\ndefine", 1) + """
+!30 = !DISubroutineType(types: !31)
+!31 = !{!14, !15, !17, !32, !39, !35}
+!32 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !33, size: 64)
+!33 = !DISubroutineType(types: !34)
+!34 = !{null}
+!35 = !DICompositeType(tag: DW_TAG_structure_type, name: "mark", file: !1, line: 1, size: 64, elements: !36)
+!36 = !{!37, !38}
+!37 = !DIDerivedType(tag: DW_TAG_member, name: "on", scope: !35, file: !1, line: 1, baseType: !40, size: 8)
+!38 = !DIDerivedType(tag: DW_TAG_member, name: "at", scope: !35, file: !1, line: 1, baseType: !17, size: 32, offset: 32)
+!39 = !DIBasicType(name: "double", size: 64, encoding: DW_ATE_float)
+!40 = !DIBasicType(name: "bool", size: 8, encoding: DW_ATE_boolean)
+!41 = distinct !DISubprogram(name: "hook", scope: !1, file: !1, line: 9, type: !33, scopeLine: 9, spFlags: DISPFlagDefinition, unit: !0)
+!42 = !DILocation(line: 9, column: 1, scope: !41)
+!43 = !DILocalVariable(name: "mark", arg: 5, scope: !10, file: !1, line: 1, type: !35)
+"""
+#: ``item(row, n)`` returns such a ``mark``.
+MARKED = IR.replace("signext i8 @item", "i64 @item", 1).replace(
+    "  ret i8 %0", "  %mark = alloca { i8, i32 }, align 4\n  store i8 %0, ptr %mark, align 4, !dbg !20\n"
+    "  %held = load i64, ptr %mark, align 4, !dbg !20\n  ret i64 %held", 1).replace(
+    "%call = call signext i8 @item(ptr noundef %row, i32 noundef %n)", "%call = add i8 0, 0").replace(
+        "line: 1, type: !12", "line: 1, type: !30") + "\n".join(
+            ["!30 = !DISubroutineType(types: !31)", "!31 = !{!35, !15, !17}", *re.findall(r"^!3[5-8].*|^!40.*", CARRIES, re.M)]) + "\n"
 STATEMENT = LeanStatement("Determination.T", "Determination.T.statement", ("CxxModel", "Model.row"), "-- the statement")
 
 Words = tuple[int, int]  # bytes in the buffer after the pointer, and n
@@ -186,7 +225,7 @@ class Build:
         driver = (self.folder / "CounterexampleDriver.lean").read_text()
         used = [name for name in re.findall(r"^import (Model\S+)", driver, re.M)]
         entered = any("last" in name for name in used)
-        module = next(name for name in used if "last" not in name)
+        module = next(name for name in used if "last" not in name and name in self.runner.sites)
         far = "1024" in self.texts[module]
         allowed, holds, outcome = self.runner.lean(far, room, n)
         within = f"{self.runner.within(n):d}" if ".Limits " in driver else ""
@@ -194,7 +233,8 @@ class Build:
             allowed, holds, outcome = True, True, "ok i 0"
         tag, site = self.runner.sites[module]
         occurs = self.runner.occurs if outcome.startswith("ok") else "0" * len(self.runner.occurs)
-        text = f"{cid} {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
+        mark, outcome = ("!", outcome[2:]) if outcome.startswith("! ") else ("-", outcome)
+        text = f"{cid} {allowed:d}{within} {holds:d} {occurs}{mark} {outcome.format(tag=tag, site=site)}\n"
         text += f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else ""
         if self.runner.filled is not None and outcome.startswith("ok") and not holds:
             allowed, holds, outcome = self.runner.filled(far, room, n)
@@ -230,6 +270,7 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
 
     The native function sees the ``item`` of the second file as ``other``.
 
+    An outcome of ``lean`` that starts with ``!`` is one in which a heap request failed.
     ``another_pick`` answers for the runs in which open results are something else, and ``filled`` for
     those in which every byte of the input has a value.
     """
@@ -257,7 +298,7 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
     return result
 
 
-def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K = K.OUT_OF_BOUNDS_READ, line: int = 2,
+def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K | E = K.OUT_OF_BOUNDS_READ, line: int = 2,
              entry: bool = False, limited: str = "", other: str = "", other_role: FunctionRole = FunctionRole.INTERNAL,
              **settings: Any) -> Question:
     """``limited`` names a function for which the contract has a limit that only a confirmation has to keep.
@@ -266,8 +307,8 @@ def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K =
     """
     target = Target()
     row = claim(target, locations=(SourceLocation(UNIT, line),))
-    frozen = replace(freeze(target, row), function_id="item", model_functions=("item",), claimed_error_kinds=(kind,),
-                     statement=STATEMENT)
+    frozen = replace(freeze(target, row), function_id="item", model_functions=("item",), claimed_error_kinds=(kind,) if isinstance(kind, K) else (),
+                     claimed_endings=(kind,) if isinstance(kind, E) else (), statement=STATEMENT)
     base: ModelFunction = target.manifest.functions[0]
     functions = tuple(replace(base, function_id=name, linkage_name="item", qualified_name="item", unit=unit,
                               source_path=UNIT, start_line=1, end_line=3)
@@ -343,12 +384,63 @@ def test_an_uninitialized_read_needs_the_memory_build() -> None:
     assert (found.kind, found.reproduced, found.memory_build) == (K.UNINITIALIZED_READ, True, True)
 
 
-def test_running_out_of_memory_under_the_test_limit_is_not_a_reproduction() -> None:
-    def thrown(what: str) -> Failure:
-        run = Run("threw", what)
-        return examine(run, None, run, Case(0, frozenset(), frozenset(), lambda site: None), ())
+def stopped_itself(line: int = 2, above: tuple[tuple[str, str, int], ...] = (), *, tool: str = "asan") -> Run:
+    """A native run that ended the program at a line, or in what the line called."""
+    run = report("ABRT on unknown address 0x03e800000001", line, tool=tool, above=above)
+    return replace(run, report=run.report | {"state": ""})
 
-    assert (thrown("St13runtime_error").reproduced, thrown("St9bad_alloc").reproduced) == (True, False)
+
+def ended(run: Run, native: Run, *, refused: bool = False, noreturn: str = "die") -> Failure:
+    """How a claimed abort looks. The function ``noreturn`` never returns."""
+    case = Case(0, frozenset(), frozenset(), lambda site: ("/target/src/row.c", 2))
+    return examine(run, None, native, case, (), endings=(E.ABORTS,), refused=refused, noreturn=lambda name: name == noreturn)
+
+
+ABORTED = Run("aborted", "abort")
+#: A function of the target that prints a message and stops the program.
+DIE = (("abort", "/lib/x86_64-linux-gnu/libc.so.6", 0), ("die", "/target/src/die.c", 4))
+
+
+def test_an_abort_belongs_to_the_line_that_decided_to_stop() -> None:
+    failure = ended(ABORTED, stopped_itself(above=DIE))
+    assert (failure.kind, failure.ending, failure.place, failure.reproduced) == (None, E.ABORTS, ("src/row.c", 2), True)
+    # If ``die`` may return, it made the decision itself.
+    assert ended(ABORTED, stopped_itself(above=DIE), noreturn="").place == ("src/die.c", 4)
+
+
+def test_an_abort_without_a_line_is_no_reproduction() -> None:
+    # A caller of that function has a line, but it is not known whether it is the one.
+    unknown = ended(ABORTED, stopped_itself(9, above=(("item", "/target/src/row.c", 0),)))
+    assert (unknown.place, unknown.reproduced, unknown.ending) == (None, False, E.ABORTS)
+    assert "does not say where" in unknown.observation
+
+
+def test_a_regular_exit_is_no_abort() -> None:
+    failure = ended(Run("aborted", "exit"), stopped_itself(tool="exit"))
+    assert (failure.ending, failure.reproduced) == (None, False)
+    assert "regular exit" in failure.observation
+
+
+def test_a_trap_is_an_abort_only_where_the_model_has_it() -> None:
+    trap = Run("ub", kind="trap", site=("row.item", 0))
+    failure = ended(trap, stopped_itself())
+    assert (failure.kind, failure.ending, failure.place, failure.reproduced) == (None, E.ABORTS, ("src/row.c", 2), True)
+    for other in (stopped_itself(3), stopped_itself(tool="exit"), Run("ok")):
+        assert not ended(trap, other).reproduced
+
+
+def test_running_out_of_memory_under_the_test_limit_is_not_a_reproduction() -> None:
+    thrown, wrong = Run("threw", "St9bad_alloc"), Run("ok", values=[("i", 0)])
+    for run, native in ((thrown, thrown), (wrong, wrong), (ABORTED, stopped_itself())):
+        assert ended(run, native).reproduced
+        failure = ended(run, native, refused=True)
+        assert not failure.reproduced and "Memory ran out" in failure.observation
+    # A missing check of the result is a fault of the code, whatever the limit was.
+    crash = report("SEGV on unknown address 0x000000000000", access="read")
+    null = Run("ub", kind="nullDeref", site=("row.item", 0))
+    missed = examine(null, null, crash, Case(0, frozenset(), frozenset(), lambda site: ("/target/src/row.c", 2)),
+                     (K.NULL_DEREFERENCE,), refused=True)
+    assert (missed.kind, missed.reproduced) == (K.NULL_DEREFERENCE, True)
 
 
 # -- the search
@@ -428,6 +520,47 @@ def test_the_inputs_say_what_the_variables_held(tmp_path: Path) -> None:
     assert held is not None and given["variables"] == f"skip = bytes {bytes.fromhex(held[1]).hex(' ')}"
 
 
+def test_a_call_through_a_pointer_runs_the_form_of_the_model_that_knows_where_it_leads(tmp_path: Path) -> None:
+    asked = question(tmp_path, ir=CARRIES)
+    example = search(asked, FEW).counterexample
+    assert example is not None
+    library, build = asked.comparer.library, asked.comparer.build
+    entry, driver = library.entry(asked.key), (build.folder / "CounterexampleDriver.lean").read_text()
+    assert entry.needs_ext and entry.name != library.module(asked.key).name
+    assert f"\nimport {entry.name}\n" in driver and entry.name in build.texts
+    # ``outer`` has no description, so a run that calls it has no answer.
+    assert re.search(r"\.Holds Ext\.none \d+ mem x0", driver) and re.search(r"\.outcome Ext\.none \d+ mem x0", driver)
+    assert re.search(r"\.Allowed mem x0", driver)
+
+    assert "| [.ptr x0, .int _ x1, .ptr x2, .fp 64 x3, .held x4] =>" in driver
+    assert "x2 x3 (Held.ofBytes 8 [(0, 1), (4, 4)] x4))" in driver
+    given = {row.name: row.value for row in example.inputs}
+    assert given["then"] in ("function hook", "null")
+    assert re.fullmatch(r"bytes (?:0[01]|\?\?) \?\? \?\? \?\?(?: (?:\w\w|\?\?)){4}", given["mark"])
+    assert re.fullmatch(r"0x[0-9a-f]+, the bits of a 64-bit floating-point number", given["scale"])
+
+
+@pytest.mark.parametrize(("native_bytes", "same"), (("01be00be05000000", True), ("0100000006000000", False)),
+                         ids=("unused", "used"))
+def test_only_the_used_bytes_of_a_returned_structure_count(tmp_path: Path, native_bytes: str, same: bool) -> None:
+    result = search(question(tmp_path, ir=MARKED, lean=lambda *_: (True, True, "ok h 01??????05000000"),
+                             native=lambda *_: Run("ok", values=[("h", native_bytes)])), FEW)
+    assert not result.reason
+    assert bool(result.disagreements) != same
+    assert ".held r.bytes.toList" in (tmp_path / "lean/CounterexampleDriver.lean").read_text()
+
+
+def test_pointers_out_of_the_case_are_named_and_never_moved() -> None:
+    table = Buffer("m", 8, [0] * 8, {0: ("g:_ZTV5shape", 16)})
+    assert C._contents(table).endswith(", from byte 0 the address of byte 16 of constant _ZTV5shape")
+    case = Input([table], [("p", "f:hook", 0), ("p", 0, 0), ("h", "01??", 0)])
+    for n in range(20):
+        new = C.with_object(case, C.random.Random(n))
+        assert new.args[:3] == case.args and new.buffers[0].links == table.links
+        kept = C.fitted(case, [[3, 9]], None, (), C.random.Random(n))  # type: ignore[arg-type]
+        assert (kept.args[0], kept.args[2]) == (case.args[0], case.args[2])
+
+
 def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_results(tmp_path: Path) -> None:
     def returns(value: int) -> Lean:
         return lambda far, room, n: (lean(far, room, n)[0], True, f"ok i {value}")
@@ -488,6 +621,52 @@ def test_the_statement_decides_whether_an_exception_breaks_it(tmp_path: Path) ->
     assert ended("accepted", True).failing == 0
 
 
+def ending(kind: K | E, how: str, native: Run, tmp: Path, *, least: int = 0, **settings: Any) -> SearchResult:
+    """A search when ``item`` ends like this from ``n = least`` on."""
+    def ends(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+        return (True, False, how) if n >= least else (True, True, "ok i 0")
+
+    return search(question(tmp, kind=kind, lean=ends, native=lambda *_: native, **settings), FEW)
+
+
+def test_a_claimed_abort_is_confirmed_at_its_line(tmp_path: Path) -> None:
+    ir = IR.replace("!llvm.dbg.cu", "declare void @die() #0\n\nattributes #0 = { noreturn }\n\n!llvm.dbg.cu", 1)
+    result = ending(E.ABORTS, "aborted abort", stopped_itself(above=DIE), tmp_path, ir=ir)
+    example = result.counterexample
+    assert result.as_claimed and example is not None and example.site is not None and example.native is not None
+    assert (example.model_error, example.ending, example.site.start_line, example.site.function) == (None, E.ABORTS, 2, "item")
+    assert example.native.reproduced and "also stopped" in example.native.observation
+
+
+@pytest.mark.parametrize(("kind", "how", "native", "line"), (
+    (E.ABORTS, "aborted abort", stopped_itself(), 6),
+    (E.ABORTS, "aborted exit", stopped_itself(tool="exit"), 2),
+    (E.ABORTS, "! aborted abort", stopped_itself(), 2),
+    (E.ABORTS, "threw St13runtime_error", Run("threw", "St13runtime_error"), 2),
+    (E.THROWS, "aborted abort", stopped_itself(), 2),
+    (K.OUT_OF_BOUNDS_READ, "aborted abort", stopped_itself(), 2),
+), ids=("line", "exit", "memory", "exception", "abort", "fault"))
+def test_another_ending_than_the_claimed_one_confirms_nothing(tmp_path: Path, kind: K | E, how: str, native: Run,
+                                                              line: int) -> None:
+    result = ending(kind, how, native, tmp_path, line=line)
+    assert result.failing and not result.as_claimed
+    assert not result.disagreements
+
+
+def test_an_exception_is_known_by_the_function_that_let_it_out(tmp_path: Path) -> None:
+    def thrown(role: FunctionRole) -> SearchResult:
+        return ending(E.THROWS, "threw St13runtime_error", Run("threw", "St13runtime_error"), tmp_path / role, role=role,
+                      entry=role is FunctionRole.INTERNAL)
+
+    direct, inner = thrown(FunctionRole.ENTRY), thrown(FunctionRole.INTERNAL)
+    for result, level in ((direct, ReproductionLevel.COMPONENT_ENTRY), (inner, ReproductionLevel.FUNCTION_HARNESS)):
+        example = result.counterexample
+        assert result.as_claimed and example is not None and example.site is not None and example.native is not None
+        assert (example.ending, example.native.level) == (E.THROWS, level)
+        assert (example.site.start_line, example.site.end_line, example.site.function) == (1, 3, "item")
+    assert not direct.entry_notes and "does not say where an exception was thrown" in inner.entry_notes[0]
+
+
 @pytest.mark.parametrize("outcome", ("fuel", "stuck - 0 unknown call"), ids=("fuel", "stuck"))
 def test_a_run_without_an_answer_breaks_nothing(tmp_path: Path, outcome: str) -> None:
     result = search(question(tmp_path, lean=lambda *_: (True, False, outcome)), FEW)
@@ -522,6 +701,17 @@ def test_the_statement_file_reaches_lean_unchanged(tmp_path: Path) -> None:
     asked = question(tmp_path)
     search(asked, FEW)
     assert asked.comparer.build.texts["Determination.T"] == STATEMENT.source
+
+
+def test_the_modules_that_a_statement_imports_reach_lean_too(tmp_path: Path) -> None:
+    asked = question(tmp_path)
+    rendered = Scene.of("readable(p, 4)").statement(NO_UB)
+    assert rendered.modules
+    start = SimpleNamespace(key=(UNIT, "item"), space="Determination.T", statement=rendered)
+    with pytest.raises(C.NotRun, match="no answer"):
+        C.evaluate(asked.comparer, start, {})
+    texts = asked.comparer.build.texts
+    assert {row.name: texts[row.name] for row in rendered.modules} == {row.name: row.source for row in rendered.modules}
 
 
 def test_a_statement_that_lean_rejects_gives_only_a_reason(tmp_path: Path) -> None:
@@ -762,6 +952,57 @@ def test_a_statement_changes_what_is_inside_a_structure_but_not_its_size(tmp_pat
     assert not any(data[:4] == [0x92, 0x10, 0, 0] for data in other)
 
 
+def about_an_object(said: str, apart: str, *needs: str, model: str = "Model.t.parse") -> FactStatement:
+    """``item(row, n)`` keeps what is ``said`` about ``object``, which it does not receive."""
+    scene = Scene.of(*needs, parameters=(("row", "row", "Ptr"), ("n", "n", "BitVec 32")), result="BitVec 8", model=model)
+    function, keepers = scene.manifest.function("parse"), COUNTED.keepers
+    assert function is not None and keepers is not None
+    fact = replace(COUNTED, keepers=replace(keepers, wordings=(FactWording("parse", said, "object", "apart"),)))
+    return replace(FACT, statement=render_statement(fact_question(fact, function, scene.contract, scene.manifest, tuple(
+        Precondition(name, name, text, (fact.assumption_id,)) for name, text in (("said", said), ("apart", apart))))))
+
+
+def test_a_fact_about_an_object_that_the_function_does_not_receive_gets_one(tmp_path: Path) -> None:
+    fact = about_an_object("u32(object + 8) = 4242", "separate(object, 12, row, 8)")
+    asked = comparer(tmp_path, lean=careful, native=model_only)
+    result = allowed_input(asked, (UNIT, "item"), fact, FEW)
+    assert result.reason is None and result.satisfiability is not None
+    assert [row.name for row in result.satisfiability.inputs][:3] == ["row", "n", "object"]
+    text = (asked.build.folder / "CounterexampleDriver.lean").read_text()
+    assert "| [.ptr x0, .int _ x1, .ptr x2] =>" in text
+    assert [line.endswith(" x2)") for line in text.splitlines() if ".Allowed mem" in line] == [True]
+
+    cases = C.planned(asked, Entry("item", (UNIT, "item"), fact.statement), 200, 1).cases
+    assert {(len(case.args), case.args[2][0]) for case in cases} == {(3, "p")}
+
+    def meets(case: Input) -> bool:
+        _, to, at = case.args[2]
+        apart = case.args[0][:2] != ("p", to) or not -8 < case.args[0][2] - at < 12
+        return case.buffers[to].data[at + 8:at + 12] == [0x92, 0x10, 0, 0] and apart
+    assert sum(map(meets, cases[1::2])) > 60 and not any(map(meets, cases[::2]))
+    assert any(case.args[2][:2] == case.args[0][:2] for case in cases), "none shares a buffer with an argument"
+
+
+def test_an_object_that_the_function_does_not_receive_comes_before_the_variables() -> None:
+    case = Input([Buffer("m", 8, [0] * 8, {0: (1, 4)}), Buffer("g:total", 8, [1] * 8, {0: (0, 0)})],
+                 [("p", 1, 2), ("i", 1, 0), ("p", 0, 0)])
+    added = [C.with_object(case, C.random.Random(n)) for n in range(40)]
+    new = [row for row in added if len(row.buffers) == 3]
+    assert new and len(new) < len(added)
+    for row in new:
+        assert [b.kind for b in row.buffers] == ["m", "m", "g:total"]
+        assert (row.buffers[0].links, row.buffers[2].links) == ({0: (2, 4)}, {0: (0, 0)})
+        assert row.args == [("p", 2, 2), ("i", 1, 0), ("p", 0, 0), ("p", 1, 0)]
+    assert all(row.args[:3] == case.args and row.args[3][1] in (0, 1) for row in added if len(row.buffers) == 2)
+    assert case.args == [("p", 1, 2), ("i", 1, 0), ("p", 0, 0)] and case.buffers[0].links == {0: (1, 4)}
+
+
+def test_a_number_belongs_to_the_parameters_of_its_own_part_of_a_condition() -> None:
+    statement = Scene.of("n.toNat = 300 /\\ (cap.toNat = 700 -> readable(out, 5000))").statement(NO_UB)
+    _, n, out, cap = map(set, C.numbers(Entry("parse", (UNIT, "parse"), statement)))
+    assert [{300, 700, 5000} & found for found in (n, cap, out)] == [{300}, {700}, {5000}]
+
+
 def test_a_version_uses_the_numbers_of_its_own_conditions() -> None:
     statement = Scene.of("n.toNat = 300").compiled_twice(needs=("n.toNat = 900",)).statement(NO_UB)
     row = Entry("parse", (UNIT, "parse"), statement)
@@ -812,7 +1053,19 @@ def test_a_variant_that_fails_natively_runs_the_same_statement(tmp_path: Path, c
     before = asked.comparer.build.texts
     assert builds[-1].texts["Determination.T"] == before["Determination.T"]
     assert set(builds[-1].texts) == set(before)
-    assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, asked.key)
+    assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, asked.key, C.support_digest())
+
+
+def test_the_pointers_of_a_variant_lead_to_the_same_functions(tmp_path: Path, compiled: Any) -> None:
+    far = FAR[FAR.index("  %far"):FAR.index("  %arrayidx")]
+    near = IR[IR.index("  %idxprom"):IR.index("  %arrayidx")]
+    builds = compiled(CARRIES.replace(near, far, 1))
+    asked = question(tmp_path, ir=CARRIES, lean=careful, native=lambda *_: OVERREAD)
+    asked.comparer.library = replace(asked.comparer.library, given=lambda _: ["hook"], tables={}, closed={})
+    closed = asked.comparer.library.entry(asked.key)
+    assert '("hook", ' in closed.text
+    assert sensitivity(asked, FEW).check is not None
+    assert builds[-1].texts[closed.name] == closed.text
 
 
 @pytest.mark.parametrize(("ir", "settings", "why"), (
@@ -829,6 +1082,67 @@ def test_a_variant_without_the_claimed_failure_gives_no_check(tmp_path: Path, co
     result = sensitivity(question(tmp_path, **{"lean": careful, **settings}), replace(FEW, edits=2))
     assert result.check is None
     assert {a.result for a in result.attempts} == {why}
+
+
+def out_of_time(code: int = 1024) -> Run:
+    """A native run that a limit stopped, by default the one for processor time."""
+    return Run("report", report={"tool": "signal", "message": "", "code": code, "frames": []})
+
+
+def looping(tmp: Path, *, lean: Lean | None = None, native: Native = lambda *_: out_of_time()) -> Question:
+    """A claim that ``item`` never ends. The model of its variant goes on and on."""
+    asked = question(tmp, kind=E.NEVER_ENDS, native=native, lean=lean or (
+        lambda far, room, n: (room > n, not far, "fuel" if far else "ok i 0")))
+    (tmp / "source" / UNIT).write_text(SOURCE.replace("  return row[n];", "  while (n > 99) n--; return row[n];"))
+    return asked
+
+
+def test_a_variant_that_never_ends_makes_the_statement_fail(tmp_path: Path, compiled: Any) -> None:
+    builds, ran = compiled(FAR), []
+    asked = looping(tmp_path, native=lambda *given: ran.append(given) or out_of_time())
+    result = sensitivity(asked, FEW)
+    check = result.check
+    assert check is not None and check.native is not None
+    assert (check.statement_fails, check.model_error, check.ending, check.native.reproduced) == (True, None, E.NEVER_ENDS, True)
+    assert check.description.startswith(f"{UNIT}:2: ") and check.description.endswith(", `--` removed")
+    assert "after 500 rounds of a loop, and the native run used up its 5 seconds" in check.native.observation
+    assert len(ran) == C.ENDLESS_RUNS
+    for build in (builds[-1], asked.comparer.build):
+        assert " 500 " in (build.folder / "CounterexampleDriver.lean").read_text()
+
+
+@pytest.mark.parametrize(("settings", "why"), (
+    ({"native": lambda *_: Run("ok", values=[("i", 0)])}, "not reproduced as claimed"),
+    ({"native": lambda *_: out_of_time(1014)}, "not reproduced as claimed"),
+    ({"lean": lambda far, room, n: (room > n, False, "fuel")}, "original does not end either"),
+    ({"lean": lean}, "fails elsewhere"),
+), ids=("ends", "busy-host", "long-before", "other-failure"))
+def test_a_variant_that_may_end_gives_no_check(tmp_path: Path, compiled: Any, settings: dict[str, Any], why: str) -> None:
+    compiled(FAR)
+    result = sensitivity(looping(tmp_path, **settings), replace(FEW, edits=2))
+    assert result.check is None
+    assert {a.result for a in result.attempts} == {why}
+
+
+@pytest.mark.parametrize(("kind", "how", "native", "put_in"), (
+    (E.ABORTS, "aborted abort", stopped_itself(), "__builtin_abort();"),
+    (E.THROWS, "threw i", Run("threw", "i"), "throw 0;"),
+), ids=("abort", "exception"))
+def test_a_variant_that_stops_the_program_makes_the_statement_fail(tmp_path: Path, compiled: Any, kind: E, how: str,
+                                                                   native: Run, put_in: str) -> None:
+    compiled(FAR)
+    asked = question(tmp_path, kind=kind, native=lambda *_: native,
+                     lean=lambda far, room, n: (True, not far, how if far else "ok i 0"))
+    check = sensitivity(asked, FEW).check
+    assert check is not None and check.native is not None
+    assert (check.model_error, check.ending, check.native.reproduced) == (None, kind, True)
+    assert check.description == f"{UNIT}:2: `{put_in}` put in"
+
+
+def test_a_call_that_takes_too_long_is_no_counterexample(tmp_path: Path) -> None:
+    found = search(looping(tmp_path, lean=lambda far, room, n: (room > n, False, "fuel")), FEW)
+    assert (found.counterexample, found.as_claimed) == (None, False)
+    assert found.satisfiability is not None and found.satisfiability.satisfiable
 
 
 def test_a_function_that_calls_code_outside_the_model_gives_only_reasons(tmp_path: Path, compiled: Any) -> None:
@@ -872,7 +1186,7 @@ def test_each_compiled_version_needs_a_variant_that_fails(tmp_path: Path, compil
     for check, one in zip((varied.check, row.sensitivity), asked.versions, strict=True):
         assert check is not None and check.native is not None and check.statement_fails
         assert {check.log_sha256, check.native.binary_sha256, check.native.log_sha256} <= logs
-        assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, one.key)
+        assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, one.key, C.support_digest())
     assert {build.texts["Determination.T"] for build in builds} == {STATEMENT.source}
 
 
@@ -900,10 +1214,11 @@ GUARDED = """int checked_sum(unsigned n, const int *p) {
 """
 
 
-def proposed(line: int, *kinds: K) -> list[C.Edit]:
+def proposed(line: int, *kinds: K | E, text: str = GUARDED) -> list[Edit]:
     base = Target().manifest.functions[0]
-    row = replace(base, function_id="f", source_path=UNIT, start_line=1, end_line=9)
-    return list(C.candidate_edits({UNIT: GUARDED}, [row], [SourceLocation(UNIT, line)], kinds))
+    row = replace(base, function_id="f", source_path=UNIT, start_line=1, end_line=text.count("\n"))
+    return list(candidate_edits({UNIT: text}, [row], [SourceLocation(UNIT, line)], [k for k in kinds if isinstance(k, K)],
+                                [k for k in kinds if isinstance(k, E)]))
 
 
 def test_checks_on_the_claimed_values_are_removed_before_faults_are_put_in() -> None:
@@ -924,3 +1239,79 @@ def test_an_edit_keeps_every_other_line_where_it_was() -> None:
         assert len(after) == len(before)
         assert after != before
         assert (after[0], after[1], after[7]) == (before[0], before[1], before[7])
+
+
+def test_repeated_code_that_spans_lines_moves_no_other_line() -> None:
+    text = "int f(int *p) {\n  if (check(p, // both\n            1))\n    return *p;\n  return 0;\n}\n"
+    edits = proposed(4, K.NULL_DEREFERENCE, text=text)
+    assert edits[0].what == "`check(p, 1)` replaced by `((check(p, 1)) || 1)`"
+    assert all(edit.apply(text).splitlines()[4:] == text.splitlines()[4:] for edit in edits)
+
+
+def test_a_check_that_should_stop_the_program_is_made_to_fail() -> None:
+    text = "int f(int n) {\n  assert(n > 4 && n);\n  if (n < 9)\n    abort();\n  return n;\n}\n"
+    assert [e.what for e in proposed(2, E.ABORTS, text=text)][:2] == ["`n > 4 && n` replaced by `(0)`", "`__builtin_abort();` put in"]
+    assert "`n < 9` replaced by `1`" in [e.what for e in proposed(4, E.ABORTS, text=text)]
+    # Without the claimed check nothing stops, and with 0 as its first number this one still holds.
+    whats = [e.what for e in proposed(3, E.ABORTS)]
+    assert whats[0] == "`__builtin_abort();` put in" and not any("((void)0)" in what for what in whats)
+
+
+@pytest.mark.parametrize(("line", "at"), (
+    ("for (int i = 0; i < n; i++) p[i] = 0;", ("", "for (int i = 0; i < n; i++) ")),
+    ("int v[] = {n, 1}; use(v);", ("", "int v[] = {n, 1}; ")),
+    ("if (n) { go(p); } else stop(p);", ("", "if (n) { ", "if (n) { go(p); } else ")),
+    ("if (n) stop(p);", ("", "if (n) ")),
+    ("each(p, [&] { go(p); });", ("", "each(p, [&] { ")),
+), ids=("for", "braces", "else", "if", "lambda"))
+def test_a_statement_is_put_in_only_where_one_can_start(line: str, at: tuple[str, ...]) -> None:
+    text = f"void f(char *p, int n) {{\n{line}\n}}\n"
+    made = [e.apply(text).splitlines()[1] for e in proposed(2, E.ABORTS, text=text) if e.what == "`__builtin_abort();` put in"]
+    assert made == [f"{before}__builtin_abort(); {line.removeprefix(before)}" for before in at]
+
+
+def loop_edits(body: str, line: int = 2) -> list[str]:
+    """What a file with a function of these lines becomes with each edit that could make a loop endless.
+
+    Each edit also puts something in the loop's test that keeps an optimizer from deleting the loop.
+    """
+    text = f"void f(char *p, int n) {{\n{body}\n}}\n"
+    edits = proposed(line, E.NEVER_ENDS, text=text)
+    assert all(e.kind is VariantKind.SEEDED_FAULT for e in edits)
+    on = "__extension__ ({ volatile char on = 1; on; })"
+    assert all(e.apply(text).count(on) == 1 and e.apply(text).count("\n") == text.count("\n") for e in edits)
+    return ["\n".join(e.apply(text).replace(f"(void){on}, ", "").replace(on, "").splitlines()[1:-1]) for e in edits]
+
+
+@pytest.mark.parametrize(("body", "first"), (
+    ("for (int i = 0; i < n; i++) p[i] = 0;", "for (int i = 0; i < n; ) p[i] = 0;"),
+    ("while (n-- > 0) *p++ = 0;", "while (n > 0) *p++ = 0;"),
+    ("do { p[n] = 0; --n; } while (n > 0);", "do { p[n] = 0; n; } while (n > 0);"),
+    ("while (*p) { if (n) ++p; }", "while (*p) { if (n) p; }"),
+    ("while (n) { p[n] = 1; n -= step(p); }", "while (n) { p[n] = 1; n = ((void)(step(p)), n); }"),
+    ("while (q) { use(q); q = q->next; }", "while (q) { use(q); q = ((void)(q->next), q); }"),
+    ("while (n) { int k = n / 2; n = k; }", "while (n) { int k = n / 2; n = ((void)(k), n); }"),
+), ids=("for", "test", "do", "prefix", "amount", "list", "through-another"))
+def test_a_loop_first_loses_the_step_that_leads_to_its_end(body: str, first: str) -> None:
+    tried = loop_edits(body)
+    assert first in tried[:2]
+    assert len(set(tried)) == len(tried)
+
+
+def test_an_endless_loop_needs_every_way_out_closed() -> None:
+    body = "for (;;) { if (!*p) break; switch (n) { case 1: break; }\n  while (n) { return; }\n  p++; }"
+    tried = loop_edits(body)
+    assert tried[:2] == [body.replace("p++", "p"), body.replace("p++", "p").replace("break;", "continue;", 1)]
+    # A ``break`` in a switch and a ``return`` in another loop do not go on with this one.
+    assert all("case 1: break;" in text and "return;" in text for text in tried)
+    tried = loop_edits("while (more(p)) { if (n < 0) return; go(p); }")
+    assert tried[-1] == "while (((more(p)) || 1)) { if (n < 0) continue; go(p); }"
+
+
+def test_the_loops_around_the_claimed_line_are_the_only_ones_changed() -> None:
+    body = "for (int i = 0; i < n; i++)\n  for (int k = 0; k < n; k++)\n    p[k] = 0;\nwhile (n) n--;"
+    inner, outer = loop_edits(body, 4)[:2]
+    assert (inner, outer) == (body.replace("k++", ""), body.replace("i++", ""))
+    assert all(text.endswith("while (n) n--;") for text in loop_edits(body, 4))
+    assert loop_edits(body, 5)[0].endswith("while (n) n;")
+    assert loop_edits("n = 1;\n" + body)[0].count("++") == 1  # the claimed line is in no loop

@@ -40,8 +40,10 @@ from appsec_review.lean.determination.model import (
     RegisterMember,
     TranslationUnit,
     UncheckedLimit,
+    VariableStart,
 )
 from appsec_review.lean.determination.outside import ends_program
+from appsec_review.lean.determination.searching import ProgramSearch, names_to_search
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -57,7 +59,7 @@ from appsec_review.lean.determination.vocabulary import (
     RepresentationKind,
 )
 
-from . import contracts
+from . import callbacks, contracts
 from .capture import CAPTURE_FLAGS
 from .debuginfo import declared_const, parameter_types, source_type, variable_text
 from .indirect import Table
@@ -65,8 +67,10 @@ from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .limits import Limits
+from .names_used import NamesUsed
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
+from .starts import variable_starts
 from .statics import Storage
 from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
@@ -96,6 +100,7 @@ class Toolchain:
 class ModelPackage:
     """A manifest, the Lean text of its modules and the source position of each model step.
 
+    ``starts`` are the modules with the start contents of variables, which no model needs.
     ``sites`` maps a function ID to ``(path, line, column)`` for each step number, or None for a
     step the compiler added. Positions are kept apart from the Lean text so that moving a function
     changes neither the model nor its digest.
@@ -103,6 +108,7 @@ class ModelPackage:
 
     manifest: ModelManifest
     modules: dict[str, str]
+    starts: dict[str, str]
     sites: dict[str, tuple[tuple[str, int, int] | None, ...]]
 
     def source_map(self) -> str:
@@ -120,7 +126,8 @@ def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
     names = (
-        *("atomics", "capture", "contracts", "floats", "formats", "held", "indirect", "leanprint", "library"),
+        *("atomics", "capture", "contracts", "exceptions", "floats", "formats", "held", "indirect", "leanprint"),
+        "library",
         *("llir", "mir", "recursion", "ssa", "statics", "translate"),
     )
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
@@ -129,7 +136,8 @@ def translator_tool() -> Tool:
 @cache
 def _member_rule() -> Dependency:
     """The code that decides how far a pointer to a member may reach, so other edits don't reopen the question."""
-    parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.offsets)
+    parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.own_pointer, _Translator.limit,
+             _Translator.offsets)
     files = (Path(__file__).with_name(f"{name}.py").read_text("utf-8") for name in ("limits", "pointees", "pointers"))
     text = digest(*map(inspect.getsource, parts), *files)
     return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", text)
@@ -675,6 +683,11 @@ class _Builder:
         return code.programs(self.contract, {row.function_id: row.key for row in rows if row.key in self.graph.rows},
                              lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
 
+    def searches(self, code: NamesUsed, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramSearch, ...]:
+        """What each program uses of the names that a condition of the contract, or of a model, rules out."""
+        names = names_to_search((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
+        return code.searches(self.contract, names, {row.function_id: row.key for row in rows if row.key in self.graph.rows})
+
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         table = self.library.table((t.unit, t.symbol)) or Table()
@@ -721,14 +734,19 @@ class _Builder:
         )  # fmt: skip
 
     def variables(self, key: Key) -> tuple[ModelVariable, ...]:
-        rows = []
-        for _, s in sorted(self.library.state(key).items()):
-            module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
-            name, text = variable_text(module, s.symbol, scope)
-            guard = s.symbol.startswith("_ZGV")  # made by the compiler, without debug information
-            rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant,
-                                      False if guard else declared_const(module, s.symbol)))
-        return tuple(rows)
+        return tuple(self.variable(s) for _, s in sorted(self.library.state(key).items()))
+
+    def variable(self, s: Storage) -> ModelVariable:
+        module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
+        name, text = variable_text(module, s.symbol, scope)
+        guard = s.symbol.startswith("_ZGV")  # made by the compiler, without debug information
+        return ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant,
+                             False if guard else declared_const(module, s.symbol))
+
+    def starts(self, code: Exceptions, rows: Iterable[ModelFunction]) -> tuple[tuple[VariableStart, ...], dict[str, str]]:
+        names = {variable.name for row in rows for variable in row.variables if not variable.constant}
+        return variable_starts(code, self.program.project.statics, names,
+                               lambda s: not s.defined or in_library(self.variable(s)), self.called)
 
     def row(self, key: str, ids: Mapping[str, str]) -> ModelFunction:
         place = self.graph.rows[key]
@@ -760,7 +778,7 @@ class _Builder:
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
             error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition),
-            self.registers(t),
+            self.registers(t), self.limits.uses_stored_pointers(definition),
         )  # fmt: skip
 
     def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
@@ -854,6 +872,12 @@ class _Builder:
         return (path, found[1], found[2]) if found and path else None
 
 
+def component_library(contract: ComponentContract, program: Program, graph: CallGraph) -> Library:
+    """The library that the models of a contract come from. Whoever makes them again needs the same one."""
+    scoped, _ = scoped_functions(contract, graph)
+    return Library(program.project, program.canonical, given=callbacks.given(contract, program, scoped))
+
+
 def build_manifest(
     program: Program,
     graph: CallGraph,
@@ -869,19 +893,21 @@ def build_manifest(
     exceptions: Exceptions | None = None,
     libraries: Sequence[LinkedLibrary] = (),
     different: Mapping[Key, str] | None = None,
+    uses: NamesUsed | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
 
-    ``graph`` must come from the inventory of ``program``. ``also`` names further inventory keys to
-    report on. ``rejected`` is what ``LeanBuild.compile`` returned for the modules of this library: a
-    function that needs one of them is reported as not modeled. Without it, nothing here shows that
-    Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
-    adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
-    code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked`` returned.
-    ``different`` has the functions for which the build has other code than a model would describe, with the
-    reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no model.
-    Without it, nothing here shows that the models describe the code of the build.
+    ``graph`` must come from the inventory of ``program``. ``also`` names further inventory keys to report on.
+    ``library`` is what ``component_library`` returned. ``rejected`` is what ``LeanBuild.compile`` returned
+    for the modules of this library: a function that needs one of them is reported as not modeled. Without it,
+    nothing here shows that Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary``
+    returned, and adds to the reasons of the functions it names. ``exceptions`` is for the same build, and
+    saves reading its code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked``
+    returned. ``different`` has the functions for which the build has other code than a model would describe,
+    with the reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no
+    model. Without it, nothing here shows that the models describe the code of the build. ``uses`` searches the
+    same build for the names that a condition says no program uses. Without it, the libraries are not searched.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -889,7 +915,11 @@ def build_manifest(
         raise ManifestError("the inventory and the contract describe different source")
     scoped, missing = scoped_functions(contract, graph)
     boundary = boundary_sources(contract, program, scoped)
-    library = library or Library(program.project, program.canonical)
+    library = library or component_library(contract, program, graph)
+    try:
+        named = callbacks.named_functions(contract, program, library)
+    except ValueError as error:
+        raise ManifestError(str(error)) from None
     make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {},
                     different or {})
     wanted = set(scoped.values()) | set(also)
@@ -904,7 +934,7 @@ def build_manifest(
     modeled = [row.key for row in rows if row.modeled]
     modules = {name: text for key in modeled for name, text in library.texts(program.by_key[key]).items()}
     used = {name for row in rows for name in row.assumption_ids}
-    for what, count in (("modules", len(modules)), ("assumptions", len(used))):
+    for what, count in (("modules", len(modules)), ("assumptions", len(used)), ("named functions", len(named))):
         if count > LIMIT:
             raise ManifestError(f"the component needs {count} {what} and a manifest holds {LIMIT}; use smaller contracts")
     units = sorted({program.by_key[key][0] for key in keys}) or sorted(program.digests)[:1]
@@ -915,6 +945,8 @@ def build_manifest(
         program.digests[units[0]].m.header.get("triple", "unknown"),
         tuple(TranslationUnit(u, (*captured[u].argv, *CAPTURE_FLAGS), str(captured[u].ir_sha256)) for u in units),
     )
+    exceptions = exceptions or Exceptions(program, graph, origins)
+    starts, start_modules = make.starts(exceptions, rows)
     manifest = ModelManifest(
         manifest_id=manifest_id,
         snapshot=graph.inventory.snapshot,
@@ -935,6 +967,10 @@ def build_manifest(
         cost=cost,
         boundary_functions=make.boundary(boundary, used, (variable for row in rows for variable in row.variables)),
         linked_libraries=make.linked(libraries, used),
-        uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
+        uncaught_exceptions=make.uncaught(exceptions, rows, used),
+        variable_starts=starts,
+        named_functions=named,
+        searches=make.searches(uses or NamesUsed(exceptions, "nobody looked at them"), rows, used),
     )
-    return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})
+    return ModelPackage(manifest, dict(sorted(modules.items())), start_modules,
+                        {ids[key]: make.sites(key) for key in sorted(modeled)})

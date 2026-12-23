@@ -566,12 +566,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "61c876e152d914ffd1a7b75e5f4ec71364d28fe4d4c84403f45c6f1a36a7d370",
+      "sha256": "f1113f469a43ce43adeaf5ada115c967eacc46c07a29dbcde8d8aa7c6ad4f0e8",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sha256": "4126e311a964d75a11d606d200340f23332d4e22aa11bb4027fa751f25094914",
       "sizes": []
     }
   ]

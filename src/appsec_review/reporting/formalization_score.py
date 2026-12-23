@@ -731,7 +731,7 @@ def run_notes(sets: Iterable[FindingSet]) -> list[str]:
                      "undecided.")
     if repeated:
         notes.append(f"Jobs that had already ended ran again: {', '.join(repeated)}. The later attempt counts, so its "
-                     "decisions were made after earlier ones existed.")
+                     "decisions were made after the first attempt had ended.")
     if unknown:
         notes.append(f"It is not known which attempts of its jobs the pipeline's answers come from, or whether it used "
                      f"the registered contracts ({', '.join(unknown)}), because the saved round no longer lies in its "
@@ -743,8 +743,8 @@ def run_notes(sets: Iterable[FindingSet]) -> list[str]:
                         for case in item.cases for key in (case.label.finding_id,)
                         if key in found.second and key not in found.stopped and not wrongly_dismissed(case, PIPELINE))
             notes.append(
-                f"After a broad failure of a tool, the failed jobs ran once more on {item.list_id}. The second attempt "
-                f"counts for the {len(found.stopped)} claim{'s' * (len(found.stopped) != 1)} that the failure had stopped, and "
+                f"After a broad failure, the failed jobs ran once more on {item.list_id}. The second attempt "
+                f"counts for the {len(found.stopped)} claim{'s' * (len(found.stopped) != 1)} that had missed the first one, and "
                 "for no other."
                 + (f" On the others it wrongly refuted {wrong} real, where the first attempt had not." if wrong else ""))
     return notes
@@ -754,7 +754,7 @@ def second_attempt(item: FindingSet) -> list[dict[str, Any]]:
     """The findings that a second attempt was made for, and those it decided differently."""
     found = item.methods.get(PIPELINE)
     return [{"finding_id": key, "label": case.label.label,
-             "first": "stopped by a tool" if key in found.stopped else case.answers[PIPELINE].outcome,
+             "first": "missed its attempt" if key in found.stopped else case.answers[PIPELINE].outcome,
              "second": found.second[key].outcome, "counts": "second" if key in found.stopped else "first"}
             for case in item.cases for key in (case.label.finding_id,) if key in found.second and (
                 key in found.stopped or found.second[key].outcome != case.answers[PIPELINE].outcome)
@@ -1140,11 +1140,16 @@ def load_sets(manifest: Mapping[str, Any], folder: Path, root: Path,
     """Read every list with its labels and answers. A file whose hash was not published is refused."""
     published = _load(root / REGISTRY_PATH)[0]
     registry = {row["list_id"]: row for row in published["rounds"]}
+    entries = {(row["list_id"], row["snapshot_id"], row["sha256"])
+               for row in published.get("entry_lists", ()) if "replaced" not in row}
     result: list[FindingSet] = []
     disagreements: dict[str, int] = {}
     for entry in sorted(manifest["sets"], key=lambda row: registry[row["list_id"]]["round"]):
         list_id = entry["list_id"]
         known = registry[list_id]
+        for row in known.get("runs", ()):
+            if "no_result" not in row and (list_id, row["snapshot_id"], row["entries_sha256"]) not in entries:
+                raise ValueError(f"{row['run_id']} was not compared with the registered entry list")
         labels, different = _read_labels(entry, known, folder, root)
         if different is not None:
             disagreements[list_id] = different

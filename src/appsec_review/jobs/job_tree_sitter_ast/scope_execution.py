@@ -38,7 +38,7 @@ from appsec_review.storage.validation import (
 )
 
 from .cfg import cfg_builder_identity
-from .model import GrammarLock, Scope, is_vendor_source_path, scope_fingerprint
+from .model import GrammarLock, Scope, is_vendor_source_path, scope_fingerprint, split_scope
 from .normalize import (
     NORMALIZER_SCHEMA,
     attest_reused_shard,
@@ -564,6 +564,39 @@ def parse_scope(
         )
 
 
+def parse_scope_parts(
+    unit: UnitContext,
+    raw_scope: Mapping[str, Any],
+    executor_factory: ExecutorFactory | None = None,
+    *,
+    parser_cache: _ParserBatchCache | None = None,
+) -> list[Mapping[str, Any]]:
+    """Parse one planned scope, halving it for as long as the parser runs out of memory.
+
+    The parser holds every syntax node of a scope at once, so its memory use follows the source
+    size. Only a file that does not fit on its own stays without a syntax tree.
+    """
+    results: list[Mapping[str, Any]] = []
+    pending = [raw_scope]
+    while pending:
+        current = pending.pop()
+        result = parse_scope(unit, current, executor_factory, parser_cache=parser_cache)
+        execution = result.get("execution") or {}
+        if (len(current["files"]) > 1 and result["terminal_status"] == "FAILED"
+                and execution.get("oom_killed") and not execution.get("timed_out")):
+            parts = split_scope(Scope(**{**current, "files": tuple(current["files"]),
+                                         "exclusions": tuple(current.get("exclusions", ()))}))
+            unit.job.events.write("TREE_SITTER_SCOPE_SPLIT", scope_id=current["scope_id"],
+                language=current["language"], file_count=len(current["files"]),
+                memory_limit=(execution.get("limits") or {}).get("memory"),
+                part_scope_ids=[part.scope_id for part in parts])
+            pending.extend(asdict(part) for part in reversed(parts))
+            continue
+        results.append(result if current is raw_scope
+                       else {**result, "split_from": raw_scope["scope_id"]})
+    return results
+
+
 def _parse_scope_scoped(
     unit: UnitContext,
     raw_scope: Mapping[str, Any],
@@ -849,9 +882,12 @@ def _parse_scope_scoped(
                 if owns_batch_slot and parser_cache is not None and batch_key is not None:
                     owns_batch_slot = False
                     parser_cache.finish(batch_key, None)
+                cause = ("timeout" if execution.timed_out
+                         else "out of memory" if execution.oom_killed else "parser error")
                 return {"schema": SCHEMA, "scope_id": scope.scope_id, "language": scope.language,
                         "fingerprint": fingerprint, "terminal_status": "FAILED",
-                        "gaps": [f"container parser failed with exit {execution.exit_code}"],
+                        "gaps": [f"{item['path']}: no syntax tree: container parser failed with "
+                                 f"exit {execution.exit_code} ({cause})" for item in active_files],
                         "execution": asdict(execution), "index_reused": False}
             output_path = scratch / "output.json"
             if not output_path.is_file():

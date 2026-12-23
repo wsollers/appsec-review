@@ -584,7 +584,9 @@ RULES = {
     " _ZNSt18condition_variableD1Ev": "w0=48",
     "_ZNSt6thread4joinEv _ZNSt6thread6detachEv": "w0=8",
     "_ZNSt6thread20hardware_concurrencyEv": "",
-    "_ZNSt6thread6_StateD2Ev": "",
+    "_ZNSt6thread6_StateD1Ev _ZNSt6thread6_StateD2Ev": "",
+    "_ZNSt6thread6_StateD0Ev": "f0",
+    "_ZNSt11regex_errorD0Ev": "w0=16 f0",
     "_ZNSt10_Sp_lockerC1EPKv _ZNSt10_Sp_lockerC1EPKvS1_": "w0=2",
     "_ZNSt10_Sp_lockerD1Ev": "",
     # the C++ runtime
@@ -685,15 +687,15 @@ class _Builder:
         """A string is set up with a new text."""
         self.add("write", None, s, size=STRING)
         new = self.temp()
-        self.add("new", new, what="heap")
-        self.add("write", None, new)
+        self.add("new", new, what="text")
+        self.add("write", None, new, what="text")
         self.add("store", None, s, new, size=8)
         self.add("inline", None, s, size=8)
 
     def changed(self, s: str) -> None:
         old = self.text(s)
-        self.add("write", None, old)
-        self.add("free", None, old)
+        self.add("write", None, old, what="text")
+        self.add("free", None, old, what="text")
         self.made(s)
 
     def moved(self, to: str, source: str) -> None:
@@ -726,7 +728,7 @@ def _string_member(name: str) -> Effects | None:
     if member.startswith("12_Alloc_hiderC") or short == "_M_data" and member.endswith("EPc"):
         b.add("store", None, "0", "1", size=8)
     elif short in ("_S_copy_chars", "_S_copy", "_S_move", "_S_assign"):
-        b.add("write", None, "0")
+        b.add("write", None, "0", what="text")
         b.add("read", None, "1")
     elif short == "_M_local_data":
         b.add("move", RESULT, "0", shift=Shift(INLINE))
@@ -750,18 +752,18 @@ def _string_member(name: str) -> Effects | None:
         b.add("read", None, "3")
     elif short in ("_M_capacity", "_M_length", "_M_set_length", "clear", "pop_back"):
         b.add("write", None, "0", size=STRING)
-        b.add("write", None, b.load("0"))
+        b.add("write", None, b.load("0"), what="text")
     elif short == "_M_create":
         b.add("write", None, "1", size=8)
-        b.add("new", RESULT, what="heap")
+        b.add("new", RESULT, what="text")
     elif short in ("_M_dispose", "_M_destroy") or re.match(r"D[012]Ev", member):
-        b.add("free", None, b.text("0"))
+        b.add("free", None, b.text("0"), what="text")
         b.add("write", None, "0", size=STRING)
     elif re.match(r"C[12]EOS4_", member):
         b.moved("0", "1")
     elif member.startswith("aSEOS4_"):
         old = b.text("0")
-        b.add("free", None, old)
+        b.add("free", None, old, what="text")
         b.moved("0", "1")
         b.add("store", None, "1", old, size=8)
         b.add("join", RESULT, "0")
@@ -861,6 +863,13 @@ def _lines() -> dict[str, str]:
                 raise ValueError(f"{name} is described twice")
             out[name] = text
     return out
+
+
+#: The virtual functions of library classes that a program derives from or makes objects of, in order.
+TABLES = {
+    "_ZTVNSt6thread6_StateE": "_ZNSt6thread6_StateD1Ev _ZNSt6thread6_StateD0Ev __cxa_pure_virtual",
+    "_ZTVSt11regex_error": "_ZNSt11regex_errorD1Ev _ZNSt11regex_errorD0Ev _ZNKSt13runtime_error4whatEv",
+}
 
 
 def by_rule(name: str) -> bool:

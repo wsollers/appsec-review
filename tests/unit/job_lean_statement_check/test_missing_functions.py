@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from appsec_review.jobs.job_lean_statement_check.sources import Code, for_assumption, for_entry, for_reported_input
+from appsec_review.lean.determination.inventory import CodeLines
 from appsec_review.lean.determination.proposition import FrozenProposition
 from tests.unit.job_lean_statement_check.scene import (
     BUFFER_SOURCE, SOURCE, buffer_target, code_of, finding, functions_in, target,
@@ -203,3 +204,17 @@ def test_a_reference_can_name_functions_after_their_file(tmp_path: Path) -> None
         excerpts, _ = for_assumption(code, replace(duty, source_refs=(text,)))
         shown = "\n".join(row.text for row in excerpts)
         assert ("int bounds(" in shown) is expected and "int other(" not in shown
+
+
+def test_code_of_a_function_outside_its_own_lines_is_shown_or_named(tmp_path: Path) -> None:
+    more = "    int size = 0; // " + "x" * 1500 + "\n"
+    first = SOURCE.count("\n") + 1
+    scene = target()
+    scene = replace(scene, functions=tuple(
+        replace(row, code_elsewhere=(CodeLines(PATH, first, first),)) if row.linkage_name == "parse" else row
+        for row in scene.functions))
+    for limit, fits in ((60_000, True), (1000, False)):
+        excerpts, omitted = for_entry(code_of(scene, tmp_path, SOURCE + more, limit), "parse")
+        assert any(row.start_line <= first <= row.end_line for row in excerpts) == fits
+        assert any(row.startswith("Code that parse, ") and f"({PATH}:{first}-{first}) did not fit" in row for row in omitted) != fits
+        assert not any("parse (" in row for row in omitted)

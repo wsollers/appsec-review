@@ -51,6 +51,7 @@ class Ground(StrEnum):
     """What kind of thing a decision rests on."""
 
     PROVED = "proved"
+    SEARCHED = "searched"
     JUDGED = "judged"
     DESCRIBED = "described"
     LIBRARY = "library"
@@ -303,6 +304,8 @@ class _View:
         """
         if use.support is AssumptionSupport.PROVED:
             return Ground.PROVED
+        if use.support is AssumptionSupport.SEARCHED or text is not None and text.searched:
+            return Ground.SEARCHED
         if self.manifest is not None and any(
                 body.outside is None and self._bundled(body.key) is None
                 for row in self.manifest.boundary_functions if use.assumption_id in row.assumption_ids
@@ -450,6 +453,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.COUNTEREXAMPLE_NOT_FROM_ENTRY: ReasonText(
         "The failure was seen only below an entry",
         "It happened when an inner function was called directly. Nothing shows that the program gets there."),
+    _R.EXCEPTION_MAY_BE_CAUGHT: ReasonText(
+        "The exception may be handled",
+        "The function throws on an allowed input. Nothing shows that this ends one of the programs."),
     _R.INPUT_LIMITS_NOT_ACCEPTED: ReasonText(
         "The input limits may be incomplete", "The failing input may be one that the program never passes."),
     _R.COUNTEREXAMPLE_OUTSIDE_CLAIM: ReasonText(

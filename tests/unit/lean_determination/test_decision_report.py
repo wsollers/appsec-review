@@ -19,7 +19,7 @@ from appsec_review.reporting.suite.lean_determination import Ground, LeanDecisio
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
 from tests.unit.job_lean_round_record.bench import Upstream, record
 
-from .examples import Target, claim, confirmed, freeze, refuted, sha
+from .examples import Target, claim, confirmed, freeze, refuted, searching, sha
 from .published import full_run, run_before, small_run
 from .runs import Decided, Run, make_run, no_contract
 
@@ -100,6 +100,16 @@ def test_a_refutation_shows_its_statement_and_each_kind_of_support() -> None:
         assert assumption in text.split("<summary>All 7 assumptions</summary>")[1]
     assert "A buffer never counts more than four packets. From contract `buffers`." in text
     assert "<summary>The statement in Lean</summary>" in text
+
+
+def test_what_a_search_of_the_programs_confirmed_is_shown_apart_from_what_an_agent_judged() -> None:
+    target = Target(**searching(("server", ())))
+    row = claim(target)
+    frozen = freeze(target, row)
+    run = make_run(target, (row,), (Decided(target, (refuted(target, row, frozen),), (frozen,)),), ())
+    basis = section(page(decisions(run)), "Refuted").split("**What it rests on**")[1].split("<details>")[0]
+    assert "- **Confirmed by a search of every program and of what it links:** 1 assumption.\n  - `limit:libc/no-hook`" in basis
+    assert "`limit:libc/no-hook`" not in basis.split("**Judged by an agent and not proved:**")[1].split("\n- ")[0]
 
 
 @pytest.mark.parametrize("names", [("AppsecReviewProof",), ("AppsecReviewProof.Decode", "AppsecReviewProof.Main")])

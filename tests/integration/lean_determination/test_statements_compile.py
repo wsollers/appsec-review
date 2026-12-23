@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -123,16 +124,47 @@ def Model.t.hollow.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) :
   Libc.memcpy out reply 8#64 none none (site 1)
   pure 0#32
 """, "[]"),
+    # Gives an object a larger buffer.
+    "regrown": ("""
+def Model.t.regrown.run (r : Ptr) : M Unit := do
+  let old ← loadPtr r 1 (site 0)
+  let new ← Libc.realloc old 32#64 (site 1)
+  storePtr r new 1 (site 2)
+""", "[]"),
+    # Moves an object to the end of a new buffer of its own.
+    "nested": ("""
+def Model.t.nested.run (r : Ptr) : M Ptr := do
+  let new ← Libc.malloc 24#64 (site 0)
+  let moved ← ptrAdd new 16 (site 1)
+  storePtr moved new 1 (site 2)
+  pure moved
+""", "[]"),
+    # Writes one byte through the pointer in an object.
+    "marked": ("""
+def Model.t.marked.run (r : Ptr) : M Unit := do
+  let p ← loadPtr r 1 (site 0)
+  storeInt 1 p 1#8 1 (site 1)
+""", "[]"),
+    # Releases the buffer of an object and keeps the pointer.
+    "emptied": ("""
+def Model.t.emptied.run (r : Ptr) : M Unit := do
+  let p ← loadPtr r 1 (site 0)
+  Libc.free p (site 1)
+""", "[]"),
     "ends": ("""
 def Model.t.ends.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) :=
   Libc.noreturn "assert_failed" (site 0)
 """, "[]"),
 }
+# An object of eight bytes that holds a pointer to the buffer it owns.
+BUFFER = ("writable(r, 8)", "from_malloc(ptr(r))", "writable(ptr(r), 16)", "separate(r, 8, ptr(r), 16)")
+APART = (*BUFFER, "different_objects(r, ptr(r))")
+MAYBE_GONE = "ptr(r) = null ∨ dangling(ptr(r)) ∨ writable(ptr(r), 1)"
 EVERY_FACT = " ∧ ".join((
     "readable(p, 1)", "writable(p, 1)", "initialized(p, 1)", "plain(p, 1)", "aligned(p, 4)", "terminated(p)",
     "strlen(p) < 9", *(f"{kind}{size}(p) > 0" for kind in "ui" for size in (8, 16, 32, 64)), "ptr(p) ≠ null",
-    "same(p, out, 4)", "separate(p, 1, out, 1)", "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)",
-    "lacks(p, 0x25)", "from_heap(p)", "from_new_array(out + 4 - n.toInt)"))
+    "same(p, out, 4)", "separate(p, 1, out, 1)", "different_objects(ptr(p), p)", "dangling(ptr(p))",
+    "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)", "lacks(p, 0x25)", "from_heap(p)", "from_new_array(out + 4 - n.toInt)"))
 TWO = (("token", "const void *", "Ptr"), ("want", "const void *", "Ptr"))
 FUELED = (("fuel", "", "Nat"), *COPY)
 THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
@@ -140,12 +172,27 @@ REJECTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", para
 STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
 ASSERTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", model="Model.t.asserts").ending("assert_failed")
 MARKS = Scene.of("n.toNat > 0", "plain(p, n.toNat)", "writable(out, 1)", model="Model.t.marks").ending("assert_failed")
+NESTS = Scene.of("readable(r, 1)", "allocations_succeed", parameters=(("r", "reader *", "Ptr"),), result="Ptr",
+                 model="Model.t.nested")
 HOLLOW = Scene.of("writable(out, 8)", model="Model.t.hollow")
 LEFT = "distance(ptr(r), ptr(r + 8))"
 
 
-def reader(*needs: str) -> Scene:
-    return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model="Model.t.next")
+SIZE = "u8(r + 2 + i)"
+
+
+def reader(*needs: str, model: str = "Model.t.next") -> Scene:
+    return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model=model)
+
+
+def stored(fact: str, model: str) -> LeanStatement:
+    """A function that gets the object keeps a fact about the pointer in it."""
+    scene = reader(f"writable(r, 8) ∧ ({fact})", model=model)
+    function = scene.manifest.function("parse")
+    assert function is not None and FACT.keepers is not None
+    keepers = replace(FACT.keepers, established_by=(), kept_by=("parse",), wordings=())
+    return render_statement(fact_question(
+        replace(FACT, lean_expr=f"writable(r, 8) ∧ ({fact})", keepers=keepers), function, scene.contract, scene.manifest))
 
 
 def unseen(apart: str) -> LeanStatement:
@@ -224,6 +271,18 @@ STATEMENTS = {
                       "total(i, 4, u8(r + 20 * i) if u8(r + 20 * i + 1) = 0 ∧ i > 0) = 1").statement(NO_UB),
     "SUMMED": Scene.of(*NEEDS, model="Model.t.checked").statement(
         ensures("result.toInt ≥ 0 → total(i, 2, u8(out + i) if i < result.toNat) = old(total(i, 2, u8(p + 2 + i)))")),
+    "ROW": reader(f"chained(i, u8(r), 2, {SIZE})").statement(NO_UB),
+    "NOROW": reader(f"¬chained(i, u8(r), 2, {SIZE})").statement(NO_UB),
+    "NINES": reader(f"chained(i, u8(r), 2, {SIZE}, u8(r + 1 + i) = 9)").statement(NO_UB),
+    "OTHERS": reader(f"¬chained(i, u8(r), 2, {SIZE}, u8(r + 1 + i) = 9)").statement(NO_UB),
+    "SIGNED": reader("chained(i, i8(r), 1, i8(r + 1 + i))").statement(NO_UB),
+    "ENTRIES": Scene.of(*NEEDS, model="Model.t.checked").statement(
+        ensures("result.toInt ≥ 0 → chained(i, result.toNat, 1, u8(out + i), u8(out + i) = 1 → result.toNat = 3)")),
+    "RING": reader("chained(i, distance(ptr(r), ptr(r + 8)), 24, i32(ptr(r) + i + 20), aligned(ptr(r) + i, 8) ∧ "
+                   "ptr(ptr(r) + i + 8) = ptr(r) + i + i32(ptr(r) + i + 20) ∧ "
+                   "(i32(ptr(r) + i + 16) = 0 → plain(ptr(r) + i + 24, 1)))").statement(NO_UB),
+    "TALL": reader(*("chained(i, u8(r), 20, u8(r + i), " + " ∧ ".join(
+        f"u8(r + i + {number}) {sign}" for number in range(1, 20)) + ")" for sign in ("< 99", "> 7"))).statement(NO_UB),
     "ENDSNOT": ASSERTS.statement(NO_UB),
     "ENDS": ASSERTS.statement(STOPS),
     "ENDSTOO": ASSERTS.statement(replace(STOPS, may_throw=True)),
@@ -241,11 +300,19 @@ STATEMENTS = {
         needs=(), model_symbol="Model.t.unchecked.run").statement(NO_UB),
     "UNSEEN": unseen("separate(object, 4, out, 1)"),
     "TOUCHED": unseen("object ≠ out"),
+    "OPEN": stored(MAYBE_GONE, "Model.t.marked"),
+    "CLOSED": reader(f"writable(r, 8) ∧ ({MAYBE_GONE})", model="Model.t.marked").statement(NO_UB),
+    "LIVE": stored("writable(ptr(r), 1)", "Model.t.emptied"),
+    "GONE": stored(MAYBE_GONE, "Model.t.emptied"),
+    "REGROWN": reader(*APART, "allocations_succeed", model="Model.t.regrown").statement(ensures(" ∧ ".join(APART))),
+    "OVERLOOKED": reader(*BUFFER, "allocations_succeed", model="Model.t.regrown").statement(ensures(" ∧ ".join(BUFFER))),
+    "NESTED": NESTS.statement(ensures(" ∧ ".join(APART).replace("(r", "(result"))),
+    "NESTEDTOO": NESTS.statement(ensures(" ∧ ".join(BUFFER).replace("(r", "(result"))),
     "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
 set_option maxRecDepth 10000
-open CxxModel
+open CxxModel Determination
 def bytes (l : List Nat) (k : Kind := .malloc) : Block :=
   { kind := k, data := (l.map fun b => Byte.val (BitVec.ofNat 8 b)).toArray }
 def mem (bs : List Block) (g : List (String × Block) := []) : Mem := { dyn := bs.toArray, glob := g }
@@ -340,6 +407,45 @@ example : ¬ NOTNEG.Allowed (ends (P 1 (-1)) (P 1 1)) (P 0) := by decide
 example : ¬ NOTNEG.Allowed (ends .null (P 1 1)) (P 0) := by decide
 example : ¬ NOTNEG.Allowed (ends .null .null) (P 0) := by decide
 
+-- An object can lie behind the part of its buffer that it uses. Then a larger buffer releases the object too.
+def within : Mem := mem [{ kind := .malloc, data := (List.replicate 16 Byte.undef ++ ptrBytes (P 0)).toArray }]
+def nextTo : Mem := mem [bytes (List.replicate 16 7), { kind := .new, data := (ptrBytes (P 0)).toArray }]
+example : ¬ OVERLOOKED.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h within (P 0 16) (by decide)
+  exact absurd h (by simp only [OVERLOOKED.Holds, OVERLOOKED.outcome]; decide)
+example : ¬ REGROWN.Allowed within (P 0 16) := by decide
+example : REGROWN.Allowed nextTo (P 1) := by decide
+example : REGROWN.Holds 0 nextTo (P 1) := by decide
+
+-- A function that puts an object into its own buffer keeps the ranges apart, but not the objects.
+example : NESTED.Allowed nextTo (P 1) := by decide
+example : NESTEDTOO.Holds 0 nextTo (P 1) := by decide
+example : ¬ NESTED.Holds 0 nextTo (P 1) := by decide
+
+-- A contract can say that a stored pointer may be dangling. A use of it is an error, but does not break the fact.
+def released (l : Bool) (n : Nat) : Mem :=
+  mem [{ kind := .malloc, live := l, data := (List.replicate n .undef).toArray }, { kind := .new, data := (ptrBytes (P 0)).toArray }]
+example : OPEN.Allowed (released false 1) (P 1) ∧ OPEN.Holds 0 (released false 1) (P 1) := by decide
+example : CLOSED.Allowed (released false 1) (P 1) ∧ ¬ CLOSED.Holds 0 (released false 1) (P 1) := by decide
+example : OPEN.Holds 0 (released true 1) (P 1) ∧ CLOSED.Holds 0 (released true 1) (P 1) := by decide
+
+-- Null and the end of the buffer are other errors, and they do count against it.
+def zero : Mem := mem [bytes [0, 0, 0, 0, 0, 0, 0, 0]]
+example : OPEN.Allowed zero (P 0) ∧ ¬ OPEN.Holds 0 zero (P 0) := by decide
+example : ¬ OPEN.Allowed (released true 0) (P 1) ∧ ¬ OPEN.Holds 0 (released true 0) (P 1) := by decide
+
+-- A function that leaves the pointer dangling breaks the fact that there is a buffer. Only the longer list is kept.
+example : LIVE.Allowed (released true 1) (P 1) ∧ ¬ LIVE.Holds 0 (released true 1) (P 1) := by decide
+example : GONE.Holds 0 (released true 1) (P 1) := by decide
+example : ¬ GONE.Holds 0 (released false 1) (P 1) := by decide
+example : dangling' zero .null = false ∧ dangling' zero (P 3) = false ∧ dangling' (released false 1) (P 0 9) = true := by
+  decide
+
+-- A null pointer points into no object. A released one keeps the object it came from.
+example : differentObjects' .null (P 0) = true ∧ differentObjects' (P 0) .null = true := by decide
+example : differentObjects' (P 0) (P 0 8) = false ∧ differentObjects' (P 0) (P 1) = true := by decide
+
 -- A string lacks a byte only if it ends, and what follows its end does not count.
 example : LACKS.Allowed (mem [bytes [36, 38, 0, 37]]) (P 0) := by decide
 example : LACKS.Allowed (mem [bytes [37, 0]]) (P 0 1) := by decide
@@ -367,10 +473,10 @@ example : KEPT.verdict zeros (bytes [1, 0, 0, 0, 0, 0, 0, 0]) = (true, false) :=
 example : (KEPT.verdict open8 zeros).1 = false ∧ (KEPT.verdict zeros open8).1 = false := by decide
 
 -- An object is new if the memory before the call does not have it.
-example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1) = true := by decide
-example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1 1) = false := by decide
-example : NEW.created' (mem [bytes [1]]) (mem [bytes [1], { bytes [2] .malloc with live := false }]) (P 1) = false := by decide
-example : ∀ p ∈ [P 0, P 2, .null, .loc (.glob "c") 0], NEW.created' (mem [bytes [1]]) (mem [bytes [1], bytes [2]]) p = false := by
+example : created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1) = true := by decide
+example : created' (mem [bytes [1]]) (mem [bytes [1], bytes [2] .malloc]) (P 1 1) = false := by decide
+example : created' (mem [bytes [1]]) (mem [bytes [1], { bytes [2] .malloc with live := false }]) (P 1) = false := by decide
+example : ∀ p ∈ [P 0, P 2, .null, .loc (.glob "c") 0], created' (mem [bytes [1]]) (mem [bytes [1], bytes [2]]) p = false := by
   decide
 
 -- Any live object from the heap counts, but only its first byte does.
@@ -387,8 +493,8 @@ example : TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0, 8]]) (P 0) := by decide
 example : ¬ TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0]]) (P 0) := by decide
 example : ¬ TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0, 9]]) (P 0) := by decide
 example : ¬ TABLE.Allowed (mem [bytes [3, 9, 0, 8, 0, 8]]) (P 0) := by decide
-example (m : Mem) (r : Ptr) (h : TABLE.Allowed m r) (two : (TABLE.number' m r 1).getD 0 = 2) :
-    ((TABLE.number' m (TABLE.moved' (TABLE.moved' r 1) 2) 1).getD 0 : Int) < 9 := h.2.2.2 1 (by decide) (by omega)
+example (m : Mem) (r : Ptr) (h : TABLE.Allowed m r) (two : (number' m r 1).getD 0 = 2) :
+    ((number' m (moved' (moved' r 1) 2) 1).getD 0 : Int) < 9 := h.2.2.2 1 (by decide) (by omega)
 example : EACH.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
 example : EACH.Occurs 0 0 real (P 0) 4#64 (P 1) 3#64 := by decide
 example : ¬ EACH.Occurs 0 0 (mem [bytes [0, 0], bytes [0]] tab) (P 0) 2#64 (P 1) 1#64 := by decide
@@ -400,7 +506,7 @@ example : GRID.Allowed (mem [bytes [0, 1, 1, 2, 2, 3]]) (P 0) := by decide
 example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2, 4]]) (P 0) := by decide
 example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2]]) (P 0) := by decide
 example (m : Mem) (r : Ptr) (h : HUGE.Allowed m r) :
-    ((HUGE.number' m (HUGE.moved' (HUGE.moved' r (16 * (127 : Nat))) (15 : Nat)) 1).getD 0 : Int) = 1 :=
+    ((number' m (moved' (moved' r (16 * (127 : Nat))) (15 : Nat)) 1).getD 0 : Int) = 1 :=
   h.2.2.2 127 (by decide) 15 (by decide)
 
 -- A sum is exact, counts only what its condition selects, and needs only those numbers.
@@ -418,11 +524,61 @@ example : ¬ SUMSUM.Allowed (mem [bytes [200, 200, 111, 2, 255, 255]]) (P 0) := 
 example : SUMLONG.Allowed (mem [bytes (List.replicate 60 0 ++ [1] ++ List.replicate 19 0)]) (P 0) := by decide
 example : ¬ SUMLONG.Allowed (mem [bytes (List.replicate 60 0 ++ [1, 1] ++ List.replicate 18 0)]) (P 0) := by decide
 example : SUMMED.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
-example (m : Mem) (r : Ptr) (h : SUMIF.Allowed m r) (one : (SUMIF.number' m r 1).getD 0 = 1) :
-    ((SUMIF.number' m (SUMIF.moved' (SUMIF.moved' r 1) 0) 1).getD 0 : Int) ≤ 300 := by
-  simpa [SUMIF.total', one] using h.2.2.2
+example (m : Mem) (r : Ptr) (h : SUMIF.Allowed m r) (one : (number' m r 1).getD 0 = 1) :
+    ((number' m (moved' (moved' r 1) 0) 1).getD 0 : Int) ≤ 300 := by
+  simpa [total', one] using h.2.2.2
 example (m : Mem) (r : Ptr) (h : SUMMANY.Allowed m r) :
-    SUMMANY.total' 256 (fun i => ((SUMMANY.number' m (SUMMANY.moved' r i) 1).getD 0 : Int)) ≤ 256 := h.2.2.2
+    total' 256 (fun i => ((number' m (moved' r i) 1).getD 0 : Int)) ≤ 256 := h.2.2.2
+
+-- Entries fill the range exactly. Each has at least its fixed part, and what is read of each has to be there.
+example : ROW.Allowed (mem [bytes [0]]) (P 0) ∧ ROW.Allowed (mem [bytes [5, 9, 2, 9, 3, 0]]) (P 0) := by decide
+example : ∀ l ∈ [[2, 9, 0], [3, 9, 1, 2, 0], [4, 9, 2, 9, 3, 0], [6, 9, 2, 9, 3, 0, 0], [4, 9, 2], []],
+    ¬ ROW.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[2, 9, 0], [3, 9, 1, 2, 0], [4, 9, 2, 9, 3, 0], [6, 9, 2, 9, 3, 0, 0]],
+    NOROW.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[0], [5, 9, 2, 9, 3, 0], [4, 9, 2], []], ¬ NOROW.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[255], [254, 1, 1], [3, 1, 255, 1], [128, 1]], ¬ SIGNED.Allowed (mem [bytes l]) (P 0) := by decide
+example : SIGNED.Allowed (mem [bytes [3, 1, 2, 0]]) (P 0) := by decide
+
+-- The condition holds for every entry. Only entries that are reached have to be there.
+example : NINES.Allowed (mem [bytes [0]]) (P 0) ∧ NINES.Allowed (mem [bytes [5, 9, 2, 9, 3, 0]]) (P 0) := by decide
+example : ∀ l ∈ [[5, 8, 2, 9, 3, 0], [5, 9, 2, 8, 3, 0], [4, 9, 2, 9, 3, 0]], ¬ NINES.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[5, 8, 2, 9, 3, 0], [5, 9, 2, 8, 3, 0], [4, 9, 2, 9, 3, 0]], OTHERS.Allowed (mem [bytes l]) (P 0) := by decide
+example : ∀ l ∈ [[0], [5, 9, 2, 9, 3, 0], [4, 9, 2]], ¬ OTHERS.Allowed (mem [bytes l]) (P 0) := by decide
+
+-- It can be said of what a function wrote, and each part of it has to occur.
+def filled (l : List Nat) : Mem := mem [bytes (l.length :: 0 :: l), bytes [0, 0, 0]] tab
+example : ENTRIES.Holds 0 (filled [1, 2, 0]) (P 0) 5#64 (P 1) 3#64 := by decide
+example : ¬ ENTRIES.Holds 0 (filled [1, 1, 2]) (P 0) 5#64 (P 1) 3#64 := by decide
+example : ¬ ENTRIES.Holds 0 (filled [1, 1]) (P 0) 4#64 (P 1) 3#64 := by decide
+example : ENTRIES.situations = 3 := rfl
+example : (List.range 3).map (fun i => decide (ENTRIES.Occurs i 0 (filled [1, 2, 0]) (P 0) 5#64 (P 1) 3#64)) = [true, true, true] := by
+  decide
+example : ¬ ENTRIES.Occurs 1 0 (filled []) (P 0) 2#64 (P 1) 3#64 ∧ ¬ ENTRIES.Occurs 2 0 (filled [2, 0]) (P 0) 4#64 (P 1) 3#64 := by
+  decide
+
+-- Entries with pointers and a header, as in a ring buffer.
+def entry (next : Ptr) (free size : Nat) : List Byte :=
+  List.replicate 8 .undef ++ ptrBytes next ++ (bytes [free, 0, 0, 0, size, 0, 0, 0]).data.toList ++ List.replicate (size - 24) (.val 5)
+def ring (l : List Byte) (last : Int := l.length) : Mem :=
+  mem [{ kind := .new, data := (ptrBytes (P 1) ++ ptrBytes (P 1 last)).toArray }, { kind := .malloc, data := l.toArray }]
+example : RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 56) 1 24)) (P 0) := by decide
+example : RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 56) 1 24) 32) (P 0) := by decide
+example : ¬ RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 56) 1 24) 40) (P 0) := by decide
+example : ¬ RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 48) 1 24)) (P 0) := by decide
+example : ¬ RING.Allowed (ring (entry (P 1 32) 0 32 ++ entry (P 1 56) 0 24)) (P 0) := by decide
+
+-- A long condition and many entries can still be run.
+example : TALL.Allowed (mem [bytes (20 :: List.replicate 19 8)]) (P 0) := by decide
+example : ¬ TALL.Allowed (mem [bytes (20 :: List.replicate 18 8 ++ [99])]) (P 0) := by decide
+example : ¬ TALL.Allowed (mem [bytes (20 :: List.replicate 18 8 ++ [7])]) (P 0) := by decide
+def many : Mem := mem [{ kind := .malloc, data := (Array.range 1048560).map fun i => .val (if i % 24 = 20 then 24 else 0) }]
+def steps (n low : Int) : Bool :=
+  let size (i : Nat) : Int := (number' many (moved' (P 0) (i + 20)) 4).getD 0
+  chained' n low size (fun _ => true) && chainThere' n low size (fun i => (number' many (moved' (P 0) (i + 20)) 4).isSome)
+#guard steps 1048560 24
+#guard !steps 1048559 24
+#guard !steps 1048560 25
 
 -- Its negation needs one index, and each of them can be the one that matters.
 example : ANY.Holds 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
@@ -536,9 +692,9 @@ def compiled(tmp_path: Path, models: Mapping[str, tuple[str, str]], statements: 
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
     build.add({f"Model.t.{name}": HEAD.replace("NAME", name).replace("GLOBALS", constants)
                + body.replace("(site ", f"(Model.t.{name}.site ") for name, (body, constants) in models.items()})
-    build.add({row.module: row.source for row in statements.values()})
+    build.add({name: source for row in statements.values() for name, source in row.sources.items()})
     for name, row in statements.items():
-        verdicts = verdicts.replace(f"{name}.", f"{row.module}.")
+        verdicts = re.sub(rf"\b{name}\.", f"{row.module}.", verdicts)
     build.add({"Verdicts": "".join(f"import {row.module}\n" for row in statements.values()) + verdicts})
     return build.compile([*(row.module for row in statements.values()), "Verdicts"])
 

@@ -1,0 +1,240 @@
+"""Which functions can change what a fact about an object says.
+
+A fact such as ``ptr(this_) = null ∨ from_malloc(ptr(this_))`` speaks of memory that is reached from
+the parameters of the functions which keep it. ``Changes`` looks up which objects those parameters
+can lead to in the whole program, follows the expression to the bytes it reads, and names every
+function that can write those bytes, release them or create such an object.
+
+It answers for all objects that can reach one of the listed functions. An object that never gets
+there is not one the fact is used for.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from math import gcd
+
+from ..determination.expressions import ERRNO, Scope, Term, condition, function_names
+from .leanprint import lean_type
+from .llir import Function, Module, Type
+from .objects import WORD, Access, Objects, Thing
+from .pointers import ANYWHERE, INLINE, STRING, ZERO, Shift, shift
+from .translate import RESERVED, ident, scalar
+
+#: Facts about what the bytes hold. All others are about the allocation, which only a release changes.
+CONTENTS = {"initialized", "plain", "terminated", "strlen", "lacks", "same", "ptr"}
+#: More bytes than this are treated as everything up to the end of the object.
+FAR = 1 << 40
+
+Places = set[tuple[Thing, Shift]]
+
+
+@dataclass(frozen=True)
+class Listed:
+    """A function that keeps a fact, and the fact in the words of its parameters."""
+
+    key: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Region:
+    """Bytes a fact speaks of. ``contents`` is false if only their being there matters."""
+
+    thing: Thing
+    at: Shift
+    size: int | None
+    contents: bool
+
+    def meets(self, a: Access) -> bool:
+        if a.op == "free":
+            return self.thing.kind == "heap" and a.at.meets(1, ZERO, 1)
+        return self.contents and a.at.meets(a.size, self.at, self.size)
+
+
+@dataclass
+class Found:
+    regions: set[Region] = field(default_factory=set)
+    #: What each function can do to them: ``write``, ``release``, ``create``.
+    changes: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    #: Functions that could not be followed, with the reasons.
+    unclear: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    #: Functions that can get an address in one of the objects.
+    holders: set[str] = field(default_factory=set)
+    #: Listed functions that no object reaches.
+    unreached: list[str] = field(default_factory=list)
+
+    @property
+    def things(self) -> set[Thing]:
+        return {r.thing for r in self.regions}
+
+
+def parameters(fn: Function) -> tuple[tuple[str, str], ...]:
+    """Names and types as the model gives them, one for each parameter of the compiled function."""
+    used: set[str] = set()
+    out = []
+    for p in fn.params:
+        base = ident((p.name or "arg").removesuffix(".coerce"))
+        if base in RESERVED:
+            base += "_"
+        name, k = base, 1
+        while name in used:
+            k += 1
+            name = f"{base}_{k}"
+        used.add(name)
+        out.append((name, lean_type(scalar(p.ty))))
+    return tuple(out)
+
+
+def result_type(module: Module, ty: Type) -> str:
+    """The type of a returned value as the model gives it. A small object comes back as two values."""
+    whole = module.expand(ty)
+    if whole[0] == "struct":
+        return lean_type(tuple(scalar(part) for part in whole[2]))
+    if whole[0] == "array":
+        return lean_type((scalar(whole[2]),) * whole[1])
+    return lean_type(scalar(ty))
+
+
+class Changes:
+    def __init__(self, objects: Objects) -> None:
+        self.objects = objects
+        self.accesses = objects.index()
+        self.blind = objects.blind()
+        self.held: dict[Thing, set[str]] = defaultdict(set)
+        for i in objects.instances.values():
+            for n in range(i.base, i.base + len(i.code.names)):
+                for p in objects.leads(n):
+                    self.held[objects.places[p][0]].add(i.owner)
+
+    def about(self, listed: Iterable[Listed]) -> Found:
+        out = Found()
+        for row in listed:
+            look = _Look(self.objects, row)
+            look.at(look.term)
+            if not look.reached:
+                out.unreached.append(row.key)
+            out.regions |= look.regions
+        things = out.things
+        changes = {t: self.accesses[t] for t in things}
+        for r in out.regions:
+            for a, users in changes[r.thing].items():
+                if r.meets(a):
+                    for function, _ in users:
+                        out.changes[function].add("release" if a.op == "free" else "write")
+        for thing in things:
+            if thing.owner:
+                out.changes[thing.owner].add("create")
+            for t in (thing, *thing.texts.values()):
+                out.holders |= self.held[t].union(*(self.held[g] for g in t.groups))
+        for function, reasons in self.blind.items():
+            out.unclear[function] |= reasons
+        if any(t.escaped or t.kind == "library" for t in things):
+            for function, reasons in self.objects.lost.items():
+                out.unclear[function] |= reasons
+        return out
+
+
+class _Look:
+    """The bytes that one listed function's words speak of."""
+
+    def __init__(self, objects: Objects, listed: Listed) -> None:
+        self.o, self.key = objects, listed.key
+        unit, name = objects.program.by_key[listed.key]
+        module = objects.program.digests[unit].m
+        fn = module.function(name)
+        types = parameters(fn)
+        self.index: Mapping[str, int] = {n: k for k, (n, _) in enumerate(types)}
+        returned = result_type(module, fn.ret) if "result" in listed.text else None
+        self.term = condition(listed.text, Scope(
+            types, returned, variables=None, functions=function_names(listed.text)))
+        self.regions: set[Region] = set()
+        self.reached = False
+
+    def at(self, t: Term) -> None:
+        """Note what a condition or number reads."""
+        if t.op == "fact":
+            self.fact(t)
+        for x in t.args:
+            self.at(x)
+
+    def fact(self, t: Term) -> None:
+        contents = t.name in CONTENTS or t.name[:1] in "ui" and t.name[1:].isdigit()
+        if t.name == "ptr":
+            self.region(t.args[0], WORD, True)
+        elif contents and t.name[1:].isdigit():
+            self.region(t.args[0], int(t.name[1:]) // 8, True)
+        elif t.name in ("terminated", "strlen", "lacks"):
+            self.region(t.args[0], None, True)
+        elif t.name == "same":
+            for p in t.args[:2]:
+                self.region(p, _most(t.args[2]), True)
+        elif t.name == "separate":
+            for p, n in ((t.args[0], t.args[1]), (t.args[2], t.args[3])):
+                self.region(p, _most(n), False)
+        elif t.name in ("initialized", "plain", "readable", "writable"):
+            self.region(t.args[0], _most(t.args[1]), contents)
+        else:
+            for p in t.args:
+                if p.sort.name == "POINTER":
+                    self.region(p, 1, False)
+
+    def region(self, p: Term, size: int | None, contents: bool) -> None:
+        for thing, at in self.places(p):
+            if thing.kind in ("constant", "function", "versions"):
+                continue
+            most = size
+            if thing.parent is not None:
+                # The text of a string in the string itself: it ends where its buffer ends.
+                thing, at, most = thing.parent, at.plus(thing.start), min(size or STRING, STRING - INLINE)
+            self.regions.add(Region(thing, at, most, contents))
+
+    def places(self, p: Term) -> Places:
+        """What a pointer can lead to."""
+        if p.op == "parameter":
+            found = self.o.argument(self.key, self.index[p.name])
+        elif p.op == "result":
+            found = self.o.returned(self.key)
+        elif p.op == "null":
+            return set()
+        elif p.op == "variable" and p.name != ERRNO:
+            self.reached = True
+            return {(self.o.variable(p.name), ZERO)}
+        elif p.op in ("move+", "move-"):
+            by = _shift(p.args[1])
+            if p.op == "move-":
+                by = shift(-by.at, by.every)
+            return {(thing, at.plus(by)) for thing, at in self.places(p.args[0])}
+        elif p.op == "fact" and p.name == "ptr":
+            found = set()
+            for thing, at in self.places(p.args[0]):
+                found |= self.o.held(thing, at)
+                if thing.kind == "library":
+                    found.add(self.o.place(thing, ANYWHERE))
+        else:
+            raise ValueError(f"cannot follow the pointer {p.op}")
+        out = {self.o.places[k] for k in found}
+        self.reached |= bool(out)
+        return out
+
+
+def _shift(n: Term) -> Shift:
+    """All values a number can have, as distances."""
+    if n.op == "number":
+        return Shift(n.value)
+    if n.op == "index":
+        return Shift(0, 1) if n.high else ZERO
+    if n.op in ("+", "-"):
+        a, b = (_shift(x) for x in n.args)
+        return a.plus(b if n.op == "+" else shift(-b.at, b.every))
+    if n.op == "*":
+        a, b = (_shift(x) for x in n.args)
+        return shift(a.at * b.at, gcd(a.at * b.every, b.at * a.every, a.every * b.every))
+    return ANYWHERE
+
+
+def _most(n: Term) -> int | None:
+    """The largest size a number can have, or None if that says nothing."""
+    return None if n.high is None or n.high > FAR else max(n.high, 1)

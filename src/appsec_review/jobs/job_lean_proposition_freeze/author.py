@@ -12,7 +12,7 @@ from appsec_review.lean.determination import failures
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import Precondition
-from appsec_review.lean.determination.expressions import EVERY, FACTS, TOTAL, Sort
+from appsec_review.lean.determination.expressions import CHAINED, EVERY, FACTS, TOTAL, Sort
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import Property, used_assumptions
 from appsec_review.lean.determination.render import read_question
@@ -96,16 +96,26 @@ def _function(function_id: str, others: Iterable[str], component: Component) -> 
     }
 
 
-def memory_facts() -> list[dict[str, Any]]:
-    """What an expression may say about memory, taken from the statement library itself."""
+def memory_facts(functions: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """What an expression may say about memory, taken from the statement library itself.
+
+    ``functions`` are the names that ``is_function`` can have. Without one, the fact cannot be used."""
     rows = []
     for name, fact in FACTS.items():
+        if name == "is_function":
+            if functions:
+                rows.append({"write": 'is_function(p, "name", ...)', "gives": fact.gives.value, "means": fact.means,
+                             "names": list(functions)})
+            continue
+        if Sort.REAL in fact.takes:
+            continue  # No function that a claim is about has a double.
         letters = {Sort.POINTER: iter("pq"), Sort.NUMBER: iter("k" if name == "aligned" else "nk")}
         names = [next(letters[sort]) for sort in fact.takes]
         rows.append({"write": f"{name}({', '.join(names)})", "gives": fact.gives.value, "means": fact.means,
                      **({"only_after_the_call": True} if fact.after_only else {})})
     return [*rows, {"write": "every(i, n, C)", "gives": Sort.CONDITION.value, "means": EVERY},
-            {"write": "total(i, n, E) or total(i, n, E if C)", "gives": Sort.NUMBER.value, "means": TOTAL}]
+            {"write": "total(i, n, E) or total(i, n, E if C)", "gives": Sort.NUMBER.value, "means": TOTAL},
+            {"write": "chained(i, n, k, E) or chained(i, n, k, E, C)", "gives": Sort.CONDITION.value, "means": CHAINED}]
 
 
 def describe_question(claim: Claim, component: Component, functions: Mapping[str, tuple[str, ...]],
@@ -137,7 +147,7 @@ def describe_question(claim: Claim, component: Component, functions: Mapping[str
         "assumptions": [{"assumption_id": item, "kind": named[item].kind.value, "statement": named[item].statement,
                          **({"formal_text": named[item].lean_expr} if named[item].lean_expr else {})}
                         for item in used if item in named],
-        "memory_facts": memory_facts(),
+        "memory_facts": memory_facts(manifest.function_names),
         "source": [plain(row) for row in shown.excerpts],
         "source_not_shown": list(shown.omitted),
         **({} if shown.excerpts else {"generated_lean": {

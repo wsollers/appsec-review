@@ -8,7 +8,8 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.expressions import Scope, condition, situations, truth
+from appsec_review.lean.determination.expressions import Scope, condition, show, situations, truth
+from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.render import NotRendered
@@ -55,6 +56,7 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("result.toNat < n.toNat < cap.toNat", "chained"),
     ("p < out ∧ result.toNat = 1", "pointers"),
     ("distance(ptr(p), ptr(p) + 4) = 4", "fixed"),
+    ("different_objects(p, p + 4)", "never point into different ones"),
     ("distance(old(ptr(p)), out) = 0", "write old(distance(ptr(p), out))"),
     ("lacks(out, 0)", "from 1 to 255"),
     ("lacks(out, 256)", "from 1 to 255"),
@@ -80,15 +82,33 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("total(i, 4, u8(out + i)) ≤ 1020", "always true"),
     ("total(i, 4, i32(out + 4 * i) if result.toNat > i) > 8589934588", "never true"),
     ("total(i, 4, u8(out + i) if result.toNat > i) ≥ 0", "always true"),
+    ("chained(i, 0, 4, u32(out + i))", "never more than 0"),
+    ("chained(i, 0 - n.toNat, 4, u32(out + i))", "never more than 0"),
+    ("chained(i, result.toNat, n.toNat, u32(out + i))", "has to be written as a number"),
+    ("chained(i, result.toNat, 0, u32(out + i))", "at least 1"),
+    ("chained(n, result.toNat, 4, u32(out + n))", "n already has a meaning"),
+    ("chained(i, i, 4, u32(out + i))", "i is not a parameter"),
+    ("chained(i, result.toNat, 4, u32(out + i)) ∧ i = 0", "i is not a parameter"),
+    ("chained(i, result.toNat, 4, u32(out))", "does not use i"),
+    ("chained(i, result.toNat, 4, i + 4)", "reads no memory"),
+    ("chained(i, result.toNat, 256, u8(out + i))", "never as much as 256"),
+    ("chained(i, result.toNat, 1, u8(out + i), u8(out + i) < 256)", "always true"),
+    ("chained(i, result.toNat, 1, u8(out + i), i < 0)", "never true"),
+    ("chained(i, result.toNat, 1, u8(out + i), 1)", "a condition is needed"),
 ], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
         "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
         "input-only", "impossible-case", "chain", "pointer-order", "distance-from-one-pointer",
+        "different-objects-from-one-pointer",
         "distance-fixed-before-the-call", "lacks-the-end", "lacks-no-byte", "lacks-an-unknown-byte",
         "every-of-none", "every-of-an-unknown-number", "every-too-often", "every-without-its-index",
         "every-named-like-a-parameter", "index-outside-its-every", "every-always-true", "every-false-for-one-index",
         "too-many-ways", "sum-of-an-unknown-number", "sum-too-often", "sum-without-its-index", "sum-of-constants",
         "sum-of-conditions", "sum-if-always", "sum-if-never", "sum-if-memory-is-there", "sum-if-pointers-are-equal",
-        "sum-below-its-maximum", "sum-over-its-maximum", "sum-of-nothing-is-zero"])
+        "sum-below-its-maximum", "sum-over-its-maximum", "sum-of-nothing-is-zero",
+        "entries-in-nothing", "entries-in-less-than-nothing", "entry-of-an-unknown-smallest-size", "entry-of-no-size",
+        "entry-named-like-a-parameter", "end-that-depends-on-the-entry", "entry-outside-its-condition", "same-entry-each-time",
+        "entries-without-memory", "entry-never-large-enough", "entry-condition-always-true", "entry-condition-never-true",
+        "entry-condition-is-a-number"])
 def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(*NEEDS).statement(ensures(text))
@@ -163,7 +183,7 @@ def test_only_a_normal_return_can_meet_a_statement(asked: Property) -> None:
     So no statement may ask for the absence of one kind of fault. Every outcome that the support
     library has, apart from a normal return, makes ``Holds`` false.
     """
-    source = Scene.of(*NEEDS).statement(asked).source
+    source = with_definitions(Scene.of(*NEEDS).statement(asked))
     assert "| .ok r a => q r a\n  | _ => False" in definition(source, "returned'")
     assert definition(source, "Holds").endswith("returned' (outcome fuel' mem' p n out cap) (Claimed mem' p n out cap)")
     assert definition(source, "statement").endswith(
@@ -200,6 +220,15 @@ def test_each_condition_of_a_long_statement_has_its_own_definition() -> None:
     assert "≤ (20 : Int)" in long.split("def Allowed1 (")[1].split("instance")[0]
 
 
+def test_a_repeated_condition_is_long_sooner() -> None:
+    """Lean gives up on 150 parts for each index, but not on as many that are said once."""
+    body = " ∧ ".join(f"i32(p + 64 * i + {4 * number}) ≤ {number}" for number in range(13))
+    once, every = (Scene.of(row).statement(NO_UB).source for row in (
+        body.replace("i32(p + 64 * i", "i32(p + 64 * 3"), f"every(i, 8, {body})"))
+    assert "instDecidableAnd" not in once
+    assert "Nat.decidableBallLT" in every and "def Allowed0 (" in every
+
+
 def test_a_string_that_does_not_end_neither_has_nor_lacks_a_byte() -> None:
     allowed = definition(Scene.of("¬lacks(p, 0x25)").statement(NO_UB).source, "Allowed")
     assert "¬(lacks' mem' p (37 : Int) = true)" in allowed and "((length' mem' p).isSome = true)" in allowed
@@ -225,6 +254,42 @@ def test_sum_is_exact_and_needs_only_the_numbers_that_count() -> None:
             "from 0 to 2 for which [the unsigned 32-bit number stored at (p + (8 × i) bytes) is at least n (unsigned)]) is at most "
             "4294967296") in text
     assert "total(i, n, E if C): The sum of the number E" in text and "every(i, n, C):" not in text
+
+
+def test_entries_that_follow_each_other_need_what_is_read_for_each_of_them() -> None:
+    row = claim(Target())
+    scene = Scene.of("chained(i, n.toNat, 8, i32(p + i + 4), u8(p + i) = 1 → readable(ptr(p + i + 8), 4))")
+    allowed = definition(scene.statement(NO_UB).source, "Allowed")
+    size, kind, place = (f"number' mem' (moved' {at}) {many}" for at, many in (
+        ("(moved' p (i'' : Int)) (4 : Int)", 4), ("p (i'' : Int)", 1), ("(moved' p (i'' : Int)) (8 : Int)", 8)))
+    ends = f"(BitVec.toNat n : Int) 8 (fun i'' => (BitVec.toInt (BitVec.ofNat 32 (({size}).getD 0))))"
+    is_one = f"((({kind}).getD 0 : Nat) : Int) = (1 : Int)"
+    there = f"(({size}).isSome = true) ∧ ((({kind}).isSome = true) ∧ (({is_one}) → "
+    assert f"(chainThere' {ends} (fun i'' => decide ({there}" in allowed
+    assert f"(chained' {ends} (fun i'' => decide (({is_one}) → (readable' mem' " in allowed
+    assert place not in allowed and "(pointer' mem' (moved' (moved' p (i'' : Int)) (8 : Int))).isSome = true" in allowed
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert ("entries follow each other without a gap from 0 to exactly [n (unsigned)], or there are none and it is 0, where the "
+            "entry that starts at i is [the signed 32-bit number stored at ((p + i bytes) + 4 bytes)] long and that is at "
+            "least 8, and for each of them, [if [the unsigned 8-bit number stored at (p + i bytes) equals 1] then ") in text
+    assert "chained(i, n, k, E, C): Entries follow each other without a gap." in text and "every(i, n, C):" not in text
+
+
+def test_entries_and_the_condition_on_each_of_them_have_to_occur() -> None:
+    text = "chained(i, n.toNat, 2, u8(p + i + 1), u8(p + i) = 7 → u8(p + i + 1) = 4)"
+    row, scene = claim(Target(), cwe="CWE-20", hint=None), Scene.of(*NEEDS)
+    occurs = [show(case) for case in situations(condition(text, Scope((("p", "Ptr"), ("n", "BitVec 64")))))]
+    assert occurs == ["0 < n.toNat", "chained(i, n.toNat, 2, u8(p + i + 1)) ∧ "
+                                     "¬chained(i, n.toNat, 2, u8(p + i + 1), ¬(u8(p + i) = 7))"]
+    asked = ensures("result.toInt ≥ 0 → chained(i, result.toNat, 2, u8(out + i + 1), u8(out + i) = 7 → u8(out + i + 1) = 4)")
+    assert "def situations : Nat := 3\n" in scene.statement(asked).source
+    warnings = scene.reading(row, scene.frozen(row, asked)).warnings
+    assert any(line.startswith("Nothing is claimed when this is false: u8(out + i) = 7. Here i is ") for line in warnings)
+    assert any(line.startswith("Nothing is claimed about any entry when result.toNat is 0, in chained(") for line in warnings)
+    broken = ensures("¬chained(i, result.toNat, 2, u8(out + i))")
+    assert any(line.startswith("There is more than one way to meet ¬(chained(") or
+               line.startswith("There is more than one way to meet ¬chained(")
+               for line in scene.reading(row, scene.frozen(row, broken)).warnings)
 
 
 @pytest.mark.parametrize(("text", "cases", "warned"), [
@@ -259,7 +324,7 @@ def test_reading_says_which_inputs_a_distance_leaves_out() -> None:
 
 @pytest.mark.parametrize("text", ["same(out, p, 4)", "¬same(out, p, 4)"], ids=["equal", "different"])
 def test_bytes_whose_value_is_open_are_neither_equal_nor_different(text: str) -> None:
-    source = Scene.of(*NEEDS).statement(ensures(text)).source
+    source = with_definitions(Scene.of(*NEEDS).statement(ensures(text)))
     assert "exact' after' out" in source and "exact' after' p" in source
     assert "| .undef | .nan _ _ => false" in definition(source, "exact'")
 
@@ -349,10 +414,13 @@ def test_reading_records_callers_whose_limits_the_contract_does_not_list() -> No
 def test_reading_is_refused_for_a_changed_statement() -> None:
     row, scene = claim(Target()), Scene.of(*NEEDS)
     frozen = scene.frozen(row)
-    weaker = replace(frozen.statement, source=frozen.statement.source.replace("| _ => False", "| _ => True"))
-    assert weaker != frozen.statement
-    with pytest.raises(ValueError, match="not what"):
-        scene.reading(row, replace(frozen, statement=weaker))
+    (shared,) = frozen.statement.modules
+    weaker = replace(shared, source=shared.source.replace("| _ => False", "| _ => True"))
+    source = frozen.statement.source.replace("plain'", "strict'")
+    assert weaker != shared and source != frozen.statement.source
+    for changed in (replace(frozen.statement, modules=(weaker,)), replace(frozen.statement, source=source)):
+        with pytest.raises(ValueError, match="not what"):
+            scene.reading(row, replace(frozen, statement=changed))
 
 
 THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
@@ -373,7 +441,7 @@ def body(source: str, name: str) -> str:
 ], ids=["no-undefined-behaviour", "postcondition", "bounded-output", "guarded-effect", "effect-in-the-result"])
 def test_exception_is_accepted_only_when_chosen(asked: Property, after_a_throw: str) -> None:
     scene = Scene.of(*NEEDS)
-    chosen, plain = scene.statement(asked).source, scene.statement(replace(asked, may_throw=False)).source
+    chosen, plain = (with_definitions(scene.statement(replace(asked, may_throw=on))) for on in (True, False))
     assert "| .threw .. => isFalse" in plain and "Thrown" not in plain
     assert after_a_throw in body(chosen, "Thrown") and "result'" not in body(chosen, "Thrown")
     assert body(chosen, "Claimed") == body(plain, "Claimed")
@@ -439,10 +507,10 @@ STOPPING = Scene.of(*NEEDS).ending("assert_failed", "_ZSt9terminatev", "abort")
     Property(T.BOUNDED_OUTPUT, measure="result.toNat", bound="100", may_abort=True)],
     ids=lambda row: row.template.value)
 def test_stop_is_accepted_only_when_chosen_and_only_in_functions_that_end_the_program(asked: Property) -> None:
-    plain = STOPPING.statement(replace(asked, may_abort=False)).source
-    assert plain == Scene.of(*NEEDS).statement(replace(asked, may_abort=False)).source
+    plain = with_definitions(STOPPING.statement(replace(asked, may_abort=False)))
+    assert plain == with_definitions(Scene.of(*NEEDS).statement(replace(asked, may_abort=False)))
     assert "| .aborted .. => isFalse" in plain and "Stopped" not in plain
-    chosen = STOPPING.statement(asked).source
+    chosen = with_definitions(STOPPING.statement(asked))
     assert body(chosen, "Place") == " ∨ ".join(
         f'by\' = "{name}"' for name in ("abort", "assert_failed", "std::terminate"))
     assert "(Stopped mem' p n out cap)" in body(chosen, "Holds")
@@ -453,11 +521,12 @@ def test_stop_is_accepted_only_when_chosen_and_only_in_functions_that_end_the_pr
 
 
 def test_stop_and_exception_are_separate_choices() -> None:
-    both = STOPPING.statement(replace(THROWS, may_abort=True)).source
+    both, throws, stops = (with_definitions(STOPPING.statement(row)) for row in (
+        replace(THROWS, may_abort=True), THROWS, STOPS))
     assert body(both, "Holds").endswith("(Thrown mem' p n out cap) (Stopped mem' p n out cap)")
     assert "| .threw _ a => t a" in both and "| .aborted w a => s w a" in both
-    assert "| .aborted .. => isFalse" in STOPPING.statement(THROWS).source
-    assert "| .threw .. => isFalse" in STOPPING.statement(STOPS).source
+    assert "| .aborted .. => isFalse" in throws
+    assert "| .threw .. => isFalse" in stops
 
 
 @pytest.mark.parametrize("scene", [

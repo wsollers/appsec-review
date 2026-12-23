@@ -24,6 +24,7 @@ from appsec_review.inference.errors import (
     ExecutionLimit,
     ModelOutputError,
     ModelTokenCapExceeded,
+    PromptLimitExceeded,
     ProviderError,
     failure_category,
 )
@@ -1517,7 +1518,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     )
                 break
             if (
-                isinstance(retry_error, ModelTokenCapExceeded)
+                isinstance(retry_error, (ModelTokenCapExceeded, PromptLimitExceeded))
                 and retry_error.dimension == "input"
                 and max_tokens >= 64
                 and not safety.active()

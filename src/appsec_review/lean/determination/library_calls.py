@@ -64,7 +64,19 @@ from .expressions import (
 )
 from .frame import Code, Frame
 from .library_words import LibraryWords, Thing, number, renamed, under
-from .outside import BROKEN, EXT, READS_SET, Outside, Signature, clause, decidable, encoded, lean_type, only_written
+from .outside import (
+    BROKEN,
+    EXT,
+    READS_SET,
+    Outside,
+    Signature,
+    clause,
+    decidable,
+    encoded,
+    kind_words,
+    lean_type,
+    only_written,
+)
 from .vocabulary import ModelErrorKind
 
 if TYPE_CHECKING:
@@ -105,6 +117,9 @@ class LibraryCall:
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
              words: LibraryWords, variables: Iterable[ModelVariable] = (), code: Code = Code()) -> LibraryCall:
         """Raises ``ExpressionError`` if the text has no exact meaning. The rest is as for ``Outside``."""
+        if signature.copies:
+            raise ExpressionError(f"{' and '.join(signature.copies)} is a structure passed by value in memory, which cannot be "
+                                  "described yet for a function of a library with objects")
         variables = tuple(variables)
         rows = [" ".join(row.split()) for row in text.split(";")]
         some: list[tuple[str, str]] = []
@@ -329,8 +344,7 @@ class LibraryCall:
 
     def reading(self) -> Iterator[str]:
         name, library = self.symbol, self.words.terms
-        kinds = {"Ptr": "a pointer", "Bool": "a truth value"}
-        taken = [f"{row} ({kinds.get(kind, kind.replace('BitVec ', '') + ' bits')})" for row, kind in self.signature.parameters]
+        taken = [f"{row} ({kind_words(kind)})" for row, kind in self.signature.parameters]
         yield (f"{name} belongs to {library.name} {library.version}, which is described and not modeled. It is called by "
                f"{', '.join(self.callers)}, compiled as {self.signature.compiled}"
                f"{', with arguments ' + ', '.join(taken) if taken else ''}. A compiled type does not tell which integers are signed.")
@@ -412,7 +426,7 @@ def _when(when: Term | None) -> tuple[Term, ...]:
 
 
 def _aligned(words: LibraryWords, thing: Thing) -> Term:
-    return Term("fact", Sort.CONDITION, (thing.args[0], number(words.sizes[thing.kind].align)), name="aligned")
+    return Term("fact", Sort.CONDITION, (thing.args[0], number(words.layout(thing.kind).align)), name="aligned")
 
 
 def _apart(words: LibraryWords, made: tuple[Thing, ...], altered: tuple[Thing, ...],

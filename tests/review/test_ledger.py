@@ -235,6 +235,39 @@ def test_same_claim_from_two_packages_merges_origins(tmp_path: Path) -> None:
     assert len(view.proposal_sha256s) == 2
 
 
+def test_same_claim_with_differing_preconditions_merges_union_and_preserves_origin_submissions(tmp_path: Path) -> None:
+    hunt = LedgerWriter(tmp_path / "h.jsonl", "hunt_review.teams")
+    base = claim("a", Lane.HUNT, "package-h", cells=(cell_id("h1"),))
+    variant = Claim(
+        base.claim_id,
+        Lane.HUNT,
+        "package-h",
+        base.affected_entities,
+        base.weakness_cwe,
+        base.security_predicate,
+        ("attacker_controls_network_packet", "non_default_configuration"),
+        base.statement,
+        origin_cell_ids=(cell_id("h2"),),
+    )
+    hunt.propose_claim(base)
+    hunt.propose_claim(variant)
+    hunt.seal()
+    merged = merge_shards([hunt.path])
+    projected = project(merged.events)
+    assert projected == project(reversed(merged.events))
+    view = projected.claims[base.claim_id]
+    assert view.claim.preconditions == (
+        "attacker_controls_network_packet",
+        "attacker_controls_request_field",
+        "non_default_configuration",
+    )
+    assert view.claim.origin_cell_ids == tuple(sorted((cell_id("h1"), cell_id("h2"))))
+    assert {sub.preconditions for sub in view.origin_submissions} == {
+        base.preconditions,
+        variant.preconditions,
+    }
+
+
 def test_identity_collision_is_integrity_error(tmp_path: Path) -> None:
     writer = LedgerWriter(tmp_path / "l.jsonl", "lead")
     original = claim("a")

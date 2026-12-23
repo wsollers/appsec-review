@@ -13,6 +13,7 @@ from appsec_review.lean.extract.limits import OUTSIDE, UNKNOWN, Limits, Place, R
 from appsec_review.lean.extract.translate import Project, Translated
 
 from .programs import project
+from .test_exceptions import CLASSES, RUNTIME, SWALLOW, catching, thrower
 
 FOLDER = Path(__file__).resolve().parents[3] / "tests/fixtures/lean_extract/limits"
 SOURCE = (FOLDER / "limits.cpp").read_text("utf-8").splitlines()
@@ -78,15 +79,16 @@ def test_nothing_is_listed_where_the_model_checks_every_access(name: str) -> Non
 
 
 @pytest.mark.parametrize("name", functions("fine_"))
-def test_a_length_is_not_followed_into_a_called_function(name: str) -> None:
+def test_an_access_that_fits_can_be_listed(name: str) -> None:
     # Listing too much only leaves a finding undecided. This records where that happens.
     assert [p.access for p in places(name)] == ["library_call"]
 
 
 def test_the_list_names_the_access_and_the_call_that_leads_there() -> None:
-    (found,) = places("wrong_parameter")
+    (found,) = places("wrong_struct_two_calls")
+    assert compiled()[1]["clear_any"] == found.function[1]
     assert (SOURCE[line(found.dbg) - 1].strip(), found.access) == ("memset(p, 0, n); // unchecked", "library_call")
-    assert [line(call) for call in found.called_from] == list(body("wrong_parameter"))
+    assert [line(call) for call in found.called_from] == list(body("wrong_struct_two_calls"))
     assert [p.access for p in places("wrong_outside_result")] == ["outside_call", "write"]
 
 
@@ -99,10 +101,10 @@ define dso_local void @first(i64 noundef %n) {
   ret void
 }
 define dso_local void @clear(ptr noundef %p, i64 noundef %n) {
-  call void @llvm.memset.p0.i64(ptr align 1 %p, i8 0, i64 %n, i1 false)
+  %last = getelementptr inbounds i8, ptr %p, i64 %n
+  store i8 0, ptr %last, align 1
   ret void
 }
-declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 """
 DEFINED = """
 %struct.Packet = type { [8 x i8], [8 x i8] }
@@ -112,7 +114,7 @@ DEFINED = """
 
 def test_an_array_declared_without_a_length_may_be_longer_than_its_first_part() -> None:
     limits = Limits(Library(project(DECLARED, DEFINED)))
-    assert [(p.function[1], p.access) for p in limits.places(("0.cpp", "first"))] == [("clear", "library_call")]
+    assert [(p.function[1], p.access) for p in limits.places(("0.cpp", "first"))] == [("clear", "write")]
 
 
 FROZEN = """
@@ -163,6 +165,139 @@ def test_a_part_only_shortens_what_lies_outside_it() -> None:
     assert not UNKNOWN.covers(1) and UNKNOWN.covers(0)
 
 
+ROW = """
+%struct.Row = type { i32, [8 x i8], i32 }
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+"""
+CLEAR = "call void @llvm.memset.p0.i64(ptr align 1 {}, i8 0, i64 {}, i1 false)"
+
+
+def accesses(text: str, name: str) -> list[tuple[str, str]]:
+    p = project(text)
+    assert isinstance(p.translate("0.cpp", name), Translated)
+    return [(place.function[1], place.access) for place in Limits(Library(p)).places(("0.cpp", name))]
+
+
+BEHIND = ROW + f"""
+define dso_local ptr @name(ptr noundef %r) {{
+  %p = getelementptr inbounds %struct.Row, ptr %r, i32 0, i32 1
+  ret ptr %p
+}}
+define dso_local void @clear(ptr noundef %p) {{
+  {CLEAR.format("%p", 16)}
+  ret void
+}}
+define dso_local void @returned(ptr noundef %r, i1 zeroext %b, i64 noundef %n) {{
+  %f = select i1 %b, ptr @name, ptr null
+  %p = call ptr %f(ptr noundef %r)
+  {CLEAR.format("%p", "%n")}
+  ret void
+}}
+define dso_local void @passed(ptr noundef %r, i1 zeroext %b) {{
+  %f = select i1 %b, ptr @clear, ptr null
+  call void %f(ptr noundef %r)
+  ret void
+}}
+define dso_local void @above(ptr noundef %r, i1 zeroext %b) {{
+  call void @passed(ptr noundef %r, i1 zeroext %b)
+  ret void
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [
+        ("returned", [("returned", "library_call")]),
+        ("passed", [("clear", "library_call")]),
+        ("above", [("clear", "library_call")]),
+    ],
+)
+def test_a_function_behind_a_pointer_counts_like_one_called_by_name(name: str, found: list[tuple[str, str]]) -> None:
+    assert accesses(BEHIND, name) == found
+
+
+GIVEN = ROW + """
+declare void @report(ptr noundef)
+declare void @count(i32 noundef)
+define dso_local ptr @use() {
+  ret ptr @report
+}
+define dso_local void @tell(ptr noundef %r, ptr noundef %f) {
+  %p = getelementptr inbounds %struct.Row, ptr %r, i32 0, i32 1
+  call void %f(ptr noundef %p)
+  ret void
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("named", "found"),
+    [((), []), (("count",), []), (("report",), ["outside_call"])],
+    ids=["none", "of-another-type", "of-this-type"],
+)
+def test_an_outside_function_that_a_condition_names_counts(named: tuple[str, ...], found: list[str]) -> None:
+    limits = Limits(Library(project(GIVEN), given=lambda key: named))
+    assert [place.access for place in limits.places(("0.cpp", "tell"))] == found
+
+
+DESTROY = """
+define dso_local void @_ZN4BaseD1Ev(ptr noundef %this) !dbg !90 {{
+  %this.addr = alloca ptr, align 8
+  store ptr %this, ptr %this.addr, align 8
+  call void @llvm.dbg.declare(metadata ptr %this.addr, metadata !100, metadata !DIExpression()), !dbg !101
+  {}
+  ret void
+}}
+!90 = distinct !DISubprogram(name: "~Base", scope: !91, file: !91, line: 1, type: !92, unit: !99)
+!91 = !DIFile(filename: "base.cpp", directory: "/target")
+!92 = !DISubroutineType(types: !93)
+!93 = !{{null, !94}}
+!94 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !95, size: 64)
+!95 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "Base", file: !91, line: 1, size: 128, elements: !96)
+!96 = !{{!97}}
+!97 = !DIDerivedType(tag: DW_TAG_member, name: "id", scope: !95, file: !91, line: 1, baseType: !98, size: 32)
+!98 = !DIBasicType(name: "int", size: 32, encoding: DW_ATE_signed)
+!99 = distinct !DICompileUnit(language: DW_LANG_C_plus_plus_14, file: !91, emissionKind: FullDebug)
+!100 = !DILocalVariable(name: "this", arg: 1, scope: !90, type: !94, flags: DIFlagArtificial)
+!101 = !DILocation(line: 1, scope: !90)
+"""
+WHOLE = DESTROY.format("store i64 0, ptr %this")
+PART = DESTROY.format(
+    "%p = getelementptr inbounds %struct.Row, ptr %this, i32 0, i32 1\n  " + CLEAR.format("%p", 9)
+)
+READING = """%c = call ptr @__cxa_begin_catch(ptr %p)
+  %v = load i64, ptr %c
+  call void @__cxa_end_catch()
+  ret i32 %which"""
+
+
+@pytest.mark.parametrize(
+    ("destructor", "found"),
+    [(WHOLE, []), (PART, [("_ZN4BaseD1Ev", "library_call")])],
+    ids=["whole", "part"],
+)
+def test_a_handler_gets_the_whole_exception_and_runs_its_destructor(destructor: str, found: list[tuple[str, str]]) -> None:
+    thrown = thrower("_ZTI4Base", "@_ZN4BaseD1Ev")
+    text = RUNTIME + CLASSES + ROW + destructor + thrown + catching("catch ptr @_ZTI4Base", body=READING)
+    assert accesses(text, "guarded") == found
+
+
+def test_the_rules_for_a_library_exception_stay_within_its_16_bytes() -> None:
+    text = RUNTIME + """
+%struct.Error = type { [16 x i8], i32 }
+@words = constant [4 x i8] c"bad\\00"
+define dso_local void @make(ptr noundef %e) {
+  %base = getelementptr inbounds %struct.Error, ptr %e, i32 0, i32 0
+  call void @_ZNSt13runtime_errorC1EPKc(ptr %base, ptr @words)
+  call void @_ZNSt13runtime_errorD1Ev(ptr %base)
+  ret void
+}
+"""
+    assert accesses(text, "make") == []
+    assert accesses(text.replace("[16 x i8], i32", "[8 x i8], i32"), "make") == [("make", "library_call")]
+
+
 HANDLER = """
 define dso_local void @fill(ptr noundef %p) {
   store i8 0, ptr %p, align 1
@@ -185,8 +320,7 @@ define dso_local void @run(ptr noundef %p) {
 def test_a_function_behind_a_pointer_may_get_a_part_of_any_length() -> None:
     limits = Limits(Library(project(HANDLER)))
     assert limits.places(("0.cpp", "fill")) == []
-    outside, found = limits.places(("0.cpp", "run"))
-    assert outside.access == "outside_call"
+    (found,) = limits.places(("0.cpp", "run"))
     (call,) = [s for s in limits.body(("0.cpp", "run")) if s.op == "through"]
     assert (found.function, found.access) == (("0.cpp", "fill"), "write") and found.called_from == (call.dbg,)
 
@@ -231,3 +365,72 @@ declare void @send(ptr noundef {how})
 def test_an_outside_function_that_gets_a_copy_cannot_leave_the_part(how: str, listed: list[str]) -> None:
     limits = Limits(Library(project(SENT.format(how=how))))
     assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
+WALKED = """
+%struct.Parts = type {{ [{size} x i8], [40 x i8] }}
+define dso_local i8 @f() {{
+  %x = alloca %struct.Parts, align 8
+  %p = getelementptr inbounds %struct.Parts, ptr %x, i32 0, i32 0
+  %next = call ptr @_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base(ptr noundef %p)
+  %q = getelementptr inbounds i8, ptr %next, i64 {offset}
+  %v = load i8, ptr %q, align 1
+  ret i8 %v
+}}
+declare ptr @_ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base(ptr noundef)
+"""
+
+
+@pytest.mark.parametrize(
+    ("size", "offset", "listed"),
+    [(32, 31, []), (24, 0, ["library_call"]), (32, 32, ["read"])],
+    ids=["a-node", "less-than-a-node", "behind-the-node"],
+)
+def test_a_step_in_a_tree_uses_whole_nodes(size: int, offset: int, listed: list[str]) -> None:
+    limits = Limits(Library(project(WALKED.format(size=size, offset=offset))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
+COMPARED = """
+%struct.Name = type {{ [8 x i8], [8 x i8] }}
+define dso_local i32 @f() {{
+  %x = alloca %struct.Name, align 8
+  %p = getelementptr inbounds %struct.Name, ptr %x, i32 0, i32 0
+  %r = call i32 @strncmp(ptr noundef %p, ptr noundef %p, i64 noundef {n})
+  ret i32 %r
+}}
+declare i32 @strncmp(ptr noundef, ptr noundef, i64 noundef)
+"""
+
+
+@pytest.mark.parametrize(("n", "listed"), [(8, []), (9, ["library_call"]), (-1, ["library_call"])])
+def test_a_comparison_of_texts_ends_at_its_limit(n: int, listed: list[str]) -> None:
+    limits = Limits(Library(project(COMPARED.format(n=n))))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == listed
+
+
+IN_A_PAIR = """
+%struct.Row = type { [8 x i8], i32 }
+define dso_local void @f(i64 noundef %n) {
+  %x = alloca %struct.Row, align 4
+  %name = getelementptr inbounds %struct.Row, ptr %x, i32 0, i32 0
+  %pair = insertvalue { ptr, i64 } undef, ptr %name, 0
+  %both = insertvalue { ptr, i64 } %pair, i64 %n, 1
+  %p = extractvalue { ptr, i64 } %both, 0
+  call void @llvm.memset.p0.i64(ptr align 1 %p, i8 0, i64 %n, i1 false)
+  ret void
+}
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
+"""
+
+
+def test_a_pointer_in_a_pair_of_registers_keeps_its_part() -> None:
+    limits = Limits(Library(project(IN_A_PAIR)))
+    assert [p.access for p in limits.places(("0.cpp", "f"))] == ["library_call"]
+
+
+def test_a_pointer_that_nothing_describes_can_be_any() -> None:
+    limits = Limits(Library(project(IN_A_PAIR)))
+    key = ("0.cpp", "f")
+    limits.body(key)[:] = [s for s in limits.body(key) if s.dst != "p"]
+    assert [p.access for p in limits.places(key)] == ["library_call"]

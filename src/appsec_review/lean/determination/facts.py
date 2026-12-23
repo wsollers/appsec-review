@@ -239,6 +239,8 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
         f"returns normally{' or throws an exception' if question.may_throw else ''}, without undefined behaviour "
         "before that, and then this is true of "
         f"the memory it leaves: {say(claimed, False)}. In the exact notation: {show(claimed, False)}",
+        "A run in which it uses an object that has been released or whose scope has ended does not count against this. "
+        "Whatever relies on the fact takes for granted that no memory error happened earlier.",
         *((f"{function.qualified_name} does not receive the object. {question.named} stands for every address there may "
            "be, and the statement is about each one for which everything below is true before the call.",)
           if question.named is not None else ()),
@@ -453,7 +455,7 @@ def misfiled_state(function_ids: Iterable[str], contract: ComponentContract,
             scope = scope_with(described_libraries(contract.libraries), tuple(
                 (row.name, row.lean_type.removeprefix("CxxModel.").strip()) for row in function.parameters
                 if (row.name, row.lean_type) not in (("ext", "Ext"), ("fuel", "Nat"))),
-                variables=tuple(row.name for row in function.variables))
+                variables=tuple(row.name for row in function.variables), functions=manifest.function_names)
         except ExpressionError:
             continue
         for row in scoped.required:

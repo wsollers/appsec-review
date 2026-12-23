@@ -8,7 +8,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Fields, plain
 from .claims import Claim
-from .component import ComponentContract, Program
+from .component import ComponentContract, ExternalAssumption, Program
 from .facts import (
     NOT_ATTEMPTED,
     ContractNeeds,
@@ -23,6 +23,7 @@ from .inventory import CallGraph
 from .model import FunctionCorrespondence, ModelManifest, UncaughtException, assumption_index
 from .proposition import FrozenProposition, used_assumptions
 from .result import BuildDifference, FactUse, RunUse
+from .searching import search_sha256
 from .statement_check import (
     StatementCheck,
     assumption_sha256,
@@ -328,9 +329,10 @@ Question = tuple[CheckSubject, str, str | None]
 def ground_questions(ground: Grounds, state: DecisionState, setup: tuple[str, ...] = ()) -> tuple[Question, ...]:
     """What the independent check has to answer about the assumptions of one contract."""
     known = assumption_index(state.contract, state.manifest)
-    names = (*ground.assumption_ids, *(item for item in setup if item not in ground.assumption_ids))
+    names = (*(item for item in ground.assumption_ids if item not in known or not known[item].searched),
+             *(item for item in setup if item not in ground.assumption_ids))
     return (
-        *((CheckSubject.ASSUMPTION, item, assumption_sha256(known[item], state.contract, state.others)
+        *((CheckSubject.ASSUMPTION, item, assumption_sha256(known[item], state.contract, state.others, state.manifest)
            if item in known and known[item].pinned else None) for item in names),
         *((CheckSubject.ASSUMPTION_KIND, row.assumption_id, kind_sha256(row, state.contract) if row.pinned else None)
           for row in kinds_to_check(ground.assumption_ids, state.contract)))
@@ -355,7 +357,7 @@ def questions(proposition: FrozenProposition, state: DecisionState,
 
 
 def _run_dependencies(used: RunUse, proposition: FrozenProposition, state: DecisionState) -> list[Dependency]:
-    """What a native run adds: who can reach the function it started at, and with what."""
+    """What a native run adds: who can reach the function it started at, with what, and who catches its exception."""
     manifest, graph = state.manifest, state.graph
 
     def callers(item: str) -> Dependency:
@@ -375,6 +377,10 @@ def _run_dependencies(used: RunUse, proposition: FrozenProposition, state: Decis
                  _code(used.entry, manifest, graph), callers(used.entry),
                  Dependency(K.STATEMENT_CHECK, f"input_limits:{used.entry}",
                             NO_KNOWN_CALLER if not known else found.identity_sha256 if found else None)]
+    if used.thrown_from is not None:
+        rows.append(Dependency(K.UNCAUGHT_EXCEPTIONS, used.thrown_from, canonical_json_sha256([
+            [program.program_id, program.main_path, None if answer is None else answer.ends_at_once]
+            for program, answer in exception_answers(used.thrown_from, state)])))
     return rows
 
 
@@ -399,7 +405,15 @@ def _ground_dependencies(ground: Grounds, state: DecisionState, asked: tuple[Que
             rows.append(Dependency(K.ASSUMPTION, name, digest))
     rows.extend(Dependency(K.CORRESPONDENCE, item, record.identity_sha256 if (
         record := state.correspondences.get(item)) else None) for item in ground.functions)
+    rows.extend(Dependency(K.ASSUMPTION, row.assumption_id, search_sha256(
+        row, state.contract, state.manifest.searches)) for row in searched_for(ground, state))
     return [*rows, *_fact_dependencies(ground), *_exception_dependencies(ground, state)]
+
+
+def searched_for(ground: Grounds, state: DecisionState) -> tuple[ExternalAssumption, ...]:
+    """The conditions used here that a search of the programs answers."""
+    known = assumption_index(state.contract, state.manifest)
+    return tuple(known[name] for name in ground.assumption_ids if name in known and known[name].searched)
 
 
 def leaves_out_exceptions(ground: Grounds, state: DecisionState) -> tuple[str, ...]:

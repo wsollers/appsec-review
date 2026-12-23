@@ -316,8 +316,15 @@ class Library:
         """Functions that can run natively without being part of the model: those with a rule, and compiled
         ones that only code outside the model calls, such as a template that libstdc++ itself uses."""
         closure = self.closure(key)
+        own = {k[1] for k in closure}
         compiled = {s for unit in {k[0] for k in closure} for s in self.project.units[unit].module.defines}
-        return self.contracts(key) | (compiled - {k[1] for k in closure})
+        out = self.contracts(key) | (compiled - own)
+        return out | ({_COMPLETE.sub("2", s) for s in out} - own)
+
+
+#: In the name of a constructor or destructor: the variant for a complete object. Without virtual bases the
+#: compiler uses variant 2, for a base class, instead, and that is the name a native report has.
+_COMPLETE = re.compile(r"(?<=[CD])1(?=[EI])")
 
 
 def support_modules() -> dict[str, str]:

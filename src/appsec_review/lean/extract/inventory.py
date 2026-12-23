@@ -15,10 +15,11 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
+from itertools import groupby
 from pathlib import Path
 
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool, lines_sha256, symbol_key
-from appsec_review.lean.determination.inventory import FunctionFingerprint, IncompleteUnit, SnapshotInventory
+from appsec_review.lean.determination.inventory import CodeLines, FunctionFingerprint, IncompleteUnit, SnapshotInventory
 from appsec_review.lean.determination.vocabulary import RepresentationKind
 
 from .capture import CAPTURE_FLAGS, Capture
@@ -264,6 +265,8 @@ class Place:
     start: int | None
     end: int | None
     generated: bool
+    #: File and line of code that is written elsewhere and compiled into the function, such as a member's initial value.
+    elsewhere: tuple[tuple[str, int], ...] = ()
 
 
 class Places:
@@ -273,6 +276,7 @@ class Places:
         self.m = module
         self._scopes: dict[int, str] = {}
         self._files: dict[int, str] = {}
+        self._members: dict[int, tuple[tuple[str, int], ...]] = {}
 
     def scope(self, ref: object, depth: int = 0) -> str:
         """Qualified prefix such as ``ns::Class::``."""
@@ -294,7 +298,7 @@ class Places:
     def _file(self, scope: int) -> str:
         if scope not in self._files:
             where = self.m.location(scope)
-            self._files[scope] = where[0] if where else ""
+            self._files[scope] = posixpath.normpath(where[0]) if where and where[0] else ""
         return self._files[scope]
 
     def start(self, name: str, internal: bool) -> tuple[str, int] | None:
@@ -318,19 +322,37 @@ class Places:
         if ref is None or node is None:
             return Place(name, None, None, None, True)
         where = self.m.location(int(ref[1]))
-        file, start = (where[0], where[1]) if where else ("", 0)
+        file, start = self._file(int(ref[1])), where[1] if where else 0
         generated = "DIFlagArtificial" in str(node.get("flags", "")) or name.startswith(
             ("__cxx_global_var_init", "__cxx_global_array_dtor", "_GLOBAL__")
         )
         title = self.scope(node.get("scope")) + LAMBDA_PLACE.sub(r"(\1)", str(node.get("name", name)))
+        # A template's parameters can have the line of its prototype, which is in another file.
+        refs = {m[1] for line in lines[1:] if "@llvm.dbg." not in line for m in re.finditer(r", !dbg !(\d+)", line)}
+        code = {(self._file(int(place[2])), int(place[1])) for ref in refs if (
+            place := re.match(r"!DILocation\(line: (\d+),.*?\bscope: !(\d+)", self.m.meta.get(int(ref), "")))}
+        code = {(name, line) for name, line in code if name and line}
         if not file or start < 1:
-            return Place(title, None, None, None, True)
-        end = start
-        for d in {m[1] for line in lines[1:] for m in re.finditer(r", !dbg !(\d+)", line)}:
-            place = re.match(r"!DILocation\(line: (\d+),.*?\bscope: !(\d+)", self.m.meta.get(int(d), ""))
-            if place and int(place[1]) > end and self._file(int(place[2])) == file:
-                end = int(place[1])
-        return Place(title, posixpath.normpath(file), start, end, generated)
+            return Place(title, None, None, None, True, tuple(sorted(code)))
+        after = min((line for name, line in self.members(node.get("scope")) if name == file and line > start), default=None)
+        end = max((line for name, line in code if name == file and line > start and (after is None or line < after)),
+                  default=start)
+        others = {(name, line) for name, line in code if name != file or not start <= line <= end}
+        return Place(title, file, start, end, generated, tuple(sorted(others)))
+
+    def members(self, scope: object) -> tuple[tuple[str, int], ...]:
+        """File and line of everything a class declares. None of it can be inside one of its functions.
+
+        Except in a lambda's class: what that captures has the place of its first use.
+        """
+        if not isinstance(scope, int):
+            return ()
+        if scope not in self._members:
+            node = self.m.di(scope) or {}
+            known = node.get("tag_") == "DICompositeType" and str(node.get("name", "("))[:1] not in ("", "(")
+            rows = [self.m.location(ref) for ref in self.m.di_list(node.get("elements"))] if known else []
+            self._members[scope] = tuple((posixpath.normpath(row[0]), row[1]) for row in rows if row and row[0] and row[1])
+        return self._members[scope]
 
 
 # -- the whole build -----------------------------------------------------------
@@ -576,6 +598,15 @@ def extractor_tool() -> Tool:
     return tool("lean-extract-inventory", "1", [here / name for name in names])
 
 
+def target_lines(rows: Iterable[tuple[str, int]], origins: Origins) -> Iterator[CodeLines]:
+    """The rows that are in the target, with lines that follow each other as one."""
+    found = sorted({(path, line) for file, line in rows for path, outside in (origins.locate(file),) if outside is None})
+    # Lines that follow each other have the same distance to their position in the list.
+    for (path, _), group in groupby(enumerate(found), lambda row: (row[1][0], row[1][1] - row[0])):
+        lines = [line for _, (_, line) in group]
+        yield CodeLines(path, lines[0], lines[-1])
+
+
 def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerprint]:
     content: dict[str, bytes] = {}
     for name in sorted(program.by_key):
@@ -607,6 +638,7 @@ def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerp
             address_taken=name in program.address_taken,
             has_indirect_calls=body.definition.indirect,
             interface_sha256=program.interface(key),
+            code_elsewhere=tuple(target_lines(place.elsewhere, origins)),
         )
 
 

@@ -64,6 +64,7 @@ from appsec_review.lean.determination.inventory import (
     IncompleteUnit,
     SnapshotInventory,
 )
+from appsec_review.lean.determination.libraries import InspectedUse, UnusedName
 from appsec_review.lean.determination.model import (
     AgreedErrors,
     Coverage,
@@ -109,6 +110,7 @@ from appsec_review.lean.determination.rounds import (
     count_items,
     total_cost,
 )
+from appsec_review.lean.determination.searching import NameUse, ProgramSearch
 from appsec_review.lean.determination.statement_check import (
     CheckTask,
     ConditionText,
@@ -184,6 +186,10 @@ RECV = ExternalAssumption(
     "external:recv", V.AssumptionKind.LIBRARY_BEHAVIOR, "recv returns, or it throws and that ends the program.",
     V.Guarantor.LIBRARY, "libnet 1.0", V.FormalRole.HYPOTHESIS, "returns or ends", V.AuthorKind.HUMAN, (),
     (Dependency(V.DependencyKind.LIBRARY, "recv", sha("libnet")),), ends_by_exception=True)
+NO_HOOK = ExternalAssumption(
+    "limit:libc/no-hook", V.AssumptionKind.PROGRAM_CODE, "The program sets no hook for recv.", V.Guarantor.COMPONENT_OWNER,
+    "for recv", V.FormalRole.AMBIENT, None, V.AuthorKind.HUMAN, (), (), not_used=(UnusedName(
+        "set_recv_hook", (InspectedUse("libtls.so.1", sha("libtls"), "It sets one for its own sockets only."),)),))
 HOLDS = Precondition("counted", "The buffer is one that its constructor made.", "u32(p) ≤ 4", ("buffer-count",))
 
 
@@ -212,6 +218,7 @@ class Target:
     beside: tuple[Target, ...] = ()
     limits: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
+    searches: tuple[ProgramSearch, ...] = ()
     #: The lemma library that is current, and that every proof used.
     library: str | None = None
 
@@ -255,7 +262,7 @@ class Target:
                   for index, name in enumerate(self.scope) if name in rows),
             (OutsideInterface("network", "A packet from any host on the network.",
                               tuple(name for name in self.called if name in rows and name in self.scope)),),
-            (self.assumption, *(replace(row, describes=(
+            (self.assumption, *(row if row.searched else replace(row, describes=(
                 *(item for item in row.describes if item.kind is V.DependencyKind.LIBRARY),
                 self.graph.dependency(V.DependencyKind.PROGRAM, "program"))) for row in self.facts)),
             (), self.differences, self.programs))
@@ -290,7 +297,7 @@ class Target:
             tuple(LeanModule(f"Model.t.{row.function_id}", f"Model/t/{row.function_id}.lean",
                              str(row.model_sha256)) for row in rows if row.modeled),
             tuple(rows), tuple(item for _, item in self.generated), Cost(wall_ms=5),
-            uncaught_exceptions=self.uncaught))
+            uncaught_exceptions=self.uncaught, searches=self.searches))
 
     @cached_property
     def state(self) -> DecisionState:
@@ -372,7 +379,8 @@ def reported_input(row: Claim, proposition: FrozenProposition, state: DecisionSt
 def _relied_tasks(ground: Grounds, state: DecisionState, assumption: V.CheckAnswer = YES,
                   kind: V.CheckAnswer = YES) -> list[tuple[V.CheckAnswer, CheckTask]]:
     contract, relied = state.contract, ground.assumption_ids
-    return [*((assumption, assumption_task(item, (EXCERPT,), contract=contract, others=state.others))
+    return [*((assumption, assumption_task(item, (EXCERPT,), contract=contract, others=state.others,
+                                           manifest=state.manifest if item.limits else None))
               for item in assumption_index(contract, state.manifest).values()
               if item.pinned and item.assumption_id in relied
               and (item.keepers is None or set(item.keepers.contracts) <= state.others.keys())),
@@ -431,6 +439,23 @@ def throwing(*answers: tuple[str, bool | None], caller: str = "parse", **setting
             for name, ends in answers), **settings}
 
 
+def searching(*answers: tuple[str, tuple[NameUse, ...] | None], caller: str = "parse",
+              missing: tuple[str, ...] = (), names: tuple[str, ...] = ("set_recv_hook",), **settings: Any) -> dict[str, Any]:
+    """Settings for a target in which ``caller`` calls ``recv``, described for programs that set no hook.
+
+    There is a program for every answer, which has the uses of the hook in it. None is no search.
+    """
+    described = replace(RECV, statement="recv returns.", lean_expr="returns", ends_by_exception=False,
+                        limits=(NO_HOOK.assumption_id,))
+    unknown = replace(described, statement="recv, compiled as i32 (ptr), is not modeled.", lean_expr=None,
+                      formal_role=V.FormalRole.AMBIENT, origin=V.AuthorKind.DETERMINISTIC, limits=())
+    return {
+        "facts": (described, NO_HOOK), "generated": ((caller, unknown),),
+        "programs": tuple(Program(name, PATH, True, None) for name, _ in answers),
+        "searches": tuple(ProgramSearch(name, PATH, names, uses, missing) for name, uses in answers if uses is not None),
+        **settings}
+
+
 def claim(target: Target, **changes: Any) -> Claim:
     row = Claim("V-1", "list-1", V.ClaimSourceKind.VULNERABILITY_LIST, "V-1", None, (), target.snapshot,
                 "Read past the end of the packet", "parse reads one byte past a short packet.", "CWE-125", None,
@@ -456,7 +481,8 @@ def claim_set(target: Target, *rows: Claim) -> ClaimSet:
 
 def freeze(target: Target, row: Claim, *, function_id: str = "parse", disputed: tuple[str, ...] = (),
            property: Property = Property(V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR),
-           **changes: Any) -> FrozenProposition:
+           claimed_error_kinds: tuple[V.ModelErrorKind, ...] = (V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
+           claimed_endings: tuple[V.RunEnding, ...] = (), **changes: Any) -> FrozenProposition:
     """A statement about ``function_id``, even for a claim it does not answer."""
     contract, manifest, graph = target.contract, target.manifest, target.graph
     modeled = manifest.function(function_id)
@@ -465,11 +491,11 @@ def freeze(target: Target, row: Claim, *, function_id: str = "parse", disputed: 
     result = FrozenProposition(
         f"proposition:{row.claim_id}", row.ref, target.snapshot, contract.ref, manifest.ref, function_id,
         tuple(item.function_id for item in manifest.closure(function_id)), question.property,
-        (V.ModelErrorKind.OUT_OF_BOUNDS_READ,), tuple(item.precondition_id for item, _ in question.preconditions),
+        claimed_error_kinds, tuple(item.precondition_id for item, _ in question.preconditions),
         used_assumptions(function_id, contract, manifest), disputed, render_statement(question), (),
         ClaimMapping(AUTHOR, "The claim is a read out of bounds in parse.",
                      None if row.statement else "parse reads past the end of p"),
-        proposition_dependencies(row, function_id, contract, manifest, graph))
+        proposition_dependencies(row, function_id, contract, manifest, graph), claimed_endings=claimed_endings)
     return closed(replace(replace(result, reading=describe(result, row, contract, manifest).lines), **changes))
 
 
@@ -484,7 +510,7 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
     state = state or target.checked(row, proposition)
     parts: dict[str, Any] = {"satisfiability": None, "proof": None, "sensitivity": None, "counterexample": None,
                              **evidence}
-    used = RunUse.of(parts["counterexample"].native if parts["counterexample"] else None)
+    used = RunUse.of(parts["counterexample"])
     made = derived(row, proposition, state, outcome, used)
     return DeterminationResult(
         result_id(row), row.ref, row.source_kind, row.snapshot, outcome, None, None, "See the evidence.",
@@ -511,13 +537,17 @@ def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state
 
 
 def confirmed(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,
-              run: NativeReproduction | None = None, **changes: Any) -> DeterminationResult:
-    """A confirmation by a failure that ``run`` also shows, from the entry function unless given."""
+              run: NativeReproduction | None = None, ending: V.RunEnding | None = None,
+              **changes: Any) -> DeterminationResult:
+    """A confirmation by a failure that ``run`` also shows, from the entry function unless given.
+
+    The failure is a read out of bounds, unless ``ending`` says how the call ended instead.
+    """
     return replace(_decided(
         target, row, proposition, V.Outcome.CONFIRMED, state,
         counterexample=Counterexample(proposition.ref.sha256, (NamedValue("n", "1"),), True,
-                                      V.ModelErrorKind.OUT_OF_BOUNDS_READ, CLAIM_PLACE, sha("counterexample"),
-                                      run or native())), **changes)
+                                      None if ending else V.ModelErrorKind.OUT_OF_BOUNDS_READ, CLAIM_PLACE,
+                                      sha("counterexample"), run or native(), ending=ending)), **changes)
 
 
 def harness(row: Claim, **changes: Any) -> HarnessReading:

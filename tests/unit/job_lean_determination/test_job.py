@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -16,9 +17,10 @@ from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_determination import decide
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import Precondition
+from appsec_review.lean.determination.component import Precondition, Program
 from appsec_review.lean.determination.counterexample import Assumptions, SearchResult, SensitivityResult
 from appsec_review.lean.determination.identity import SourceLocation
+from appsec_review.lean.determination.model import ProgramExceptions, UncaughtException, UncaughtReason
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.observability.events import PipelineLog
 from tests.unit.job_lean_determination.run import (
@@ -120,6 +122,23 @@ def test_a_failure_in_an_internal_function_has_to_be_reached_from_an_entry_funct
     assert done.decided == {"V-1": decided}
 
 
+@pytest.mark.parametrize("ends, decided", [(True, ("confirmed", None)), (False, ("undecided", "exception_may_be_caught"))],
+                         ids=["ends-the-program", "caught"])
+def test_an_exception_that_a_program_may_catch_confirms_nothing(tmp_path: Path, ends: bool,
+                                                                decided: tuple[str, str | None]) -> None:
+    caught = UncaughtReason(V.UncaughtKind.HANDLER, "main catches every exception from parse.", PATH, 205)
+    answer = UncaughtException("parse", (), ends, () if ends else (caught,))
+    place = target(programs=(Program("server", PATH, True, None),),
+                   uncaught=(ProgramExceptions("server", PATH, (answer,)),))
+    given = Given.of(place, finding(place, locations=(CLAIM_PLACE,)), freezes=partial(
+        freeze, claimed_error_kinds=(), claimed_endings=(V.RunEnding.THROWS,)))
+    done = run(tmp_path, given, searched=lambda _, statement: fails(
+        statement, model_error=None, ending=V.RunEnding.THROWS,
+        site=replace(CLAIM_PLACE, start_line=11, end_line=20)))
+    assert done.decided == {"V-1": decided} and not done.writer.requests
+    assert ends or caught.detail in done.results["V-1"].explanation
+
+
 def test_an_assumption_that_was_rejected_does_not_hide_a_failure(tmp_path: Path) -> None:
     done = run(tmp_path, one(assumption=NO), searched=lambda _, statement: fails(statement))
     assert done.decided == {"V-1": ("confirmed", None)}
@@ -188,6 +207,23 @@ def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None
     cost = done.row("V-1").cost
     assert sum(row["input_tokens"] for row in calls) == cost.input_tokens
     assert sum(row["output_tokens"] for row in calls) == cost.output_tokens
+
+
+@pytest.mark.parametrize(("change", "calls"), [
+    (lambda text: text, 1),
+    (lambda text: text[:-9], 2),
+    (lambda text: text.replace('"lemmas"', '"gave_up"', 1), 2),
+], ids=["whole", "end_missing", "no_lemmas"])
+def test_lemmas_put_together_from_two_parts_are_left_to_lean(
+        tmp_path: Path, change: Callable[[str], str], calls: int) -> None:
+    cut_off = ModelOutputError("its parts cannot be joined with certainty", failure_class="truncated_output",
+                               raw_response=change(json.dumps(proves().proposal)),
+                               usage={"input_tokens": 70, "output_tokens": 9})
+    done = run(tmp_path, one(), Writer.in_turn(cut_off, proves()))
+    assert done.decided == {"V-1": ("refuted", None)} and len(done.writer.requests) == calls
+    first = done.row("V-1").steps[-1].tries[0]
+    assert (first.result, first.cost.output_tokens, first.usage_reported) == (
+        "accepted" if calls == 1 else "bad_answer", 9, True)
 
 
 def test_tries_run_out(tmp_path: Path) -> None:
