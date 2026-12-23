@@ -21,7 +21,6 @@ from appsec_review.lean.determination.run_record import (
     GapCount,
     JobState,
     RunRecord,
-    UncoveredClaims,
     check_run,
     load_run,
     previous_parts,
