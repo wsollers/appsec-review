@@ -1,0 +1,41 @@
+{
+  "sources": [
+    "app/src/save_crash.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::hex_encode": "agg_result:Ptr data:Ptr len:64",
+    "(anonymous namespace)::sha256_hex": "agg_result:Ptr data:Ptr",
+    "(anonymous namespace)::url_encode": "agg_result:Ptr value:Ptr",
+    "(anonymous namespace)::with_query": "agg_result:Ptr base_path:Ptr params:Ptr",
+    "(anonymous namespace)::relay_reply": "reply:Ptr res:Ptr missing_msg:Ptr default_content_type:Ptr",
+    "(anonymous namespace)::storage_host": "agg_result:Ptr",
+    "(anonymous namespace)::base64_encode": "agg_result:Ptr raw:Ptr",
+    "(anonymous namespace)::apply_timeouts": "client:Ptr",
+    "(anonymous namespace)::optional_subject": "agg_result:Ptr req:Ptr require_subject:Ptr",
+    "(anonymous namespace)::parse_json_object": "agg_result:Ptr req:Ptr",
+    "(anonymous namespace)::base64_decode_bytes": "agg_result:Ptr input:Ptr err_msg:Ptr",
+    "(anonymous namespace)::extract_backend_error": "agg_result:Ptr body:Ptr fallback:Ptr",
+    "(anonymous namespace)::read_be32": "buf:Ptr offset:64",
+    "(anonymous namespace)::read_le32": "buf:Ptr offset:64",
+    "camera::parse_save_container": "agg_result:Ptr raw:Ptr",
+    "camera::inspect_minidump_header": "dump:Ptr",
+    "camera::scrub_crash_environment": "agg_result:Ptr env:Ptr",
+    "camera::register_save_crash_routes": "server:Ptr require_subject:Ptr",
+    "camera.register_save_crash_routes.-unnamed-.operator:8996440cdc": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_save_crash_routes.-unnamed-.operator:81eb084d77": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_save_crash_routes.-unnamed-.operator:a9750c20c8": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_save_crash_routes.-unnamed-.operator:d8973f1b11": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_save_crash_routes.-unnamed-.operator:8827b51664": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_save_crash_routes.-unnamed-.operator:c79f2a7e8e": "this_:Ptr req:Ptr res:Ptr",
+    "camera.register_save_crash_routes.-unnamed-.operator:1933975802": "this_:Ptr req:Ptr res:Ptr"
+  },
+  "outside": {
+    "getenv": "ptr (ptr)",
+    "atoi": "i32 (ptr)",
+    "_ZNSt13runtime_errorC1EPKc": "void (ptr, ptr)",
+    "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc": "i32 (ptr, i64, i64, ptr)",
+    "_ZN6camera7ProblemC2EiPKc": "void (ptr, i32, ptr)",
+    "_Z10EVP_DigestPKvmPhPjPK9evp_md_stPv": "i32 (ptr, i64, ptr, ptr, ptr, ptr)",
+    "_ZNSt6vectorIhSaIhEE6insertEN9__gnu_cxx17__normal_iteratorIPKhS1_EEmRS4_": "ptr (ptr, ptr, i64, ptr)"
+  }
+}

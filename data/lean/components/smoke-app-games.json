@@ -1,0 +1,1905 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-games",
+  "title": "Smoke C++ game service routes (app/src/game_services.cpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.url_encode:dc45ee0832",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::url_encode",
+      "linkage_name": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 37,
+      "end_line": 48,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "input-text",
+          "statement": "value is a live std::string of fewer than 70000 bytes, apart from the result.",
+          "lean_expr": "aligned(value, 8) ∧ u64(value + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(value), u64(value + 8) + 1) ∧ u64(value + 8) < 70000 ∧ separate(agg_result, 32, value, 32) ∧ separate(agg_result, 32, ptr(value), u64(value + 8) + 1)",
+          "assumption_ids": [
+            "query-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.with_query:8dea0b1dd7",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::with_query",
+      "linkage_name": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 50,
+      "end_line": 60,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "path-and-query",
+          "statement": "base_path is a live std::string of 10 characters and params a live multimap, both apart from the result.",
+          "lean_expr": "aligned(base_path, 8) ∧ u64(base_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(base_path), u64(base_path + 8) + 1) ∧ u64(base_path + 8) = 10 ∧ separate(agg_result, 32, base_path, 32) ∧ separate(agg_result, 32, ptr(base_path), u64(base_path + 8) + 1) ∧ readable(params, 48) ∧ aligned(params, 8) ∧ separate(agg_result, 32, params, 48)",
+          "assumption_ids": [
+            "query-inputs"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.forward_get:04552478d7",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::forward_get",
+      "linkage_name": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 96,
+      "end_line": 102,
+      "preconditions": [
+        {
+          "precondition_id": "input-texts",
+          "statement": "subject and backend_path are live std::string objects apart from res, backend_path has between 5 characters and 256 KiB, and missing_msg is zero-terminated.",
+          "lean_expr": "aligned(subject, 8) ∧ u64(subject + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(subject), u64(subject + 8) + 1) ∧ aligned(backend_path, 8) ∧ u64(backend_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(backend_path), u64(backend_path + 8) + 1) ∧ 5 ≤ u64(backend_path + 8) ∧ u64(backend_path + 8) ≤ 0x40000 ∧ terminated(missing_msg) ∧ separate(res, 88, subject, 32) ∧ separate(res, 88, ptr(subject), u64(subject + 8) + 1) ∧ separate(res, 88, backend_path, 32) ∧ separate(res, 88, ptr(backend_path), u64(backend_path + 8) + 1)",
+          "assumption_ids": [
+            "forwarded-get"
+          ]
+        },
+        {
+          "precondition_id": "known-subject",
+          "statement": "subject is alice, bob or anonymous.",
+          "lean_expr": "((u64(subject + 8) = 5 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 108 ∧ u8(ptr(subject) + 2) = 105 ∧ u8(ptr(subject) + 3) = 99 ∧ u8(ptr(subject) + 4) = 101) ∨ (u64(subject + 8) = 3 ∧ u8(ptr(subject)) = 98 ∧ u8(ptr(subject) + 1) = 111 ∧ u8(ptr(subject) + 2) = 98) ∨ (u64(subject + 8) = 9 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 110 ∧ u8(ptr(subject) + 2) = 111 ∧ u8(ptr(subject) + 3) = 110 ∧ u8(ptr(subject) + 4) = 121 ∧ u8(ptr(subject) + 5) = 109 ∧ u8(ptr(subject) + 6) = 111 ∧ u8(ptr(subject) + 7) = 117 ∧ u8(ptr(subject) + 8) = 115))",
+          "assumption_ids": [
+            "forwarded-subject"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "response-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.relay_reply:eb8e935913",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::relay_reply",
+      "linkage_name": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 75,
+      "end_line": 94,
+      "preconditions": [
+        {
+          "precondition_id": "reply-and-message",
+          "statement": "reply is a live result apart from res, and missing_msg is zero-terminated.",
+          "lean_expr": "initialized(reply, 8) ∧ aligned(reply, 8) ∧ (ptr(reply) = null ∨ (readable(ptr(reply), 88) ∧ aligned(ptr(reply), 8) ∧ initialized(ptr(reply), 4) ∧ u64(ptr(reply) + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(reply) + 56), u64(ptr(reply) + 56 + 8) + 1) ∧ separate(res, 88, ptr(reply), 88) ∧ separate(res, 88, ptr(ptr(reply) + 56), u64(ptr(reply) + 64) + 1))) ∧ separate(res, 88, reply, 8) ∧ terminated(missing_msg)",
+          "assumption_ids": [
+            "storage-reply"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "response-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.storage_host:5dc3579463",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::storage_host",
+      "linkage_name": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 22,
+      "end_line": 25,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "settings-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.storage_port:530b1cc5bb",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::storage_port",
+      "linkage_name": "_ZN12_GLOBAL__N_112storage_portEv",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 27,
+      "end_line": 30,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.apply_timeouts:a0d1193968",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::apply_timeouts",
+      "linkage_name": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 16,
+      "end_line": 20,
+      "preconditions": [
+        {
+          "precondition_id": "client-object",
+          "statement": "client is a live httplib::Client.",
+          "lean_expr": "writable(client, 64) ∧ aligned(client, 8)",
+          "assumption_ids": [
+            "client-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.parse_json_body:66a73f6ba3",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::parse_json_body",
+      "linkage_name": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 62,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request with a body of at most 3 MiB, apart from the result.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "json-request"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.optional_subject:c4fccebde2",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::optional_subject",
+      "linkage_name": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 32,
+      "end_line": 35,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::string.",
+          "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "text-result"
+          ]
+        },
+        {
+          "precondition_id": "request-and-resolver",
+          "statement": "req is a live httplib::Request apart from the result, and require_subject holds a function.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "assumption_ids": [
+            "optional-subject-inputs"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.forward_json_post:9cbf1dcf3e",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::forward_json_post",
+      "linkage_name": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 104,
+      "end_line": 112,
+      "preconditions": [
+        {
+          "precondition_id": "input-texts",
+          "statement": "subject and backend_path are live std::string objects apart from res, backend_path has between 5 and 208 characters, and missing_msg is zero-terminated.",
+          "lean_expr": "aligned(subject, 8) ∧ u64(subject + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(subject), u64(subject + 8) + 1) ∧ aligned(backend_path, 8) ∧ u64(backend_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(backend_path), u64(backend_path + 8) + 1) ∧ 5 ≤ u64(backend_path + 8) ∧ u64(backend_path + 8) ≤ 208 ∧ terminated(missing_msg) ∧ separate(res, 88, subject, 32) ∧ separate(res, 88, ptr(subject), u64(subject + 8) + 1) ∧ separate(res, 88, backend_path, 32) ∧ separate(res, 88, ptr(backend_path), u64(backend_path + 8) + 1)",
+          "assumption_ids": [
+            "forwarded-post"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "forwarded-request"
+          ]
+        },
+        {
+          "precondition_id": "known-subject",
+          "statement": "subject is alice, bob or anonymous.",
+          "lean_expr": "((u64(subject + 8) = 5 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 108 ∧ u8(ptr(subject) + 2) = 105 ∧ u8(ptr(subject) + 3) = 99 ∧ u8(ptr(subject) + 4) = 101) ∨ (u64(subject + 8) = 3 ∧ u8(ptr(subject)) = 98 ∧ u8(ptr(subject) + 1) = 111 ∧ u8(ptr(subject) + 2) = 98) ∨ (u64(subject + 8) = 9 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 110 ∧ u8(ptr(subject) + 2) = 111 ∧ u8(ptr(subject) + 3) = 110 ∧ u8(ptr(subject) + 4) = 121 ∧ u8(ptr(subject) + 5) = 109 ∧ u8(ptr(subject) + 6) = 111 ∧ u8(ptr(subject) + 7) = 117 ∧ u8(ptr(subject) + 8) = 115))",
+          "assumption_ids": [
+            "forwarded-subject"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "response-object"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes:cffa2e6efd",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes",
+      "linkage_name": "_ZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 118,
+      "end_line": 254,
+      "preconditions": [
+        {
+          "precondition_id": "server-and-resolver",
+          "statement": "server is a live httplib::Server and require_subject holds a function.",
+          "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+          "assumption_ids": [
+            "route-registration"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:cab07ef9b2",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 119,
+      "end_line": 122,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:39e365b6ee",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 124,
+      "end_line": 127,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:1dac148f42",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 129,
+      "end_line": 132,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:0edb09207e",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 134,
+      "end_line": 137,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:09ab0483c2",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 139,
+      "end_line": 142,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:94a2b378b5",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 144,
+      "end_line": 147,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:6ee67a92f0",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 150,
+      "end_line": 154,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:f65358a467",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_7clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 157,
+      "end_line": 161,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:67d9f9ef7d",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_8clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 164,
+      "end_line": 168,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:6ac314ed38",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_9clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 171,
+      "end_line": 175,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:bca885f61a",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_10clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 178,
+      "end_line": 182,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:17cefc63a6",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_11clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 185,
+      "end_line": 236,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:b13783fcab",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_12clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 238,
+      "end_line": 241,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:267f4231e1",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_13clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 243,
+      "end_line": 246,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_game_routes.-unnamed-.operator:173b8f3479",
+      "role": "entry",
+      "qualified_name": "camera::register_game_routes::(unnamed)::operator()",
+      "linkage_name": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_14clESC_RNS0_8ResponseE",
+      "unit": "app/src/game_services.cpp",
+      "source_path": "app/src/game_services.cpp",
+      "start_line": 249,
+      "end_line": 253,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
+          ]
+        },
+        {
+          "precondition_id": "request-object",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+          "assumption_ids": [
+            "game-request"
+          ]
+        },
+        {
+          "precondition_id": "response-object",
+          "statement": "res is a live httplib::Response.",
+          "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+          "assumption_ids": [
+            "handler-response"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "https-request",
+      "description": "One request to the server's HTTPS port 8443, which reaches the handlers that main registers. The client chooses its method, path, query, headers and body.",
+      "calls": []
+    },
+    {
+      "interface_id": "service-replies",
+      "description": "The answers of the storage service, of the login service and of the web server that a capture request names in its header X-Preview-Url. Whoever runs those services, or can answer in their place, chooses the status and the bytes. The client chooses the web server.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings",
+      "description": "The environment variables CAMERA_STORAGE_HOST and CAMERA_STORAGE_PORT, which name the storage service. Whoever starts the server chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "text-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::string is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 32) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: the callers of every function that returns std::string"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/game_services.cpp",
+          "sha256": "ed674a0b825b557da653b89ba24d5b0f5d73519c174e07c17b77eb54ae876def"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/game_services.cpp",
+          "sha256": "2aed67fc9e90eb939a3e15c37fdf489a514238a068d570911a44391764878b1a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/game_services.cpp",
+          "sha256": "9fc14f9469ee868ed09964c5f813c9ef9089d0990c1cf469352155c7aad73a45"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/game_services.cpp",
+          "sha256": "13afbe36907bafa828efd31ce28653d313c610adbc745974e0cd9c6573e69a9f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "json-result",
+      "kind": "caller_obligation",
+      "statement": "The returned JSON value of 136 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: parse_json_body, forward_json_post",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/game_services.cpp",
+          "sha256": "b4305363423296578ee10fb9e63124b7c4cfdf9f5c7938a8041a61db11c35ed2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "json-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. Only forward_json_post calls parse_json_body, with the request that a POST handler got from the HTTP server. The client chooses every header and every byte of the body, of which the server accepts at most 3 MiB. The containers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "forward_json_post, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: forward_json_post, register_game_routes",
+        "third_party/studio_compat/httplib.h: Request, Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/game_services.cpp",
+          "sha256": "b4305363423296578ee10fb9e63124b7c4cfdf9f5c7938a8041a61db11c35ed2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115parse_json_bodyERKN7httplib7RequestE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "optional-subject-inputs",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request that does not overlap the result, and require_subject is a std::function that holds a function. Ten route handlers call optional_subject, each with the request that the HTTP server gave it and the resolver that main passed when it registered the routes. That resolver is the subject function in api.cpp.",
+      "guarantor": "caller",
+      "guarantor_detail": "The ten route handlers that answer requests without a login as well",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: register_game_routes, the optional_subject calls",
+        "app/src/api.cpp: main, subject"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/game_services.cpp",
+          "sha256": "13afbe36907bafa828efd31ce28653d313c610adbc745974e0cd9c6573e69a9f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "08d39e4b58a4cbe0b8fc86e84951e23ce2406153279f7ab80069c97c87b70077"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "query-inputs",
+      "kind": "caller_obligation",
+      "statement": "base_path is a live std::string of 10 characters and params a live multimap, 48 bytes in the analysed build, and neither overlaps the result. Only the handler that reads telemetry calls with_query, with the constant /telemetry and the query of the client's request. The client chooses how many parameters there are and what they contain. The multimap is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The handler that reads telemetry, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(base_path, 8) ∧ u64(base_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(base_path), u64(base_path + 8) + 1) ∧ u64(base_path + 8) = 10 ∧ separate(agg_result, 32, base_path, 32) ∧ separate(agg_result, 32, ptr(base_path), u64(base_path + 8) + 1) ∧ readable(params, 48) ∧ aligned(params, 8) ∧ separate(agg_result, 32, params, 48)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: register_game_routes, the with_query call",
+        "third_party/studio_compat/httplib.h: Request, Params"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/game_services.cpp",
+          "sha256": "2aed67fc9e90eb939a3e15c37fdf489a514238a068d570911a44391764878b1a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/game_services.cpp",
+          "sha256": "83195819ae4900b86e4b8fd22d547b1632296d12007584d92b6c46bba08d5883"
+        }
+      ]
+    },
+    {
+      "assumption_id": "query-text",
+      "kind": "caller_obligation",
+      "statement": "value is a live std::string of fewer than 70000 bytes that does not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Only with_query calls url_encode, with the names and values of the client's query. The HTTP server of the analysed build stops reading the request line and the headers before 70000 bytes, and decoding a query makes it no longer. The client chooses the content.",
+      "guarantor": "caller",
+      "guarantor_detail": "with_query, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(value, 8) ∧ u64(value + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(value), u64(value + 8) + 1) ∧ u64(value + 8) < 70000 ∧ separate(agg_result, 32, value, 32) ∧ separate(agg_result, 32, ptr(value), u64(value + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: with_query",
+        "third_party/studio_compat/httplib.h: Server::handle_connection, parse_query"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/game_services.cpp",
+          "sha256": "ed674a0b825b557da653b89ba24d5b0f5d73519c174e07c17b77eb54ae876def"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "forwarded-get",
+      "kind": "caller_obligation",
+      "statement": "subject and backend_path are live std::string objects that do not overlap res, and missing_msg is a constant, zero-terminated text. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. backend_path has between 5 characters and 256 KiB. The eight GET handlers are the only callers. Seven pass a constant path of at least 5 characters, some with identifiers of at most 64 and 128 characters that their route pattern matched. The telemetry handler passes the result of with_query. That has 11 characters, then at most three for each byte of the query and one more, and the query has fewer than 70000 bytes. The client chooses the identifiers and the query.",
+      "guarantor": "caller",
+      "guarantor_detail": "The eight GET handlers, the only callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(subject, 8) ∧ u64(subject + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(subject), u64(subject + 8) + 1) ∧ aligned(backend_path, 8) ∧ u64(backend_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(backend_path), u64(backend_path + 8) + 1) ∧ 5 ≤ u64(backend_path + 8) ∧ u64(backend_path + 8) ≤ 0x40000 ∧ terminated(missing_msg) ∧ separate(res, 88, subject, 32) ∧ separate(res, 88, ptr(subject), u64(subject + 8) + 1) ∧ separate(res, 88, backend_path, 32) ∧ separate(res, 88, ptr(backend_path), u64(backend_path + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: register_game_routes, the forward_get calls; with_query, url_encode",
+        "third_party/studio_compat/httplib.h: Server::handle_connection, parse_query"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "49cfe78763066a2d1813603b58c5d1d085cfb159cc14eb806a4d968bc5687ec5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/game_services.cpp",
+          "sha256": "83195819ae4900b86e4b8fd22d547b1632296d12007584d92b6c46bba08d5883"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "forwarded-post",
+      "kind": "caller_obligation",
+      "statement": "subject and backend_path are live std::string objects that do not overlap res, and missing_msg is a constant, zero-terminated text. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. backend_path has between 5 and 208 characters. Six POST handlers are the only callers. They pass a constant path, or a constant path with identifiers of at most 64 and 128 characters that their route pattern matched. The client chooses the identifiers.",
+      "guarantor": "caller",
+      "guarantor_detail": "The six POST handlers that forward JSON, the only callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(subject, 8) ∧ u64(subject + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(subject), u64(subject + 8) + 1) ∧ aligned(backend_path, 8) ∧ u64(backend_path + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(backend_path), u64(backend_path + 8) + 1) ∧ 5 ≤ u64(backend_path + 8) ∧ u64(backend_path + 8) ≤ 208 ∧ terminated(missing_msg) ∧ separate(res, 88, subject, 32) ∧ separate(res, 88, ptr(subject), u64(subject + 8) + 1) ∧ separate(res, 88, backend_path, 32) ∧ separate(res, 88, ptr(backend_path), u64(backend_path + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: register_game_routes, the forward_json_post calls",
+        "third_party/studio_compat/httplib.h: Server::handle_connection"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6c276f0a1f4917a820c25e0761719bd6746b41d460dc9036f28714f6add00b7f"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "forwarded-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap res. Its method, path and body are live strings. The six POST handlers that forward JSON are the only callers of forward_json_post, and each passes on the request that the HTTP server gave it. The client chooses all of it. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The six POST handlers that forward JSON, the only callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: register_game_routes, the forward_json_post calls",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6c276f0a1f4917a820c25e0761719bd6746b41d460dc9036f28714f6add00b7f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "forwarded-subject",
+      "kind": "caller_obligation",
+      "statement": "subject is alice, bob or anonymous. The handlers pass the result of the subject function in api.cpp, which returns only alice or bob and otherwise throws, or the result of optional_subject, which returns either that or the constant anonymous. This says which names exist. It does not say that the login service named the right one.",
+      "guarantor": "caller",
+      "guarantor_detail": "The route handlers, through subject in api.cpp and optional_subject",
+      "formal_role": "hypothesis",
+      "lean_expr": "((u64(subject + 8) = 5 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 108 ∧ u8(ptr(subject) + 2) = 105 ∧ u8(ptr(subject) + 3) = 99 ∧ u8(ptr(subject) + 4) = 101) ∨ (u64(subject + 8) = 3 ∧ u8(ptr(subject)) = 98 ∧ u8(ptr(subject) + 1) = 111 ∧ u8(ptr(subject) + 2) = 98) ∨ (u64(subject + 8) = 9 ∧ u8(ptr(subject)) = 97 ∧ u8(ptr(subject) + 1) = 110 ∧ u8(ptr(subject) + 2) = 111 ∧ u8(ptr(subject) + 3) = 110 ∧ u8(ptr(subject) + 4) = 121 ∧ u8(ptr(subject) + 5) = 109 ∧ u8(ptr(subject) + 6) = 111 ∧ u8(ptr(subject) + 7) = 117 ∧ u8(ptr(subject) + 8) = 115))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: subject, main",
+        "app/src/game_services.cpp: optional_subject, register_game_routes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "49cfe78763066a2d1813603b58c5d1d085cfb159cc14eb806a4d968bc5687ec5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6c276f0a1f4917a820c25e0761719bd6746b41d460dc9036f28714f6add00b7f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "08d39e4b58a4cbe0b8fc86e84951e23ce2406153279f7ab80069c97c87b70077"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "client-object",
+      "kind": "caller_obligation",
+      "statement": "client is a live httplib::Client, 64 bytes in the analysed build. forward_get, forward_json_post and the capture handler are the only callers, and each passes its own local variables store and upstream.",
+      "guarantor": "caller",
+      "guarantor_detail": "forward_get, forward_json_post and the capture handler, each with a local variable",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(client, 64) ∧ aligned(client, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: forward_get, forward_json_post, register_game_routes",
+        "third_party/studio_compat/httplib.h: Client"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/game_services.cpp",
+          "sha256": "579466189cf9a58c59fa4b38ea0ad1723c56b1323502b958895288b2b5252969"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114apply_timeoutsERN7httplib6ClientE@app/src/game_services.cpp",
+          "sha256": "6f9f27ef53c33581f878f51cf850daae4c0950f9cf303757fbaea1993a8a7788"
+        }
+      ]
+    },
+    {
+      "assumption_id": "storage-reply",
+      "kind": "caller_obligation",
+      "statement": "reply is a live httplib::Result. It holds nothing when the storage service could not be reached or gave no usable answer, and otherwise a live Response that does not overlap res. The status, the headers and the body come from that service, so they can be anything, and the body has no size limit. forward_get and forward_json_post are the only callers. Each passes the result of its own request and the constant message that its handler chose.",
+      "guarantor": "caller",
+      "guarantor_detail": "forward_get and forward_json_post, the only callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(reply, 8) ∧ aligned(reply, 8) ∧ (ptr(reply) = null ∨ (readable(ptr(reply), 88) ∧ aligned(ptr(reply), 8) ∧ initialized(ptr(reply), 4) ∧ u64(ptr(reply) + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(reply) + 56), u64(ptr(reply) + 56 + 8) + 1) ∧ separate(res, 88, ptr(reply), 88) ∧ separate(res, 88, ptr(ptr(reply) + 56), u64(ptr(reply) + 64) + 1))) ∧ separate(res, 88, reply, 8) ∧ terminated(missing_msg)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: forward_get, forward_json_post, register_game_routes",
+        "third_party/studio_compat/httplib.h: Client::send_request, Result, Response"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "49cfe78763066a2d1813603b58c5d1d085cfb159cc14eb806a4d968bc5687ec5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "42dacbd81e1b0a1344e0886c13119aa4c8d49db3d758bfb836bd4ad4254d8219"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6c276f0a1f4917a820c25e0761719bd6746b41d460dc9036f28714f6add00b7f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "response-object",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. The HTTP server creates one for each request and passes it to the route handler, which passes it on unchanged. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The route handlers, with the response that the HTTP server gave them",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res",
+        "app/src/game_services.cpp: register_game_routes, forward_get, forward_json_post"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111forward_getERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RN7httplib8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "49cfe78763066a2d1813603b58c5d1d085cfb159cc14eb806a4d968bc5687ec5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "42dacbd81e1b0a1344e0886c13119aa4c8d49db3d758bfb836bd4ad4254d8219"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117forward_json_postERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_RKN7httplib7RequestERNS8_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "6c276f0a1f4917a820c25e0761719bd6746b41d460dc9036f28714f6add00b7f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111relay_replyERKN7httplib6ResultERNS0_8ResponseEPKc@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-registration",
+      "kind": "caller_obligation",
+      "statement": "server is a live httplib::Server, 120 bytes in the analysed build, and require_subject is a std::function that holds a function and does not overlap the server. Only main in api.cpp calls the function, once and before it calls listen. It passes its local server and the function subject.",
+      "guarantor": "caller",
+      "guarantor_detail": "The main function in api.cpp, the only caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(server, 120) ∧ aligned(server, 8) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null ∧ separate(server, 120, require_subject, 32)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main",
+        "third_party/studio_compat/httplib.h: Server"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "08d39e4b58a4cbe0b8fc86e84951e23ce2406153279f7ab80069c97c87b70077"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "fd5a114bd629ccf16c7642072c570cd2d65b119dbb0cf31fa2882b4c47a5fe76"
+        }
+      ]
+    },
+    {
+      "assumption_id": "game-request",
+      "kind": "caller_obligation",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap res. Its method, path and body are live strings. The HTTP server calls these handlers from Server::handle_connection, once for each request whose method and path match, and builds req from what it received. Anyone who can reach port 8443 chooses every byte of the path, the query, the headers and the body. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say. Ten of the fifteen routes also answer requests without a login.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/game_services.cpp: register_game_routes",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_7clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_8clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_9clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_10clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_11clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_12clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_13clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_14clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-response",
+      "kind": "caller_obligation",
+      "statement": "res is a live httplib::Response, 88 bytes in the analysed build, whose body is a live string. The HTTP server creates it for this one request and sets only its status before the call. The headers inside are valid as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, with its local variable res",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, res"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_7clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_8clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_9clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_10clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_11clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_12clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_13clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_14clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-object",
+      "kind": "caller_obligation",
+      "statement": "The handler object is live. It holds one std::function of 32 bytes. The server gets the handler when main registers the routes, calls it only through its own copy, and keeps that copy until the program ends.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server, which keeps the handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/api.cpp: main",
+        "app/src/game_services.cpp: register_game_routes",
+        "third_party/studio_compat/httplib.h: Server::Route"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "08d39e4b58a4cbe0b8fc86e84951e23ce2406153279f7ab80069c97c87b70077"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_5clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_6clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_7clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_8clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_9clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_10clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_11clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_12clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_13clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK4$_14clESC_RNS0_8ResponseE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-resolver",
+      "kind": "data_invariant",
+      "statement": "While a handler object lives, its copy of require_subject holds a function. register_game_routes builds each handler from the resolver that main passes, which is the function subject, and a copy of a std::function that holds a function holds one too. The handlers are const lambdas without the word mutable, so a call cannot change that copy, and no other code can reach it. The copy ends with the server.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "register_game_routes, which builds the handlers; a handler cannot change its own copy",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: register_game_routes",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "08d39e4b58a4cbe0b8fc86e84951e23ce2406153279f7ab80069c97c87b70077"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "fd5a114bd629ccf16c7642072c570cd2d65b119dbb0cf31fa2882b4c47a5fe76"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "settings-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The function copies one environment string, which Linux limits to 128 KiB, or a short constant. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for at most 128 KiB",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: storage_host",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/game_services.cpp",
+          "sha256": "9fc14f9469ee868ed09964c5f813c9ef9089d0990c1cf469352155c7aad73a45"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112storage_hostB5cxx11Ev@app/src/game_services.cpp",
+          "sha256": "8bd6d9ea9bdd9c3edc645da00f7829422e7f04cb692277d611aa14856f3ce3c6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The input is the query of one HTTP request, and the HTTP server of the analysed build stops reading the request line and the headers before 70000 bytes. These functions write at most three characters for each byte of the query and copy the result a few times, so one call needs a few megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for the few megabytes one query can need",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: with_query, url_encode",
+        "third_party/studio_compat/httplib.h: Server::handle_connection, parse_query",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/game_services.cpp",
+          "sha256": "7f9c843c66a6ea2ac5090214eb03355b39ce1e1b4193a559bef81a454f51e532"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/game_services.cpp",
+          "sha256": "83195819ae4900b86e4b8fd22d547b1632296d12007584d92b6c46bba08d5883"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110url_encodeERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_110with_queryERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKSt8multimapIS5_S5_St4lessIS5_ESaISt4pairIS6_S5_EEE@app/src/game_services.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:getenv",
+      "kind": "library_behavior",
+      "statement": "getenv returns null, or a zero-terminated text that belongs to the environment. It changes no memory. The caller passes a zero-terminated name. The text is shorter than 2^47 bytes, because x86-64 Linux gives a process no more addresses than that. No code of the application changes its environment, so the text stays as it is. Nothing is said about its content or about whether the variable is set.",
+      "guarantor": "library",
+      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1); ensures result = null ∨ (terminated(result) ∧ strlen(result) < 0x800000000000)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: storage_host, storage_port",
+        "getenv(3), Linux manual, and C11 7.22.4.6: returns a pointer to the value, or null when the name is not found"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "getenv",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:atoi",
+      "kind": "library_behavior",
+      "statement": "For a zero-terminated text of at most 9 characters, atoi returns a number and changes no memory. Nine characters cannot hold a number outside the range of an int. For a longer text the C standard promises nothing when the number does not fit, so such a call is not covered. Nothing is said about which number comes back.",
+      "guarantor": "library",
+      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ strlen(arg1) ≤ 9",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: storage_port",
+        "C11 7.22.1: the behaviour is undefined if the value cannot be represented",
+        "atoi(3), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "atoi",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL, nlohmann-json and TurboJPEG. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time, and every statement about this component assumes that. The deployed server asks for two worker threads, so two handlers can run at once, and a result says nothing about what they do to each other. The handlers share only the environment and the regular expressions that the capture handler and camera::coordinates build on first use."
+    },
+    {
+      "subject": "the exception handler of the server (app/src/api.cpp)",
+      "reason": "The functions here throw camera::Problem on purpose for bad input. They rely on the server to catch it and on the handler that main registers to turn it into its status, and any other std::exception into status 500. A statement that such a function throws nothing is false by design."
+    },
+    {
+      "subject": "the login service (subject in app/src/api.cpp, http://127.0.0.1:8091/internal/introspect)",
+      "reason": "Five routes require an access token that this service accepts: the capture route and the POST routes for achievements, the message of the day, title storage and mods. The other ten ask it only when the request has an Authorization header, and otherwise use the name anonymous. The answer can differ for identical requests. Nothing here says that the answer is right."
+    },
+    {
+      "subject": "the storage service (CAMERA_STORAGE_HOST and CAMERA_STORAGE_PORT)",
+      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to decide who may read or change an entry. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. The description of atoi covers a port text of at most 9 characters, and no file of the project limits how long CAMERA_STORAGE_PORT may be."
+    },
+    {
+      "subject": "the web server that a capture request names (header X-Preview-Url)",
+      "reason": "The client chooses the host, the port and the path. The status, headers and body of the answer are data from an unknown program, can differ for identical requests and have no size limit."
+    },
+    {
+      "subject": "the photo checks (camera::coordinates and camera::photo in app/src/media.cpp)",
+      "reason": "The capture handler relies on them to reject bad coordinates and images and to return a JSON object. They have a contract of their own, smoke-app-media."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "The handlers rely on parse to throw parse_error for malformed text, on contains, is_string, is_array, is_object and empty to report the real type and content, on at to throw for a missing member, and on dump to return complete, correctly escaped text. Clients and the storage service choose the text, including how deeply it is nested. Identical calls give identical results."
+    },
+    {
+      "subject": "memory while JSON is parsed or copied, an image is checked or a reply is read",
+      "reason": "No assumption says that memory requests succeed in the handlers, parse_json_body, relay_reply, forward_get, forward_json_post or optional_subject. A JSON body of 3 MiB can grow to more than 400 MiB of values in the analysed build, and a reply from another server has no size limit."
+    },
+    {
+      "subject": "the standard library (std::isalnum, streams, std::stoi and std::regex)",
+      "reason": "The routes rely on the HTTP server to match the whole path against their patterns before it calls a handler, and the identifiers in the forwarded paths come from that match. The capture handler relies on its own pattern to accept a port of at most five digits. url_encode relies on the C locale, which the server never changes. Identical calls give identical results."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The copy constructors and destructors of the route handlers have no source text here and are not in scope."
+    }
+  ]
+}

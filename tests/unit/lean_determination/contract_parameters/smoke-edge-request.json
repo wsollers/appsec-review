@@ -1,0 +1,23 @@
+{
+  "sources": [
+    "src/request.cpp"
+  ],
+  "parameters": {
+    "log_message": "fmt:Ptr",
+    "run_tool": "name:Ptr",
+    "decode_image": "data:Ptr len:64",
+    "serve_file": "name:Ptr out:Ptr cap:64",
+    "read_asset": "name:Ptr out:Ptr cap:64",
+    "handle_request": "line:Ptr len:64 sock:32 session:Ptr",
+    "serve_once": "sock:32"
+  },
+  "outside": {
+    "printf": "i32 (ptr)",
+    "putchar": "i32 (i32)",
+    "realpath": "ptr (ptr, ptr)",
+    "strncmp": "i32 (ptr, ptr, i64)",
+    "fopen": "ptr (ptr, ptr)",
+    "fread": "i64 (ptr, i64, i64, ptr)",
+    "fclose": "i32 (ptr)"
+  }
+}

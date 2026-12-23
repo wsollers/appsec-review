@@ -36,8 +36,9 @@ options. `dbg_assert` and the libstdc++ checks are active in it. `-O0` replaces 
 describes the code before optimization. This also switches off `_FORTIFY_SOURCE`: where the released build
 stops at a write past the end of an object, a model reports the write.
 
-The client is not compiled. Conditions on callers are therefore checked against the server's callers and the
-demo code only, and the `client` component has no caller at all.
+Dedicated server only: the game client and the tools also use the UDP code, but they are not compiled here.
+What the contracts say about callers covers the server and no other program, and the `client` component has no
+caller at all.
 
 ## Components in modeling order
 
@@ -47,16 +48,17 @@ server receives reaches them.
 | | Component | Files | Functions | With a model | Contract |
 |---|---|---|---|---|---|
 | 1 | `codec`: variable-length integers, packer and unpacker | `compression`, `packer` | 23 | 23 | [published](../../data/lean/components/ddnet-udp-codec-20.2.1.json) |
-| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 33 | not yet |
+| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 33 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
 | 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 14 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
-| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 56 | 46 | not yet |
-| 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 78 | 46 | not yet |
-| 6 | `server`: the server socket and its connections | `network_server` | 41 | 23 | not yet |
-| 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 34 | 24 | not yet |
-| 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 20 | not yet |
+| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 56 | 46 | not yet (T2b) |
+| 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 78 | 46 | not yet (T2c) |
+| 6 | `server`: the server socket and its connections | `network_server` | 41 | 23 | not yet (T2c) |
+| 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 34 | 24 | not yet (T1e) |
+| 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 20 | not yet (T2b) |
 
 The counts were measured with the model generator of commit `01f3532a4`. `udp-functions-20.2.1.json` has the
-current value for each function.
+current value for each function. The
+[work plan](../plans/lean-vulnerability-determination.md) lists the work items named in the last column.
 
 ## How they depend on each other
 
@@ -123,7 +125,8 @@ A function gets the role `entry` in a contract if all four hold:
 1. Code outside its component calls it directly, or something outside the source does.
 2. It gets data that came from outside the source, such as datagrams, map or demo files or a database. The data
    comes through an argument, through the object the function is called on because it was handed over earlier, or
-   the function receives it itself.
+   the function receives it itself. Data still counts after it was unpacked, converted or stored, and when it is
+   sent on. Settings, the command line and the clock do not count.
 3. The data decides what the function does: which way it goes, or how much memory it reads or writes, or where.
    Copying, comparing or converting a fixed number of bytes is not enough.
 4. `main` or an outside interface named in the contract can reach it.
@@ -134,7 +137,7 @@ starts at an entry or at the whole program.
 | Component | Outside data | It arrives at |
 |---|---|---|
 | `codec` | Message bytes from datagrams, demo files | `CUnpacker::Reset` and the `Get` functions, `CVariableInt::Decompress`. Received values are packed again by the `Add` functions |
-| `packet` | Datagrams, demo files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CPacketChunkUnpacker`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress` |
+| `packet` | Datagrams, demo files | `CNetBase::UnpackPacketFlags`, `CNetBase::UnpackPacket`, `CPacketChunkUnpacker`, `CNetChunkHeader::Unpack`, `CNetBase::Decompress`. Received data that is sent on passes through the sending functions, `CNetChunkHeader::Pack` and `CNetBase::Compress` |
 | `message-id` | Message numbers from datagrams; UUIDs from datagrams, map and demo files and the score database | `UnpackMessageId`, `CUuidManager::LookupUuid`, `ParseUuid` |
 | `snapshot` | Demo files, ticks and inputs from datagrams | `CSnapshotDelta::UnpackDelta`, `CSnapshot::IsValid`, `CSnapshotStorage::Get`, `CSnapshotDelta::DiffItem` |
 | `connection` | Unpacked packets | `CNetConnection::Feed` |

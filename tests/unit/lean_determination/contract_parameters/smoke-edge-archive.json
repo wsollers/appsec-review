@@ -1,0 +1,28 @@
+{
+  "sources": [
+    "src/archive.cpp"
+  ],
+  "parameters": {
+    "open_bundle_entry": "rel_entry:Ptr out:Ptr out_cap:64",
+    "load_bundle_index": "bundle_id:Ptr out:Ptr out_cap:64",
+    "verify_bundle_signature": "key_selector:Ptr",
+    "write_stage_snapshot": "snap_name:Ptr payload:Ptr payload_len:64",
+    "(anonymous namespace)::collapse_lexical_dots": "rel:Ptr out:Ptr out_cap:64",
+    "(anonymous namespace)::allowed_key_token": "s:Ptr",
+    "(anonymous namespace)::simple_snap_token": "s:Ptr"
+  },
+  "outside": {
+    "open": "i32 (ptr, i32)",
+    "openat": "i32 (i32, ptr, i32)",
+    "read": "i64 (i32, ptr, i64)",
+    "close": "i32 (i32)",
+    "fstat": "i32 (i32, ptr)",
+    "lstat": "i32 (ptr, ptr)",
+    "fwrite": "i64 (ptr, i64, i64, ptr)",
+    "fopen": "ptr (ptr, ptr)",
+    "fclose": "i32 (ptr)",
+    "strncmp": "i32 (ptr, ptr, i64)",
+    "fork": "i32 ()",
+    "waitpid": "i32 (i32, ptr, i32)"
+  }
+}

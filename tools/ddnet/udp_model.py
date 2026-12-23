@@ -37,8 +37,8 @@ import ddnet  # noqa: E402
 
 from appsec_review.lean.determination import expressions, outside  # noqa: E402
 from appsec_review.lean.determination._fields import plain  # noqa: E402
-from appsec_review.lean.determination.component import ComponentContract  # noqa: E402
-from appsec_review.lean.determination.identity import Dependency, OutsideSource, SnapshotRef  # noqa: E402
+from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption  # noqa: E402
+from appsec_review.lean.determination.identity import Dependency, OutsideSource, SnapshotRef, Tool  # noqa: E402
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint  # noqa: E402
 from appsec_review.lean.determination.vocabulary import DependencyKind, FunctionRole  # noqa: E402
 from appsec_review.lean.extract import debuginfo  # noqa: E402
@@ -60,7 +60,10 @@ from appsec_review.lean.extract.leanprint import lean_type  # noqa: E402
 from appsec_review.lean.extract.library import LeanBuild, Library  # noqa: E402
 from appsec_review.lean.extract.llir import Function as Compiled, Layout, Param, Value, type_text  # noqa: E402
 from appsec_review.lean.extract.manifest import (  # noqa: E402
+    ModelPackage,
+    Toolchain,
     _external_id as external_id,
+    build_manifest,
     contract_function,
     function_id,
     refusal_detail,
@@ -500,7 +503,7 @@ def function_record(d: Description) -> dict[str, Any]:
 
 MACRO = re.compile(r"\{(\w+):([^{}]*)\}")
 MEMBER = re.compile(r"\{(\w+)((?:\.\w+)*)\}")
-OFFSETS = re.compile(r"\b([A-Za-z]\w*) \+ (\d+) \+ (\d+)\b(?! \*)")
+OFFSETS = re.compile(r"(\b[A-Za-z]\w*|\)) \+ (\d+) \+ (\d+)\b(?! \*)")
 
 
 class Members:
@@ -745,10 +748,17 @@ class ContractWriter:
                 continue
             what = f"{size} live bytes" + f", aligned to {align}" * (align > 1)
             if name == "this_":
-                key = f"OBJECT-{plain_name(function.row.qualified_name).rpartition('::')[0].replace('::', '.')}"
+                owner = plain_name(function.row.qualified_name).rpartition("::")[0].replace("::", ".")
                 text = f"`this` points to {what}."
-                about = (f"A {key[7:]} method is only called on a live object of that class. The object has {what}, and it "
-                         "stays alive until the method returns. It may be written unless the method is const.")
+                if owner.endswith(")"):  # a lambda, whose class has no name
+                    owner = owner.rpartition(".(")[0]
+                    key = f"OBJECT-{owner}.inner-{size}"
+                    about = (f"An inner function of {owner} is only called while the object with its captured variables is "
+                             f"alive. The object has {what}.")
+                else:
+                    key = f"OBJECT-{owner}"
+                    about = (f"A {owner} method is only called on a live object of that class. The object has {what}, and it "
+                             "stays alive until the method returns. It may be written unless the method is const.")
             else:
                 key, text = f"REFERENCE-{name.strip('_')}-{size}", f"`{name}` refers to {what}."
                 about = (f"The reference argument `{name}` always refers to a live object. The object has {what}, and it "
@@ -883,6 +893,9 @@ class ContractWriter:
         interfaces = self.interfaces()
         if any(field.name == "interfaces" for field in dataclasses.fields(ComponentContract)):
             document["interfaces"] = interfaces
+        contract = ComponentContract.from_mapping(document)
+        package = model_package(self.d, contract, self.component["id"])
+        document["assumptions"] += other_types(contract.assumptions, package.manifest.generated_assumptions)
         return ComponentContract.from_mapping(document)
 
     def unstated(self) -> Iterator[dict[str, str]]:
@@ -905,6 +918,23 @@ class ContractWriter:
         if lost:
             raise SystemExit(f"nothing outside the source leads to these entries: {', '.join(lost)}")
         return rows
+
+
+def other_types(stated: Iterable[ExternalAssumption], generated: Iterable[ExternalAssumption]) -> list[dict[str, Any]]:
+    """What the contract states about an outside function, again for each further ID that the manifest gives it.
+
+    The manifest adds a suffix to the ID when functions call it with another argument list than the first one.
+    """
+    known = {row.assumption_id: row for row in stated if row.assumption_id.startswith(outside.PREFIX)}
+    return [{**plain(known[base]), "assumption_id": row.assumption_id} for row in generated
+            for base, slash, _ in [row.assumption_id.rpartition("/")] if slash and base in known]
+
+
+def model_package(d: Description, contract: ComponentContract, name: str) -> ModelPackage:
+    """The models of a contract's functions. The tools in it are placeholders, so its identity means nothing."""
+    unknown = sha256(b"only used to check that statements compile")
+    chain = Toolchain(Tool("clang", "18", unknown), Tool("lean", "4", unknown), OutsideSource("compile image", unknown))
+    return build_manifest(d.program, d.graph, contract, chain, d.origins, name, library=d.library)
 
 
 def contract_path(name: str, component: str) -> Path:
@@ -957,19 +987,15 @@ def lean(name: str, config: Mapping[str, Any]) -> int:
 
     This shows that the parameters, members and expressions fit the models. It proves nothing.
     """
-    from appsec_review.lean.determination.identity import Tool
     from appsec_review.lean.determination.proposition import Property
     from appsec_review.lean.determination.render import NotRendered, read_question, render_statement
     from appsec_review.lean.determination.vocabulary import PropertyTemplate
-    from appsec_review.lean.extract.manifest import Toolchain, build_manifest
 
     d = Description(name, config)
-    unknown = sha256(b"only used to check that statements compile")
-    chain = Toolchain(Tool("clang", "18", unknown), Tool("lean", "4", unknown), OutsideSource("compile image", unknown))
     texts, checks, refused = {}, {}, {}
     for component in written(config):
         contract = ContractWriter(d, component).contract()
-        package = build_manifest(d.program, d.graph, contract, chain, d.origins, component["id"], library=d.library)
+        package = model_package(d, contract, component["id"])
         texts |= package.modules
         for row in package.manifest.functions:
             if contract.function(row.function_id) is None or not row.modeled:
