@@ -50804,7 +50804,7 @@
     "src/appsec_review/jobs/job_lean_statement_check/questions.py": "2d7e0a8e6dd7347581c977c9d14835735e51dc154215f517b5e9223a53b1c8b1",
     "src/appsec_review/jobs/job_lean_statement_check/records.py": "046aef2eaff7ced9c548843704449f6f25f1c1a45ff108244c0ada39823d0e74",
     "src/appsec_review/jobs/job_lean_statement_check/settings.py": "cfcc726b44e91e821fd8e6735a428449bec6d12338d16b37a1e64bd8597fbcfc",
-    "src/appsec_review/jobs/job_lean_statement_check/sources.py": "ce28993f060d70b6fa34a64cf6c4c18280b00499955b8b6bc6a198b0331e456a",
+    "src/appsec_review/jobs/job_lean_statement_check/sources.py": "b4cc5279600658315db381735913c8c02193b965f99b09219a7f9fb3ec3bbda6",
     "src/appsec_review/jobs/job_model_connectivity/__init__.py": "99bcf493a8cd73e2f88adfd9701f4445b2e7972e247457c7a33b970269c4b87a",
     "src/appsec_review/jobs/job_model_connectivity/job.py": "43d13954d5634cc03724e5e922f691af14b2d321f903628e222267b3cc2854c1",
     "src/appsec_review/jobs/job_openvex_export/__init__.py": "bf176724e81877bbb0f0867a01e9544e1855da4afb1c0307b18420a6aa807b8a",
