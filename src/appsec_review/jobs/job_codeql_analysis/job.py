@@ -64,14 +64,14 @@ from appsec_review.observability.spans import operation_span
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
 from appsec_review.runtime import execution_safety as safety
 
-from . import batch_export
+from . import batch_export, source_coverage
 from .planning import (
     CodeQLPlan, CodeQLScope, build_codeql_plan, codeql_language_for_path, export_lock_mismatches,
     plan_graph_exports, replay_commands,
 )
 from appsec_review import seeding
 from .sarif import NORMALIZER_IDENTITY, normalize_sarif, scope_first_party
-from appsec_review.review.dispositions import SourceDispositions
+from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 PRODUCES: tuple[Artifact, ...] = (
     CODEQL_DATABASE, CODEQL_PREDECESSOR_IMPORT, CODEQL_GRAPH_EXPORT,
     CODEQL_OBSERVATIONS, CODEQL_PLAN_AND_SUMMARY, CODEQL_CACHE_INITIALIZATION,
@@ -970,6 +970,22 @@ def _later_step_entries(scope_root: Path) -> list[str]:
     return [name for name in _LATER_STEP_NAMES if name in present] + (["executions"] if others else [])
 
 
+def _source_coverage(unit: UnitContext, scope: CodeQLScope, receipt: Mapping[str, Any] | None,
+                     database: Path) -> tuple[dict[str, Any], list[str]]:
+    """Record which of the scope's expected source files its database holds, and name what is missing."""
+    dispositions = _settings(unit).source_dispositions
+
+    def first_party(path: str) -> bool:
+        return (not is_third_party_codeql_path(path) and not is_test_codeql_path(path)
+                and dispositions.classify(path) == FIRST_PARTY)
+
+    expected = source_coverage.expected_files(
+        scope, receipt, lambda identity: _safe_json(unit.job.run_root, identity))
+    record = source_coverage.database_record(
+        scope, expected, source_coverage.archived_files(database), first_party)
+    return record, source_coverage.database_gaps(scope, record)
+
+
 def _database_one(unit: UnitContext, scope: CodeQLScope,
                   receipts: Mapping[str, Mapping[str, Any]]) -> Mapping[str, Any]:
     from uuid import uuid4
@@ -1009,13 +1025,20 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
     if (selection is not None and scope.scope_id in selection.scope_ids
             and (existing is None or not isinstance(existing.get("predecessor_import"), Mapping))):
         raise FrameworkIntegrityError("selected predecessor database has no completed import checkpoint")
+    coverage: dict[str, Any] | None = None
+    if existing is not None:
+        source_db = db_dir if db_dir.is_dir() else (pred_root / "database")
+        if not source_db.is_dir() or source_db.is_symlink():
+            raise FrameworkIntegrityError("accepted CodeQL database checkpoint lost its artifacts")
+        coverage, gaps = _source_coverage(unit, scope, receipt, source_db)
+        if coverage["status"] == source_coverage.MISSING:
+            if existing.get("predecessor_import") is not None:
+                raise FrameworkIntegrityError("selected predecessor database holds none of its expected source files")
+            existing = None
     if existing is not None:
         unit.job.events.write("TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                               **_metrics_scope(scope), action="database",
                               database_identity=identity, image_id=image.image_id, checkpoint_reused=True)
-        source_db = db_dir if db_dir.is_dir() else (pred_root / "database")
-        if not source_db.is_dir() or source_db.is_symlink():
-            raise FrameworkIntegrityError("accepted CodeQL database checkpoint lost its artifacts")
         if source_db != db_dir:
             _copy_directory_files(source_db, db_dir, hardlink=True)
         imported = existing.get("predecessor_import")
@@ -1024,14 +1047,14 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
         unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                               **_metrics_scope(scope), action="database",
                               database_identity=identity, image_id=image.image_id,
-                              disposition="SUCCEEDED", duration_ms=0, result_count=0, gap_count=0,
-                              checkpoint_reused=True, truncated=False,
+                              disposition="SUCCEEDED", duration_ms=0, result_count=0, gap_count=len(gaps),
+                              gaps=gaps, checkpoint_reused=True, truncated=False,
                               metrics_receipt=_artifact(unit.job.run_root, active_cp))
         return {"scope": asdict(scope), "scope_instance": scope_instance,
                 "database_dir": db_dir.relative_to(unit.job.run_root).as_posix(),
                 "terminal_status": "SUCCEEDED", "database_identity": identity,
                 "database_tree_sha256": None, "database_reused": True,
-                "image": image_artifact, "gaps": [],
+                "image": image_artifact, "source_coverage": coverage, "gaps": gaps,
                 **({"predecessor_import": imported} if imported is not None else {})}
     # A new database makes every earlier result of this scope stale.
     _keep_only(root, _KEPT_BEFORE_DATABASE)
@@ -1057,13 +1080,15 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
     left = [] if failed else _later_step_entries(root)
     if not failed and not left:
         _keep_only(root, _KEPT_AFTER_DATABASE)
-    safety.failed_result(failed or bool(left),
-                         "CodeQL database creation failed", action="codeql.database")
-    status = "FAILED" if failed or left else "SUCCEEDED"
+    coverage, coverage_gaps = (None, []) if failed or left else _source_coverage(
+        unit, scope, receipt, root / "database")
+    unusable = failed or bool(left) or coverage is not None and coverage["status"] == source_coverage.MISSING
+    safety.failed_result(unusable, "CodeQL database creation failed", action="codeql.database")
+    status = "FAILED" if unusable else "SUCCEEDED"
     gaps = (["CodeQL database creation timed out"] if result.timed_out else
             [f"CodeQL database creation exited {result.exit_code}"] if result.exit_code != 0 else
             [f"CodeQL database creation left an entry at {name}, which only later steps may write"
-             for name in left])
+             for name in left] or coverage_gaps)
     execution = _execution_artifact(unit, root, "database")
     unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="database",
@@ -1077,7 +1102,7 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
         return {"scope": asdict(scope), "scope_instance": scope_instance,
                 "terminal_status": status, "database_identity": identity,
                 "database_reused": False, "database_execution": execution,
-                "image": image_artifact, "gaps": gaps}
+                "image": image_artifact, "source_coverage": coverage, "gaps": gaps}
     db_artifact_root.mkdir(parents=True, exist_ok=True)
     if db_dir.exists():
         shutil.rmtree(db_dir)
@@ -1088,7 +1113,8 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
             "database_dir": db_dir.relative_to(unit.job.run_root).as_posix(),
             "terminal_status": "SUCCEEDED", "database_identity": identity,
             "database_tree_sha256": None, "database_reused": False,
-            "database_execution": execution, "image": image_artifact, "gaps": []}
+            "database_execution": execution, "image": image_artifact,
+            "source_coverage": coverage, "gaps": gaps}
 
 
 def _database_isolated(unit: UnitContext, scope: CodeQLScope,
@@ -1125,6 +1151,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     root.mkdir(parents=True, exist_ok=True)
     db_dir = _resolve_scope_database_dir(unit, scope, database)
     checkpoint_path, sarif_path = root / "query-checkpoint.json", root / "sarif" / "results.sarif"
+    database_gaps = list(database.get("gaps", ()))
     existing = _eligible_checkpoint(unit, checkpoint_path, identity, QUERY_CHECKPOINT_SCHEMA,
                                    "codeql_runner", query_component)
     if existing is not None:
@@ -1151,6 +1178,10 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
             original_execution = artifact_reference(unit.job.run_root, original_execution).as_dict()
         provenance_gaps = ([] if original_execution is not None else
                            ["provenance_unavailable: reused CodeQL query has no verified execution receipt"])
+        coverage = source_coverage.results_record(scope, source_coverage.archived_files(db_dir), sarif)
+        coverage_gaps = source_coverage.results_gaps(scope, coverage)
+        status = "FAILED" if coverage["status"] == source_coverage.MISSING else "SUCCEEDED"
+        safety.failed_result(status == "FAILED", "CodeQL results cover no source file", action="codeql.query")
         result_count = sum(len(run.get("results", ())) for run in sarif["runs"])
         unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                               **_metrics_scope(scope), action="analyze",
@@ -1158,14 +1189,15 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                               query_profile=query_profile["query_id"], query_suite=query_profile["query_suite"],
                               query_pack=query_profile["query_pack"],
                               query_pack_version=query_profile["query_pack_version"],
-                              disposition="SUCCEEDED", duration_ms=0, result_count=result_count,
-                              gap_count=0, checkpoint_reused=True, truncated=False, **_REUSED_QUERY_METRICS,
+                              disposition=status, duration_ms=0, result_count=result_count,
+                              gap_count=len(coverage_gaps), gaps=coverage_gaps, checkpoint_reused=True, truncated=False, **_REUSED_QUERY_METRICS,
                               metrics_receipt=_artifact(unit.job.run_root, checkpoint_path))
-        return {**database, "query_profile": dict(query_profile),
-                "query_identity": identity, "query_reused": True,
+        return {**database, "terminal_status": status, "query_profile": dict(query_profile),
+                "query_identity": identity, "query_reused": True, "results_coverage": coverage,
                 "sarif": _artifact(unit.job.run_root, sarif_path),
                 "query_execution": original_execution,
-                "sarif_result_count": result_count, "gaps": provenance_gaps}
+                "sarif_result_count": result_count,
+                "gaps": [*database_gaps, *provenance_gaps, *coverage_gaps]}
     query_database = root / "query-database"
     if query_database.exists():
         shutil.rmtree(query_database)
@@ -1202,7 +1234,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     gaps = (["CodeQL query execution timed out"] if result.timed_out else
             [f"CodeQL query execution exited {result.exit_code}"] if result.exit_code != 0 else [])
     result_count = 0
-    sarif = None
+    sarif = coverage = None
     if status == "SUCCEEDED":
         try:
             sarif = load_sarif(sarif_path, bytes_limit=settings.sarif_bytes_limit,
@@ -1212,6 +1244,12 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
             sarif = None
             safety.fail(f"CodeQL returned invalid SARIF: {type(exc).__name__}", action="codeql.query")
             status, gaps = "FAILED", [f"CodeQL query produced invalid bounded SARIF ({type(exc).__name__})"]
+    if sarif is not None:
+        coverage = source_coverage.results_record(scope, source_coverage.archived_files(db_dir), sarif)
+        gaps = source_coverage.results_gaps(scope, coverage)
+        if coverage["status"] == source_coverage.MISSING:
+            safety.fail("CodeQL results cover no source file", action="codeql.query")
+            status = "FAILED"
     execution = _execution_artifact(unit, root, "query")
     per_query = _query_metrics(unit.job.run_root, root / "executions" / "query",
                                execution_metrics.analyze_query_metrics(timings_path, sarif))
@@ -1228,8 +1266,8 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                           metrics_receipt=execution)
     value = {**database, "terminal_status": status, "query_profile": dict(query_profile),
              "query_identity": identity,
-             "query_reused": False, "query_execution": execution,
-             "sarif_result_count": result_count, "gaps": gaps}
+             "query_reused": False, "query_execution": execution, "results_coverage": coverage,
+             "sarif_result_count": result_count, "gaps": [*database_gaps, *gaps]}
     if status == "SUCCEEDED":
         atomic_json(checkpoint_path, {"schema": QUERY_CHECKPOINT_SCHEMA, "identity": identity,
                     "terminal_status": "SUCCEEDED", "sarif_sha256": file_sha256(sarif_path),
@@ -1239,7 +1277,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
         if sarif_path.stat().st_size <= settings.sarif_bytes_limit:
             value["sarif"] = _artifact(unit.job.run_root, sarif_path)
         else:
-            value["gaps"] = [*gaps, "native_output_unavailable: failed CodeQL SARIF exceeded its byte bound"]
+            value["gaps"] = [*value["gaps"], "native_output_unavailable: failed CodeQL SARIF exceeded its byte bound"]
     return value
 
 
@@ -2524,6 +2562,7 @@ def build_job() -> Job:
                 "query_suite": profile["query_suite"],
                 "sarif_results": item.get("sarif_result_count", 0),
                 "normalized_observations": item.get("observation_count", 0),
+                "source_coverage": item.get("source_coverage"), "results_coverage": item.get("results_coverage"),
                 "gaps": scope_gaps})
         gaps = list(dict.fromkeys([*plan_value.gaps, *normalized["gaps"]]))
         scopes_by_key: dict[tuple[Any, Any], list[tuple[int, dict[str, Any]]]] = defaultdict(list)

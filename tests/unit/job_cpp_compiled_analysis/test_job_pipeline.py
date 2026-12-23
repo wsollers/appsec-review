@@ -118,7 +118,7 @@ def test_checkpoints_project_key_and_terminal_gap(tmp_path: Path) -> None:
 
     # Missing file, invalid JSON, wrong identity, non-SUCCEEDED skip on save & load, tampered artifact.
     assert cpp_job._load_checkpoint(u_cat, "case-1", "catalog", id_cat) is None
-    ckpt_dir = cpp_job._case_root(u_cat, "case-1") / "checkpoints"
+    ckpt_dir = cpp_job._checkpoint_root(u_cat, "case-1")
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     ckpt_file = ckpt_dir / "catalog.json"
     ckpt_file.write_text("{bad json", encoding="utf-8")
@@ -147,6 +147,19 @@ def test_checkpoints_project_key_and_terminal_gap(tmp_path: Path) -> None:
     assert reused is not None and reused["checkpoint_reused"] is True
     art_path.write_text('{"tampered": true}', encoding="utf-8")
     assert cpp_job._load_checkpoint(u_cat, "case-1", "catalog", id_cat) is None
+
+
+def test_checkpoint_is_read_only_from_outside_the_case_folder(tmp_path: Path) -> None:
+    unit = _make_unit(tmp_path)
+    identity = cpp_job._checkpoint_identity(unit, "case-1", "branch-ir", {"k": 1})
+    result = {"terminal_status": "SUCCEEDED"}
+    in_case = cpp_job._case_root(unit, "case-1") / "checkpoints" / "branch-ir.json"
+    atomic_json(in_case, {"identity": identity, "result": result})
+    assert cpp_job._load_checkpoint(unit, "case-1", "branch-ir", identity) is None
+
+    cpp_job._save_checkpoint(unit, "case-1", "branch-ir", identity, result)
+    in_case.unlink()
+    assert cpp_job._load_checkpoint(unit, "case-1", "branch-ir", identity) == {**result, "checkpoint_reused": True}
 
 
 def test_compile_and_link_normalization_edge_cases(tmp_path: Path) -> None:
@@ -1198,7 +1211,7 @@ def test_catalog_invalid_db_and_branch_failure_edges(tmp_path: Path) -> None:
     assert any("Infer capture count was unavailable" in g for g in infer_timeout["projects"][cid]["gaps"])
 
     # Hard fail (exit 5 + failures appended to tool_gap -> unavailable shard); delete prior AST checkpoint first
-    ckpt = croot / "checkpoints" / "branch-ast.json"
+    ckpt = cpp_job._checkpoint_root(u2, cid) / "branch-ast.json"
     if ckpt.exists():
         ckpt.unlink()
     mode_state["hard_fail"] = True
@@ -1285,7 +1298,7 @@ def test_infer_runs_single_worker_within_4g_and_classifies_worker_signal_kills(
     assert proj_oom["oom_killed"] is True
     assert proj_oom["subprocess_signal"] == -7
     assert proj_oom["checkpointable"] is False
-    assert not (croot / "checkpoints" / "branch-infer.json").exists()
+    assert not (cpp_job._checkpoint_root(unit, cid) / "branch-infer.json").exists()
     assert proj_oom["observation_count"] == 0
     import sqlite3
     with sqlite3.connect(unit.job.run_root / proj_oom["artifact"]["path"]) as db:
@@ -1390,7 +1403,7 @@ def test_infer_bounds_pathological_procedures_and_records_explicit_gaps(
     assert proj["cfg_skipped_procedures"] == 1
     assert proj["timed_out_procedures"] == 0
     assert proj["checkpointable"] is True
-    assert (croot / "checkpoints" / "branch-infer.json").is_file()
+    assert (cpp_job._checkpoint_root(unit, cid) / "branch-infer.json").is_file()
     assert any(
         "infer_procedure_heap_bounded: source/helper.cpp:inflateBack exceeded --pulse-max-heap "
         "201326592 words (209715200 words)" == gap
@@ -1404,7 +1417,7 @@ def test_infer_bounds_pathological_procedures_and_records_explicit_gaps(
         assert db.execute("select status from coverage where area = 'infer'").fetchone() == ("partial",)
 
     # Non-deterministic CPU timeout records an explicit gap and suppresses reusable checkpointing.
-    (croot / "checkpoints" / "branch-infer.json").unlink()
+    (cpp_job._checkpoint_root(unit, cid) / "branch-infer.json").unlink()
     seen_requests.clear()
     state["mode"] = "cpu_timeout"
     timeout_out = handlers["infer.projects"](unit)
@@ -1413,7 +1426,7 @@ def test_infer_bounds_pathological_procedures_and_records_explicit_gaps(
     assert proj_timeout["observation_count"] == 1
     assert proj_timeout["timed_out_procedures"] == 1
     assert proj_timeout["checkpointable"] is False
-    assert not (croot / "checkpoints" / "branch-infer.json").exists()
+    assert not (cpp_job._checkpoint_root(unit, cid) / "branch-infer.json").exists()
     assert any(
         "infer_procedure_timed_out: source/helper.cpp:inflateBack timed out in pulse after 60.012345s CPU time" == gap
         for gap in proj_timeout["gaps"]
@@ -1493,7 +1506,7 @@ def test_infer_recovers_partial_report_from_results_db_after_incomplete_run(
     assert proj["report_recovered"] is True
     assert proj["observation_count"] == 1
     assert proj["checkpointable"] is False
-    assert not (croot / "checkpoints" / "branch-infer.json").exists()
+    assert not (cpp_job._checkpoint_root(unit, cid) / "branch-infer.json").exists()
     assert any("OOM-killed" in gap for gap in proj["gaps"])
     assert any("infer_report_recovered:" in gap for gap in proj["gaps"])
     assert any(
@@ -1546,3 +1559,51 @@ def test_catalog_records_skipped_generated_build_tus_without_failing_unit(tmp_pa
     assert catalog_proj["counts"]["compile_units"] == 2
     assert catalog_proj["counts"]["skipped_generated_units"] == 1
     assert any(ev == "CPP_GENERATED_COMPILE_UNITS_SKIPPED" for ev, _ in unit.job.events.records)
+
+
+def test_catalog_drops_and_records_code_loading_options(tmp_path: Path) -> None:
+    unit = _make_unit(tmp_path, repository_root=tmp_path / "empty-repo")
+    staged = _stage_language_build(unit.job.run_root, unit.job.target_root, unit.job.source_fingerprint)
+    compile_db = staged["native_db_path"]
+    document = json.loads(compile_db.read_text(encoding="utf-8"))
+    for entry in document["entries"]:
+        entry["arguments"][1:1] = ["-fplugin=/workspace/build/lint.so", "-Wp,-D_FORTIFY_SOURCE=2"]
+    document["entries"][0]["arguments"][1:1] = ["-specs=" + "s" * 400]
+    compile_db.write_text(json.dumps(document), encoding="utf-8")
+    summary = json.loads((unit.job.run_root / "data/language_build/summary.json").read_text())
+    summary["receipts"][0]["native_compile_database"] = {
+        **cpp_job._artifact(unit.job.run_root, compile_db), "entry_count": len(document["entries"])}
+    _write_language_build_handoff(unit.job.run_root, unit.job.source_fingerprint, summary["receipts"])
+    stale = cpp_job._checkpoint_root(unit, "proj-app") / "branch-ir.json"
+    atomic_json(stale, {})
+
+    handlers = {item.unit_id: item.handler for item in cpp_job.build_job().units}
+    unit._store["plan.accepted_cpp_plan"] = handlers["plan.accepted_cpp_plan"](unit)
+    unit._store["prepare.projects"] = handlers["prepare.projects"](unit)
+    assert not stale.exists()
+    project = handlers["catalog.projects"](unit)["projects"]["proj-app"]
+
+    commands = project["compile_commands"]
+    assert project["terminal_status"] == "SUCCEEDED" and len(commands) == len(document["entries"]) == 2
+    for command in commands:
+        assert "-Wp,-D_FORTIFY_SOURCE=2" in command["arguments"]
+        assert not [value for value in command["arguments"] if value.startswith(("-fplugin", "-specs"))]
+    record = {"distinct_options": 2, "options": [
+        {"option": "-fplugin=/workspace/build/lint.so", "compile_units": 2},
+        {"option": "-specs=" + "s" * 293, "compile_units": 1}]}
+    assert project["dropped_compiler_options"] == record
+    assert [fields for event, fields in unit.job.events.records if event == "CPP_COMPILER_OPTIONS_DROPPED"] == [
+        {"project_key": "proj-app", "distinct_options": 2}]
+
+    upstream = unit.job.run_root / "data" / "upstream-index-manifest.json"
+    write_manifest(upstream, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
+                   target_root=unit.job.target_root, indexes=[])
+    unit.job.input_manifest_path = upstream
+    unit.job.input_manifest_sha256 = file_sha256(upstream)
+    unit._store["catalog.projects"] = {"projects": {"proj-app": project}}
+    for branch in cpp_job.BRANCHES:
+        unit._store[f"{branch}.projects"] = {"projects": {"proj-app": {"terminal_status": "SUCCEEDED", "gaps": []}}}
+    published = handlers["acceptance.publish_handoff"](unit)
+    summary = json.loads((unit.job.run_root / published["artifact"]["path"]).read_text(encoding="utf-8"))
+    assert summary["dropped_compiler_options"] == {"proj-app": record}
+    assert summary["completion_status"] == "SUCCEEDED"

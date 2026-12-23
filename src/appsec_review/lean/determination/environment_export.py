@@ -11,7 +11,7 @@ meaning, and the exporter's choice of them depends on the order it visits terms.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 import json
 import re
 from typing import Any
@@ -124,8 +124,11 @@ class Environment:
             self._owner[name] = len(self.declarations)
         self.declarations.append(declaration)
 
-    def closure(self, roots: Iterable[Name]) -> tuple[list[Declaration], list[int]]:
-        """Everything the roots rest on: declarations in file order, and the terms they use."""
+    def closure(self, roots: Iterable[Name], opaque: Collection[Name] = ()) -> tuple[list[Declaration], list[int]]:
+        """Everything the roots rest on: declarations in file order, and the terms they use.
+
+        What a constant in ``opaque`` rests on is left out, unless something else rests on it too.
+        """
         wanted, pending, seen = set[int](), list(roots), set[int]()
         while pending:
             name = pending.pop()
@@ -135,6 +138,8 @@ class Environment:
             if at in wanted:
                 continue
             wanted.add(at)
+            if name in opaque:
+                continue
             kind, body = self.declarations[at]
             if kind == "quot":
                 pending += [("Eq",), *_QUOT.values()]

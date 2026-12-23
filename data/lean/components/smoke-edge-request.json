@@ -471,7 +471,10 @@
           "handle_request:8e5b4ac280"
         ],
         "ended_by": [],
-        "wordings": []
+        "wordings": [],
+        "contracts": [
+          "smoke-edge-session"
+        ]
       }
     },
     {
@@ -527,7 +530,10 @@
           "handle_request:8e5b4ac280"
         ],
         "ended_by": [],
-        "wordings": []
+        "wordings": [],
+        "contracts": [
+          "smoke-edge-session"
+        ]
       }
     },
     {
@@ -588,6 +594,10 @@
             "function_id": "handle_request:8e5b4ac280",
             "lean_expr": "session = null ∨ (terminated(session) ∧ u64(session) = 0x00746c7561666564)"
           }
+        ],
+        "contracts": [
+          "smoke-edge-codec",
+          "smoke-edge-session"
         ]
       }
     },
@@ -644,7 +654,10 @@
         "ended_by": [
           "handle_request:8e5b4ac280"
         ],
-        "wordings": []
+        "wordings": [],
+        "contracts": [
+          "smoke-edge-session"
+        ]
       }
     },
     {

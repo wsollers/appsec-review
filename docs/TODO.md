@@ -515,6 +515,9 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5281 | [Accept the snapshot argument in the integration retrieval manifest patch](#t-5281-accept-the-snapshot-argument-in-the-integration-retrieval-manifest-patch) | testing | done (2026-12-22, ae39acbf5) |
 | T-5282 | [Repair the job tests that the snapshot error was hiding](#t-5282-repair-the-job-tests-that-the-snapshot-error-was-hiding) | testing | open |
 | T-5283 | [Generate the six missing job dossiers and refresh the rest](#t-5283-generate-the-six-missing-job-dossiers-and-refresh-the-rest) | pipeline | open |
+| T-5284 | [Stop containers that a killed worker left running](#t-5284-stop-containers-that-a-killed-worker-left-running) | pipeline | open |
+| T-5285 | [Limit an unreadable execution folder to its CodeQL scope](#t-5285-limit-an-unreadable-execution-folder-to-its-codeql-scope) | codeql | open |
+| T-5286 | [Check where the Windows build keeps its own records](#t-5286-check-where-the-windows-build-keeps-its-own-records) | windows | open |
 
 ## Active entries
 
@@ -6844,6 +6847,33 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Run `scripts/generate-job-dossiers.py` for all jobs where a browser is available, then rebuild the developer guide. CBMC's dossier changes too, because it now shares its engine with ESBMC.
 - **Done when:** every registered job has a Markdown page and a PDF, and the developer guide includes them.
 - **Refs:** `scripts/generate-job-dossiers.py`, `scripts/build-developer-guide.sh`, `docs/generated/developer-guide-jobs.tex`
+
+### T-5284 — Stop containers that a killed worker left running
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** `docker run` containers are removed by `tracked_container` when a step ends in order. When a worker is killed, `quiesce_for_retry` ends its process group, closes the retrieval pools and cleans temporary folders, but it does not look for the containers that worker had started. An old container, for example one building a CodeQL database, can keep using memory and writing to its folder while the retry runs. This was found by reading the code; it has not been observed.
+- **Scope:** Before a retry starts, find the containers recorded for the ended attempt, remove them, and confirm that they are gone. `ResourceAdmission.reconcile` already compares records with running containers, but only the image builder's admission uses it. A container that cannot be confirmed as removed has to stop the retry with a clear message.
+- **Done when:** a test ends a worker while its container is recorded as running, and the retry starts only after that container is confirmed gone; a second test shows the message when it cannot be removed.
+- **Refs:** `src/appsec_review/runtime/oom_guard.py`, `src/appsec_review/runtime/resources.py`
+
+### T-5285 — Limit an unreadable execution folder to its CodeQL scope
+
+- **State:** open
+- **Area:** codeql
+- **Why:** When the `executions` folder of one CodeQL scope cannot be read, the executor raises `PermissionError`. The job treats that as a failure of the whole job instead of the scope, so the results of all other scopes are lost for that attempt. This was seen with stand-in containers, not in a review.
+- **Scope:** Report the scope as failed with the path and the reason, and let the other scopes finish. An unreadable folder must not count as an empty one, and its contents must not be reused.
+- **Done when:** a test with two scopes, one with an unreadable `executions` folder, publishes the results of the other scope and a named gap for the unreadable one.
+- **Refs:** `src/appsec_review/container_runtime/executor.py`, `src/appsec_review/jobs/job_codeql_analysis/`
+
+### T-5286 — Check where the Windows build keeps its own records
+
+- **State:** open
+- **Area:** windows
+- **Why:** The project, language, JVM and WebAssembly builds keep their receipts in a metadata folder that no build mounts. For the Windows build this has not been checked: its published files lie below the build workspaces, and it is not established which of its records share a folder with files that a build writes. A build that cleans or replaces its output folder could then remove or change a record that the job reads later.
+- **Scope:** List every file that the Windows build job writes for itself and reads again, and where it lies relative to the folders a build can write. Move any that share such a folder to the metadata folder, as the other builds do.
+- **Done when:** the list is in the job's operations document, and a test shows that a build which replaces its output folder leaves the job's records unchanged.
+- **Refs:** `src/appsec_review/jobs/job_language_build/windows.py`
 
 ## Legacy backlog
 
