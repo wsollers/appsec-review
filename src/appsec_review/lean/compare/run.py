@@ -31,6 +31,7 @@ from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sh
 from . import variables
 from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer
+from .descriptions import CallChecks, Description, applying, check_calls, lean_module, module_name
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
 from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
@@ -106,6 +107,10 @@ def read_runs(file: Path) -> dict[str, Run]:
     runs: dict[str, Run] = {}
     calls: dict[str, list[Run]] = {}
     for line in read_left_file(file).decode().split("\n")[:-1]:
+        name, _, text = line.partition(" ")
+        if name.endswith("!"):
+            calls[name.partition("@")[0]][-1].checks.append(text)
+            continue
         name, run = parse(line)
         case, call, number = name.partition("@")
         if not call:
@@ -159,6 +164,8 @@ class Comparison:
     mismatch_count: int = 0
     #: How often each function outside the model answered in the cases that agree.
     recorded: Counter[str] = field(default_factory=Counter)
+    #: How the calls of such functions fit what assumptions say about them, by assumption ID.
+    described: dict[str, CallChecks] = field(default_factory=dict)
     controls: list[ControlResult] = field(default_factory=list)
     covered: int = 0
     regions: int = 0
@@ -237,10 +244,13 @@ class Comparer:
     """Compares functions of captured units. ``build`` holds the compiled Lean modules."""
 
     def __init__(
-        self, library: Library, capture: Capture, executor: ContainerExecutor, build: LeanBuild, work: Path
+        self, library: Library, capture: Capture, executor: ContainerExecutor, build: LeanBuild, work: Path,
+        descriptions: Sequence[Description] = (),
     ) -> None:
         self.library, self.capture, self.executor = library, capture, executor
         self.build, self.work = build, work
+        #: What assumptions say about functions outside the models.
+        self.descriptions = tuple(descriptions)
         #: Problems that made the evidence weaker without preventing a comparison.
         self.notes: list[str] = []
 
@@ -250,6 +260,15 @@ class Comparer:
         """The allocation kind of input buffers: the one the code under test releases memory as."""
         kinds = Counter(DEALLOCATORS[c] for c in self.library.contracts(key) if c in DEALLOCATORS)
         return kinds.most_common(1)[0][0] if kinds else "m"
+
+    def applying(self, key: Key) -> list[int]:
+        """The descriptions of calls that the model of a function makes."""
+        found: set[int] = set()
+        for k in self.library.closure(key):
+            t = self.library.translated(k)
+            assert isinstance(t, Translated)
+            found.update(applying(self.descriptions, t.externals))
+        return sorted(found)
 
     def plan(self, key: Key, count: int, seed: int, controls: int, *, answers: bool = False) -> _Plan | Comparison:
         """The inputs and wrong models for a function, or why it can't be compared.
@@ -264,10 +283,13 @@ class Comparer:
         if externals and not answers:
             result.reason = f"calls {', '.join(sorted(externals)[:3])}, which only an assumption describes"
             return result
+        result.described = {self.descriptions[n].assumption_id: CallChecks() for n in self.applying(key)}
         try:
             outside = outside_calls(self.library, key)
         except NotRecorded as e:
             result.reason = str(e)
+            for checks in result.described.values():
+                checks.not_run = str(e)
             return result
         project = self.library.project
         unit = project.units[t.unit]
@@ -440,6 +462,8 @@ class Comparer:
                 fn = len(entries)
                 entries.append(Entry(p.translated, m, fuel, p.module if k else None))
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
+        used = [n for n, d in enumerate(self.descriptions) if any(d.assumption_id in p.result.described for p in plans)]
+        modules |= {module_name(n): lean_module(n, self.descriptions[n]) for n in used}
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Answers"])
         good = [e if e.module.name not in rejected else None for e in entries]
@@ -450,7 +474,8 @@ class Comparer:
             return out, rejected
         deps = [d for d in deps if d not in rejected]
         driver = self.build.folder / "Driver.lean"
-        driver.write_text(lean_driver(kept, [*deps, *(e.module.name for e in kept)], ALLOCATION_LIMIT_MB << 20))
+        known = [module_name(n) for n in used if module_name(n) not in rejected]
+        driver.write_text(lean_driver(kept, [*deps, *(e.module.name for e in kept)], ALLOCATION_LIMIT_MB << 20, known))
         rows = []
         for ln in lines:
             cid, fn, rest = ln.split(" ", 2)
@@ -524,6 +549,10 @@ class Comparer:
                 p.result.reason = f"Lean rejected the model: {rejected[p.module.name][:600]}"
             else:
                 self.score(n, p, native, model, locate, rejected, coverage)
+            for k, d in enumerate(self.descriptions):
+                checks = p.result.described.get(d.assumption_id)
+                if checks and (why := p.result.reason or rejected.get(module_name(k))):
+                    checks.not_run = why if p.result.reason else f"Lean rejected the description: {why[:600]}"
             out.append(p.result)
         return out
 
@@ -561,6 +590,10 @@ class Comparer:
             here = model.get(f"{n}.{i}.0", missing)
             kinds = (here.kind, native_kind(there))
             row = {"case": case.line(str(i), 0), "result": v.result, "why": v.why, "kinds": list(kinds)}
+            fits = [(self.descriptions[d].assumption_id, *rest) for d, *rest in check_calls(there, here, context)]
+            for assumption, call, result, clause, seen in fits:
+                r.described[assumption].add(case.line(str(i), 0), call, result, clause, seen)
+            row["calls"] = [list(x) for x in fits]
             transcript.append({k: x for k, x in row.items() if x and x != ["", ""]})
             if v.result == "value":
                 r.values += 1
@@ -626,8 +659,14 @@ def describe(r: Comparison) -> dict:
         "unseen": [c.name for c in r.controls if c.unseen],
         "coverage": [r.covered, r.regions],
         **({"recorded": dict(sorted(r.recorded.items()))} if r.recorded else {}),
+        **({"described": {k: _checks(x) for k, x in sorted(r.described.items())}} if r.described else {}),
         "lines_missed": r.lines_missed,
     }
+
+
+def _checks(x: CallChecks) -> dict:
+    shown = {"not_run": x.not_run, "undecided": dict(sorted(x.undecided.items())), "contradicted": x.contradicted}
+    return {"checked": x.checked, "not_covered": x.not_covered, **{k: v for k, v in shown.items() if v}}
 
 
 def dumps(results: Iterable[Comparison]) -> str:

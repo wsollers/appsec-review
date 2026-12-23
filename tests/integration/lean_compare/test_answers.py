@@ -49,7 +49,7 @@ def table (ext : Ext) : Nat → List Val → M (List Val)
   | 2, [] => do pure [← look ext]
   | _, _ => M.stuck "no such function" default
 
-def main (args : List String) : IO UInt32 := Answers.main table [] 1048576 args
+def main (args : List String) : IO UInt32 := Answers.main table [] [] 1048576 args
 """
 FILL, MAKE, LOOK = range(3)
 UNSET = (None, None, None, None)

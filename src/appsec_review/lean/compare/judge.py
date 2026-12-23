@@ -119,6 +119,8 @@ class Run:
     calls: list[Run] = field(default_factory=list)
     #: Of such a call natively: a run with status ``answer`` or ``lost``. None if it never came back.
     answer: Run | None = None
+    #: Of such a call in the model: how it fits each description of the function, as ``Answers.lean`` prints it.
+    checks: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -427,12 +429,9 @@ def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
             if model.status in ("ub", "stuck"):
                 return None
             return Verdict("mismatch", f"native calls {name} (call {n}), the model does not")
-        mine = model.calls[n]
-        if mine.detail != there.detail:
-            return Verdict("mismatch", f"call {n} is {mine.detail} in the model, {there.detail} in native")
-        why = same_memory(replace(there, symbols=native.symbols), mine, case.buffers, case.private, case.variables)
+        why = call_difference(n, native, model, case)
         if why:
-            return Verdict("mismatch", f"at the call of {name} (call {n}), {why}")
+            return Verdict("mismatch", why)
         if there.answer is None:
             return Verdict("inconclusive", f"{name} did not come back from the call")
         if there.answer.status == "lost":
@@ -444,6 +443,15 @@ def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
             return Verdict("inconclusive", f"{name} must not get this null pointer, which only the assumption about it can say")
         return Verdict("mismatch", f"the model calls {name} (call {len(native.calls)}), native does not")
     return None
+
+
+def call_difference(n: int, native: Run, model: Run, case: Case) -> str | None:
+    """How call number ``n`` differs on the two sides that both make it, or None."""
+    there, mine = native.calls[n], model.calls[n]
+    if mine.detail != there.detail:
+        return f"call {n} is {mine.detail} in the model, {there.detail} in native"
+    why = same_memory(replace(there, symbols=native.symbols), mine, case.buffers, case.private, case.variables)
+    return f"at the call of {there.detail.split()[0]} (call {n}), {why}" if why else None
 
 
 def forbids_null(report: dict, call: Run) -> bool:

@@ -18,6 +18,7 @@ from appsec_review.lean.compare.answers import At, read_answers
 from appsec_review.lean.compare.judge import Run
 from appsec_review.lean.compare.run import Comparer, Comparison, recorded
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.library import LeanBuild, Library
 from appsec_review.lean.extract.translate import Project
@@ -85,6 +86,51 @@ int use_system(const char *p) { return system(p); }
 BOUNDARY = ("fill", "make", "drop", "join", "half", "refuse", "note")
 NAMES = ("use_fill", "use_node", "use_join", "use_half", "use_refuse", "use_atoi", "use_getenv", "use_note")
 
+#: Each function as it is compiled, what it really does, and a wrong description with the clause that shows it.
+DESCRIBED = {
+    "fill": (
+        "void (ptr, i8)",
+        "returns; requires writable(arg1, 3); changes arg1, 3",
+        ("returns; changes arg1, 1", "changes"),
+    ),
+    "make": (
+        "ptr (i32)",
+        "returns; creates; ensures created(result) ∧ from_heap(result) ∧ writable(result, 16) ∧ u32(result) = arg1.toNat",
+        ("returns; ensures result ≠ null", "creates"),
+    ),
+    "drop": ("void (ptr)", "returns; releases arg1", ("returns; requires readable(arg1, 16)", "releases")),
+    "join": (
+        "void (ptr, ptr)",
+        "returns; changes arg1 + 8, 8; ensures ptr(arg1 + 8) = arg2",
+        ("returns; changes arg1 + 8, 8; ensures ptr(arg1 + 8) = arg1", "ensures"),
+    ),
+    "half": (
+        "void (ptr)",
+        "returns; changes arg1, 4; ensures u32(arg1) = 7",
+        ("returns; changes arg1, 4; ensures u32(arg1) = 8", "ensures"),
+    ),
+    "refuse": (
+        "i32 (i32)",
+        "returns or throws; ensures result.toNat = arg1.toNat",
+        ("returns; ensures result.toNat = arg1.toNat", "returns"),
+    ),
+    "atoi": ("i32 (ptr)", "returns; requires terminated(arg1)", None),
+    "getenv": (
+        "ptr (ptr)",
+        "returns; requires terminated(arg1); ensures result = null ∨ terminated(result)",
+        ("returns; requires terminated(arg1); ensures result = null", "ensures"),
+    ),
+}
+
+
+def descriptions() -> list[Outside]:
+    out = []
+    for symbol, (compiled, right, wrong) in DESCRIBED.items():
+        signature = Signature.read(f"{symbol}, compiled as {compiled}, is not modeled.")
+        texts = {"right": right, **({"wrong": wrong[0]} if wrong else {})}
+        out += [Outside.read(f"{kind}:{symbol}", signature, (), text) for kind, text in texts.items()]
+    return out
+
 
 @pytest.fixture(scope="module")
 def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
@@ -110,7 +156,7 @@ def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
     project = Project(BOUNDARY)
     project.add_unit(UNIT, captured.units[UNIT].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
-    return Comparer(Library(project), captured, executor, build, folder / "work")
+    return Comparer(Library(project), captured, executor, build, folder / "work", descriptions())
 
 
 @pytest.fixture(scope="module")
@@ -163,6 +209,32 @@ def test_wrong_answers_are_noticed(results: dict[str, Comparison]) -> None:
 
 def test_a_value_that_outside_code_never_sets_is_reported(results: dict[str, Comparison]) -> None:
     assert results["use_half"].errors["uninitRead"] > 0
+
+
+def caller(symbol: str) -> str:
+    return {"make": "use_node", "drop": "use_node"}.get(symbol, f"use_{symbol}")
+
+
+@pytest.mark.parametrize("symbol", DESCRIBED)
+def test_a_correct_description_holds_in_every_call(results: dict[str, Comparison], symbol: str) -> None:
+    checks = results[caller(symbol)].described[f"right:{symbol}"]
+    assert (checks.not_run, checks.contradictions, checks.undecided) == ("", [], {})
+    assert checks.checked > 0
+
+
+@pytest.mark.parametrize("symbol", [s for s, row in DESCRIBED.items() if row[2]])
+def test_a_wrong_description_is_contradicted_by_the_clause_that_is_wrong(
+    results: dict[str, Comparison], symbol: str
+) -> None:
+    checks = results[caller(symbol)].described[f"wrong:{symbol}"]
+    assert checks.contradicted > 0
+    assert {c.clause for c in checks.contradictions} == {DESCRIBED[symbol][2][1]}
+
+
+def test_a_call_that_the_description_leaves_out_counts_neither_way(results: dict[str, Comparison]) -> None:
+    """The buffer of ``fill`` is often too short, and ``atoi`` gets texts that never end."""
+    assert results["use_fill"].described["right:fill"].not_covered > 0
+    assert results["use_atoi"].described["right:atoi"].not_covered > 0
 
 
 def test_a_function_that_must_not_run_is_refused(results: dict[str, Comparison]) -> None:
