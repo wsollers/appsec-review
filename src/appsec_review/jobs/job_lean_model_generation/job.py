@@ -10,7 +10,7 @@ import time
 import traceback
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -46,6 +46,7 @@ from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.inventory import Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
 from appsec_review.lean.extract.manifest import ModelPackage, Toolchain, build_manifest
+from appsec_review.lean.extract.translate import Project
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
 from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import save_capture
@@ -122,6 +123,7 @@ def container_lean(repository_root: Path, run_root: Path, settings: ModelGenerat
 class _Profile:
     """One compiled build profile, ready for its components."""
 
+    captured: Capture
     program: Program
     graph: CallGraph
     origins: Origins
@@ -223,6 +225,13 @@ class _Generation:
     def profile(self, name: str, scope: IndexScope, contracts: Sequence[ComponentContract]) -> None:
         folder = self.folder("build profile", name)
         saved, work = self.tool_io / folder, Path(self.unit.unit_root) / folder
+        try:
+            self.compiled(name, folder, saved, work, scope, contracts)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def compiled(self, name: str, folder: str, saved: Path, work: Path, scope: IndexScope,
+                 contracts: Sequence[ComponentContract]) -> None:
         native = self.native_factory(self.repository, self.run_root)
         project = open_project(scope, saved)
         captured = compile_project(native, project, work)
@@ -239,12 +248,11 @@ class _Generation:
             "inventory": plain(inventory.ref), **native.regions(captured, work / "regions").to_dict()})
         compiler = _compiler(captured, native)
         save_capture(saved / "capture", captured, inventory.ref, compiler, native.image, self.run_root)
-        shutil.rmtree(work, ignore_errors=True)
         if len(program.incomplete) == len(captured.units):
             raise ValueError("no compile unit could be compiled")
         if self.lean is None:
             self.lean = self.lean_factory(self.repository, self.run_root, self.settings)
-        ready = _Profile(program, CallGraph(inventory), origins, Toolchain(compiler, self.lean.tool, native.image))
+        ready = _Profile(captured, program, CallGraph(inventory), origins, Toolchain(compiler, self.lean.tool, native.image))
         for contract in contracts:
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
 
@@ -254,6 +262,9 @@ class _Generation:
         started = time.monotonic()
         name, folder = contract.contract_id, self.folder("component", contract.contract_id)
         rebound = rebind_contract(contract, profile.graph, {})
+        boundary = next((row.functions for row in self.settings.boundary_functions if row.contract_id == name), ())
+        if boundary:
+            profile = replace(profile, program=Program(profile.captured, Project(boundary)))
         package = self.model(name, folder, rebound.contract, profile)
         manifest = package.manifest
         if problems := check_manifest(manifest, rebound.contract):
@@ -276,7 +287,7 @@ class _Generation:
                      f"the manifest gives each reason: {', '.join(row.function_id for row in unmodeled)}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
-            functions=len(manifest.functions), seconds=round(time.monotonic() - started, 1),
+            boundary_functions=list(boundary), functions=len(manifest.functions), seconds=round(time.monotonic() - started, 1),
             not_modeled=[{"function_id": row.function_id, "reason": plain(row.not_modeled_reason),
                           "detail": row.not_modeled_detail} for row in unmodeled],
             lines_not_updated=list(rebound.missing_functions),
@@ -360,6 +371,8 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
         "components": [run.components[key] for key in sorted(run.components)],
         "contracts_for_other_targets": [{"contract_id": key, "target": target} for key, target in selection.others],
         "unused_previous_rounds": [row.contract_id for row in settings.previous_rounds if row.contract_id not in known],
+        "unused_boundary_functions": [row.contract_id for row in settings.boundary_functions
+                                      if row.contract_id not in known],
         "gaps": run.gaps,
     }
     unit.job.write_json(LEAN_MODEL_GENERATION_TOOL_IO, "summary.json", result)
@@ -367,7 +380,8 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
 
 
 def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
-    return {"components": [], "contracts_for_other_targets": [], "unused_previous_rounds": []}
+    return {"components": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
+            "unused_boundary_functions": []}
 
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,

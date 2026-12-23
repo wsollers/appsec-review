@@ -11,9 +11,23 @@ from typing import Any
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.jobs.artifacts import (
+    LEAN_COMPONENT_CONTRACT,
+    LEAN_MODEL_GENERATION_TOOL_IO,
+    LEAN_MODEL_MANIFEST,
+    LEAN_MODEL_ROUND_ITEMS,
+    LEAN_SNAPSHOT_INVENTORY,
+)
 from appsec_review.jobs.cpp_index_scopes import IndexScope
 from appsec_review.jobs.job_lean_model_generation import JOB_ID, build_job
 from appsec_review.jobs.job_lean_model_generation import job as job_module
+from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle, save_bundle
+from appsec_review.lean.determination.claims import ClaimSet, ClaimSource
+from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.inventory import SnapshotInventory
+from appsec_review.lean.determination.model import ModelManifest
+from appsec_review.lean.determination.rounds import MaintenanceRound, RoundItem, count_items, total_cost
+from appsec_review.lean.determination.vocabulary import ClaimSourceKind
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
 from appsec_review.runtime import JobRunner
 from appsec_review.runtime.artifacts import current_link_path
@@ -27,7 +41,7 @@ data_dir = "data"
 name = "lean_model_generation"
 [jobs.{job}.settings]
 enabled = true
-previous_rounds = [{previous}]
+{settings}
 [jobs.{job}.steps.generate]
 workers = 1
 [jobs.{job}.steps.generate.tasks.component_models]
@@ -44,6 +58,15 @@ class Outcome:
 
     def has(self, artifact: str) -> bool:
         return (self.out / artifact).is_dir() and any((self.out / artifact).rglob("*.*"))
+
+    def component(self, contract_id: str) -> Mapping[str, Any]:
+        return next(row for row in self.result["components"] if row["contract_id"] == contract_id)
+
+    def items(self, contract_id: str) -> list[dict[str, Any]]:
+        return self.read(LEAN_MODEL_ROUND_ITEMS.name, f"{contract_id}/model-round-items.json")["items"]
+
+    def dispositions(self, contract_id: str, kind: str = "model") -> dict[str, str]:
+        return {row["subject"]: row["disposition"] for row in self.items(contract_id) if row["kind"] == kind}
 
     @property
     def messages(self) -> str:
@@ -67,8 +90,8 @@ def identity_of(target: str, commit: str | None, content: str | None) -> Resolve
 
 def run_job(folder: Path, monkeypatch: pytest.MonkeyPatch, identity: ResolvedTargetIdentity,
             contracts: Mapping[str, Any], scopes: Callable[[Path], tuple[Any, Sequence[IndexScope], Mapping[str, str]]],
-            native: Any, lean: Any, previous: Sequence[Mapping[str, str]] = ()) -> Outcome:
-    """Run the job once in ``folder`` and return its result and published files."""
+            native: Any, lean: Any, settings: str = "") -> Outcome:
+    """Run the job once in ``folder``, with extra TOML ``settings``, and return what it published."""
     monkeypatch.setattr(job_module, "resolve_target_identity", lambda *_args, **_kwargs: identity)
     components = folder / "data" / "lean" / "components"
     components.mkdir(parents=True, exist_ok=True)
@@ -77,13 +100,32 @@ def run_job(folder: Path, monkeypatch: pytest.MonkeyPatch, identity: ResolvedTar
     for name, contract in contracts.items():
         text = contract if isinstance(contract, str) else json.dumps(contract)
         (components / f"{name}.json").write_text(text, encoding="utf-8")
-    rows = ", ".join("{ " + ", ".join(f'{key} = "{value}"' for key, value in row.items()) + " }" for row in previous)
     config = folder / "appsec-review.toml"
-    config.write_text(CONFIG.format(job=JOB_ID, previous=rows) + build_capture_toml(), encoding="utf-8")
+    config.write_text(CONFIG.format(job=JOB_ID, settings=settings) + build_capture_toml(), encoding="utf-8")
     cfg = load_config(config)
     outcome = JobRunner(cfg).run(build_job(native_factory=native, lean_factory=lean, scope_loader=scopes))
-    current = current_link_path(cfg.runtime.runs_dir / outcome["run_id"], JOB_ID)
-    unit = next(iter(outcome["result"]["outputs"].values())) if "outputs" in outcome.get("result", {}) else None
-    out = current / "out"
-    result = unit or json.loads((out / "lean_model_generation_tool_io" / "summary.json").read_text(encoding="utf-8"))
-    return Outcome(result, out)
+    out = current_link_path(cfg.runtime.runs_dir / outcome["run_id"], JOB_ID) / "out"
+    return Outcome(json.loads((out / LEAN_MODEL_GENERATION_TOOL_IO.name / "summary.json").read_text("utf-8")), out)
+
+
+def save_round(published: Outcome, contract_id: str, folder: Path) -> str:
+    """Save what the job published as a finished round without claims, and return the setting that uses it."""
+    profile = published.component(contract_id)["build_profile"]
+    contract = ComponentContract.from_mapping(
+        published.read(LEAN_COMPONENT_CONTRACT.name, f"{contract_id}/component-contract.json"))
+    manifest = ModelManifest.from_mapping(
+        published.read(LEAN_MODEL_MANIFEST.name, f"{contract_id}/model-manifest.json"))
+    inventory = SnapshotInventory.from_mapping(
+        published.read(LEAN_SNAPSHOT_INVENTORY.name, f"{profile}/snapshot-inventory.json"))
+    items = tuple(RoundItem.from_mapping(row, "item") for row in published.items(contract_id))
+    target = contract.snapshot.target
+    claims = ClaimSet("claims", target, (ClaimSource("none", ClaimSourceKind.VULNERABILITY_LIST, "0" * 64, 0),), (), ())
+    record = MaintenanceRound(
+        "round-one", target, None, contract.snapshot, contract.ref, None, inventory.ref, None, claims.ref, 0, (),
+        items, count_items(items), total_cost(items))
+    saved = folder / "rounds" / contract_id
+    saved.mkdir(parents=True)
+    ref = save_bundle(saved, complete_bundle(
+        RoundBundle(record, contract, inventory, manifest, claims, (), (), ()), None))
+    return (f'previous_rounds = [{{ contract_id = "{contract_id}", path = "rounds/{contract_id}", '
+            f'sha256 = "{ref.sha256}" }}]')
