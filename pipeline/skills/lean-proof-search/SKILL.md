@@ -31,7 +31,7 @@ The available tactics are those of Lean itself, such as `simp`, `omega`, `grind`
 1. Decide first whether the statement is true. Follow every path of the model. Each `if ? then M.ub ?`, each memory access and each loop has to be shown harmless for every input that `Allowed` permits. If a permitted input breaks the statement, give up and describe that input.
 2. Name the hypotheses that `Allowed` contains, and turn them into facts about numbers and blocks. For example, a readable range means that the block exists, is alive, and is at least that long.
 3. Unfold the model and go through it in order: one lemma for each memory operation, loop or called function, then the theorem from the lemmas.
-4. Repair one error at a time. `attempts` has your earlier proofs with the messages of the checker. Keep what worked, and don't send the same proof twice.
+4. Repair one error at a time. `attempts` has your earlier proofs with the messages of the checker, and sometimes `advice`. Keep what worked, and don't send the same proof twice.
 
 To see the goals at some point, leave them open there, without `sorry`. Lean then prints each open goal in its error message. This costs one of the `tries_left`, so open several places at once.
 
@@ -52,7 +52,9 @@ To see the goals at some point, leave them open there, without `sorry`. Lean the
 
 ## Heavy proofs
 
-`simp` with the whole library or `decide` on large terms can run into the time limit. Use `simp only` with named lemmas, prove facts about numbers separately, and do not unfold a called function that already has a lemma.
+`simp` with the whole library or `decide` on large terms can run into the time limit. Use `simp only` with named lemmas, and do not unfold a called function that already has a lemma.
+
+Arithmetic on 64-bit numbers inside a large proof can use all memory, because every hypothesis in scope takes part. Lean then reports `(kernel) excessive memory consumption detected`, or the check stops with `limit_reached` and no message. Move the arithmetic into small separate lemmas about plain variables, with only the hypotheses they need, and apply them in the large proof. The limits are never raised.
 
 ## When to give up
 
