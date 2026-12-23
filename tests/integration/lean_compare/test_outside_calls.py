@@ -15,7 +15,7 @@ import pytest
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
 from appsec_review.lean.compare.answers import At, read_answers
-from appsec_review.lean.compare.judge import Run
+from appsec_review.lean.compare.judge import Run, ended_itself
 from appsec_review.lean.compare.run import Comparer, Comparison, recorded
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.determination.frame import Code
@@ -31,6 +31,7 @@ UNIT = "a.cpp"
 SOURCE = """#include <cerrno>
 #include <cstdlib>
 #include <stdexcept>
+#include <unistd.h>
 struct Node {
   int value;
   Node *next;
@@ -108,9 +109,17 @@ int use_pointer(const char *p, unsigned char n) {
   int (*f)(const char *) = n % 4 ? first : system;
   return n % 4 == 3 ? n : f(p);
 }
+void leave(int *p, unsigned char n) {
+  *p = n;
+  if (n % 4 == 0) _exit(n);
+}
+int use_leave(int *p, unsigned char n) {
+  leave(p, n);
+  return *p + 1;
+}
 }
 """
-BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "note", "attempt", "first")
+BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "note", "attempt", "first", "leave")
 NAMES = (
     *("use_fill", "use_node", "use_join", "use_half", "use_find"),
     *("use_refuse", "use_atol", "use_getenv", "use_note", "use_errno"),
@@ -211,7 +220,7 @@ def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
 @pytest.fixture(scope="module")
 def native(comparer: Comparer) -> dict[str, list[Run]]:
     """The native half on its own. It does not wait for Lean."""
-    names = (*NAMES, "use_pointer")
+    names = (*NAMES, "use_pointer", "use_leave")
     plans = [comparer.plan((UNIT, name), 40, 1, 1, answers=True) for name in names]
     assert [p.reason for p in plans if isinstance(p, Comparison)] == []
     kept = [p for p in plans if not isinstance(p, Comparison)]
@@ -259,9 +268,15 @@ def test_native_stops_where_a_pointer_leads_to_a_function_that_must_not_run(nati
     assert [run for run in runs if run.status == "ok" and not run.calls]
 
 
+def test_outside_code_that_ends_the_program_leaves_its_call_open(native: dict[str, list[Run]]) -> None:
+    ended = [run for run in native["use_leave"] if ended_itself(run.report)]
+    assert len(ended) > 4
+    assert {(len(run.calls), run.calls[0].answer, bool(run.regions)) for run in ended} == {(1, None, True)}
+
+
 @pytest.fixture(scope="module")
 def results(comparer: Comparer) -> dict[str, Comparison]:
-    found = comparer.compare(UNIT, [*NAMES, "use_system", "use_pointer"], count=40, seed=1, controls=12)
+    found = comparer.compare(UNIT, [*NAMES, "use_system", "use_pointer", "use_leave"], count=40, seed=1, controls=12)
     return {r.key[1]: r for r in found}
 
 
@@ -325,3 +340,9 @@ def test_a_call_that_native_did_not_make_is_no_agreement(results: dict[str, Comp
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
     assert r.inconclusive["the answer of system is not recorded"] > 0
     assert r.agreed > 0 and set(r.recorded) == {"first"}
+
+
+def test_a_call_that_ended_the_program_is_no_agreement(results: dict[str, Comparison]) -> None:
+    r = results["use_leave"]
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert r.inconclusive["the answer of leave is not recorded"] > 0 and r.agreed > 0

@@ -58,10 +58,12 @@ TREES = [
 ]
 #: Functions that read text without a check for bytes that were never set.
 UNSEEN = ["strcpy", "strncat", "atoi"]
+#: Functions that end the program at once, without the handlers that would save its memory.
+ENDS = ["_exit", "_Exit", "quick_exit"]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
-    "address": ["malloc", "calloc", *SIGNS, *TREES, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
-    "memory": ["_Znwm", "_Znam", *SIGNS, *TREES, *UNSEEN, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
+    "address": ["malloc", "calloc", *SIGNS, *TREES, *ENDS, "__asan_memcpy", "__asan_memmove", "__asan_memset"],
+    "memory": ["_Znwm", "_Znam", *SIGNS, *TREES, *ENDS, *UNSEEN, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
 }
 #: The standard library asks for some functions to be compiled into their callers only. Without that
 #: request they get code of their own, from the same source, and can be called. ``native_runtime.cpp``
