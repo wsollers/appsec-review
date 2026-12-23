@@ -88,6 +88,7 @@ _ENCODED = {"Ptr": ".ptr {0}", "Bool": ".int 1 (CxxModel.b2i 1 {0})"}
 _TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
 # A function that only its own file can call is named with its file, as in ``name@src/file.c``.
 _COMPILED = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
+_PAIR = re.compile(r"\{ ?(\w+), (\w+) ?\}")
 _FIRST = ("returns", "returns or throws", "returns or ends")
 _ENDS = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as .*, ends the program\.")
 # The library functions with a rule in the model that stops, and the name it gives.
@@ -99,12 +100,12 @@ _T = TypeVar("_T")
 _K = ModelErrorKind
 _BAD_POINTER = frozenset({_K.NULL_DEREFERENCE, _K.DANGLING_POINTER})
 _ORIGINS = ("from_malloc", "from_new", "from_new_array")
-_BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
+BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
            **dict.fromkeys(("initialized", "plain", "terminated", "lacks"),
                            _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ}),
            **dict.fromkeys(_ORIGINS, _BAD_POINTER), "from_heap": _BAD_POINTER}
 # The facts that are false, or have no value, where memory was never set.
-_READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr",
+READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr",
                         *(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))})
 
 
@@ -137,11 +138,16 @@ class Signature:
         if found is None:
             raise ExpressionError("its generated assumption does not name a symbol and a compiled type")
         symbol, returned, taken = found.groups()
-        compiled = f"{returned} ({taken})"
-        kinds = [_TYPES.get(row) for row in (returned, *(taken.split(", ") if taken else ()))]
+        return cls.of(symbol, f"{returned} ({taken})")
+
+    @classmethod
+    def of(cls, symbol: str, compiled: str) -> Signature:
+        """From a compiled type such as ``{ptr, i8} (ptr, ptr)``."""
+        returned, _, taken = compiled.removesuffix(")").partition(" (")
+        kinds = [_pair(returned), *(_TYPES.get(row) for row in (taken.split(", ") if taken else ()))]
         if None in kinds or "Unit" in kinds[1:]:
             raise ExpressionError(f"{symbol} is compiled as {compiled}, and only pointers and integers of 1, 8, 16, "
-                                  "32 or 64 bits can be described")
+                                  "32 or 64 bits can be described, and as a result also two of them")
         result, *parameters = map(str, kinds)
         return cls(symbol, compiled, tuple((f"arg{number}", kind) for number, kind in enumerate(parameters, 1)), result)
 
@@ -179,8 +185,8 @@ class Outside:
                                       "'releases P', 'creates' and 'ensures C'")
             if word == "changes":
                 span, _, only = rest.partition(" if ")
-                changes.append((*_clause(word, region, span, before),
-                                _clause(word, condition, only, before) if only else None))
+                changes.append((*clause(word, region, span, before),
+                                clause(word, condition, only, before) if only else None))
             elif word in found:
                 raise ExpressionError(f"{word} is given twice; " + (
                     "two pointers could name the same object, which the call would then release twice"
@@ -191,17 +197,17 @@ class Outside:
         if ends and "releases" in found:
             raise ExpressionError("releases: the program may end before the call releases anything, so this cannot be "
                                   "said of a function that 'returns or ends'")
-        releases = _clause("releases", place, found["releases"], before) if "releases" in found else None
-        needed = [*(required(_clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
+        releases = clause("releases", place, found["releases"], before) if "releases" in found else None
+        needed = [*(required(clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
                   *(writable(start, size) if when is None else implies(when, writable(start, size))
                     for start, size, when in changes), *(() if releases is None else (from_heap(releases),))]
         covered = both(*dict.fromkeys(needed)) if needed else None
-        ensures = _clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
+        ensures = clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
         for _, _, when in changes:
             if when is not None and len(truth(when)) == 1:
                 raise ExpressionError(f"changes: {show(when)} is {'always' if True in truth(when) else 'never'} true, so "
                                       "it is no condition")
-            if when is not None and any(row.op == "fact" and row.name in _BROKEN for row in when.walk()):
+            if when is not None and any(row.op == "fact" and row.name in BROKEN for row in when.walk()):
                 raise ExpressionError(f"changes: {show(when)} says which memory is there. As a condition it would make a "
                                       "call with a wrong pointer harmless, so it belongs in 'requires'")
         if covered is not None and truth(covered) == {False}:
@@ -236,7 +242,7 @@ class Outside:
         A range that the function changes counts as one it writes. One that is only ``writable`` does not.
         """
         needed = required(self.covered) if self.covered is not None else []
-        said = [*(row for need in needed for row in need.walk() if row.op == "fact" and row.name in _READS_SET),
+        said = [*(row for need in needed for row in need.walk() if row.op == "fact" and row.name in READS_SET),
                 *(row for row in needed if row.op == "=" and any(side.op == "null" for side in row.args)),
                 *(start for start, _, _ in self.changes), *(() if self.releases is None else (self.releases,))]
         named = {name for row in said for name in parameters_of(row)}
@@ -249,16 +255,16 @@ class Outside:
             return frozenset()
         always = {_K.CALLEE_PRECONDITION} | ({_K.INVALID_FREE} if self.releases is not None else set())
         return frozenset(always).union(
-            *(_BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
+            *(BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
 
     def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
         """The Lean definitions, of which ``Outside<number>`` is the assumption."""
-        binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {_lean(kind)})" for name, kind in
+        binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {lean_type(kind)})" for name, kind in
                                                  self.signature.parameters)
         on = f" {BEFORE}" + "".join(f" {name}" for name, _ in self.signature.parameters)
-        values = ", ".join(_encoded(kind, name) for name, kind in self.signature.parameters)
+        values = ", ".join(encoded(kind, name) for name, kind in self.signature.parameters)
         returns = self.signature.result != "Unit"
-        left = f"{f' ({RESULT} : {_lean(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
+        left = f"{f' ({RESULT} : {lean_type(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
         memory = BEFORE
         for start, size, when in self.changes:
             what = "taken'" if when is None else "takenIf'"
@@ -269,8 +275,8 @@ class Outside:
         if self.creates:
             memory = f"(grown' {memory} {AFTER})"
         kept = f"{AFTER} = {{ {memory} with calls := {AFTER}.calls }}"
-        ends = f"{kept} ∧ " + (f"∃ {RESULT} : {_lean(self.signature.result)}, value' = "
-                               f"{_encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
+        ends = f"{kept} ∧ " + (f"∃ {RESULT} : {lean_type(self.signature.result)}, value' = "
+                               f"{encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
                                if returns else f"Returned{number}{on} {AFTER}")
         value = "value'" if returns else ".unit"
         possible = (f"(∃ {f'{value} ' if returns else ''}{AFTER}, Answer{number}{on} (.ok {value} {AFTER})) →\n    "
@@ -279,10 +285,10 @@ class Outside:
             f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
             + (lean_condition(self.covered) if self.covered is not None else "True"),
-            _decidable(f"Covered{number}", binders, on, long, self.terms),
+            decidable(f"Covered{number}", binders, on, long, self.terms),
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
             + (lean_condition(self.ensures) if self.ensures is not None else "True"),
-            _decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
+            decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
             f"/-- How such a call may end, and what it leaves in memory. -/\n"
             f"def Answer{number}{binders} (answer' : {_OUTCOME} {_VALUE}) : Prop :=\n  match answer' with\n"
             f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n"
@@ -351,20 +357,35 @@ class Outside:
                    "really does.")
 
 
-def _clause(word: str, read: Callable[[str, Scope], _T], text: str, scope: Scope) -> _T:
+def clause(word: str, read: Callable[[str, Scope], _T], text: str, scope: Scope) -> _T:
     try:
         return read(text, scope)
     except ExpressionError as error:
         raise ExpressionError(f"{word}: {error}") from error
 
 
-def _lean(kind: str) -> str:
+def _pair(compiled: str) -> str | None:
+    """The Lean type of a result, which can also be a structure of two values."""
+    if (found := _PAIR.fullmatch(compiled)) is None:
+        return _TYPES.get(compiled)
+    parts = [_TYPES.get(row) for row in found.groups()]
+    return None if None in parts or "Unit" in parts else f"({parts[0]} × {parts[1]})"
+
+
+def lean_type(kind: str) -> str:
+    """The type as it is written in a statement."""
+    if " × " in kind:
+        return f"({' × '.join(map(lean_type, kind[1:-1].split(' × ')))})"
     return POINTER if kind == "Ptr" else kind
 
 
-def _encoded(kind: str, name: str) -> str:
+def encoded(kind: str, name: str) -> str:
+    """The value as a function outside the model gets or returns it."""
+    if " × " in kind:
+        parts = kind[1:-1].split(" × ")
+        return f".pair ({encoded(parts[0], f'{name}.1')}) ({encoded(parts[1], f'{name}.2')})"
     return _ENCODED.get(kind, f".int {kind.removeprefix('BitVec ')} {{0}}").format(name)
 
 
-def _decidable(what: str, binders: str, on: str, long: bool, terms: tuple[Term, ...]) -> str:
+def decidable(what: str, binders: str, on: str, long: bool, terms: tuple[Term, ...]) -> str:
     return f"instance{binders} : Decidable ({what}{on}) := by\n  delta {what}; {decidable_by(long, terms)}"

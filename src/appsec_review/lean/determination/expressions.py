@@ -95,8 +95,9 @@ class Term:
 class Fact:
     """``lean`` and ``defined`` use {m} for the memory and {0}, {1} for the arguments.
 
-    The last three are for facts from ``Scope.words``: how the fact is written, the Lean type of a value that
-    only values of the same type can be compared with, and the names such a value can have.
+    The last four are for facts from ``Scope.words``: how the fact is written, the Lean type of a value that
+    only values of the same type can be compared with, the names such a value can have, and conditions that hold
+    wherever the fact does.
     """
 
     takes: tuple[Sort, ...]
@@ -113,6 +114,7 @@ class Fact:
     shown: str = ""
     kind: str = ""
     names: tuple[str, ...] = ()
+    implies: tuple[str, ...] = ()
 
 
 # Lean definitions a statement may need, in the order they are printed. Each is copied into the
@@ -330,13 +332,12 @@ EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something 
 class Scope:
     """What an expression may name. ``result`` is a Lean type, or None before the call.
 
-    Each of ``words`` reads what follows ``word(``, up to and with the closing bracket. If the word was written
-    behind a value, as in ``result.word``, it is given that value instead.
+    Each of ``words`` reads what follows ``word(``, up to and with the closing bracket.
     """
 
     parameters: tuple[tuple[str, str], ...]
     result: str | None = None
-    words: Mapping[str, Callable[[_Parser, Term | None], Term]] = field(default_factory=dict, compare=False, repr=False)
+    words: Mapping[str, Callable[[Parser], Term]] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def after(self) -> bool:
@@ -377,7 +378,7 @@ def _tokens(text: str) -> list[tuple[str, str]]:
     return [*rows, ("end", "the end")]
 
 
-class _Parser:
+class Parser:
     def __init__(self, text: str, scope: Scope) -> None:
         self.rows, self.at, self.scope = _tokens(text), 0, scope
         self.types, self.before = dict(scope.parameters), not scope.after
@@ -561,7 +562,7 @@ class _Parser:
 
     def fact(self, name: str) -> Term:
         if name in self.scope.words:
-            return self.scope.words[name](self, None)
+            return self.scope.words[name](self)
         fact = FACTS.get(name)
         if fact is None:
             raise ExpressionError(f"{name}(...) is not a known fact; known are "
@@ -611,9 +612,6 @@ class _Parser:
                 self.at += 1
                 part = self.rows[self.at - 1][1]
                 return self.read(self.make("result", _TYPES[types[int(part) - 1]], name=part), types[int(part) - 1])
-            if self.rows[self.at - 1] == ("sign", ".") and self.rows[self.at][1] in self.scope.words:
-                self.at -= 1
-                return self.read(self.make("result", Sort.PAIR), self.scope.result)
             raise ExpressionError("the function returns two values; write result.1 or result.2")
         if name not in self.types:
             raise ExpressionError(f"{name} is not a parameter; the parameters are {', '.join(self.types) or 'none'}")
@@ -629,8 +627,6 @@ class _Parser:
         self.at += 1
         kind, text = self.rows[self.at]
         self.at += 1
-        if kind == "name" and text in self.scope.words:
-            return self.scope.words[text](self, term)
         if term.sort is not Sort.BITS or kind != "name" or text not in ("toNat", "toInt"):
             raise ExpressionError(f"{show(term)}.{text} has no meaning here")
         bits = int(lean_type.split()[1])
@@ -641,7 +637,7 @@ class _Parser:
 
 def parse(text: str, scope: Scope) -> Term:
     """The condition or number the text stands for. Raises ``ExpressionError`` if it has no exact meaning."""
-    parser = _Parser(text, scope)
+    parser = Parser(text, scope)
     term = parser.implication()
     if parser.rows[parser.at][0] != "end":
         raise ExpressionError(f"did not expect {parser.rows[parser.at][1]!r}")
@@ -674,7 +670,7 @@ def place(text: str, scope: Scope) -> Term:
 
 def region(text: str, scope: Scope) -> tuple[Term, Term]:
     """The place and the number of bytes that ``P, N`` stands for."""
-    parser = _Parser(text, scope)
+    parser = Parser(text, scope)
     start = parser.want(parser.implication(), P)
     parser.need(",")
     size = parser.want(parser.implication(), N)
@@ -1124,22 +1120,46 @@ def _all(*parts: str | None) -> str | None:
     return None if not rows else rows[0] if len(rows) == 1 else f"({' ∧ '.join(rows)})"
 
 
-def defined(term: Term) -> str | None:
-    """That everything the term reads is there, or None when it reads nothing that could be missing."""
+def defined(term: Term, known: frozenset[str] = frozenset()) -> str | None:
+    """That everything the term reads is there, or None when it reads nothing that could be missing.
+
+    ``known`` has conditions on facts from ``Scope.words`` that hold wherever this is asked. They are not repeated.
+    """
     if term.op in ("∧", "→", "∨"):
         *earlier, last = term.args if term.op == "→" else _parts(term, term.op)
-        needed = defined(last)
-        for row in reversed(earlier):
+        rows = []
+        for row in earlier:
+            rows.append((row, defined(row, known)))
+            known |= _told(row, term.op != "∨")
+        needed = defined(last, known)
+        for row, own in reversed(rows):
             if needed is not None:
                 needed = f"({lean(negated(row) if term.op == '∨' else row)} → {needed})"
-            needed = _all(defined(row), needed)
+            needed = _all(own, needed)
         return needed
     if term.op == "every":
-        inside = defined(term.args[0])
+        inside = defined(term.args[0], known)
         return None if inside is None else _repeated(term, inside)
-    own = _fact(term).defined if term.op == "fact" else ""
-    return _all(*(defined(row) for row in term.args),
-                own.format(*(lean(row) for row in term.args), m=BEFORE if term.before else AFTER) if own else None)
+    parts = []
+    for row in term.args:
+        parts.append(defined(row, known))
+        known |= _told(row, False)
+    own = _own(term, _fact(term).defined) if term.op == "fact" and _fact(term).defined else None
+    return _all(*parts, None if own in known else own)
+
+
+def _own(term: Term, text: str) -> str:
+    return text.format(*map(lean, term.args), m=BEFORE if term.before else AFTER, before=BEFORE)
+
+
+def _told(term: Term, holds: bool) -> frozenset[str]:
+    """What is known about objects of a library once ``defined`` holds for this term, and the term itself if ``holds``."""
+    if term.op in ("∧", "→", "∨", "every"):
+        return frozenset()
+    rows = {_own(row, row.meaning.defined) for row in term.walk() if row.meaning is not None and row.meaning.defined}
+    if holds and term.meaning is not None:
+        rows |= {lean(term), *(_own(term, text) for text in term.meaning.implies)}
+    return frozenset(rows)
 
 
 def lean_condition(term: Term) -> str:
