@@ -180,6 +180,19 @@ extern "C" int key_before(std::map<int, int> &m, unsigned char n) {
   return at == m.end() ? -1 : at->first;
 }
 extern "C" bool leads_on(const std::_Rb_tree_node_base *x) { return std::_Rb_tree_increment(x) != x; }
+struct Counted { int n; };
+struct Named { const char *name; int length() const { return name[0] ? 2 : 1; } };
+struct Stepper : Counted, Named {
+  int (Stepper::*step)() const;
+  int up() const { return n + 1; }
+};
+extern "C" int step_once(const char *name, signed char n, bool up) {
+  Stepper s;
+  s.n = n;
+  s.name = name;
+  s.step = up ? &Stepper::up : &Stepper::length;
+  return (s.*s.step)();
+}
 """
 #: C passes the structure itself and leaves the copy to the call. C++ passes a temporary, which nobody else sees.
 PLAIN = "c.c"
@@ -215,13 +228,16 @@ UNDECIDED = {
 HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
 #: Bit counts, structures in two registers, and a pointer that is passed as an integer.
 SMALL = ("leading", "trailing", "distance", "digest", "spot", "place", "ask_last")
+#: A call through a pointer to a member function, once with an object that starts inside the given one.
+MEMBERS = ("step_once",)
 #: Functions for characters and texts.
 TEXTS = ("lower", "copy_text", "extend", "parsed")
 #: The functions of the shared library that walk and change the tree under std::map.
 TREE = ("grow_tree", "key_after", "key_before", "leads_on")
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
-         NEXT, *HELD, *SMALL, *TEXTS, *TREE)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD, *SMALL, *TEXTS, *TREE)
+         NEXT, *HELD, *SMALL, *TEXTS, *TREE, *MEMBERS)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD, *SMALL,
+       *TEXTS, *TREE, *MEMBERS)
 
 
 @pytest.fixture(scope="module")
@@ -378,6 +394,13 @@ def test_a_wrong_step_in_a_tree_is_caught(comparer: Comparer) -> None:
         "a removed node leaves its tree with a wrong last node",
     } <= caught
     assert loose.mismatches == [] and loose.errors
+
+
+def test_a_pointer_to_a_member_function_names_the_function_and_moves_the_object(comparer: Comparer) -> None:
+    [r] = comparer.compare(UNIT, ["step_once"], count=60, seed=1, controls=20)
+    assert (r.reason, r.mismatches, dict(r.failed), r.tested) == ("", [], {}, True)
+    wrong = {"a pointer leads to another function", "a byte address is one off", "a call through a pointer is left out"}
+    assert wrong <= {c.name for c in r.controls if c.detected}
 
 
 def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:

@@ -5,6 +5,7 @@ that only already hopeless claims need is recorded and not attempted.
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import hashlib
@@ -52,7 +53,7 @@ class FactSearch(Protocol):
 class Fact:
     """One statement about an object, for one component. ``record`` is what stands for it in the end.
 
-    ``pointless`` says why no claim would gain anything from a proof.
+    ``pointless`` says why no claim would gain anything from a proof. ``claims`` counts those that need it.
     """
 
     ground: Ground
@@ -60,6 +61,7 @@ class Fact:
     planned: UpkeepItem | None = None
     known: tuple[KnownProof, ...] = ()
     pointless: str | None = None
+    claims: int = 0
     kept: bool = False
     first: Fact | None = None
     allowed: SatisfiabilityCheck | None = None
@@ -113,7 +115,8 @@ class FactProver:
             first = same.setdefault(fact.statement.ref.sha256, fact)
             fact.first = first if first is not fact else None
         with PublicationThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="lean-fact") as pool:
-            for fact in facts:
+            # Those that most claims wait for come first, in case the time runs out.
+            for fact in sorted(facts, key=lambda row: -row.claims):
                 if fact.record is None and fact.first is None and self._guarded(fact):
                     self.prepare(self.tools[fact.ground.contract_id].open_checker)
                     pool.submit(self._prove, fact)
@@ -131,6 +134,7 @@ class FactProver:
         """
         rows: dict[tuple[str, str], FactStatement] = {}
         useful: set[tuple[str, str]] = set()
+        wanted: Counter[str] = Counter()
         why: dict[tuple[str, str], str] = {}
         for claim in self.inputs.claims.claims:
             statement = self.inputs.statements.get(claim.claim_id)
@@ -144,12 +148,14 @@ class FactProver:
             obstacle = other_obstacle(claim, statement, state) if needs else None
             if obstacle is None:
                 useful.update(needs)
+                wanted.update({row.ref.sha256 for row in needs.values()})
             else:
                 why.update(dict.fromkeys(needs, obstacle))
         earlier = {row.contract_id: row for row in self.inputs.rounds if row.plan is not None}
         facts = []
         for key in sorted(rows, key=lambda name: (name[0], rows[name].statement_id)):
-            fact = Fact(self.inputs.grounds[key[0]], rows[key], pointless=None if key in useful else why[key])
+            fact = Fact(self.inputs.grounds[key[0]], rows[key], pointless=None if key in useful else why[key],
+                        claims=wanted[key[1]])
             if key[0] in earlier:
                 _look_back(fact, earlier[key[0]])
             facts.append(fact)

@@ -1,18 +1,22 @@
 """Canonical target identity and source revision resolution for target-grouped archival."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
+
+if TYPE_CHECKING:
+    from appsec_review.runtime.artifacts import Artifact
 
 MAX_JSON_BYTES = 16 * 1024 * 1024
 MAX_TARGETS_SCAN = 64
+BINDING_SCHEMA = "appsec-review/source-history-binding/1"
 _TARGET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _HEX_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -121,20 +125,37 @@ def _accepted_handoff(run_root: Path, job_id: str) -> tuple[Path, Mapping[str, A
     return None
 
 
-def _immutable_artifact_docs(run_root: Path, job_id: str, artifact_names: tuple[str, ...]) -> list[Mapping[str, Any]]:
+def _artifact_docs(run_root: Path, artifact: Artifact, schema: str, pattern: str = "*.json") -> list[Mapping[str, Any]]:
+    """The documents with this schema that the completed instances of a job published as ``artifact``."""
     from appsec_review.runtime.artifacts import completed_instances
 
     docs: list[Mapping[str, Any]] = []
-    for _inst, current_dir, _status in completed_instances(run_root, job_id):
-        for art_name in artifact_names:
-            out_dir = current_dir / "out" / art_name
-            if not out_dir.is_dir():
-                continue
-            for f in sorted(p for p in out_dir.rglob("*.json") if p.is_file() and not p.is_symlink()):
-                doc = _read_bounded_json(f)
-                if doc is not None:
-                    docs.append(doc)
+    for _instance, attempt_dir, _status in completed_instances(run_root, artifact.job):
+        for path in sorted((attempt_dir / "out" / artifact.name).glob(pattern)):
+            doc = None if path.is_symlink() else _read_bounded_json(path)
+            if doc is not None and doc.get("schema") == schema:
+                docs.append(doc)
     return docs
+
+
+def _acquisition_docs(run_root: Path) -> list[Mapping[str, Any]]:
+    """What the acquisition job published, starting with the manifest, which records what was acquired."""
+    from appsec_review.jobs.artifacts import (
+        TARGET_ACQUISITION,
+        TARGET_ACQUISITION_PLAN,
+        TARGET_ACQUISITION_RESULT,
+        TARGET_ACQUISITION_SYSTEM_MANIFEST,
+    )
+
+    artifacts = (TARGET_ACQUISITION_SYSTEM_MANIFEST, TARGET_ACQUISITION, TARGET_ACQUISITION_RESULT,
+                 TARGET_ACQUISITION_PLAN)
+    return [doc for artifact in artifacts for doc in _artifact_docs(run_root, artifact, artifact.schema)]
+
+
+def _binding_docs(run_root: Path) -> list[Mapping[str, Any]]:
+    from appsec_review.jobs.artifacts import HISTORY_DOCUMENTS
+
+    return _artifact_docs(run_root, HISTORY_DOCUMENTS, BINDING_SCHEMA, "*binding.json")
 
 
 def _handoff_artifacts_matching(run_root: Path, handoff: Mapping[str, Any], suffix: str) -> list[Mapping[str, Any]]:
@@ -170,6 +191,47 @@ def _valid_commit(value: Any) -> str | None:
         if _HEX_COMMIT_RE.match(cleaned):
             return cleaned
     return None
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _agreed(values: Iterable[str | None]) -> str | None:
+    """The value that all sources of a target name, or ``None`` if they differ or one names none."""
+    found = set(values)
+    return found.pop() if len(found) == 1 else None
+
+
+def _acquired_components(doc: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The components an acquisition document names, each with what it says about repository and commit."""
+    components = doc.get("components")
+    if isinstance(components, list):
+        return [item for item in components if isinstance(item, Mapping)]
+    requested = _mapping(_mapping(doc.get("spec")).get("components"))
+    acquired = _mapping(doc.get("identity"))
+    return [{**_mapping(requested.get(name)), **_mapping(_mapping(acquired.get(name)).get("identity"))}
+            for name in (acquired or requested)]
+
+
+def _bound_source(bindings: Sequence[Mapping[str, Any]]) -> tuple[str | None, str | None]:
+    """Repository and commit that the source-history bindings record for the whole target.
+
+    A composed target has a binding for each of its sources. It has a commit only if all of them are
+    bound to the same one, and its repository is that of the source at its root. A history that
+    isn't of the target's files names neither.
+    """
+    related = [row for row in bindings if row.get("binding") != "unrelated"]
+    sources = [_mapping(row.get("source")) for row in related]
+    commits = [_valid_commit(row.get("snapshot_commit")) or _valid_commit(source.get("pinned_revision"))
+               for row, source in zip(related, sources, strict=True)]
+    expected = [source["source_count"] for source in sources if isinstance(source.get("source_count"), int)]
+    complete = len(related) == len(bindings) >= max(expected, default=1)
+    named = [(source.get("root", "."), _normalize_repository(
+        source.get("github_repository") or row.get("github_repository") or row.get("repository")))
+        for row, source in zip(related, sources, strict=True)]
+    at_root = [repository for root, repository in named if root == "."]
+    return _agreed(at_root or [repository for _, repository in named]), _agreed(commits) if complete else None
 
 
 def _git_head_commit(repo_dir: Path) -> str | None:
@@ -246,9 +308,7 @@ def resolve_target_identity(
         source_fingerprint = source_fingerprint or _valid_fingerprint(acq_handoff.get("source_fingerprint"))
         docs = [
             acq_handoff,
-            *_immutable_artifact_docs(
-                run_root, "job_target_acquisition", ("target_acquisition_handoff", "target_acquisition_plan")
-            ),
+            *_acquisition_docs(run_root),
             *_handoff_artifacts_matching(run_root, acq_handoff, "target-acquisition-handoff.json"),
             *_handoff_artifacts_matching(run_root, acq_handoff, "target-acquisition-plan.json"),
         ]
@@ -257,17 +317,18 @@ def resolve_target_identity(
                 continue
             repo_val = _normalize_repository(doc.get("repository") or doc.get("github_repository"))
             sys_val = doc.get("system_id") if isinstance(doc.get("system_id"), str) and doc.get("system_id") else None
-            components = doc.get("components") if isinstance(doc.get("components"), list) else ()
+            components = _acquired_components(doc)
+            repo_val = repo_val or _agreed(
+                _normalize_repository(comp.get("repository") or comp.get("github_repository") or comp.get("url"))
+                for comp in components
+            )
+            snapshot_commit = snapshot_commit or _agreed(
+                _valid_commit(comp.get("commit") or comp.get("revision") or comp.get("pinned_revision"))
+                for comp in components
+            )
             for comp in components:
-                if isinstance(comp, Mapping):
-                    repo_val = repo_val or _normalize_repository(
-                        comp.get("repository") or comp.get("github_repository") or comp.get("url")
-                    )
-                    snapshot_commit = snapshot_commit or _valid_commit(
-                        comp.get("commit") or comp.get("revision") or comp.get("pinned_revision")
-                    )
-                    if not sys_val and isinstance(comp.get("name"), str) and comp.get("name"):
-                        sys_val = comp["name"]
+                if not sys_val and isinstance(comp.get("name"), str) and comp.get("name"):
+                    sys_val = comp["name"]
             if repo_val and repository is None:
                 repository = repo_val
             candidate = sys_val or repo_val
@@ -275,15 +336,15 @@ def resolve_target_identity(
                 raw_target = candidate
                 resolution_source = "target_acquisition"
 
-    # 2. Inspect accepted job_source_history_analysis -> binding.json.
+    # 2. Inspect the source-history bindings of accepted job_source_history_analysis.
     hist = _accepted_handoff(run_root, "job_source_history_analysis")
-    binding_docs: list[Mapping[str, Any]] = [
-        *_immutable_artifact_docs(run_root, "job_source_history_analysis", ("source_history_binding",))
-    ]
+    binding_docs = _binding_docs(run_root)
     if hist is not None:
         hist_path, hist_handoff = hist
         source_fingerprint = source_fingerprint or _valid_fingerprint(hist_handoff.get("source_fingerprint"))
-        binding_docs.extend(_handoff_artifacts_matching(run_root, hist_handoff, "binding.json"))
+        if not binding_docs:
+            binding_docs = [doc for doc in _handoff_artifacts_matching(run_root, hist_handoff, "binding.json")
+                            if doc.get("schema") == BINDING_SCHEMA]
         if not binding_docs:
             sibling_binding = _read_bounded_json(hist_path.parent / "binding.json")
             if sibling_binding is not None:
@@ -292,21 +353,12 @@ def resolve_target_identity(
         direct_binding = _read_bounded_json(run_root / "data" / "jobs" / "job_source_history_analysis" / "binding.json")
         if direct_binding is not None:
             binding_docs.append(direct_binding)
-    for binding in binding_docs:
-        commit_val = _valid_commit(binding.get("snapshot_commit"))
-        source_obj = binding.get("source") if isinstance(binding.get("source"), Mapping) else {}
-        if commit_val is None:
-            commit_val = _valid_commit(source_obj.get("pinned_revision"))
-        if commit_val and snapshot_commit is None:
-            snapshot_commit = commit_val
-        repo_val = _normalize_repository(
-            source_obj.get("github_repository") or binding.get("github_repository") or binding.get("repository")
-        )
-        if repo_val and repository is None:
-            repository = repo_val
-        if repo_val and raw_target is None:
-            raw_target = repo_val
-            resolution_source = "source_history_binding"
+    bound_repository, bound_commit = _bound_source(binding_docs)
+    snapshot_commit = snapshot_commit or bound_commit
+    repository = repository or bound_repository
+    if bound_repository and raw_target is None:
+        raw_target = bound_repository
+        resolution_source = "source_history_binding"
 
     # 3. Inspect accepted job_review_intake -> handoff.json (and outcomes.json target_snapshot).
     intake = _accepted_handoff(run_root, "job_review_intake")

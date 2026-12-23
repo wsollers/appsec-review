@@ -15,6 +15,12 @@ from typing import Any
 import pytest
 
 from appsec_review.config import EfficacyReportSettings, load_config, parse_efficacy_report
+from appsec_review.jobs.artifacts import (
+    HISTORY_DOCUMENTS,
+    TARGET_ACQUISITION,
+    TARGET_ACQUISITION_PLAN,
+    TARGET_ACQUISITION_SYSTEM_MANIFEST,
+)
 from appsec_review.observability.findings import contracts, history, lifecycle
 from appsec_review.observability.findings.identity import fingerprint
 from appsec_review.observability.findings.target_identity import normalize_target_id, resolve_target_identity
@@ -40,6 +46,7 @@ from appsec_review.reporting.run_over_run_report import (
     write_run_over_run_outputs,
 )
 from appsec_review.reporting.smoke_score import DOSSIER_JOB, GATE_JOB, GRAPH_JOB, REPORT_JOB, REVIEW_JOB
+from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, Artifact
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "containers" / "report" / "latex" / "template"
@@ -394,6 +401,89 @@ def test_resolve_target_identity_precedence_and_normalization(tmp_path: Path) ->
     assert id3.target_id == "unknown-target"
     assert id3.source_revision == "unknown-revision"
     assert history._TARGET.fullmatch(id3.target_id)
+
+
+def _publish(run: Path, documents: list[tuple[Artifact, str, dict[str, Any]]]) -> None:
+    """Publish documents as the producing jobs do: a completed attempt behind ``current``."""
+    for artifact, name, document in documents:
+        attempt = run / "jobs" / artifact.job / "default" / "attempt_0001"
+        _write_json(attempt / "out" / artifact.name / name, {"run_id": run.name, **document})
+        _write_json(attempt / "status.json", {"schema": INSTANCE_STATUS_SCHEMA, "job_id": artifact.job,
+                                              "instance": "default", "attempt": 1, "terminal_status": "SUCCEEDED"})
+        current = attempt.parent / "current"
+        if not current.is_symlink():
+            current.symlink_to(attempt.name)
+
+
+def _binding(commit: str | None, repository: str | None = None, *, root: str = ".", count: int = 1,
+             name: str = "bind_snapshot", binding: str = "exact") -> tuple[Artifact, str, dict[str, Any]]:
+    return HISTORY_DOCUMENTS, f"resolve_sources-{name}-binding.json", {
+        "schema": "appsec-review/source-history-binding/1", "binding": binding, "snapshot_commit": commit,
+        "source": {"source_id": root, "root": root, "source_count": count, "github_repository": repository,
+                   "pinned_revision": None}}
+
+
+NOT_REQUESTED = [
+    (TARGET_ACQUISITION, "target-acquisition-handoff.json",
+     {"schema": TARGET_ACQUISITION.schema, "status": "NOT_REQUESTED", "system_id": None, "components": {}}),
+    (TARGET_ACQUISITION_PLAN, "target-acquisition-plan.json",
+     {"schema": TARGET_ACQUISITION_PLAN.schema, "requested": False}),
+]
+ONE, TWO = "1" * 40, "2" * 40
+
+
+@pytest.mark.parametrize(("bindings", "target", "repository", "commit"), [
+    pytest.param([_binding(ONE, "acme/widget")], "widget", "acme/widget", ONE, id="one-source"),
+    pytest.param([_binding(ONE)], f"target-{ONE[:16]}", None, ONE, id="no-repository"),
+    pytest.param([_binding(ONE, "acme/widget", count=2), _binding(ONE, "acme/part", root="part", count=2, name="bind_2")],
+                 "widget", "acme/widget", ONE, id="same-commit-twice"),
+    pytest.param([_binding(ONE, "acme/widget", count=2), _binding(TWO, "acme/part", root="part", count=2, name="bind_2")],
+                 "widget", "acme/widget", None, id="different-commits"),
+    pytest.param([_binding(ONE, "acme/one", root="a", count=2), _binding(TWO, "acme/two", root="b", count=2, name="b")],
+                 "unknown-target", None, None, id="no-source-at-the-root"),
+    pytest.param([_binding(ONE, "acme/widget", count=2)], "widget", "acme/widget", None, id="one-binding-missing"),
+    pytest.param([_binding(ONE, "acme/other", binding="unrelated")], "unknown-target", None, None, id="unrelated"),
+])
+def test_target_identity_from_published_bindings(
+    tmp_path: Path, bindings: list[Any], target: str, repository: str | None, commit: str | None
+) -> None:
+    run = tmp_path / "2026-11-27-0001"
+    other = (HISTORY_DOCUMENTS, "analyze-binding.json", {"schema": "appsec-review/other/1", "snapshot_commit": TWO})
+    _publish(run, [*NOT_REQUESTED, *bindings, other])
+    found = resolve_target_identity(run, repository_root=tmp_path)
+    assert (found.target_id, found.repository, found.snapshot_commit) == (target, repository, commit)
+    assert found.source_revision == (commit or "unknown-revision")
+
+
+def _acquired(commits: dict[str, str], acquired: dict[str, str] | None) -> list[tuple[Artifact, str, dict[str, Any]]]:
+    spec = {"components": {name: {"kind": "git", "url": f"https://github.com/acme/{name}.git", "commit": commit}
+                           for name, commit in commits.items()}}
+    documents = [
+        (TARGET_ACQUISITION, "target-acquisition-handoff.json",
+         {"schema": TARGET_ACQUISITION.schema, "status": "SUCCEEDED", "system_id": "widget-system",
+          "components": {name: {"path": name} for name in commits}}),
+        (TARGET_ACQUISITION_PLAN, "target-acquisition-plan.json",
+         {"schema": TARGET_ACQUISITION_PLAN.schema, "requested": True, "system_id": "widget-system", "spec": spec}),
+    ]
+    if acquired is not None:
+        documents.append((TARGET_ACQUISITION_SYSTEM_MANIFEST, "target-system-acquisition.json", {
+            "schema": TARGET_ACQUISITION_SYSTEM_MANIFEST.schema, "system_id": "widget-system", "spec": spec,
+            "identity": {name: {"identity": {"kind": "git", "commit": commit}} for name, commit in acquired.items()}}))
+    return documents
+
+
+@pytest.mark.parametrize(("commits", "acquired", "repository", "commit"), [
+    pytest.param({"widget": ONE}, None, "acme/widget", ONE, id="plan-only"),
+    pytest.param({"widget": ONE}, {"widget": TWO}, "acme/widget", TWO, id="what-was-acquired"),
+    pytest.param({"widget": ONE, "part": TWO}, {"widget": ONE, "part": TWO}, None, None, id="several-components"),
+])
+def test_target_identity_from_published_acquisition(
+    tmp_path: Path, commits: dict[str, str], acquired: dict[str, str] | None, repository: str | None, commit: str | None
+) -> None:
+    run = tmp_path / "2026-11-27-0001"
+    _publish(run, _acquired(commits, acquired))
+    found = resolve_target_identity(run, repository_root=tmp_path)
+    assert (found.target_id, found.repository, found.snapshot_commit) == ("widget-system", repository, commit)
 
 
 def test_incomplete_run_without_publication_gate_skips_cleanly(tmp_path: Path) -> None:
