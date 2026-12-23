@@ -115,7 +115,11 @@ class Decider:
     def decide(self) -> tuple[Case, ...]:
         """Every claim of the run, each with its one result."""
         cases = [self._case(claim) for claim in self.inputs.claims.claims]
-        self._removed([row for row in cases if self._may_be_removed(row)])
+        for case in cases:
+            if why := self.inputs.unusable.get(case.claim.claim_id):
+                case.route = Route.STOPPED
+                leave_undecided(case, UndecidedReason.TOOL_FAILURE, why)
+        self._removed([row for row in cases if row.result is None and self._may_be_removed(row)])
         repeated = repeated_claims(self.inputs.claims)
         for case in cases:
             if case.result is None:

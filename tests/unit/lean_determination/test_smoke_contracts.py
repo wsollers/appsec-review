@@ -12,7 +12,8 @@ from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, expand, load_libraries
 from appsec_review.lean.determination.expressions import Scope, condition, function_names, parameters_of, truth
-from appsec_review.lean.determination.outside import PREFIX, Outside, Signature
+from appsec_review.lean.determination.library_calls import read_outside
+from appsec_review.lean.determination.outside import PREFIX, Signature
 
 ROOT = Path(__file__).resolve().parents[3]
 CONTRACTS = {path.stem: ComponentContract.from_mapping(json.loads(path.read_text(encoding="utf-8")))
@@ -76,7 +77,7 @@ def test_every_outside_function_is_described_exactly(contract: ComponentContract
         if row.library is not None:
             compiled = FACTS[contract.contract_id]["outside"][name.removeprefix(PREFIX)]
             assert compiled.startswith(row.library.compiled.removesuffix(", ...)")), name
-        read = Outside.read(name, listed[name], (), str(row.lean_expr))
+        read = read_outside(name, listed[name], (), str(row.lean_expr))
         pointers = {parameter for parameter, kind in listed[name].parameters if kind == "Ptr"}
         assert pointers <= (parameters_of(read.covered) if read.covered is not None else set()), name
 

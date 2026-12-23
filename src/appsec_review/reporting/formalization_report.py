@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from appsec_review.reporting.formalization_answers import FAILED_TOOL, NEVER_TRIED, READINGS, USED_UP_LIMIT
+from appsec_review.reporting.formalization_answers import FAILED_TOOL, NEVER_TRIED, PIPELINE, READINGS, USED_UP_LIMIT
 from appsec_review.reporting.formalization_attempts import ALL_CLAIMS, NO_CLAIM, STOPPED_CLAIMS
 from appsec_review.reporting.formalization_score import score_manifest
 
@@ -217,6 +217,10 @@ def _list(row: Mapping[str, Any]) -> list[str]:
             (name.replace("_", " "), part["findings"], *(
                 right if part["tested"][method] == part["findings"] else f"{right} of {part['tested'][method]} tested"
                 for method, right in part["right"].items())) for name, part in row["groups"].items()))
+    if row["writers"]:
+        lines += ["", "### Right answers by the model that wrote the harness or test, in scope, certain labels"]
+        lines += _table(("Model", "Findings", *(_NAMES[method] for method in next(iter(row["writers"].values()))["right"])),
+                        ((model, part["findings"], *part["right"].values()) for model, part in row["writers"].items()))
     measured = {method: cost for method, cost in row["cost"].items() if cost["measured"]}
     unmeasured = ", ".join(_NAMES[method] for method in row["cost"] if method not in measured)
     if not row["cost"]:
@@ -230,6 +234,10 @@ def _list(row: Mapping[str, Any]) -> list[str]:
             (_NAMES[method], cost["settled"], _minutes(cost["total"]["wall_ms"]), _minutes(cost["wall_ms_per_settled"]),
              cost["total"]["model_calls"], _price(cost["total"]),
              _minutes(cost["build"]["wall_ms"]) if cost["build"] else "-") for method, cost in measured.items()))
+    refused = [f"{_NAMES[method]} {_minutes(cost['refused']['wall_ms'])} minutes and {cost['refused']['model_calls']} "
+               "model calls" for method, cost in row["cost"].items() if cost["refused"]]
+    if refused:
+        lines += [f"Spent in sessions that a model refused to finish, not included above: {'; '.join(refused)}.", ""]
     for run in row["runs"]:
         lines += _attempts(run)
     if row["second_attempt"]:
@@ -288,6 +296,9 @@ def render(result: Mapping[str, Any]) -> str:
             (_NAMES[row["method"]], row["lists"], *(_share(part) if part["of"] else "none"
              for part in (row["certain"][kind] for kind in _JUDGED)))
             for row in result["refutations"]))
+        if any(row["method"] == PIPELINE for row in result["refutations"]):
+            lines += ["The pipeline doesn't record yet which of its refutations rest on a function called by one whose "
+                      "model the compiled code contradicts, so that count is missing.", ""]
     ruled_out = [(_NAMES[row["method"]], row["lists"], row["ruled_out_inputs"]["all"]["ruled_out"]["of"],
                   _share(found["ruled_out"]), _share(found["others"]),
                   f"{found['reader']['right']} of {found['reader']['of']}" if found["reader"]["of"] else "not read")

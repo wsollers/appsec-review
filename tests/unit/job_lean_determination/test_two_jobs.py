@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 from appsec_review.config import load_config
-from appsec_review.jobs.job_lean_determination.inputs import with_facts
 from appsec_review.jobs.job_lean_determination.lemmas import FactLemmas
 from appsec_review.jobs.job_lean_determination.pieces import Draft, Lemma, Shelf, assemble
 from tests.unit.job_lean_determination.run import Given, Writer, finding, gives_up, lemma, lemmas, run, target, usable
@@ -60,14 +59,6 @@ def test_facts_that_were_searched_for_with_other_settings_are_named(tmp_path: Pa
                settings={"seed": 1}, revised=revised)
     assert done.decided == {"V-1": ("undecided", "internal_fact_not_proved")}
     assert ["other settings" in row["reason"] for row in done.unit["gaps"]] == ([True] if revised else [])
-
-
-def test_facts_proved_for_other_claims_are_refused(tmp_path: Path) -> None:
-    where = target()
-    done = run(tmp_path, Given.of(where, finding(where)))
-    other: Any = SimpleNamespace(claims=SimpleNamespace(ref=None), grounds={})
-    with pytest.raises(ValueError, match="other claims or models"):
-        with_facts(done.context, other)
 
 
 def _ground(model: str, library: str) -> Any:

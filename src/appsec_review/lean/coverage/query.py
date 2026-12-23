@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
+from functools import cache
 import hashlib
 import json
 from pathlib import Path
@@ -257,12 +258,17 @@ class LeanCoverage:
         condition = " AND ".join(text for text, _values in where) or "1"
         values = [value for _text, row in where for value in row]
         with closing(item.connect_sqlite()) as database:
+            @cache
+            def sources(number: int) -> str:
+                return database.execute(f"SELECT record_json FROM {builder.SOURCE_LISTS} "
+                                        f"WHERE {builder.SOURCE_LIST} = ?", (number,)).fetchone()[0]
+
             try:
-                found = database.execute(f"SELECT record_json FROM {table.name} WHERE {condition} "
-                                         f"ORDER BY {', '.join(table.key)}{page}", values).fetchall()
+                found = database.execute(f"SELECT {', '.join(table.columns)}, record_json FROM {table.name} "
+                                         f"WHERE {condition} ORDER BY {', '.join(table.key)}{page}", values).fetchall()
+                return [builder.restore(table, row, sources) for row in found]
             except sqlite3.DatabaseError as error:
                 raise CoverageIndexError(f"shard {shard} cannot be read") from error
-        return [json.loads(row[0]) for row in found]
 
 
 def access_issues(run_root: Path) -> tuple[list[Row], tuple[str, ...]]:

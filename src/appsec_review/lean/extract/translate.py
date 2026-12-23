@@ -117,7 +117,7 @@ class Project:
     ``boundary`` names functions that callers must treat as outside the model even though the build
     compiles a body for them. A named assumption then describes each of them. A linker name means the
     function that every unit can call. One that only its own unit can call goes by its key in the
-    inventory, ``name@unit``, because other units can have functions of the same name.
+    inventory, ``name@file``, because other units can have functions of the same name.
     """
 
     def __init__(self, boundary: Iterable[str] = (), units: dict[str, Unit] | None = None) -> None:
@@ -127,16 +127,22 @@ class Project:
         self.done: dict[tuple[str, str], Translated | Refused] = {}
         self.cycles = Cycles(self.done)
         self._registers: dict[tuple[str, str], Registers] = {}
-        self.know(lambda unit, symbol: False, {})
+        self.know(lambda unit, symbol: False, {}, {})
 
-    def know(self, ambiguous: Callable[[str, str], bool], local: Mapping[tuple[str, str], str]) -> None:
+    def know(self, ambiguous: Callable[[str, str], bool], local: Mapping[tuple[str, str], str],
+             written_in: Mapping[tuple[str, str], str]) -> None:
         """Add what is only known about the whole build.
 
         ``ambiguous`` tells whether a call from a unit could reach bodies that differ. ``local`` has the
         inventory key of each body that only its own unit can call. Copies of one function share a key.
+        ``written_in`` has the file that a model is named after where that is not the unit.
         """
-        self.ambiguous, self.local = ambiguous, local
+        self.ambiguous, self.local, self.written_in = ambiguous, local, written_in
         self.homes = {name: body for body, name in sorted(local.items(), reverse=True)}
+
+    def know_as(self, other: Project) -> None:
+        """Take over what another project knows about the same build."""
+        self.know(other.ambiguous, other.local, other.written_in)
 
     def add_unit(self, name: str, text: str) -> Unit:
         module = Module(text)

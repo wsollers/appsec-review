@@ -15,7 +15,9 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
 from appsec_review.lean.determination.result import NamedValue, NativeReproduction, RecordedCalls
 from appsec_review.lean.determination.reuse import UNFINISHED
-from appsec_review.lean.determination.statement_check import map_problem, start_problem
+from appsec_review.lean.determination.run_record import JobState
+from appsec_review.lean.determination.source_lists import rules_out_yes
+from appsec_review.lean.determination.statement_check import StatementCheck, map_problem, start_problem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
@@ -201,6 +203,11 @@ def _head(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         yield Notice("This run is incomplete", tuple(_why_incomplete(decisions)))
 
 
+def _no_ending(job: JobState) -> str:
+    """For a job that left no status. Gaps show that it ran. Without them it may as well be switched off."""
+    return "did not finish" if job.gaps else "did not run or did not finish"
+
+
 def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     record = decisions.record
     for job in record.jobs:
@@ -208,7 +215,7 @@ def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
             continue
         gaps = many(sum(row.count for row in job.gaps), "gap")
         if job.status is None:
-            yield (Code(job.job_id), " did not finish" + (f" and left {gaps}." if job.gaps else "."))
+            yield (Code(job.job_id), f" {_no_ending(job)}" + (f" and left {gaps}." if job.gaps else "."))
         else:
             yield (Code(job.job_id), f" ended as {words(job.status)}" + (f" with {gaps}." if job.gaps else "."))
     for row in record.without_round:
@@ -523,12 +530,21 @@ def _answer(answer: CheckAnswer | None) -> str:
     return "not asked" if answer is None else words(answer)
 
 
+def _why_not_counted(record: StatementCheck) -> str:
+    if rules_out_yes(record.lists):
+        return "source that decides this was not shown to it"
+    about = ("it also said that a direct caller hands on something this depends on"
+             if record.passes_on is CheckAnswer.YES else
+             "it did not rule out that a direct caller hands on something this depends on")
+    return f"{about}, and the code that calls the direct callers was not shown to it"
+
+
 def _reason(item: CheckAnswerRow) -> str:
     """Why the checking agent answered this, and which source it did not get to see."""
     if item.record is None:
         return "" if item.use.record is None else "Its record is not in this run."
     said = "" if item.record.said is None else (
-        f"It said {words(item.record.said)}, which does not count, because source that decides this was not shown to it.")
+        f"It said {words(item.record.said)}, which does not count, because {_why_not_counted(item.record)}.")
     missing = "; ".join(row.words for row in item.use.missing)
     return " ".join(filter(None, (item.record.reason, said, missing and f"Not shown to it: {missing}.")))
 
@@ -773,7 +789,7 @@ def _ending(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     rows: list[tuple[Line, ...]] = []
     for job in decisions.record.jobs:
         gaps = ", ".join(f"{words(row.code)} ({fmt_int(row.count)})" for row in job.gaps) or "none"
-        rows.append((Code(job.job_id), words(job.status) if job.status else "did not finish", gaps,
+        rows.append((Code(job.job_id), words(job.status) if job.status else _no_ending(job), gaps,
                      fmt_ms(job.shared_cost.wall_ms), _price(job.shared_cost)))
     yield Table(("Job", "Ended as", "Gaps", "Shared work time", "Shared model price"), tuple(rows))
     yield Para("Shared work belongs to no single component. The price of the components above does not include it.")

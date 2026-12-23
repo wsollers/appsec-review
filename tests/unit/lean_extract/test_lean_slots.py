@@ -8,13 +8,16 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 import yaml
 
 from appsec_review.lean.extract import library
+from appsec_review.lean.runner import LeanCommandOutcome, LeanContainerRunner
 from appsec_review.runtime.oom_guard import MemorySnapshot
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -232,3 +235,74 @@ def test_the_stack_passes_the_number_of_slots_on() -> None:
     stack = yaml.safe_load((ROOT / "deploy" / "dagster" / "compose.yaml").read_text(encoding="utf-8"))
     passed = stack["services"]["code-location"]["environment"][library.CONTAINERS_ENVIRONMENT]
     assert passed == f"${{{library.CONTAINERS_ENVIRONMENT}:-{library.DEFAULT_CONTAINERS}}}"
+
+
+class Turns:
+    """A build in which each command takes a given time, by a clock of its own."""
+
+    def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now, self.takes, self.status, self.started = 0.0, 0.0, "succeeded", 0
+        monkeypatch.setattr(library, "time", SimpleNamespace(monotonic=lambda: self.now))
+        monkeypatch.setattr(library, "support_modules", dict)
+        monkeypatch.setenv(library.CONTAINERS_ENVIRONMENT, "1")
+        self.build = library.LeanBuild(cast(LeanContainerRunner, self), folder)
+
+    tool_id = "tool-lean"
+
+    def lean_flags(self) -> tuple[str, ...]:
+        return ()
+
+    def execute(self, argv: Sequence[str], **_: object) -> LeanCommandOutcome:
+        assert not is_free(library.LOCK)
+        self.now += self.takes
+        self.started += 1
+        return LeanCommandOutcome(True, self.status, 0, "", "", None, "no such image")
+
+    def run(self, takes: float) -> None:
+        self.takes = takes
+        self.build.run(["true"])
+
+
+def test_commands_of_one_turn_wait_for_it_once(host: Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    turns = Turns(tmp_path / "build", monkeypatch)
+    with turns.build.one_turn():
+        assert is_free(host.first), "Nothing is held before the first command."
+        turns.run(20)
+        other = host.holder()
+        assert soon(lambda: host.waiting() == 1)
+        turns.run(library.TURN_SECONDS - library.COMMAND_SECONDS - 20)
+        turns.run(library.COMMAND_SECONDS)
+        assert not other.held.is_set() and turns.now == library.TURN_SECONDS
+
+    assert other.holds() and turns.started == 3
+
+
+def test_a_turn_ends_before_a_command_that_could_run_past_its_time(
+        host: Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    turns = Turns(tmp_path / "build", monkeypatch)
+    with turns.build.one_turn():
+        turns.run(library.TURN_SECONDS - library.COMMAND_SECONDS + 1)
+        other = host.holder()
+        assert soon(lambda: host.waiting() == 1)
+        other.stop.set()
+        turns.run(library.COMMAND_SECONDS)
+        assert other.held.is_set(), "The one that waited had its turn first."
+        turns.run(library.COMMAND_SECONDS)
+        assert turns.started == 3 and not is_free(host.first)
+    assert is_free(host.first)
+
+
+def test_a_failed_command_ends_the_turn(host: Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    turns = Turns(tmp_path / "build", monkeypatch)
+    turns.build.add({"Model.F": "def f := 1\n"})
+    with pytest.raises(library.LeanBuildError, match="no module compiled"), turns.build.one_turn():
+        turns.build.compile(["Model.F"])
+    assert is_free(host.first)
+    turns.status = "image_unavailable"
+    with pytest.raises(library.LeanBuildError, match="no such image"), turns.build.one_turn():
+        turns.run(1)
+    assert is_free(host.first)
+    turns.status = "succeeded"
+
+    turns.run(library.TURN_SECONDS)
+    assert is_free(host.first), "Without a shared turn, each command has its own."

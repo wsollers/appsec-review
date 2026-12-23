@@ -165,10 +165,9 @@ def test_remaining_fields_are_copied_from_application_not_counted_or_worker_cont
 
 def test_card_is_in_serialized_request_and_both_transport_renderers():
     request = model_request(candidate={"name": "lib"}, allowed_evidence_refs=["cmd-1"])
-    from appsec_review.inference.claude_cli import _plan_prompt as cli
-    from appsec_review.inference.anthropic_api import _plan_prompt as api
     assert asdict(request)["capability_artifact_card"] == request.capability_artifact_card
-    assert cli(request)["capability_artifact_card"] == api(request)["capability_artifact_card"]
+    assert plan_prompt(request)["capability_artifact_card"] == (
+        plan_prompt(request, include_persona=False)["capability_artifact_card"])
     review = review_request()
     assert review_prompt(review, include_guidance=False)["capability_artifact_card"] == (
         review_prompt(review, include_guidance=True)["capability_artifact_card"])
