@@ -1904,106 +1904,6 @@
           "sha256": "ffd8001ad5181b872e1175b2d3b7ed8a6c5d46161246b259f0c22380b2e6b13f"
         }
       ]
-    },
-    {
-      "assumption_id": "external:pthread_mutex_lock",
-      "kind": "library_behavior",
-      "statement": "pthread_mutex_lock waits until nobody holds the mutex, takes it and returns 0. For a mutex of the default type, whose number at offset 16 is 0, it has no way to fail. It changes only the mutex and leaves the type as it is. It never returns if this thread already holds the mutex, and the assumption describes only a call that returns.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u32(arg1 + 16) = 0; changes arg1, 40; ensures result.toInt = 0 ∧ initialized(arg1, 40) ∧ u32(arg1 + 16) = 0",
-      "origin": "model",
-      "source_refs": [
-        "std::lock_guard in src/store.cpp"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "pthread_mutex_lock",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:pthread_mutex_unlock",
-      "kind": "library_behavior",
-      "statement": "pthread_mutex_unlock releases a mutex of the default type that this thread holds and returns 0. It changes only the mutex and leaves the type as it is. Who holds the mutex does not appear in the formal text. std::lock_guard unlocks only what it has locked before.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u32(arg1 + 16) = 0; changes arg1, 40; ensures result.toInt = 0 ∧ initialized(arg1, 40) ∧ u32(arg1 + 16) = 0",
-      "origin": "model",
-      "source_refs": [
-        "std::lock_guard in src/store.cpp"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "pthread_mutex_unlock",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZSt20__throw_system_errori",
-      "kind": "library_behavior",
-      "statement": "std::__throw_system_error always throws a std::system_error and never returns. No clause can say that a call never returns, so the formal text allows both. std::mutex calls it only if pthread_mutex_lock reports a failure.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C++ library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns or throws; creates",
-      "origin": "model",
-      "source_refs": [
-        "std::lock_guard in src/store.cpp"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZSt20__throw_system_errori",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZSt11_Hash_bytesPKvmm",
-      "kind": "library_behavior",
-      "statement": "std::_Hash_bytes computes a hash of arg2 bytes and changes nothing. Nothing is said about the number. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C++ library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires plain(arg1, arg2.toNat)",
-      "origin": "model",
-      "source_refs": [
-        "src/store.cpp BlobCache::find_slice"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZSt11_Hash_bytesPKvmm",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmRKS4_",
-      "kind": "library_behavior",
-      "statement": "std::string::compare(pos, n, text) compares at most n bytes of the first string, from pos on, with the second one. It reads the length at offset 8 and the characters behind the pointer at offset 0 of both and changes nothing. The result is 0 only if the compared part is as long as the second string. This covers calls with pos 0, for which it cannot throw. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C++ library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires arg2.toNat = 0 ∧ aligned(arg1, 8) ∧ u64(arg1 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg1), u64(arg1 + 8)) ∧ aligned(arg4, 8) ∧ u64(arg4 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg4), u64(arg4 + 8)); ensures result.toInt = 0 → (u64(arg4 + 8) ≤ u64(arg1 + 8) ∧ u64(arg4 + 8) ≤ arg3.toNat)",
-      "origin": "model",
-      "source_refs": [
-        "src/store.cpp BlobCache::evict_prefix"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmRKS4_",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -2073,6 +1973,18 @@
       "main_path": "src/main.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
     }
   ]
 }
