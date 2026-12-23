@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.guidance.compose import pin_bundle
-from appsec_review.inference import Infer, infer as default_infer
+from appsec_review.inference import Infer, ModelRequest, ModelResult, infer as default_infer
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
@@ -47,6 +47,7 @@ from appsec_review.lean.determination.vocabulary import (
     Disposition,
     ItemKind,
 )
+from appsec_review.observability.model_calls import call_model
 from appsec_review.runtime import (
     DispatchClass,
     Job,
@@ -60,7 +61,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from .answers import Answers, Kept, Written, answer_all, check_file, reply_files
 from .asking import RESPONSE_SCHEMA, Checker, Reply
-from .questions import Questions, questions_about
+from .questions import Component as Asked, Questions, questions_for
 from .records import QuestionResult, QuestionRow, StatementCheckRoundItems
 from .settings import JOB_ID, StatementCheckSettings
 from .sources import Code, SourceFiles
@@ -121,12 +122,11 @@ def _questions(job: JobContext, settings: StatementCheckSettings, components: tu
         statements[proposition.contract.id].append(proposition)
     known = {row.claim_id: row for row in claims.claims}
     files = SourceFiles(job.target_root)
-    checked = []
-    for row in components:
-        code = Code(row.contract, row.manifest, row.graph, files, settings.max_source_characters)
-        given = sorted(statements[row.contract.contract_id], key=lambda item: item.proposition_id)
-        checked.append(_Checked(row, questions_about(code, known, given)))
-    return tuple(checked)
+    questions = questions_for([Asked(
+        Code(row.contract, row.manifest, row.graph, files, settings.max_source_characters),
+        tuple(sorted(statements[row.contract.contract_id], key=lambda item: item.proposition_id)))
+        for row in components], known)
+    return tuple(_Checked(row, questions[row.contract.contract_id]) for row in components)
 
 
 class _SameFinding:
@@ -236,6 +236,16 @@ def _items_digest(documents: Iterable[Mapping[str, Any]]) -> str:
     return canonical_json_sha256(sorted(canonical_json_sha256(row) for row in documents))
 
 
+def _recorded(infer: Infer, unit: UnitContext) -> Infer:
+    """Every call with its cost in the telemetry of the run, which is there even if this attempt never ends."""
+    def call(request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        job = unit.job
+        return call_model(infer, request, timeout_seconds=timeout_seconds, run_root=Path(job.run_root),
+                          run_id=job.run_id, job_id=JOB_ID, attempt_id=job.attempt_id, step_id=unit.step_id,
+                          task_id=unit.task_id, retry_count=request.remediation_attempt)
+    return call
+
+
 def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mapping[str, Any]]:
     def check(unit: UnitContext) -> Mapping[str, Any]:
         job = unit.job
@@ -261,7 +271,7 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
             checker, [task for row in checked for task in row.questions.tasks],
             [check for row in rounds for check in row.bundle.statement_checks], nonce=job.run_id,
             parallel=settings.parallel_questions, same_claim=_SameFinding(rounds, claims),
-            on_reply=lambda reply: write(reply_files(reply)), infer=infer, run_root=job.run_root)
+            on_reply=lambda reply: write(reply_files(reply)), infer=_recorded(infer, unit), run_root=job.run_root)
         write(check_file(row.check) for row in answers.kept)
         documents = [row.to_dict() for row in _round_items(job, claims, checker, checked, answers, rounds).values()]
         for document in documents:
