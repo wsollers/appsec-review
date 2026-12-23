@@ -41,8 +41,9 @@ from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import FunctionCorrespondence
 from appsec_review.lean.determination.proposition import FrozenProposition, check_coverage, check_proposition
 from appsec_review.lean.determination.result import DeterminationResult
-from appsec_review.lean.determination.statement_check import StatementCheck, index_checks
+from appsec_review.lean.determination.statement_check import StatementCheck, index_checks, index_failures
 from appsec_review.lean.determination.upkeep import kept_state, plan_upkeep
+from appsec_review.lean.determination.vocabulary import CheckSubject
 from appsec_review.lean.proof_library import proof_library_digest
 from appsec_review.runtime import JobContext
 
@@ -113,12 +114,12 @@ def _compared(context: JobContext) -> dict[str, tuple[dict[str, Any], dict[str, 
     return found
 
 
-def standing_checks(context: JobContext, rounds: Iterable[EarlierRound], checker: Agent) -> dict[str, StatementCheck]:
-    """The answers of the current checking agent. The worst answer it ever gave to a question stands."""
+def recorded_checks(context: JobContext, rounds: Iterable[EarlierRound]) -> list[StatementCheck]:
+    """Every independent answer of this run and of the earlier rounds, once each and oldest first."""
     rows = [row for earlier in rounds for row in getattr(earlier.bundle, "statement_checks", ())]
     known = {row.ref for row in rows}
     current = [StatementCheck.from_mapping(row.read_json()) for row in context.inputs(LEAN_STATEMENT_CHECK)]
-    return index_checks([*rows, *(row for row in current if row.ref not in known)], checker)
+    return [*rows, *(row for row in current if row.ref not in known)]
 
 
 def _by_claim(rows: Iterable[Any], what: str) -> dict[str, Any]:
@@ -142,27 +143,33 @@ def _with_others(states: Mapping[str, DecisionState]) -> dict[str, DecisionState
             for name, row in alone.items()}
 
 
-def _planned(rounds: Iterable[EarlierRound], grounds: Mapping[str, Ground], checker: Agent) -> tuple[EarlierRound, ...]:
+def _planned(rounds: Iterable[EarlierRound], grounds: Mapping[str, Ground],
+             checkers: Mapping[CheckSubject, Agent]) -> tuple[EarlierRound, ...]:
     """The upkeep of every round, planned again with what this job really checks and searches with."""
     rows = tuple(rounds)
     states = {name: replace(row.state, correspondences={}, facts={}, others={}) for name, row in grounds.items()}
     usable = {row.contract_id: row for row in rows if row.plan is not None and row.contract_id in states}
-    kept = _with_others({name: kept_state(usable[name].bundle, state, checker) if name in usable else state
+    kept = _with_others({name: kept_state(usable[name].bundle, state, checkers) if name in usable else state
                          for name, state in states.items()})
     return tuple(row if row.contract_id not in usable else replace(row, plan=plan_upkeep(
         row.bundle, replace(states[row.contract_id], others=kept[row.contract_id].others),
-        outside_digests(grounds[row.contract_id].component.manifest), checker)) for row in rows)
+        outside_digests(states[row.contract_id].contract, states[row.contract_id].manifest), checkers)) for row in rows)
 
 
 def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callable[[], Tool],
-                statement_checker: Agent, settings_sha256: str) -> Inputs:
-    """Everything this job reads. ``proof_checker`` starts a container, so it is asked only when needed."""
+                statement_checkers: Mapping[CheckSubject, Agent], settings_sha256: str) -> Inputs:
+    """Everything this job reads. ``proof_checker`` starts a container, so it is asked only when needed.
+
+    Of the independent answers, only those of ``statement_checkers`` count, and the worst that one of them
+    ever gave to a question stands.
+    """
     folders = {ComponentContract.from_mapping(row.read_json()).contract_id:
                PurePosixPath(row.relative_path).parent.as_posix() for row in context.inputs(LEAN_COMPONENT_CONTRACT)}
     components, unmodeled = load_components(context, load_contracts(context))
     rounds = load_rounds(context, Path(context.repository_root), claims, components)
     compared = _compared(context)
-    checks = standing_checks(context, rounds, statement_checker)
+    answers = recorded_checks(context, rounds)
+    checks, failures = (index(answers, statement_checkers) for index in (index_checks, index_failures))
     grounds, library = {}, proof_library_digest()
     for component in components:
         contract_id = component.contract.contract_id
@@ -171,9 +178,10 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
             items, records = {}, {}
         grounds[contract_id] = Ground(component, folders[contract_id], DecisionState(
             component.contract, component.manifest, component.graph, records, proof_checker(), settings_sha256,
-            items.get("native_environment_sha256", _NOT_COMPARED), checks, proof_library_sha256=library))
+            items.get("native_environment_sha256", _NOT_COMPARED), checks, proof_library_sha256=library,
+            failures=failures))
     inputs = Inputs(
-        claims, connected(grounds), unmodeled, _planned(rounds, grounds, statement_checker),
+        claims, connected(grounds), unmodeled, _planned(rounds, grounds, statement_checkers),
         MappingProxyType({row.build_profile: CallGraph(row) for row in load_inventories(context)}),
         _by_claim((FrozenProposition.from_mapping(row.read_json())
                    for row in context.inputs(LEAN_FROZEN_PROPOSITION)), "statements"),

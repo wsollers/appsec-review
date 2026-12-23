@@ -41,6 +41,7 @@ _CAN_CHANGE = "NOT SHOWN, BUT THEY MAY CHANGE IT"
 _ALL_THAT_CHANGE = "THE ONLY FUNCTIONS THAT CAN CHANGE IT"
 _WAYS = {AccessWay.CREATE: "makes", AccessWay.WRITE: "changes", AccessWay.RELEASE: "frees"}
 _CAN_CALL = "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"
+_ALL_AROUND = "THE ONLY FUNCTIONS IN WHICH THE ORDER MATTERS"
 _IS_CALLED = "NOT SHOWN, BUT SHOWN CODE CALLS THEM"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
@@ -128,7 +129,7 @@ class Code:
         if self.access is not None and self.access.inventory != inventory.ref:
             raise ValueError("what can change the objects was worked out for a different inventory")
         if self.access is not None and not {key for fact in self.access.facts for key in (
-                *fact.listed, *fact.callers, *(row.key for row in fact.functions))} <= self.graph.rows.keys():
+                *fact.listed, *fact.around, *(row.key for row in fact.functions))} <= self.graph.rows.keys():
             raise ValueError("what can change the objects names a function that the inventory does not have")
         keys = {row.function_id: row.key for row in self.manifest.functions}
         self._callees = {row.key: tuple(keys[name] for name in row.callees if name in keys)
@@ -669,13 +670,14 @@ def _settled(code: Code, shown: _Shown, found: FactAccess, members: list[str]) -
     keys = tuple(row.key for row in found.functions)
     shown.functions(keys, "which can change what this is about")
     shown.functions(members, "a member of the class in question")
-    shown.functions(found.callers, "which calls one of the listed functions")
+    shown.functions(found.around, "in which the order of calls to the listed functions matters")
     where = " and ".join(found.programs) or "the whole build"
     for text in (*_listings(f"{_ALL_THAT_CHANGE}. Every pointer in the compiled code of {where} was followed",
                             [_does(code, row) for row in found.functions] or ["none"]),
-                 *_listings("The listed functions are called only by", [_place_of(rows[key]) for key in found.callers]
+                 *_listings(f"{_ALL_AROUND}. They call a listed function, or can reach one while the condition may "
+                            "not be true", [_place_of(rows[key]) for key in found.around]
                             + [f"code outside the build, which can call {_name(rows[key])[:300]}"
-                               for key in found.called_outside] or ["nothing"])):
+                               for key in found.called_outside] or ["none"])):
         shown.note(text)
     return {*found.listed, *keys}
 
@@ -684,12 +686,12 @@ def _may_change(code: Code, shown: _Shown, having: set[str]) -> tuple[tuple[str,
     """Of the functions not shown, those that can break a fact.
 
     If the compiled code does not settle which ones can, that is all but those that clearly handle plain values.
-    If it does, a caller can still run the listed functions in the wrong order.
+    If it does, some can still run the listed functions in the wrong order.
     """
     if shown.access is None:
         return ((_CAN_CHANGE, lambda key: key in having or not code.signatures().clear(key)),)
     changing = {row.key for row in shown.access.functions}
-    return (_CAN_CHANGE, changing.__contains__), (_CAN_CALL, set(shown.access.callers).__contains__)
+    return (_CAN_CHANGE, changing.__contains__), (_CAN_CALL, set(shown.access.around).__contains__)
 
 
 def _brings(code: Code, shown: _Shown, called: Iterable[str]) -> tuple[tuple[str, Callable[[str], bool]], ...]:

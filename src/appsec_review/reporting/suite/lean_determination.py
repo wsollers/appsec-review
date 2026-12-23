@@ -403,7 +403,7 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The finding reports a kind of failure that no proof or failing input here could decide."),
     _R.FAILURE_CLASS_NOT_CONFIRMED: ReasonText(
         "It is not clear what the finding says goes wrong",
-        "The author of the statement and the checking agent did not find the same kind of failure in its text."),
+        "No second agent confirmed what kind of failure the author of the statement finds in its text."),
     _R.MEMBER_BOUNDS_NOT_CHECKED: ReasonText(
         "The model may miss an access past a part of an object",
         "The finding is or may be about leaving an array or a member. The model does not report every access that ends "
@@ -440,6 +440,10 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "A fact about an object is not proved", "A function that has to keep the fact true was not shown to do so."),
     _R.CALLERS_NOT_COVERED: ReasonText(
         "Callers in a program were not looked at", "Another program contains the code, or the list of programs is missing."),
+    _R.OTHER_BUILD_NOT_COVERED: ReasonText(
+        "Another project may compile other code from this file",
+        "The proof is about one project of the target. Another one also compiles the file, with other code or in a way "
+        "that could not be compared, or nothing looked for one."),
     _R.OUTSIDE_ANSWER_NOT_SUPPORTED: ReasonText(
         "The check did not accept a scripted answer",
         "The failing run needs an outside function to do something that it may never do."),

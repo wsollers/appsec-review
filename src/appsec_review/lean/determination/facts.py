@@ -23,7 +23,9 @@ This leaves three things to the independent check of the assumption: whether any
 these functions can change what the fact speaks of, whether no function that needs the fact starts
 after an ending function and before the fact is true again, and whether each wording for one function
 says the same as the fact.
-``facts_needed`` finds by itself every member of the named classes that is in none of the lists.
+``facts_needed`` finds by itself every member of the named classes that is in none of the lists. A
+static one receives no object, so it does not have to be in a list. It could still change an object
+that it is passed or finds, like any function outside the class, and is part of the first question.
 """
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ from typing import Any, ClassVar, NamedTuple, Protocol
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, optional_field, plain, read_lines
+from ._fields import MODEL_DEPENDENCY_LIMIT, MODEL_LIST_LIMIT, Document, Fields, optional_field, plain, read_lines
 from .component import ComponentContract, ExternalAssumption, Precondition, split_name
 from .expressions import ERRNO, ExpressionError, Term, condition, parameters_of, say, show, variables_of
 from .identity import Cost, Dependency, DocumentRef, Tool, read_cost, read_dependencies, read_ref
@@ -92,9 +94,10 @@ class FactStatement(Document):
         result = cls(read.identifier("statement_id"), read.identifier("fact"), read.enum("part", FactPart),
                      read.identifier("function_id"),
                      read.scalars("model_functions", "identifier", limit=100_000, minimum=1),
-                     read.scalars("assumption_ids", "identifier"),
+                     read.scalars("assumption_ids", "identifier", limit=MODEL_LIST_LIMIT),
                      LeanStatement.from_mapping(read.take("statement"), "fact_statement.statement"),
-                     read_lines(read, "reading", 1), read_dependencies(read, "depends_on", 1),
+                     read_lines(read, "reading", 1),
+                     read_dependencies(read, "depends_on", 1, limit=MODEL_DEPENDENCY_LIMIT),
                      read.optional("standing_assumptions", lambda name: read.enums(name, StandingAssumption)) or ())
         read.done()
         if result.function_id not in result.model_functions:
@@ -332,7 +335,8 @@ def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[
     rows += [FactNeed(name, None, None, f"{row.qualified_name} ({key}) is a member of {split_name(row.qualified_name)[0]}, "
                      "and the contract does not say what it does to the fact")
             for key, row in sorted(graph.rows.items())
-            if key not in listed and split_name(row.qualified_name)[0] in keepers.classes]
+            if key not in listed and row.receives_object is not False
+            and split_name(row.qualified_name)[0] in keepers.classes]
     if graph.inventory.incomplete_units:
         rows.append(FactNeed(name, None, None, "part of the target did not compile, so other functions that can change "
                              "the object are unknown"))
@@ -456,7 +460,8 @@ def misfiled_state(function_ids: Iterable[str], contract: ComponentContract,
             scope = scope_with(described_libraries(contract.libraries), tuple(
                 (row.name, row.lean_type.removeprefix("CxxModel.").strip()) for row in function.parameters
                 if (row.name, row.lean_type) not in (("ext", "Ext"), ("fuel", "Nat"))),
-                variables=tuple(row.name for row in function.variables), functions=manifest.function_names)
+                variables=tuple(row.name for row in function.variables), functions=manifest.function_names,
+                registers=function.registers)
         except ExpressionError:
             continue
         for row in scoped.required:

@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
-from appsec_review.jobs.job_lean_model_generation.project import imported_names, open_project
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import LIBRARIES_DIR
+from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.libraries import (
     LibraryDescriptions, LibraryFunction, LibraryLimit, LibrarySymbol, LibraryTerms, UnusedName,
 )
@@ -19,7 +19,7 @@ from appsec_review.lean.determination.searching import NameUse, ProgramSearch
 from appsec_review.lean.determination.vocabulary import AuthorKind
 from appsec_review.lean.extract.capture import CaptureError
 from appsec_review.lean.extract.harness import libraries as inside
-from appsec_review.lean.extract.inventory import Origins
+from appsec_review.lean.extract.inventory import Origins, Program
 from appsec_review.lean.extract.names_used import LibraryImports, LinkedFile, NamesUsed
 from appsec_review.lean.extract.uncaught import Exceptions
 from tests.unit.job_lean_model_generation import fakes
@@ -36,12 +36,18 @@ def search(folder: Path, *lines: str, own: Collection[str] = ("parse",), names: 
     """The search of the program in ``a.cpp``, each line of which is one function. ``own`` are the contract's."""
     files = {"a.cpp": "\n".join(lines) + "\n", **{f"{name}.cpp": text for name, text in more.items()}}
     program, graph = fakes.compiled(folder, files)
+    contract, code, keys = contract_of(program, graph, own, listed)
+    return NamesUsed(code, libraries or fakes.one_library(program, names)).searches(contract, names, keys)
+
+
+def contract_of(program: Program, graph: CallGraph, own: Collection[str], listed: Sequence[dict[str, Any]] | None = None,
+                ) -> tuple[ComponentContract, Exceptions, dict[str, str]]:
+    """A contract with the functions ``own`` of ``a.cpp``, the code behind it, and the inventory key of each function."""
     contract = ComponentContract.from_mapping({
         **fakes.draft(graph, set(own)), "programs": programs("a") if listed is None else listed})
-    code = Exceptions(program, graph, Origins(program.capture.source_root, {"/": fakes.IMAGE}))
     keys = {row.function_id: next(key for key, have in graph.rows.items() if have.linkage_name == row.linkage_name)
             for row in contract.functions}
-    return NamesUsed(code, libraries or fakes.one_library(program, names)).searches(contract, names, keys)
+    return contract, Exceptions(program, graph, Origins(program.capture.source_root, {"/": fakes.IMAGE})), keys
 
 
 def used(found: ProgramSearch) -> list[tuple[str, str, str | None, int | None]]:
@@ -164,6 +170,7 @@ def image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, always: Sequence[str]
             f" 0x01 (NEEDED)  Shared library: [{name}]\n" for name in NEEDS.get(path, ()))
 
     monkeypatch.setattr(inside, "read", read)
+    monkeypatch.setattr(inside, "compiler_for", lambda triple: ["clang++"])
     monkeypatch.setattr(inside, "machine", lambda path: (2, 62) if path.endswith(".so") else None)
     monkeypatch.setattr(inside, "linked", lambda compiler: list(always))
     monkeypatch.setattr(inside, "nameable", lambda compiler: list(others))
@@ -236,12 +243,3 @@ def test_the_job_searches_the_programs_and_says_what_is_open(
     assert len(texts) == bool(says)
     if says:
         assert says in texts[0] and "needs limit:libc-2.39/own-buffers:" in texts[0]
-
-
-def test_a_build_with_its_own_system_root_has_other_libraries(tmp_path: Path) -> None:
-    files = {"a.c": "print call puts\n"}
-    program, _ = fakes.compiled(tmp_path / "code", files)
-    project = open_project(fakes.project_in(tmp_path / "case", files), tmp_path / "tool-io")
-    assert isinstance(imported_names(FakeNative(), project, program, NAMES, tmp_path), LibraryImports)
-    other = imported_names(FakeNative(), replace(project, mounts={tmp_path: "/sysroot"}), program, NAMES, tmp_path)
-    assert other == "the build has its own system root, and its libraries are not here"

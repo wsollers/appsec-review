@@ -63,7 +63,7 @@ protocol not available` inside WSL:
 | Compatible source-only change in the release closure | `lifecycle.py reload`, then `plan-repair` / `admit-repair` / `resume` | no |
 | Configuration, host pins, or schema/contract change | reload and start a fresh authorized run; preserve the old run | no |
 | `deploy/dagster/requirements*.txt`, a provider CLI pin, `src/appsec_review/signing/*` (the verifier) | `scripts/stack-rebuild` | application image only |
-| A tool image recipe: its `Dockerfile`, `tool.toml`, `assets.lock.json`, catalog tag | `containers/build-all.sh build <id>`, `smoke <id>`, re-pin, re-sign | that tool image only |
+| A tool image recipe: its `Dockerfile`, `tool.toml`, `assets.lock.json`, catalog tag | `containers/build-all.sh build <id> --replace-pinned <id>`, `smoke <id>`, re-pin, re-sign | that tool image only |
 | A CodeQL image or any graph-export QL | the above, then `scripts/compile-codeql-queries.sh` | that image; recompile the cache |
 
 The loop (`docs/operations/recovery-repair.md`) therefore contains no `docker build`.

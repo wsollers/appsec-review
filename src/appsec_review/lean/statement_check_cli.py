@@ -27,8 +27,9 @@ def add_parser(commands: Any) -> None:
     check = group.add_subparsers(dest="lean_command", required=True).add_parser(
         "check-statement",
         help="ask an independent model whether frozen statements or harnesses say what their findings claim",
-        description="Ask about each statement or harness, each assumption it relies on, and whether the limits "
-                    "listed for its entry function are complete. Each question gets a new model session. "
+        description="Ask about each statement or harness, each assumption it relies on, whether the limits "
+                    "listed for its entry function are complete, and which kinds of failure a finding reports "
+                    "if the statement's author had to name them. Each question gets a new model session. "
                     "Exits 0 when every question was answered, whatever the answers are, and 1 when one could "
                     "not be put or got no readable answer.")
     for name, text in (("--contract", "component contract"), ("--manifest", "model manifest"),
@@ -103,6 +104,7 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
                      infer: Callable[..., Any] | None = None) -> dict[str, Any]:
     from appsec_review.jobs.job_lean_statement_check import answers
     from appsec_review.jobs.job_lean_statement_check.asking import Checker, Reply
+    from appsec_review.jobs.job_lean_statement_check.failure_classes import configured as failure_reader
     from appsec_review.jobs.job_lean_statement_check.questions import Component, Questions, questions_for
     from appsec_review.jobs.job_lean_statement_check.settings import JOB_ID
     from appsec_review.jobs.job_lean_statement_check.sources import Code, SourceFiles
@@ -113,6 +115,7 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
     from appsec_review.lean.determination.model import ModelManifest
     from appsec_review.lean.determination.proposition import FrozenProposition
     from appsec_review.lean.determination.statement_check import HarnessReading, StatementCheck, in_random_order
+    from appsec_review.lean.determination.vocabulary import CheckSubject
 
     if not args.statement and not args.harness:
         raise ValueError("give at least one --statement or --harness")
@@ -159,19 +162,23 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
         atomic_json(output / SUMMARY, report)
         return report
 
-    checker = Checker.configured(settings, application_root("pipeline/guidance/registry.json"))
+    root = application_root("pipeline/guidance/registry.json")
+    checker, reader = Checker.configured(settings, root), failure_reader(settings, root)
     total, seen = len({row.subject_sha256 for row in questions.tasks}), Counter[str]()
 
     def on_reply(reply: Reply) -> None:
         write(answers.reply_files(reply))
         seen["replies"] += 1
-        said = reply.check.answer.value if reply.check is not None else f"no answer ({reply.category})"
+        said = f"no answer ({reply.category})"
+        if reply.check is not None:
+            said = (", ".join(reply.check.failure_classes) or "no kind of failure"
+                    if reply.check.subject is CheckSubject.FAILURE_CLASS else reply.check.answer.value)
         print(f"{seen['replies']} of {total}: {reply.task.subject.value} {reply.task.subject_id}: {said}",
               file=sys.stderr, flush=True)
 
     asked = {} if infer is None else {"infer": infer}
     try:
-        result = answers.answer_all(checker, questions.tasks, earlier, nonce=order,
+        result = answers.answer_all(checker, reader, questions.tasks, earlier, nonce=order,
                                     parallel=settings.parallel_questions, on_reply=on_reply, **asked)
     finally:
         if settings.model.provider == "copilot-sdk":
@@ -180,15 +187,17 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
     write(answers.check_file(row.check) for row in result.kept)
     unanswered.extend({"subject": row.task.subject_id, "question": row.task.subject.value,
                        "claim": row.task.claim and row.task.claim.id, "category": row.category,
-                       "reason": row.problem} for row in result.replies if row.check is None)
+                       "reason": row.problem, "request_sha256": row.task.request.identity_sha256} for row in result.replies if row.check is None)
     checks = [(row.check, True) for row in result.kept] + [
         (row.check, False) for row in result.replies if row.check is not None]
     report |= {
-        "checker": plain(checker.agent),
+        "checker": plain(checker.agent), "reader": plain(reader.agent),
         "answers": [{"subject": check.subject.value, "id": check.subject_id,
                      "claim": check.claim and check.claim.id, "answer": check.answer.value,
                      "reason": check.reason, "attempt": check.attempt, "check_id": check.check_id, "kept": kept,
-                     "same_model_as_author": check.same_model}
+                     "request_sha256": check.request_sha256, "same_model_as_author": check.same_model,
+                     **({"failure_classes": plain(check.failure_classes)}
+                        if check.subject is CheckSubject.FAILURE_CLASS else {})}
                     for check, kept in sorted(checks, key=lambda row: (row[0].subject.value, row[0].subject_id))],
         "cost": {name: sum(getattr(row.cost, name) or 0 for row in result.replies)
                  for name in ("model_calls", "input_tokens", "output_tokens")},

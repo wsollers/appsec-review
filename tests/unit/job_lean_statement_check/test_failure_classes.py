@@ -9,22 +9,18 @@ from typing import Any
 import pytest
 
 from appsec_review.inference import ModelResult
-from appsec_review.jobs.job_lean_statement_check.asking import Checker
-from appsec_review.jobs.job_lean_statement_check.failure_classes import FindingWords, configured, name_failures
+from appsec_review.jobs.job_lean_statement_check.asking import Checker, FailureTask
+from appsec_review.jobs.job_lean_statement_check.failure_classes import configured, name_failures
 from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
 from appsec_review.lean.determination.claims import SourceLocation
+from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.vocabulary import FailureClass
 
-from tests.unit.job_lean_statement_check.scene import ROOT, Model, checker, finding, reply
+from tests.unit.job_lean_statement_check.scene import ROOT, Model, checker, finding, names
 
 
 def reader(**settings: Any) -> Checker:
     return configured(StatementCheckSettings.from_mapping(settings), ROOT)
-
-
-def names(*classes: str) -> ModelResult:
-    return reply({"schema": "appsec-review/failure-classes-answer/1", "reason": "The handle stays open.",
-                  "failure_classes": list(classes)})
 
 
 def replies(*rows: ModelResult) -> Model:
@@ -33,14 +29,15 @@ def replies(*rows: ModelResult) -> Model:
 
 
 WORDS = FindingWords("Handle kept", "load returns early and never closes the file.")
+TASK = FailureTask(WORDS)
 
 
 def test_the_agent_sees_what_the_finding_says_and_nothing_else_about_it() -> None:
     claim = replace(finding(), cwe="CWE-772", property_class="resource_lifetime", locations=(
         SourceLocation("src/secret_place.cpp", 41, 43, None, "load_everything", None),))
     model = replies(names("resource_not_released"))
-    named = name_failures(reader(), FindingWords.of(claim, "The author chose this."), subject_id="F-1", infer=model)
-    assert named.classes == {FailureClass.RESOURCE_NOT_RELEASED} and named.problem is None
+    named = name_failures(reader(), FailureTask(FindingWords.of(claim, "The author chose this.")), infer=model)
+    assert named.check is not None and named.check.failure_classes == (FailureClass.RESOURCE_NOT_RELEASED,)
     [request] = model.requests
     assert request.summary["finding"] == {"title": claim.title, "description": claim.statement}
     shown = json.dumps(dict(request.summary)) + request.guidance
@@ -63,17 +60,19 @@ def test_the_chosen_failure_stands_in_only_for_a_finding_without_a_text() -> Non
 
 
 def test_no_kinds_is_an_answer_and_differs_from_no_answer() -> None:
-    assert name_failures(reader(), WORDS, subject_id="F-1", infer=replies(names())).classes == frozenset()
+    none = name_failures(reader(), TASK, infer=replies(names())).check
+    assert none is not None and none.failure_classes == ()
     twice = {"models": {"default": {}}, "retry": {"max_attempts": 2}}
-    lost = name_failures(reader(**twice), WORDS, subject_id="F-1", infer=replies(names("leak"), names("leak")))
-    assert lost.classes is None and lost.category == "model_output_invalid"
+    lost = name_failures(reader(**twice), TASK, infer=replies(names("leak"), names("leak")))
+    assert lost.check is None and lost.category == "model_output_invalid"
     assert lost.problem is not None and "'leak'" in lost.problem
 
 
 def test_a_kind_that_is_not_listed_is_sent_back_once_more() -> None:
     model = replies(names("leak"), names("resource_not_released"))
-    named = name_failures(reader(), WORDS, subject_id="F-1", infer=model)
-    assert named.classes == {FailureClass.RESOURCE_NOT_RELEASED} and named.cost.model_calls == 2
+    named = name_failures(reader(), TASK, infer=model)
+    assert named.check is not None and named.check.failure_classes == (FailureClass.RESOURCE_NOT_RELEASED,)
+    assert named.cost.model_calls == 2
     assert "leak" in str(model.requests[1].repair_errors)
 
 

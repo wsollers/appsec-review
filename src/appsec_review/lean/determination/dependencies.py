@@ -18,13 +18,16 @@ from .facts import (
     relied_assumptions,
     relied_functions,
 )
+from .finding_words import FindingWords
 from .identity import Dependency, Tool
 from .inventory import CallGraph
 from .model import FunctionCorrespondence, ModelManifest, UncaughtException, assumption_index
+from .other_builds import OtherBuild, other_builds_at
 from .proposition import FrozenProposition, used_assumptions
 from .result import BuildDifference, FactUse, RunUse
 from .searching import search_sha256
 from .statement_check import (
+    FINDING,
     StatementCheck,
     assumption_sha256,
     has_known_caller,
@@ -35,7 +38,7 @@ from .statement_check import (
     reported_inputs,
 )
 from .tracing import functions_at, may_be_generated
-from .vocabulary import CheckSubject, DependencyChangeKind, DependencyKind
+from .vocabulary import BuildComparisonResult, CheckSubject, DependencyChangeKind, DependencyKind, FailureClass
 
 K = DependencyKind
 NO_KNOWN_CALLER = canonical_json_sha256("no known caller")
@@ -93,6 +96,7 @@ class DecisionState:
     that their functions keep as well is proved only with them.
     ``proof_library_sha256`` is the current lemma library. While it is None, a proof that used the
     library doesn't count.
+    ``failures`` holds what ``index_failures`` found: every standing answer about the words of a finding.
     """
 
     contract: ComponentContract
@@ -106,6 +110,7 @@ class DecisionState:
     facts: Mapping[str, FactProof] = field(default_factory=dict)
     others: Mapping[str, DecisionState] = field(default_factory=dict, repr=False)
     proof_library_sha256: str | None = None
+    failures: Mapping[str, tuple[StatementCheck, ...]] = field(default_factory=dict)
     _needs: dict[tuple[str, str], tuple[FactNeed, ...]] = field(
         default_factory=dict, init=False, repr=False, compare=False)
 
@@ -118,6 +123,13 @@ class DecisionState:
         """The standing answer about exactly this content, if there is one."""
         found = self.checks.get(sha256) if sha256 is not None else None
         return found if found and (found.subject, found.subject_sha256) == (subject, sha256) else None
+
+    def answers(self, subject: CheckSubject, sha256: str | None) -> tuple[StatementCheck, ...]:
+        """All standing answers about exactly this content. Only the words of a finding can have several."""
+        if subject is CheckSubject.FAILURE_CLASS:
+            return self.failures.get(sha256, ()) if sha256 is not None else ()
+        found = self.check(subject, sha256)
+        return (found,) if found else ()
 
     def facts_needed(self, assumption_ids: tuple[str, ...]) -> dict[str, ContractNeeds]:
         """What has to be proved for these assumptions, in this contract and in each that shares a fact."""
@@ -303,9 +315,12 @@ def rests_on_callers(proposition: FrozenProposition, ground: Grounds, state: Dec
 
     One could also pass the reported input that the callers looked at do not.
     """
+    return bool(reported_inputs(proposition, state.contract)) or relies_on_callers(ground, state)
+
+
+def relies_on_callers(ground: Grounds, state: DecisionState) -> bool:
     known = assumption_index(state.contract, state.manifest)
-    return bool(reported_inputs(proposition, state.contract)) or any(
-        known[item].differs_by_program for item in ground.assumption_ids if item in known)
+    return any(known[item].differs_by_program for item in ground.assumption_ids if item in known)
 
 
 def _caller_coverage(claim: Claim, proposition: FrozenProposition, ground: Grounds,
@@ -323,6 +338,39 @@ def differences_touching(ground: Grounds, state: DecisionState) -> tuple[BuildDi
     return tuple(row for row in state.contract.differences if row.affects(ground.assumption_ids, paths))
 
 
+def other_builds_touching(claim: Claim | None, ground: Grounds, state: DecisionState) -> tuple[OtherBuild, ...] | None:
+    """What other projects compile at the claimed places or from the functions of these grounds.
+
+    A claimed place can have code of another project where ours has none. None if nothing looked for others.
+    """
+    rows, functions = state.manifest.other_builds, set(ground.functions)
+    if rows is None:
+        return None
+    here = {id(row) for place in (claim.locations if claim else ()) for row in other_builds_at(place, rows)}
+    return tuple(row for row in rows if id(row) in here or not functions.isdisjoint(row.function_ids))
+
+
+def uncalled_mains(rows: tuple[OtherBuild, ...], state: DecisionState) -> tuple[tuple[str, str | None], ...]:
+    """Each project with the same code and a program whose callers nobody looked at, with the file of its ``main``.
+
+    The file is None if the project has no program, so that others may link its code.
+    """
+    known = {row.main_path for row in state.contract.programs}
+    found: dict[tuple[str, str | None], None] = {}
+    for row in rows:
+        if row.result is BuildComparisonResult.SAME:
+            found.update(((row.project, path), None) for path in row.main_paths or (None,) if path not in known)
+    return tuple(found)
+
+
+def _other_build_dependency(claim: Claim | None, ground: Grounds, state: DecisionState) -> Dependency:
+    """Without line numbers and reasons, which can change while the code stays the same."""
+    rows = other_builds_touching(claim, ground, state)
+    return Dependency(K.OTHER_BUILDS, "projects", None if rows is None else canonical_json_sha256(sorted(
+        [row.project, row.source_path, row.qualified_name or "", row.result.value, sorted(row.function_ids),
+         sorted(row.main_paths)] for row in rows)))
+
+
 Question = tuple[CheckSubject, str, str | None]
 
 
@@ -338,10 +386,32 @@ def ground_questions(ground: Grounds, state: DecisionState, setup: tuple[str, ..
           for row in kinds_to_check(ground.assumption_ids, state.contract)))
 
 
-def questions(proposition: FrozenProposition, state: DecisionState,
+def _words_sha256(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> str | None:
+    """The digest of the finding's words, or None if nobody else than the statement's author has read them."""
+    failure = proposition.mapping.derived_failure
+    if claim.statement is None and failure is None:
+        return None
+    digest = FindingWords.of(claim, failure).identity_sha256
+    return None if any(row.checker.name == proposition.mapping.author.name for row in state.answers(
+        CheckSubject.FAILURE_CLASS, digest)) else digest
+
+
+def reader_classes(claim: Claim, proposition: FrozenProposition,
+                   state: DecisionState) -> tuple[FailureClass, ...] | None:
+    """The kinds of failure that the second agent reads in the finding, sorted.
+
+    None means that no answer counts: nobody was asked, or the one who answered also wrote the statement.
+    An empty tuple is an answer: the agent found no failure in the finding.
+    """
+    rows = state.answers(CheckSubject.FAILURE_CLASS, _words_sha256(claim, proposition, state))
+    return tuple(sorted({kind for row in rows for kind in row.failure_classes})) if rows else None
+
+
+def questions(claim: Claim, proposition: FrozenProposition, state: DecisionState,
               used: RunUse = RunUse()) -> tuple[Question, ...]:
     """What the independent check has to answer for this decision, with the digest each answer is for.
 
+    Which failures the finding reports is asked exactly when the author of the statement had to name them.
     A native run adds the assumptions it set up itself and what stand-ins answered in it. Its input
     limits are not in this list. Neither are the questions about other contracts, which
     ``ground_questions`` gives for each part of the grounds.
@@ -349,6 +419,8 @@ def questions(proposition: FrozenProposition, state: DecisionState,
     contract = state.contract
     return (
         (CheckSubject.LEAN_STATEMENT, "statement", proposition.reading_sha256),
+        *(((CheckSubject.FAILURE_CLASS, FINDING, _words_sha256(claim, proposition, state)),)
+          if proposition.mapping.failure_classes else ()),
         *ground_questions(Grounds.of(proposition, state), state, used.setup),
         *((CheckSubject.REPORTED_INPUT, item, reported_input_sha256(
             proposition, row, contract, state.manifest, state.graph, state.others))
@@ -397,10 +469,10 @@ def _fact_dependencies(ground: Grounds) -> list[Dependency]:
 def _ground_dependencies(ground: Grounds, state: DecisionState, asked: tuple[Question, ...]) -> list[Dependency]:
     rows = []
     for subject, name, digest in asked:
-        found = state.check(subject, digest)
+        found = [row.identity_sha256 for row in state.answers(subject, digest)]
         rows.append(Dependency(
             K.STATEMENT_CHECK, name if subject is CheckSubject.LEAN_STATEMENT else f"{subject.value}:{name}",
-            found.identity_sha256 if found else None))
+            canonical_json_sha256(sorted(found)) if len(found) > 1 else found[0] if found else None))
         if subject is CheckSubject.ASSUMPTION:
             rows.append(Dependency(K.ASSUMPTION, name, digest))
     rows.extend(Dependency(K.CORRESPONDENCE, item, record.identity_sha256 if (
@@ -443,7 +515,8 @@ def _exception_dependencies(ground: Grounds, state: DecisionState) -> list[Depen
 
 def _shared_dependency(part: Part) -> Dependency:
     """One row for everything a decision rests on in another contract. Unknown when any of it is."""
-    rows = _sorted(_ground_dependencies(part.ground, part.state, ground_questions(part.ground, part.state)))
+    rows = _sorted([*_ground_dependencies(part.ground, part.state, ground_questions(part.ground, part.state)),
+                    _other_build_dependency(None, part.ground, part.state)])
     return Dependency(K.SHARED_FACTS, part.state.contract.contract_id, None if any(
         row.sha256 is None for row in rows) else canonical_json_sha256(
             [plain(rows), plain(differences_touching(part.ground, part.state))]))
@@ -461,11 +534,12 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition, state: D
         *proposition_dependencies(claim, stated[0], state.contract, state.manifest, state.graph, stated[1:]),
         *evidence_dependencies(proposition, state))
         } if all(state.manifest.function(item) is not None for item in stated) else {}
-    extra = _ground_dependencies(ground, state, questions(proposition, state, used))
+    extra = _ground_dependencies(ground, state, questions(claim, proposition, state, used))
     extra.extend(map(_shared_dependency, ground.parts))
     extra.extend(_caller_coverage(claim, proposition, ground, state))
     extra.extend((
         _claimed_code(claim, state.manifest, state.graph),
+        _other_build_dependency(claim, ground, state),
         _tool(K.SUPPORT_LIBRARY, state.manifest.support_library),
         Dependency(K.SETTINGS, "search", state.settings_sha256),
         *(_code(item, state.manifest, state.graph) for item in stated),

@@ -9,8 +9,8 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 # Container packaging
 
 `catalog.toml` is the inventory for every image built by `build.py`. For the legacy audit it
-accounts for all 42 audited legacy image variants. The current enabled inventory contains 53
-images: 38 tool images, four shared runtime bases, and eleven build environments including the
+accounts for all 42 audited legacy image variants. The current enabled inventory contains 54
+images: 39 tool images, four shared runtime bases, and eleven build environments including the
 [manual Windows MSVC build environment](buildenv/msvc/README.md). An
 entry is always `enabled`, `deferred`, `replaced`, or `retired`; absence is not a decision.
 
@@ -40,6 +40,11 @@ not block a host that has not built it; the job records a gap there instead.
 
 [`tool-klee`](tools/klee/README.md) runs LLVM bitcode of C and C++17 harnesses with symbolic inputs. No
 job uses it. It is `manual = true` too, so nothing builds or requires it unless you ask for it.
+
+[`tool-native-cpp-packages`](tools/native-cpp-packages/README.md) is `tool-native-cpp` with more library
+packages. [`job_lean_model_generation`](../docs/operations/job_lean_model_generation.md) configures C++
+projects in it that the review did not build, if its setting `other_projects_tool_id` names the image. It is
+`manual = true` as well.
 
 [`tool-lean`](tools/lean/README.md) packages Lean 4 (`v4.37.1`, `lake`, `lean`, `leanchecker`,
 and the read-only `/opt/lean-cache/mathlib4` `.olean` cache) for offline formalization build
@@ -94,6 +99,23 @@ version check; `smoke --functional` adds the fixture-based functional checks. Se
 `APPSEC_DOCKER_BIN` to use a Docker-compatible client other than `docker` for the engine's build,
 smoke, and security commands. Acquisition helpers may still call `docker` directly; the
 application runtime also invokes `docker`.
+
+`build <ids>` builds only the named images. A dependency that already exists on this host is used as
+it is, and the command prints its image ID; a missing one is built first. `--rebuild-dependencies`
+builds the existing ones too.
+
+All checkouts on a host share its Docker tags, so a build in one checkout can change the image that
+another one runs with. Therefore every image that has a tag already is built as `<tag>-candidate`:
+
+- If it is the same image as before, nothing changes.
+- If it is another image, the tag moves only if the [host pins](../docs/operations/image-pin-verification.md)
+  exist and don't pin that tag, or if `--replace-pinned <id>` names the image. The old image first gets
+  the tag `<tag>-replaced-<12 digits of its ID>`, because Docker drops an image that loses its last tag.
+- Otherwise the build of this image counts as failed. The tag stays where it was, and the new image
+  stays available as `<tag>-candidate`.
+
+A second worktree has no `deploy/dagster/host-pins.toml`, so no existing tag moves from there.
+`APPSEC_REVIEW_HOST_PINS` can point to the host's file instead.
 
 Before each build, external artifacts are downloaded over HTTPS into an ignored `downloads/`
 directory and verified against the declared byte size and SHA-256 in `assets.lock.json`. Tool and

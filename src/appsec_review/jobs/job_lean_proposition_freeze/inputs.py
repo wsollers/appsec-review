@@ -237,7 +237,7 @@ def earlier_rounds(run: SavedRun | None, bundles: Iterable[RoundBundle], claims:
         component = modeled.get(bundle.contract_id)
         plan = component and plan_upkeep(bundle, DecisionState(
             component.contract, component.manifest, component.graph, {}, _NO_CHECKER, "0" * 64, "0" * 64),
-            outside_digests(component.manifest))
+            outside_digests(component.contract, component.manifest))
         lost = component is None and bundle.inventory.build_profile not in builds
         rounds.append(EarlierRound(bundle, plan, earlier_claims(bundle.claims, claims), {
             name: row.followed.reason for name, row in uncovered_cases(bundle, map(CallGraph, builds.values())).items()

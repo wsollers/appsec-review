@@ -1,0 +1,131 @@
+{
+  "schema": "appsec-review/assets-lock/1",
+  "image_id": "tool-native-cpp-packages",
+  "tool_version": "1.0.0",
+  "project": "repository-local",
+  "license": "MIT AND BSD-3-Clause AND IJG AND Zlib",
+  "architecture": "linux/amd64",
+  "generated_from": "Ubuntu 24.04 noble at snapshot 20261015T070000Z, the one that tool-native-cpp 1.0.0 comes from: libcpp-httplib-dev, nlohmann-json3-dev, libturbojpeg0-dev and libzip-dev with what they need beyond that image",
+  "artifacts": [
+    {
+      "name": "libbrotli-dev_1.1.0-2build2_amd64.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/main/b/brotli/libbrotli-dev_1.1.0-2build2_amd64.deb",
+      "path": "downloads/libbrotli-dev_1.1.0-2build2_amd64.deb",
+      "sha256": "2d56213247be7aca429c55c6136e371b670e2275c8d455ef3fe6a737f5b7da7b",
+      "bytes": 353230,
+      "version": "1.1.0-2build2",
+      "license": "MIT",
+      "license_source": "Ubuntu package copyright metadata",
+      "provenance": "Ubuntu 24.04 noble main package selected through signed APT metadata of snapshot 20261015T070000Z",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT Release metadata signatures were verified; exact bytes are locked here."
+      }
+    },
+    {
+      "name": "libcpp-httplib0.14t64_0.14.3+ds-1.1build2_amd64.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/universe/c/cpp-httplib/libcpp-httplib0.14t64_0.14.3%2Bds-1.1build2_amd64.deb",
+      "path": "downloads/libcpp-httplib0.14t64_0.14.3_ds-1.1build2_amd64.deb",
+      "sha256": "8d167ba35c3ef418b1a3bc6aa5ceb8a3b2ef546b7670da7549d2c68ca4fea6a2",
+      "bytes": 194420,
+      "version": "0.14.3+ds-1.1build2",
+      "license": "MIT",
+      "license_source": "Ubuntu package copyright metadata",
+      "provenance": "Ubuntu 24.04 noble universe package selected through signed APT metadata of snapshot 20261015T070000Z",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT Release metadata signatures were verified; exact bytes are locked here."
+      }
+    },
+    {
+      "name": "libcpp-httplib-dev_0.14.3+ds-1.1build2_amd64.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/universe/c/cpp-httplib/libcpp-httplib-dev_0.14.3%2Bds-1.1build2_amd64.deb",
+      "path": "downloads/libcpp-httplib-dev_0.14.3_ds-1.1build2_amd64.deb",
+      "sha256": "23d188d09983f75daaf3c602de4dc70245a28613cde12003748625f1cda3bf17",
+      "bytes": 15386,
+      "version": "0.14.3+ds-1.1build2",
+      "license": "MIT",
+      "license_source": "Ubuntu package copyright metadata",
+      "provenance": "Ubuntu 24.04 noble universe package selected through signed APT metadata of snapshot 20261015T070000Z",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT Release metadata signatures were verified; exact bytes are locked here."
+      }
+    },
+    {
+      "name": "libturbojpeg_2.1.5-2ubuntu2_amd64.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/universe/libj/libjpeg-turbo/libturbojpeg_2.1.5-2ubuntu2_amd64.deb",
+      "path": "downloads/libturbojpeg_2.1.5-2ubuntu2_amd64.deb",
+      "sha256": "fa7b45ffe672caa7460729990f6a8c62000c44ca2e3dc560a2e6bea3908b53a3",
+      "bytes": 192082,
+      "version": "1:2.1.5-2ubuntu2",
+      "license": "BSD-3-Clause AND IJG AND Zlib",
+      "license_source": "Ubuntu package copyright metadata",
+      "provenance": "Ubuntu 24.04 noble universe package selected through signed APT metadata of snapshot 20261015T070000Z",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT Release metadata signatures were verified; exact bytes are locked here."
+      }
+    },
+    {
+      "name": "libturbojpeg0-dev_2.1.5-2ubuntu2_amd64.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/universe/libj/libjpeg-turbo/libturbojpeg0-dev_2.1.5-2ubuntu2_amd64.deb",
+      "path": "downloads/libturbojpeg0-dev_2.1.5-2ubuntu2_amd64.deb",
+      "sha256": "a5c997dae03751de5120b3506437d8e6780662fe46f26cfd0b17d82fe3f0d2a7",
+      "bytes": 220918,
+      "version": "1:2.1.5-2ubuntu2",
+      "license": "BSD-3-Clause AND IJG AND Zlib",
+      "license_source": "Ubuntu package copyright metadata",
+      "provenance": "Ubuntu 24.04 noble universe package selected through signed APT metadata of snapshot 20261015T070000Z",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT Release metadata signatures were verified; exact bytes are locked here."
+      }
+    },
+    {
+      "name": "libzip4t64_1.7.3-1.1ubuntu2_amd64.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/universe/libz/libzip/libzip4t64_1.7.3-1.1ubuntu2_amd64.deb",
+      "path": "downloads/libzip4t64_1.7.3-1.1ubuntu2_amd64.deb",
+      "sha256": "d7484efd8d9968ecab9e488fde59980fc633e0eb2bbf7f1ea8e33bf71c9ff1fb",
+      "bytes": 53596,
+      "version": "1.7.3-1.1ubuntu2",
+      "license": "BSD-3-Clause",
+      "license_source": "Ubuntu package copyright metadata",
+      "provenance": "Ubuntu 24.04 noble universe package selected through signed APT metadata of snapshot 20261015T070000Z",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT Release metadata signatures were verified; exact bytes are locked here."
+      }
+    },
+    {
+      "name": "libzip-dev_1.7.3-1.1ubuntu2_amd64.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/universe/libz/libzip/libzip-dev_1.7.3-1.1ubuntu2_amd64.deb",
+      "path": "downloads/libzip-dev_1.7.3-1.1ubuntu2_amd64.deb",
+      "sha256": "52ced731d063588760c18dcb767f23dbb1d6d139facd8752fd97fd43822cc978",
+      "bytes": 156338,
+      "version": "1.7.3-1.1ubuntu2",
+      "license": "BSD-3-Clause",
+      "license_source": "Ubuntu package copyright metadata",
+      "provenance": "Ubuntu 24.04 noble universe package selected through signed APT metadata of snapshot 20261015T070000Z",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT Release metadata signatures were verified; exact bytes are locked here."
+      }
+    },
+    {
+      "name": "nlohmann-json3-dev_3.11.3-1_all.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/universe/n/nlohmann-json3/nlohmann-json3-dev_3.11.3-1_all.deb",
+      "path": "downloads/nlohmann-json3-dev_3.11.3-1_all.deb",
+      "sha256": "85e4e95dc4bdc6034d593e1933ee88e085319fee36cae83c178e8ddc1a66e8fd",
+      "bytes": 189676,
+      "version": "3.11.3-1",
+      "license": "MIT",
+      "license_source": "Ubuntu package copyright metadata",
+      "provenance": "Ubuntu 24.04 noble universe package selected through signed APT metadata of snapshot 20261015T070000Z",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT Release metadata signatures were verified; exact bytes are locked here."
+      }
+    }
+  ]
+}

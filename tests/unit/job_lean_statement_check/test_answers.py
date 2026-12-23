@@ -14,7 +14,7 @@ from appsec_review.jobs.job_lean_statement_check.questions import questions_abou
 from appsec_review.lean.determination.statement_check import CheckTask, StatementCheck
 from appsec_review.lean.determination.vocabulary import CheckAnswer, CheckSubject
 from tests.unit.job_lean_statement_check.scene import (
-    Model, another_model, checker, code, finding, reply, says, target,
+    Model, another_model, checker, code, failure_reader, finding, reply, says, target,
 )
 from tests.unit.lean_determination.examples import freeze
 
@@ -27,7 +27,7 @@ def tasks(root: Path, **changes: Any) -> tuple[CheckTask, ...]:
 
 def answered(agent: Checker, asked: tuple[CheckTask, ...], earlier: tuple[StatementCheck, ...],
              model: Model) -> Answers:
-    return answer_all(agent, asked, earlier, nonce="order", parallel=2, on_reply=lambda _: None, infer=model)
+    return answer_all(agent, failure_reader(), asked, earlier, nonce="order", parallel=2, on_reply=lambda _: None, infer=model)
 
 
 def test_an_unreadable_answer_is_asked_for_again_and_both_calls_are_counted(tmp_path: Path) -> None:
@@ -47,6 +47,13 @@ def test_the_model_reads_every_source_line_with_its_real_number(tmp_path: Path) 
     assert len(shown) == sum(row.end_line - row.start_line + 1 for row in task.request.excerpts) > 1
     for path, number, text in shown:
         assert (tmp_path / path).read_text().split("\n")[int(number) - 1] == text
+
+
+def test_a_reason_with_unusual_characters_is_still_recorded(tmp_path: Path) -> None:
+    said = "Line\u00a07\r\nshows\u200b it."
+    found = ask(checker(), tasks(tmp_path)[0], infer=Model(lambda _: says(reason=said)))
+    assert found.check is not None and found.check.reason == "Line 7 \nshows? it."
+    assert found.response is not None and found.response["answer"]["reason"] == said
 
 
 @pytest.mark.parametrize("failure, category", [
