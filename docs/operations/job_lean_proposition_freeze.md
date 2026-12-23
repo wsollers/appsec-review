@@ -342,7 +342,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L182) |
+| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L185) |
 
 ### Accepted input declarations
 
@@ -350,6 +350,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `job_lean_claim_intake` | `lean_claim_set` | `appsec-review/lean-claim-set/1` | current_out | required | reject |
 | `job_lean_model_generation` | `lean_component_contract` | `appsec-review/lean-component-contract/1` | current_out | optional | gap |
+| `job_lean_model_generation` | `lean_contract_choice` | `appsec-review/lean-contract-choice/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_manifest` | `appsec-review/lean-model-manifest/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_model_package` | `appsec-review/lean-source/1` | current_out | optional | gap |
@@ -428,20 +429,25 @@ flowchart LR
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_lean_model_generation"]
-  input2["lean_snapshot_inventory"]
-  input_schema2["appsec-review/lean-snapshot-inventory/1"]
+  input2["lean_contract_choice"]
+  input_schema2["appsec-review/lean-contract-choice/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_lean_model_generation"]
-  input3["lean_model_manifest"]
-  input_schema3["appsec-review/lean-model-manifest/1"]
+  input3["lean_snapshot_inventory"]
+  input_schema3["appsec-review/lean-snapshot-inventory/1"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
   producer4["job_lean_model_generation"]
-  input4["lean_model_package"]
-  input_schema4["appsec-review/lean-source/1"]
+  input4["lean_model_manifest"]
+  input_schema4["appsec-review/lean-model-manifest/1"]
   producer4 --> input4 --> job
   input4 -. schema .-> input_schema4
+  producer5["job_lean_model_generation"]
+  input5["lean_model_package"]
+  input_schema5["appsec-review/lean-source/1"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
   output0["lean_freeze_round_items"]
   output_schema0["appsec-review/lean-freeze-round-items/1"]
   job --> output0
