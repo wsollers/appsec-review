@@ -1040,6 +1040,25 @@
         }
       }
     },
+    "own_object": {
+      "type": "object",
+      "description": "A parameter that points to an object of a class with size bytes.",
+      "additionalProperties": false,
+      "required": [
+        "parameter",
+        "size"
+      ],
+      "properties": {
+        "parameter": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
     "model_function": {
       "type": "object",
       "description": "A modeled function has a symbol, digest and result type. A function that is not modeled has a reason and detail instead. A modeled function may call only modeled functions.",
@@ -1275,6 +1294,18 @@
             "null"
           ],
           "description": "Whether the function, or anything it calls, uses memory or may use memory through a pointer that it reads from memory, makes from a number, or gets from outside the model. False only when every access goes through a parameter, a variable, or memory that the code creates itself. Releasing memory does not count. Absent or null when nobody looked, and for a function that is not modeled."
+        },
+        "own_objects": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "The parameters for which unchecked_limits is shorter, because the model reports the left out accesses if the memory ends with the one object the parameter points to. The list holds only if the contract describes nothing outside these objects. Absent when there is none.",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/own_object"
+          }
         }
       }
     },
