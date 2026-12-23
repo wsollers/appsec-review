@@ -454,11 +454,15 @@ are the entries of the vtables that this code uses.
 
 - **Which name to use:** A function with calls through pointers has two definitions. `<Module>.run` leaves
   these calls open. `<Module>.Closed.run` includes the table, and `model_symbol` in the manifest names this
-  one. Its hash, callees, assumptions and possible errors cover the functions in the table too.
+  one. Its hash, callees, assumptions and possible errors cover the functions in the table too. So do the
+  variables the model reads, and an address in the initial value of such a variable can add a function.
 - **Endless chains:** Each call through the table uses up one unit of depth. A chain that is too long ends as
   `outOfFuel`, like a loop, and never counts as safe.
-- **Refused:** calls with variable arguments, calls that pass or return a structure in registers or on the
-  stack, and pointers to member functions.
+- **Pointers to member functions** consist of the function's address and a number that is added to the address
+  of the object. The model keeps both. A pointer to a virtual member function holds an offset into the vtable
+  instead of an address. Creating one is refused, and calling one that comes from memory ends as `stuck`.
+- **Refused:** calls with variable arguments, and calls that pass or return a structure in registers or on the
+  stack.
 - **Pointer of a different type:** Calling a function through a pointer of another C++ type is undefined. If
   the number or size of the arguments differs, the model never runs that function. If only the C++ types
   differ, it runs the function and reports nothing.
@@ -505,6 +509,19 @@ These also follow the compiled code exactly. Any other form leaves the function 
 | A structure with one pointer, passed as a number because the registers for pointers are used up | The pointer | Any other conversion of a number to a pointer |
 | `__builtin_clz`, `__builtin_ctz` and `std::countl_zero` | The count. For zero, which has no defined count, undefined behavior `libPrecondition`. | The form of the instruction that has a result for zero |
 | `abs` | The absolute value. For the smallest number, undefined behavior `signedOverflow`. | The form of the instruction that wraps around |
+
+## Library functions with a rule
+
+`extract/contracts.py` lists the functions of the C and C++ libraries that a written rule replaces. Each rule
+adds a `library:` assumption that says what it takes for granted. A rule checks what the standard demands of
+the caller and gives only results that the standard or the named version of the library fixes.
+
+| Functions | What the rule says | What it leaves out |
+| --- | --- | --- |
+| The steps of the tree under `std::map` and `std::set`: next, previous, insert and erase | The same reads and writes of the nodes, in the same order, as libstdc++ 14.2. A missing link is `nullDeref`, a link without a value `uninitRead`. | Links that form a circle never end. The model runs out of steps, which is never read as safe. |
+| `strncmp`, `strncat` | A text needs its terminator only if it is shorter than the limit. `strncmp` gives only the sign. | `strncat` with a source inside the text that it extends: the model stops |
+| `isalnum`, `isdigit`, `tolower` | The argument must be `EOF` or an `unsigned char`, otherwise undefined behavior `libPrecondition` | Any locale but the C locale |
+| `atoi` | White space, a sign and digits. A number that does not fit an `int` is undefined behavior `libPrecondition`. | Any locale but the C locale |
 
 ## What is kept from an earlier round
 

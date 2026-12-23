@@ -107,7 +107,27 @@ def Ext.table (fs : Ext → List (String × (List Val → M Val))) (ext : Ext) :
     | .some g => g args
     | .none => outside (ext f args)
 
+/-! ## Pointers to member functions
+
+The compiler stores one as two words, as the Itanium C++ ABI says. The second is added to the address
+of the object. The first is the address of the function, or one more than an offset into the table of
+virtual functions. That ABI keeps the addresses of functions even, so the lowest bit tells which it is.
+
+The model reads the first word as a pointer. Memory that holds a number there is outside the model. -/
+
+/-- The lowest bit of the first word. -/
+def memberBit (p : Ptr) (s : Site) : M (BitVec 64) :=
+  match p with
+  | .null | .loc (.code _) 0 => pure 0#64
+  | _ => M.stuck "pointer to a member function that is not the address of a function" s
+
+/-- The offset into the table of virtual functions. An address has none, so this is never reached
+after `memberBit`. -/
+def memberSlot (_ : Ptr) (s : Site) : M (BitVec 64) := M.stuck "pointer to a virtual member function" s
+
 /-! ## Equations for proofs -/
+
+@[simp] theorem memberBit_code (f : String) (s : Site) : memberBit (.loc (.code f) 0) s = pure 0#64 := rfl
 
 @[simp] theorem Ext.through_null (e : Ext) (α : Type) [Word α] (args : List Val) (s : Site) :
     e.through α .null args s = M.ub .nullDeref s := rfl

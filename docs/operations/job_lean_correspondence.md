@@ -63,6 +63,12 @@ AddressSanitizer binary. A `tested` record therefore says that the model does wh
 does. That an optimized program does the same is the separate assumption `model:front-end-ir`, and this job
 does not test it.
 
+The shared C++ library has no checks of its own, so the sanitizers miss errors inside it. For the trees under
+`std::map` and `std::set` the harness therefore has its own copy of each step in `native_tree.h`, which reports
+null, misaligned, freed and uninitialized nodes. The build with AddressSanitizer runs the library's function on
+the same nodes as well, and a difference between the two is an error of the harness. For `strcpy`, `strncat` and
+`atoi` the MemorySanitizer build checks the characters that they read before it calls them.
+
 Where C and C++ fix only the sign of a result, or only whether it is zero, as for `memcmp` and `isdigit`,
 the model allows every such value. The model runs with -1, 0 or 1, and the native functions are made to
 return the same.
@@ -133,6 +139,7 @@ runs both sides and judges the results. No AI model is used.
 6. Compare the other functions in groups of one source file, those of the contract first. For each group:
    1. Generate the inputs, and choose deliberately wrong models.
    2. Build the native code twice, once for each group of sanitizers, and run every input in both builds.
+      The static initializers of the target do not run, because each case sets the variables that its model reads.
    3. Run the model and the wrong models on the same inputs in the Lean container.
    4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
 7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.
