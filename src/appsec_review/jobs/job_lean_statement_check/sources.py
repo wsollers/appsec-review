@@ -7,7 +7,7 @@ source the checker never saw.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
@@ -18,9 +18,10 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, split_name
 from appsec_review.lean.determination.identity import SourceLocation, lines_sha256
 from appsec_review.lean.determination.intake import SourceTree
-from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph
+from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.model import ModelManifest, check_manifest
 from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.render import version_of
 from appsec_review.lean.determination.statement_check import Excerpt, HarnessReading
 from appsec_review.lean.determination.tracing import functions_at
 from appsec_review.lean.determination.vocabulary import AssumptionKind, DependencyKind
@@ -30,6 +31,7 @@ Selection = tuple[tuple[Excerpt, ...], tuple[str, ...]]
 _AROUND = 5
 _NAMED = 100
 _STARTS_NAMED = 20
+_CALLERS_NAMED = 10
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
 _STARTS_THREAD = re.compile(r"thread_?(?:create|new|start|spawn)|create_?thread|thrd_create|_M_start_thread|_beginthread"
@@ -127,6 +129,11 @@ class Code:
         """The lines of a file that belong to no function: includes, constants, types and globals."""
         written = self._written.get(path, set())
         return [number for number in range(1, len(self.files.lines(path) or ()) + 1) if number not in written]
+
+
+def _name(row: FunctionFingerprint) -> str:
+    """The unit tells the compiled versions of one function apart."""
+    return row.qualified_name if row.unit is None else f"{row.qualified_name} (compiled in {row.unit})"
 
 
 def _nearest_first(start: Iterable[str], step: Callable[[str], Iterable[str]]) -> Iterator[str]:
@@ -240,9 +247,9 @@ class _Shown:
         for key in called:
             row = graph.rows[key]
             if not graph.callers(key):
-                self.note(f"No function in the source calls {row.qualified_name}.")
+                self.note(f"Nothing in the source calls {_name(row)}.")
             if row.address_taken:
-                self.note(f"{row.qualified_name} may also be called through a pointer. Every function that makes "
+                self.note(f"{_name(row)} may also be called through a pointer. Every function that makes "
                           "such calls counts as a caller here.")
         if all_of_them:
             self.functions(_nearest_first(called, graph.callers), "which can reach the function in question")
@@ -271,20 +278,53 @@ class _Shown:
 
 
 def for_statement(code: Code, claim: Claim, proposition: FrozenProposition) -> Selection:
-    """The claimed lines, the checked function and the target functions it calls."""
-    shown, entry = _Shown(code), code.key(proposition.function_id)
-    if entry is None:
-        raise ValueError(f"{proposition.function_id} is not in the manifest")
+    """The claimed lines, the checked function and the target functions it calls.
+
+    When the build has several compiled versions of the function, every one of them is shown with its
+    callers, whether the statement covers it or not.
+    """
+    shown, stated = _Shown(code), []
+    for item in proposition.stated_functions:
+        key = code.key(item)
+        if key is None:
+            raise ValueError(f"{item} is not in the manifest")
+        stated.append(key)
     for place in claim.locations:
         shown.place(place, "The finding")
-    shown.function(entry, "the checked function")
+    shown.functions(stated, "the checked function")
     shown.declarations()
-    shown.functions(_nearest_first((entry,), code.called_in_model), "which the checked function calls")
+    shown.functions(_nearest_first(stated, code.called_in_model), "which the checked function calls")
+    _versions(code, shown, stated)
     for flow in claim.alert.data_flows if claim.alert else ():
         for step in flow:
             if step.location is not None:
                 shown.place(step.location, "The finding")
     return shown.result()
+
+
+def _versions(code: Code, shown: _Shown, stated: list[str]) -> None:
+    """The other compiled versions of the checked function, and what calls each of them.
+
+    Which version runs depends on the file that uses the function, so the callers are what tells a
+    reader which one a finding can be about.
+    """
+    rows = code.graph.rows
+    if stated[0] not in rows:
+        return
+    version = version_of(rows[stated[0]])
+    found = [*stated, *sorted(key for key, row in rows.items() if key not in stated and version_of(row) == version)]
+    if len(found) == 1:
+        return
+    shown.functions(found[len(stated):], "a compiled version that the statement does not cover")
+    shown.functions(_nearest_first(found[len(stated):], code.graph.callees),
+                    "which a compiled version that the statement does not cover calls")
+    shown.callers(found, all_of_them=False)
+    for key in found:
+        callers = [f"{_name(row)} at {row.source_path}:{row.start_line}"
+                   for row in map(rows.__getitem__, code.graph.callers(key))]
+        more = f"; and {len(callers) - _CALLERS_NAMED} more" if len(callers) > _CALLERS_NAMED else ""
+        shown.note(f"{_name(rows[key])} is {'' if key in stated else 'NOT '}covered by the statement."
+                   + (f" It is called by: {'; '.join(callers[:_CALLERS_NAMED])}{more}." if callers else ""))
 
 
 def _relying(code: Code, assumption_id: str) -> tuple[str, ...]:
@@ -294,10 +334,11 @@ def _relying(code: Code, assumption_id: str) -> tuple[str, ...]:
                  if row.function_id in stated or assumption_id in row.assumption_ids)
 
 
-def for_assumption(code: Code, assumption: ExternalAssumption) -> Selection:
+def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[str, Code] = {}) -> Selection:
     """The functions an assumption is about, their callers when it is about those, and who relies on it.
 
-    Nothing here depends on a finding.
+    Nothing here depends on a finding. For a fact that several contracts state, ``others`` has the other
+    contracts by ID, and the functions they list for it are shown as well.
     """
     shown, kind = _Shown(code), DependencyKind
     about = [row for row in assumption.describes if row.kind in CODE_DEPENDENCIES]
@@ -313,7 +354,7 @@ def for_assumption(code: Code, assumption: ExternalAssumption) -> Selection:
     for text in assumption.source_refs:
         shown.reference(text)
     keepers = assumption.keepers
-    listed = [] if keepers is None else [key for item in keepers.listed if (key := code.key(item)) is not None]
+    listed = _listed(code, assumption, others)
     shown.functions(listed, "which the contract lists for this")
     if not named:
         shown.functions(relying, "which relies on this")
@@ -337,7 +378,18 @@ def for_assumption(code: Code, assumption: ExternalAssumption) -> Selection:
             shown.note("This is about the whole program. Only the functions it lists, those that rely on it, and "
                        "what can reach them were chosen to be shown.")
     shown.functions(relying, "which relies on this")
+    shown.declarations()
     return shown.result()
+
+
+def _listed(code: Code, fact: ExternalAssumption, others: Mapping[str, Code]) -> list[str]:
+    """The functions that make a fact true, keep it or end it, in every contract that states it."""
+    found: dict[str, None] = {}
+    for where in (code, *(others[name] for name in (fact.keepers.contracts if fact.keepers else ()) if name in others)):
+        said = fact if where is code else where.contract.assumption(fact.assumption_id)
+        if said is not None and said.keepers is not None:
+            found.update(dict.fromkeys(key for item in said.keepers.listed if (key := where.key(item)) is not None))
+    return list(found)
 
 
 def for_entry(code: Code, function_id: str) -> Selection:
