@@ -13,7 +13,7 @@ import pytest
 
 from appsec_review.config.inference_review import BudgetSettings, ModelProfileSettings
 from appsec_review.inference import ModelResult
-from appsec_review.inference.errors import ModelTokenCapExceeded
+from appsec_review.inference.errors import ModelTokenCapExceeded, PromptLimitExceeded
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import lead_triage
 from appsec_review.review.budget import JobBudget
@@ -219,9 +219,9 @@ def test_parallel_batches_speedup_and_byte_identity(tmp_path: Path) -> None:
     assert len(receipt_files) == 4
 
 
-@pytest.mark.parametrize("empty_result", [True, False], ids=["partial-result", "none-result"])
+@pytest.mark.parametrize("failure", ["partial-result", "none-result", "refused-before-sending"])
 def test_dynamic_token_cap_split_under_concurrency_preserves_canonical_order(
-    tmp_path: Path, empty_result: bool
+    tmp_path: Path, failure: str
 ) -> None:
     leads = [_lead(f"lead-{index:02d}") for index in range(16)]
     cfg = _settings(batch_size=4)
@@ -247,7 +247,9 @@ def test_dynamic_token_cap_split_under_concurrency_preserves_canonical_order(
                     with lock:
                         in_flight -= 1
             if request.cell_id == "batch-0002" and len(lead_ids) == 4:
-                payload = ModelResult({"schema": RESULT_SCHEMA, "items": []}) if empty_result else None
+                if failure == "refused-before-sending":
+                    raise PromptLimitExceeded(tokens=40_000, cap=PROFILE.max_input_tokens)
+                payload = ModelResult({"schema": RESULT_SCHEMA, "items": []}) if failure == "partial-result" else None
                 raise ModelTokenCapExceeded(payload, tokens=40_000, cap=PROFILE.max_input_tokens, dimension="input")
             return ModelResult(
                 {"schema": RESULT_SCHEMA, "items": [_item_for_lead(lid) for lid in lead_ids]},
