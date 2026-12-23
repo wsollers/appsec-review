@@ -20,6 +20,10 @@ looks for a proof or a counterexample:
   findings share is asked about once. This includes assumptions that only the proof of a fact about an
   object relies on. If functions of several components keep such a fact, each of those components gets
   its own questions, even when no statement is about it.
+  An overflow in another object, or a write through a dead pointer, is no reason to say that a fact about an
+  object is false, because it is a finding of its own. An overflow from one member into another member of the same
+  object is one. A description of an outside function is false if it leaves out an exception that the function's
+  documentation allows.
 - **The kind of each assumption:** Is this really something the caller or another named party sees to?
   If it is true only because of what the program stored earlier, it has to be proved as a fact about an
   object, and the answer is `no`. This is not asked about facts that are already filed that way, about
