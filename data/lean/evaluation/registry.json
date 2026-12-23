@@ -251,10 +251,6 @@
     },
     {
       "commit": null,
-      "still_missing": "the repeated test of 04719d687, which lets a contradicted description of outside code be recognized again when its ID differs between contracts or rounds"
-    },
-    {
-      "commit": null,
       "still_missing": "the fix so that a refutation needs a conclusively compared input that reached the claimed place"
     },
     {
