@@ -41,6 +41,7 @@ from appsec_review.lean.determination.component import (  # noqa: E402
     ComponentContract, ExternalAssumption, constructed_class, split_name)
 from appsec_review.lean.determination.identity import Dependency, OutsideSource, SnapshotRef, Tool  # noqa: E402
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint  # noqa: E402
+from appsec_review.lean.determination.libraries import outside_id  # noqa: E402
 from appsec_review.lean.determination.vocabulary import DependencyKind, FunctionRole  # noqa: E402
 from appsec_review.lean.extract import debuginfo  # noqa: E402
 from appsec_review.lean.extract.capture import (  # noqa: E402
@@ -63,7 +64,6 @@ from appsec_review.lean.extract.llir import Function as Compiled, Layout, Param,
 from appsec_review.lean.extract.manifest import (  # noqa: E402
     ModelPackage,
     Toolchain,
-    _external_id as external_id,
     build_manifest,
     contract_function,
     function_id,
@@ -1091,7 +1091,7 @@ class ContractWriter:
             item = rows[symbol]
             if item.get("ends") and item.get("library"):
                 continue
-            key, text, statement = external_id("external", symbol), item.get("lean"), item["statement"]
+            key, text, statement = outside_id("external", symbol), item.get("lean"), item["statement"]
             if text is not None:
                 calls = [outside.Signature.read(f"{symbol}, compiled as {types}, is not modeled.")
                          for types in sorted(reached[symbol])]
