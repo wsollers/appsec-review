@@ -14,8 +14,9 @@ import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.lean.compare.answers import At, read_answers
 from appsec_review.lean.compare.judge import Run
-from appsec_review.lean.compare.run import Comparer, Comparison
+from appsec_review.lean.compare.run import Comparer, Comparison, recorded
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.library import LeanBuild, Library
@@ -71,11 +72,18 @@ bool use_getenv(unsigned char n) {
   const char *text = getenv(n % 2 ? "PATH" : "LX_NOT_SET");
   return text && *text;
 }
+int seen;
+void note(int v) { seen = v; }
+int use_note(short v) {
+  seen = 1;
+  note(v);
+  return seen + (v > 3);
+}
 int use_system(const char *p) { return system(p); }
 }
 """
-BOUNDARY = ("fill", "make", "drop", "join", "half", "refuse")
-NAMES = ("use_fill", "use_node", "use_join", "use_half", "use_refuse", "use_atoi", "use_getenv")
+BOUNDARY = ("fill", "make", "drop", "join", "half", "refuse", "note")
+NAMES = ("use_fill", "use_node", "use_join", "use_half", "use_refuse", "use_atoi", "use_getenv", "use_note")
 
 
 @pytest.fixture(scope="module")
@@ -124,3 +132,38 @@ def test_every_call_has_an_answer(native: dict[str, list[Run]], name: str) -> No
     for run in native[name]:
         assert run.calls or run.status == "report"
         assert run.status == "report" or all(c.answer for c in run.calls)
+
+
+def test_a_variable_that_outside_code_sets_is_part_of_its_answer(native: dict[str, list[Run]]) -> None:
+    writes = [w for run in native["use_note"] for w in read_answers(recorded(run))[0].writes]
+    assert len(writes) > 20
+    assert {w.place for w in writes} == {At("p", 0)}
+
+
+@pytest.fixture(scope="module")
+def results(comparer: Comparer) -> dict[str, Comparison]:
+    found = comparer.compare(UNIT, [*NAMES, "use_system"], count=40, seed=1, controls=12)
+    return {r.key[1]: r for r in found}
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
+    r = results[name]
+    assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
+    assert r.agreed > sum(r.inconclusive.values())
+    assert sum(r.recorded.values()) > 0
+
+
+def test_wrong_answers_are_noticed(results: dict[str, Comparison]) -> None:
+    """Each way to get outside code wrong is seen in some function, and missed in none that shows it."""
+    ways = [c for r in results.values() for c in r.wrong_models if "outside code" in c.name]
+    assert [c.name for c in ways if not c.detected] == []
+    assert len({c.name for c in ways}) == 3
+
+
+def test_a_value_that_outside_code_never_sets_is_reported(results: dict[str, Comparison]) -> None:
+    assert results["use_half"].errors["uninitRead"] > 0
+
+
+def test_a_function_that_must_not_run_is_refused(results: dict[str, Comparison]) -> None:
+    assert "system" in results["use_system"].reason

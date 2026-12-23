@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from appsec_review.lean.compare.answers import (
+    KEPT,
     OPAQUE,
     Answer,
     AnswerError,
@@ -35,7 +36,7 @@ ALL = Answer(
     values=(Float(64, 0x7FF0000000000000),),
     reads=(Read(At("a", 0), 4), Read(At("p", 3, -2), 1, initialized=False)),
     writes=(
-        Write(Through(Through(At("a", 0, 8), 16), -4), (0, None, 0xFF)),
+        Write(Through(Through(At("a", 0, 8), 16), -4), (0, None, KEPT, 0xFF)),
         Write(At("p", 1), (0,) * 16, ((0, Null()), (8, At("p", 2, 5)))),
     ),
     new=(New("n", ()), New("m", (None,) * 8, 32, ((0, Through(At("p", 1), 1)),))),
@@ -78,6 +79,7 @@ def test_other_buffer_numbers_reach_every_place() -> None:
         "1 f p> r 0 0 1 a 0 0 001 0 0 0",
         "1 f > r 0 0 0 1 m 16 4 0011 0 0",
         "1 f > r 0 0 0 1 z 16 1 00 0 0",
+        "1 f > r 0 0 0 1 m 16 4 0011==22 0 0",
         "1 f p r 0 0 0 0 0",
         "1 f px> r 0 0 0 0 0",
         "-1",
@@ -92,6 +94,7 @@ def test_other_buffer_numbers_reach_every_place() -> None:
         "half-byte",
         "size",
         "kind",
+        "new-kept",
         "no-results",
         "type",
         "count",

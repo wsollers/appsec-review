@@ -331,7 +331,8 @@ class FunctionPrinter:
                 for a in s.args[1:]
             )
             w = f" {s.ty[1:]}" if s.op == "ext.int" else ""
-            return f"{s.op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
+            op = self.pr.ops.get("ext", "ext") + s.op.removeprefix("ext")
+            return f"{op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
         if s.op == "ptrRel":
             rel, x, y = s.args
             return f"{self.pr.ops['ptrRel']} {REL[rel.data]} {self.expr(x)} {self.expr(y)} {self.site(s)}"

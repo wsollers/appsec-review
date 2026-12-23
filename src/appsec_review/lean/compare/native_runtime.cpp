@@ -391,7 +391,7 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
 }
 
 RAW static bool live(const Region &r) {
-  if (r.kind == 'g' || r.kind == 'l') return true;
+  if (strchr("glv", r.kind)) return true;
 #if !LX_MEMORY
   if (r.kind == 's') return !__asan_address_is_poisoned(r.base);
 #endif

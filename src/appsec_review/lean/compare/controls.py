@@ -66,6 +66,9 @@ CONTROLS = (
     Control("storage is not deleted", "ops", "Libc.opDelete", W + "deleteKept"),
     Control("sized storage is not deleted", "ops", "Libc.opDeleteSized", W + "deleteSizedKept"),
     Control("a call is left out", "ops", "call", "nothing"),
+    Control("the answer of outside code is off by one", "ops", "ext", f"({W}answerPlusOne ext)"),
+    Control("what outside code writes is lost", "ops", "ext", f"({W}answerWithoutWrites ext)"),
+    Control("outside code gets a changed argument", "ops", "ext", f"({W}argumentPlusOne ext)"),
     Control("a constant address is eight bytes off", "pure", "address", "(Ptr.loc (.glob {0}) ({1} + 8))"),
     Control("a function address is one byte off", "pure", "function", "(Ptr.loc (.code {0}) 1)"),
 )
