@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 from typing import Any, Protocol
 
-from appsec_review.inference import Infer, ModelRequest, ModelResult, ReviewModelRequest
+from appsec_review.inference import Infer
 from appsec_review.inference import infer as default_infer
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import (
@@ -23,6 +23,7 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import load_claims, load_contracts, resolved_configuration
 from appsec_review.jobs.job_lean_statement_check.asking import Checker
 from appsec_review.jobs.job_lean_statement_check.settings import JOB_ID as CHECK_JOB_ID, StatementCheckSettings
+from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.acceptance import check_complete
 from appsec_review.lean.determination.counterexample import Budget
 from appsec_review.lean.determination.facts import FactProof, FactStatement
@@ -30,7 +31,6 @@ from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.vocabulary import UndecidedReason
-from appsec_review.observability.model_calls import call_model
 from appsec_review.runtime import (
     DispatchClass,
     Job,
@@ -155,21 +155,11 @@ def _gaps(unit: UnitContext, inputs: Inputs, facts: Sequence[Fact], cases: Seque
     return [producer_gap(code, text, unit_id=unit.unit_id, scope_id=scope) for code, scope, text in rows]
 
 
-def _recorded(infer: Infer, unit: UnitContext) -> Infer:
-    """Every call with its cost in the telemetry of the run, which is there even if this attempt never ends."""
-    def call(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
-        job = unit.job
-        return call_model(infer, request, timeout_seconds=timeout_seconds, run_root=Path(job.run_root),
-                          run_id=job.run_id, job_id=JOB_ID, attempt_id=job.attempt_id, step_id=unit.step_id,
-                          task_id=unit.task_id, retry_count=getattr(request, "remediation_attempt", 0))
-    return call
-
-
 def _decide_all(unit: UnitContext, settings: DeterminationSettings, infer: Infer, toolbox: Toolbox,
                 resolved: Mapping[str, Any], meter: Meter, started: float,
                 ) -> tuple[dict[str, Any], list[Any], list[Case]]:
     job, repository_root = unit.job, Path(unit.job.repository_root)
-    writer = ProofWriter(repository_root, Path(job.run_root), settings, _recorded(infer, unit))
+    writer = ProofWriter(repository_root, Path(job.run_root), settings, recorded(infer, unit))
     settings_sha256 = settings.search_sha256(writer.guidance_sha256)
     claims = load_claims(job)
     preparation = Preparation(meter)
