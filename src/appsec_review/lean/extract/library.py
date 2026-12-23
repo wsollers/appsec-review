@@ -125,6 +125,13 @@ class Library:
             out |= set(t.contracts)
         return out
 
+    def replaced(self, key: Key) -> set[str]:
+        """Functions that can run natively without being part of the model: those with a rule, and compiled
+        ones that only code outside the model calls, such as a template that libstdc++ itself uses."""
+        closure = self.closure(key)
+        compiled = {s for unit in {k[0] for k in closure} for s in self.project.units[unit].module.defines}
+        return self.contracts(key) | (compiled - {k[1] for k in closure})
+
 
 def support_modules() -> dict[str, str]:
     """Module name to source text of the support library."""

@@ -412,7 +412,7 @@ class Comparer:
         r = p.result
         missing = Run("harness", "no result line")
         transcript = [{"function": list(r.key), "seed": r.seed, "native": r.binaries}]
-        contracts = self.library.contracts(r.key)
+        contracts = self.library.replaced(r.key)
         differs: set[int] = set()
         unseen: set[int] = set()
         detected: dict[int, str] = {}

@@ -127,7 +127,7 @@ for _n, _op, _a, _r in (
     ("4backEv", "back", "p", "p"),
     ("10_M_disposeEv", "dtor", "p", "u"),
     ("11_M_capacityEm", "setCapacity", "pw", "u"),
-    ("12_M_constructEmc", "ctorFill", "pww", "u"),
+    ("12_M_constructEmc", "constructFill", "pww", "u"),
     ("12_Alloc_hiderC1EPcRKS3_", "setData", "pp-", "u"),
     ("12_Alloc_hiderC1EPcOS3_", "setData", "pp-", "u"),
     ("13_M_local_dataEv", "localData", "p", "p"),

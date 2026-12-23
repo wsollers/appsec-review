@@ -59,9 +59,13 @@ def memset (d : Ptr) (c : BitVec 8) (n : BitVec 64) (dlim : Option Nat) (s : Sit
   region d n.toNat dlim true s
   if n == 0#64 then pure () else writeBytes d 1 (List.replicate n.toNat (.val c)) s
 
+/-- The first difference decides, but `memcmp` may read every byte it is given, so all of them count. -/
 def cmpBytes : List Byte → List Byte → Except Mem.Fault (BitVec 32)
   | [], _ | _, [] => .ok 0#32
-  | .val a :: as, .val b :: bs => if a == b then cmpBytes as bs else .ok (if a.ult b then -1#32 else 1#32)
+  | .val a :: as, .val b :: bs =>
+    match cmpBytes as bs with
+    | .ok r => .ok (if a == b then r else if a.ult b then -1#32 else 1#32)
+    | .error e => .error e
   | .undef :: _, _ | _, .undef :: _ => .error (.ub .uninitRead)
   | _, _ => .error (.stuck "comparison of pointer representations")
 
