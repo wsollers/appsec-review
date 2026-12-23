@@ -260,16 +260,16 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
     return result
 
 
-def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K = K.OUT_OF_BOUNDS_READ, line: int = 2,
+def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K | None = K.OUT_OF_BOUNDS_READ, line: int = 2,
              entry: bool = False, limited: str = "", other: str = "", other_role: FunctionRole = FunctionRole.INTERNAL,
              **settings: Any) -> Question:
-    """``limited`` names a function for which the contract has a limit that only a confirmation has to keep.
+    """Without a ``kind`` the claim is that a call never ends. ``limited`` names a function for which the contract has a limit that only a confirmation has to keep.
 
     With ``other``, the statement also covers the ``item`` that the second file compiles to.
     """
     target = Target()
     row = claim(target, locations=(SourceLocation(UNIT, line),))
-    frozen = replace(freeze(target, row), function_id="item", model_functions=("item",), claimed_error_kinds=(kind,),
+    frozen = replace(freeze(target, row), function_id="item", model_functions=("item",), claimed_error_kinds=(kind,) if kind else (),
                      statement=STATEMENT)
     base: ModelFunction = target.manifest.functions[0]
     functions = tuple(replace(base, function_id=name, linkage_name="item", qualified_name="item", unit=unit,
@@ -879,6 +879,52 @@ def test_a_variant_without_the_claimed_failure_gives_no_check(tmp_path: Path, co
     assert {a.result for a in result.attempts} == {why}
 
 
+def out_of_time(code: int = 1024) -> Run:
+    """A native run that a limit stopped, by default the one for processor time."""
+    return Run("report", report={"tool": "signal", "message": "", "code": code, "frames": []})
+
+
+def looping(tmp: Path, *, lean: Lean | None = None, native: Native = lambda *_: out_of_time()) -> Question:
+    """A claim that ``item`` never ends. The model of its variant goes on and on."""
+    asked = question(tmp, kind=None, native=native, lean=lean or (
+        lambda far, room, n: (room > n, not far, "fuel" if far else "ok i 0")))
+    (tmp / "source" / UNIT).write_text(SOURCE.replace("  return row[n];", "  while (n > 99) n--; return row[n];"))
+    return asked
+
+
+def test_a_variant_that_never_ends_makes_the_statement_fail(tmp_path: Path, compiled: Any) -> None:
+    builds, ran = compiled(FAR), []
+    asked = looping(tmp_path, native=lambda *given: ran.append(given) or out_of_time())
+    result = sensitivity(asked, FEW)
+    check = result.check
+    assert check is not None and check.native is not None
+    assert (check.statement_fails, check.model_error, check.native.reproduced) == (True, None, True)
+    assert check.description.startswith(f"{UNIT}:2: ") and check.description.endswith(", `--` removed")
+    assert "after 500 rounds of a loop, and the native run used up its 5 seconds" in check.native.observation
+    assert len(ran) == C.ENDLESS_RUNS
+    for build in (builds[-1], asked.comparer.build):
+        assert " 500 " in (build.folder / "CounterexampleDriver.lean").read_text()
+
+
+@pytest.mark.parametrize(("settings", "why"), (
+    ({"native": lambda *_: Run("ok", values=[("i", 0)])}, "not reproduced as claimed"),
+    ({"native": lambda *_: out_of_time(1014)}, "not reproduced as claimed"),
+    ({"lean": lambda far, room, n: (room > n, False, "fuel")}, "original does not end either"),
+    ({"lean": lean}, "fails elsewhere"),
+), ids=("ends", "busy-host", "long-before", "other-failure"))
+def test_a_variant_that_may_end_gives_no_check(tmp_path: Path, compiled: Any, settings: dict[str, Any], why: str) -> None:
+    compiled(FAR)
+    result = sensitivity(looping(tmp_path, **settings), replace(FEW, edits=2))
+    assert result.check is None
+    assert {a.result for a in result.attempts} == {why}
+
+
+def test_a_call_that_takes_too_long_is_no_counterexample(tmp_path: Path) -> None:
+    found = search(looping(tmp_path, lean=lambda far, room, n: (room > n, False, "fuel")), FEW)
+    assert (found.counterexample, found.as_claimed) == (None, False)
+    assert found.satisfiability is not None and found.satisfiability.satisfiable
+
+
 def test_a_function_that_calls_code_outside_the_model_gives_only_reasons(tmp_path: Path, compiled: Any) -> None:
     compiled(FAR)  # the edit removes the outside call, so the variant itself could be run
     asked = question(tmp_path)
@@ -948,10 +994,10 @@ GUARDED = """int checked_sum(unsigned n, const int *p) {
 """
 
 
-def proposed(line: int, *kinds: K) -> list[Edit]:
+def proposed(line: int, *kinds: K, text: str = GUARDED, endless: bool = False) -> list[Edit]:
     base = Target().manifest.functions[0]
-    row = replace(base, function_id="f", source_path=UNIT, start_line=1, end_line=9)
-    return list(candidate_edits({UNIT: GUARDED}, [row], [SourceLocation(UNIT, line)], kinds))
+    row = replace(base, function_id="f", source_path=UNIT, start_line=1, end_line=text.count("\n"))
+    return list(candidate_edits({UNIT: text}, [row], [SourceLocation(UNIT, line)], kinds, endless))
 
 
 def test_checks_on_the_claimed_values_are_removed_before_faults_are_put_in() -> None:
@@ -972,3 +1018,57 @@ def test_an_edit_keeps_every_other_line_where_it_was() -> None:
         assert len(after) == len(before)
         assert after != before
         assert (after[0], after[1], after[7]) == (before[0], before[1], before[7])
+
+
+def test_repeated_code_that_spans_lines_moves_no_other_line() -> None:
+    text = "int f(int *p) {\n  if (check(p, // both\n            1))\n    return *p;\n  return 0;\n}\n"
+    edits = proposed(4, K.NULL_DEREFERENCE, text=text)
+    assert edits[0].what == "`check(p, 1)` replaced by `((check(p, 1)) || 1)`"
+    assert all(edit.apply(text).splitlines()[4:] == text.splitlines()[4:] for edit in edits)
+
+
+def loop_edits(body: str, line: int = 2) -> list[str]:
+    """What a file with a function of these lines becomes with each edit that could make a loop endless.
+
+    Each edit also puts something in the loop's test that keeps an optimizer from deleting the loop.
+    """
+    text = f"void f(char *p, int n) {{\n{body}\n}}\n"
+    edits = proposed(line, text=text, endless=True)
+    assert all(e.kind is VariantKind.SEEDED_FAULT for e in edits)
+    on = "__extension__ ({ volatile char on = 1; on; })"
+    assert all(e.apply(text).count(on) == 1 and e.apply(text).count("\n") == text.count("\n") for e in edits)
+    return ["\n".join(e.apply(text).replace(f"(void){on}, ", "").replace(on, "").splitlines()[1:-1]) for e in edits]
+
+
+@pytest.mark.parametrize(("body", "first"), (
+    ("for (int i = 0; i < n; i++) p[i] = 0;", "for (int i = 0; i < n; ) p[i] = 0;"),
+    ("while (n-- > 0) *p++ = 0;", "while (n > 0) *p++ = 0;"),
+    ("do { p[n] = 0; --n; } while (n > 0);", "do { p[n] = 0; n; } while (n > 0);"),
+    ("while (*p) { if (n) ++p; }", "while (*p) { if (n) p; }"),
+    ("while (n) { p[n] = 1; n -= step(p); }", "while (n) { p[n] = 1; n = ((void)(step(p)), n); }"),
+    ("while (q) { use(q); q = q->next; }", "while (q) { use(q); q = ((void)(q->next), q); }"),
+    ("while (n) { int k = n / 2; n = k; }", "while (n) { int k = n / 2; n = ((void)(k), n); }"),
+), ids=("for", "test", "do", "prefix", "amount", "list", "through-another"))
+def test_a_loop_first_loses_the_step_that_leads_to_its_end(body: str, first: str) -> None:
+    tried = loop_edits(body)
+    assert first in tried[:2]
+    assert len(set(tried)) == len(tried)
+
+
+def test_an_endless_loop_needs_every_way_out_closed() -> None:
+    body = "for (;;) { if (!*p) break; switch (n) { case 1: break; }\n  while (n) { return; }\n  p++; }"
+    tried = loop_edits(body)
+    assert tried[:2] == [body.replace("p++", "p"), body.replace("p++", "p").replace("break;", "continue;", 1)]
+    # A ``break`` in a switch and a ``return`` in another loop do not go on with this one.
+    assert all("case 1: break;" in text and "return;" in text for text in tried)
+    tried = loop_edits("while (more(p)) { if (n < 0) return; go(p); }")
+    assert tried[-1] == "while (((more(p)) || 1)) { if (n < 0) continue; go(p); }"
+
+
+def test_the_loops_around_the_claimed_line_are_the_only_ones_changed() -> None:
+    body = "for (int i = 0; i < n; i++)\n  for (int k = 0; k < n; k++)\n    p[k] = 0;\nwhile (n) n--;"
+    inner, outer = loop_edits(body, 4)[:2]
+    assert (inner, outer) == (body.replace("k++", ""), body.replace("i++", ""))
+    assert all(text.endswith("while (n) n--;") for text in loop_edits(body, 4))
+    assert loop_edits(body, 5)[0].endswith("while (n) n;")
+    assert loop_edits("n = 1;\n" + body)[0].count("++") == 1  # the claimed line is in no loop

@@ -72,6 +72,13 @@ ANSWERED = ("ok", "ub", "threw", "aborted")
 NORMAL_RETURN = "normal return"
 #: Native runs for one variant. The model has already picked the inputs that look right.
 VARIANT_RUNS = 60
+#: The same for a claim that a call never ends, where each of them uses up its time.
+ENDLESS_RUNS = 5
+#: How often a variant for such a claim may go round a loop. An endless one stops only at this limit.
+ENDLESS_ROUNDS = 500
+#: The code of a native run that used up its 5 seconds of processor time. The other limits also stop a
+#: run when the host is busy or short of memory.
+TIME_USED = 1024
 #: The largest array, in bytes, that a number in a statement makes an input have.
 LARGEST = 70_000
 #: Deliberately wrong models are for judging a comparison. None is used here; the planner needs one.
@@ -412,8 +419,12 @@ def models(library: Library, keys: Iterable[Key]) -> dict[str, str]:
 
 
 def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
-             others: Mapping[str, str] | None = None, limited: bool = False) -> dict[str, Answer]:
-    """Run a statement on cases. ``others`` are modules it imports that the function itself does not use."""
+             others: Mapping[str, str] | None = None, limited: bool = False,
+             rounds: int | None = None) -> dict[str, Answer]:
+    """Run a statement on cases. ``others`` are modules it imports that the function itself does not use.
+
+    ``rounds`` is how often the model may go round a loop, if not as often as the comparison allows.
+    """
     library, build, statement = comparer.library, comparer.build, start.statement
     if any(row.name == OBJECTS for row in statement.modules):
         raise NotRun("not runnable", "the statement is about all possible contents of a library's objects")
@@ -426,7 +437,7 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
         raise NotRun("rejected by Lean", f"{name}: {why[:1500]}")
     translated = library.translated(start.key)
     assert isinstance(translated, Translated)
-    fuel = step_limit(library, start.key)
+    fuel = rounds or step_limit(library, start.key)
     (build.folder / "CounterexampleDriver.lean").write_text(
         driver(statement, start.space, translated, closure, fuel, limited))
     rows = [case.line(cid, 0) for cid, case in cases.items()]
@@ -560,11 +571,14 @@ class Question:
                             if item.assumption_id in needed and item.kind in kinds))
 
     @property
+    def endless(self) -> bool:
+        """Whether the claim is that a call never ends. Its statement also says that every allowed call does."""
+        frozen = self.proposition
+        return frozen.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not frozen.claimed_error_kinds
+
+    @property
     def claimed(self) -> frozenset[ModelErrorKind]:
-        """The kinds the claim is about, which are all kinds when it is about any undefined behaviour."""
-        kinds = frozenset(self.proposition.claimed_error_kinds)
-        anything = self.proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not kinds
-        return frozenset(ModelErrorKind) if anything else kinds
+        return frozenset(self.proposition.claimed_error_kinds)
 
     @property
     def folder(self) -> Path:
@@ -830,6 +844,7 @@ class _Runs(_Asked):
 
     question: Question = field(kw_only=True)
     root: Path = field(kw_only=True)
+    rounds: int | None = None
     native: dict[str, Run] = field(default_factory=dict)
     #: The number of each replayed case in the native build's own output.
     numbers: dict[str, str] = field(default_factory=dict)
@@ -839,7 +854,7 @@ class _Runs(_Asked):
         self.cases |= cases
         covered = models(self.comparer.library, (one.key for one in self.question.versions))
         self.answers |= evaluate(self.comparer, self.start, cases, {**(others or {}), **covered},
-                                 self.question.limited(self.start))
+                                 self.question.limited(self.start), self.rounds)
 
     def row(self, cid: str) -> dict[str, object]:
         native = self.native.get(cid)
@@ -885,9 +900,13 @@ class _Runs(_Asked):
         return ACCESS
 
     def failure(self, cid: str) -> Failure:
-        answer = self.answers[cid]
-        return examine(answer.run, answer.relaxed, self.native.get(cid, Run("harness", "no result line")),
-                       self.context(cid), self.question.claimed, self.use)
+        answer, native = self.answers[cid], self.native.get(cid, Run("harness", "no result line"))
+        if answer.run.status == "fuel":
+            went_on = f"The model was still running after {self.rounds} rounds of a loop"
+            if native.status == "report" and native.report.get("code") == TIME_USED:
+                return Failure(None, None, True, f"{went_on}, and the native run used up its 5 seconds of processor time.")
+            return Failure(None, None, False, f"Not reproduced: {went_on[0].lower()}{went_on[1:]}; {said(native)}.")
+        return examine(answer.run, answer.relaxed, native, self.context(cid), self.question.claimed, self.use)
 
     def differences(self) -> tuple[list[str], list[str]]:
         """The inputs on which the native run differs from the only run of the model, and from each of several.
@@ -912,6 +931,8 @@ class _Runs(_Asked):
 
     def looks_claimed(self, answer: Answer) -> bool:
         """The model alone suggests the claimed failure. This picks inputs and decides nothing."""
+        if self.question.endless:
+            return answer.run.status == "fuel" and not answer.unset
         if not answer.broken:
             return False
         if answer.run.status != "ub":
@@ -1272,6 +1293,19 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
                     comparer.executor, build, folder)
 
 
+def _ending(question: Question, runs: _Runs, ids: Sequence[str]) -> list[str]:
+    """Those runs of a variant on whose input the unchanged code ends within the same number of rounds.
+
+    Any other loop may just be a long one, whatever the edit does.
+    """
+    covered = models(question.comparer.library, (one.key for one in question.versions))
+    plain = evaluate(question.comparer, question.start, {input_of(cid): runs.case(cid) for cid in ids}, covered,
+                     rounds=runs.rounds)
+    long = {input_of(cid) for cid, a in plain.items() if a.run.status not in ANSWERED}
+    ended = {input_of(cid) for cid in plain} - long
+    return [cid for cid in ids if input_of(cid) in ended]
+
+
 def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterable[Input], folder: Path,
             budget: Budget) -> tuple[Attempt, SensitivityCheck | None]:
     """Run the unchanged statement on one function of a variant.
@@ -1286,22 +1320,27 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
         digest = model_digest(comparer.library, key)
         if digest == model_digest(library, key):
             return Attempt(edit, "same model", version=version), None
-        runs = _Runs(comparer, question.start, question=question, root=comparer.work / "edited")
+        runs = _Runs(comparer, question.start, question=question, root=comparer.work / "edited",
+                     rounds=ENDLESS_ROUNDS if question.endless else None)
         cases = runs.generate("variant", budget.cases, budget.seed)
         before = models(library, (one.key for one in question.versions))
         runs.ask(cases | {f"original.{i}": case for i, case in enumerate(original)}, before)
+        likely = sorted((cid for cid, a in runs.allowed.items() if runs.looks_claimed(a)),
+                        key=lambda cid: (runs.size(cid), cid))
+        if question.endless and likely:
+            likely = _ending(question, runs, likely)
+            if not likely:
+                return Attempt(edit, "original does not end either", version=version), None
     except NotRun as e:
         return Attempt(edit, e.stage, e.detail, version), None
-    broken = [cid for cid, a in runs.answers.items() if a.allowed and a.broken]
-    likely = sorted((cid for cid in broken if runs.looks_claimed(runs.answers[cid])),
-                    key=lambda cid: (runs.size(cid), cid))
     if not likely:
+        broken = [cid for cid, a in runs.allowed.items() if a.broken]
         kinds = Counter(runs.answers[cid].run.kind or "property" for cid in broken)
         ended = any(a.allowed and a.run.status in ANSWERED for a in runs.answers.values())
         result = "fails elsewhere" if broken else "statement holds" if ended else "no answer from Lean"
         return Attempt(edit, result, ", ".join(sorted(kinds)), version), None
     try:
-        runs.replay(likely, folder / "native", VARIANT_RUNS)
+        runs.replay(likely, folder / "native", ENDLESS_RUNS if question.endless else VARIANT_RUNS)
     except NotRun as e:
         return Attempt(edit, e.stage, e.detail, version), None
     log = folder / "variant.jsonl"
@@ -1309,7 +1348,8 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
     log_sha256 = _digest(log)
     example, as_claimed = _best(runs, {cid: runs.failure(cid) for cid in runs.native}, log_sha256)
     assert example is not None and example.native is not None
-    if not as_claimed:
+    # A limit is no proof that a call never ends, so this confirms no claim. It does show that the statement fails.
+    if not (as_claimed or question.endless and example.native.reproduced):
         return Attempt(edit, "not reproduced as claimed", example.native.observation, version), None
     return Attempt(edit, "fails as claimed", example.native.observation, version), SensitivityCheck(
         question.proposition.statement_sha256, edit.kind, None, f"{edit.path}:{edit.line}: {edit.what}"[:2000],
@@ -1322,7 +1362,7 @@ def edits(question: Question, budget: Budget) -> Iterator[Edit]:
     paths = {f.source_path for f in question.functions if f.source_path is not None and f.outside is None}
     files = {path: (root / path).read_text("utf-8", "surrogateescape") for path in sorted(paths)}
     yield from islice(candidate_edits(files, question.functions, question.claim.locations,
-                                      question.proposition.claimed_error_kinds), budget.edits)
+                                      question.proposition.claimed_error_kinds, question.endless), budget.edits)
 
 
 def sensitivity(question: Question, budget: Budget = Budget()) -> SensitivityResult:  # noqa: B008
