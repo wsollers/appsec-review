@@ -6,17 +6,26 @@ from pathlib import Path
 import shutil
 from typing import Any, Generic, TypeVar
 
-from appsec_review.jobs.artifacts import LEAN_DETERMINATION_TOOL_IO
+from appsec_review.jobs.artifacts import LEAN_DETERMINATION_TOOL_IO, LEAN_MODEL_GENERATION_TOOL_IO
 from appsec_review.jobs.job_lean_correspondence.comparing import LibraryComparisons, start_comparisons
 from appsec_review.jobs.job_lean_correspondence.correspond import Harness
 from appsec_review.jobs.job_lean_correspondence.saved import SavedModels
 from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
-from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
+from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID, ModelGenerationSettings
 from appsec_review.lean.determination import counterexample
 from appsec_review.lean.determination.checker import CompiledModel, ProofCheck, ProofChecker, Question
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.counterexample import Budget, Entry, SearchResult, SensitivityResult
+from appsec_review.lean.determination.counterexample import (
+    Budget,
+    Entry,
+    FactInputs,
+    SearchResult,
+    SensitivityResult,
+)
+from appsec_review.lean.determination.facts import FactProof, FactStatement
+from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement
+from appsec_review.lean.determination.result import SatisfiabilityCheck
 from appsec_review.runtime import UnitContext
 
 from .inputs import Ground
@@ -34,12 +43,16 @@ class _Opened(Generic[T]):
     """Something that is started once. A failure is kept, so that every claim does not try again."""
 
     def __init__(self, start: Callable[[], T]) -> None:
-        self._start, self._problem = start, "it was not started"
+        self._start: Callable[[], T] | None = start
+        self._problem = "it was not started"
         self._value: T | None = None
 
     def open(self) -> None:
+        start, self._start = self._start, None
+        if start is None:
+            return
         try:
-            self._value = self._start()
+            self._value = start()
         except Exception as error:  # noqa: BLE001 - it only affects the claims of this component
             self._problem = f"{type(error).__name__}: {error}"
 
@@ -94,25 +107,43 @@ class ComponentTools:
     def sensitivity(self, claim: Claim, proposition: FrozenProposition) -> SensitivityResult:
         return counterexample.sensitivity(self._question(claim, proposition), self.budget)
 
-    def prepare(self, proposition: FrozenProposition) -> Question:
-        return self.checker.prepare(self._model.get(), proposition)
+    def allowed_input(self, statement: FactStatement) -> FactInputs:
+        comparisons, row = self._comparisons.get(), self.ground.component.manifest.function(statement.function_id)
+        if row is None:
+            raise LookupError(f"the model has no function {statement.function_id}")
+        return counterexample.allowed_input(comparisons.comparer, comparisons.key(row), statement, self.budget)
 
-    def check(self, question: Question, theorem: str, proof: bytes) -> ProofCheck:
+    def fact_proof(self, statement: FactStatement, done: ProofCheck, satisfiability: SatisfiabilityCheck | None,
+                   settings_sha256: str, cost: Cost) -> FactProof:
+        return self.checker.fact_proof(statement, done, satisfiability, settings_sha256, cost)
+
+    def prepare(self, statement: FrozenProposition | FactStatement) -> Question:
+        return self.checker.prepare(self._model.get(), statement)
+
+    def check(self, question: Question, theorem: str, proof: str) -> ProofCheck:
         return self.checker.check(question, theorem, proof)
 
 
 class Workshop:
     """Makes the tools of every component, times their containers and keeps their receipts."""
 
-    def __init__(self, unit: UnitContext, resolved: Mapping[str, Any], shared: ModelGenerationSettings,
-                 saved: SavedModels, checker: ProofChecker, budget: Budget, meter: Meter) -> None:
-        self.unit, self.resolved, self.shared, self.saved = unit, resolved, shared, saved
-        self.checker, self.budget, self.meter = checker, budget, meter
+    def __init__(self, unit: UnitContext, resolved: Mapping[str, Any], budget: Budget, meter: Meter) -> None:
+        job = unit.job
+        self.unit, self.resolved, self.budget, self.meter = unit, resolved, budget, meter
+        self.shared = ModelGenerationSettings.from_mapping(resolved["jobs"][MODEL_JOB_ID]["settings"])
+        self.saved = SavedModels({row.relative_path: row.path for row in job.inputs(LEAN_MODEL_GENERATION_TOOL_IO)},
+                                 Path(job.run_root))
+        self.checker = ProofChecker(Path(job.repository_root), Path(job.run_root), resolved)
+        meter.watch(self.checker._runner, "lean")
         self.work = Path(unit.unit_root) / "work"
         compared = CorrespondenceSettings.from_mapping(resolved["jobs"]["job_lean_correspondence"]["settings"])
         self._limits = compared.cases, compared.seed, compared.controls
         self._receipts: dict[str, int] = {}
         shutil.rmtree(self.work, ignore_errors=True)
+
+    def proof_checker(self) -> Tool:
+        """The first call starts a container, so this has to come before any thread uses the checker."""
+        return self.checker.tool
 
     def tools(self, ground: Ground) -> ComponentTools:
         return ComponentTools(ground, lambda: self._start(ground), self.checker,
@@ -140,4 +171,6 @@ class Workshop:
             self.unit.job.write_bytes(LEAN_DETERMINATION_TOOL_IO, f"{folder}/receipts/{number:05d}.json", data)
 
     def close(self) -> None:
+        """Compiled modules are large. Their sources are inputs of this job or stored with each try."""
         shutil.rmtree(self.work, ignore_errors=True)
+        shutil.rmtree(self.checker._work, ignore_errors=True)

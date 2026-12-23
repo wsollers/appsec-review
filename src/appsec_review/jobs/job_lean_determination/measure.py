@@ -1,18 +1,21 @@
 """Time that the tools of this job use, counted separately for every step."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import threading
 import time
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
+from appsec_review.lean.asking import printable
 from appsec_review.lean.contracts import LEAN_TOOL_ID
 from appsec_review.lean.determination.identity import Cost
 
-from .records import LeanUse
+from .records import LeanUse, Step, StepKind, StepResult
+
+T = TypeVar("T")
 
 
 @dataclass
@@ -101,3 +104,35 @@ class Meter:
             self._local.use = outer
             if outer is not None:
                 outer.add(use)
+
+    def step(self, kind: StepKind, folder: str, work: Callable[[], T],
+             read: Callable[[T], tuple[StepResult, str]]) -> tuple[T | None, Step]:
+        """Do one thing and record what it cost. When it fails there is no value, and the step says why."""
+        problem, value = None, None
+        with self.measure() as use:
+            try:
+                value = work()
+            except Exception as error:  # noqa: BLE001 - it is recorded, and other work goes on
+                problem = f"{type(error).__name__}: {error}"
+        result, detail = (StepResult.FAILED, problem) if problem is not None else read(value)
+        return value, Step(kind, result, printable(detail, 20_000), use.cost, use.lean_use, folder)
+
+
+class Preparation:
+    """Work done once for many claims, such as compiling the models. No single claim pays for it."""
+
+    def __init__(self, meter: Meter) -> None:
+        self.meter = meter
+        self.done: list[tuple[Cost, LeanUse]] = []
+
+    def __call__(self, work: Callable[[], T]) -> T:
+        with self.meter.measure() as use:
+            value = work()
+        self.done.append((use.cost, use.lean_use))
+        return value
+
+
+def added_up(rows: Iterable[tuple[Cost, LeanUse]]) -> tuple[Cost, LeanUse]:
+    rows = tuple(rows)
+    return (Cost(sum(cost.wall_ms for cost, _ in rows), sum(cost.container_ms for cost, _ in rows), cost_microusd=0),
+            sum((lean for _, lean in rows), LeanUse()))

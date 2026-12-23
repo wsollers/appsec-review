@@ -7,10 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
+import hashlib
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 from appsec_review.lean.contracts import LeanModelProfile, LeanRetrySettings, _bool, _pos_int
+from appsec_review.lean.determination import counterexample
 from appsec_review.lean.determination.counterexample import Budget
 from appsec_review.storage.atomic import canonical_json_sha256
 
@@ -83,5 +86,6 @@ class DeterminationSettings:
     def search_sha256(self, guidance_sha256: str) -> str:
         """Everything that decides what a search may find. An earlier failure counts only while it is equal."""
         return canonical_json_sha256({
-            "version": _SEARCH_VERSION, "guidance": guidance_sha256, "tries": self.max_proof_tries,
-            "model": asdict(self.model), "counterexample": asdict(self.budget)})
+            "version": _SEARCH_VERSION, "guidance": guidance_sha256,
+            "inputs": hashlib.sha256(Path(counterexample.__file__).read_bytes()).hexdigest(),
+            "tries": self.max_proof_tries, "model": asdict(self.model), "counterexample": asdict(self.budget)})

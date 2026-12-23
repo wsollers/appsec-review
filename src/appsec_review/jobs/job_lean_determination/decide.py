@@ -6,14 +6,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 import time
 from typing import Any, Protocol, TypeVar
 
 from appsec_review.jobs.job_lean_claim_intake.current_code import TargetFiles
-from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.acceptance import (
     check_determination,
     check_removal,
@@ -27,7 +26,7 @@ from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
 from appsec_review.lean.determination.render import NotRendered, read_question, render_statement
-from appsec_review.lean.determination.result import DeterminationResult, ProofEvidence
+from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.reuse import carry_forward, follow_on, repeated_claims
 from appsec_review.lean.determination.source_search import SourceSearch, find_definitions, source_name
 from appsec_review.lean.determination.statement_check import has_known_caller, input_limits_sha256
@@ -43,8 +42,9 @@ from appsec_review.lean.determination.vocabulary import (
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .inputs import Ground, Inputs, contract_of, round_id_of
-from .measure import Meter
+from .measure import Meter, Preparation
 from .outcome import Case, confirm, leave_undecided, refute, stop_at_obstacles
+from .proving import Attempt, KnownProof
 from .records import LeanUse, Route, Step, StepKind, StepResult
 
 T = TypeVar("T")
@@ -61,13 +61,10 @@ class Tools(Protocol):
 
 
 class Prover(Protocol):
-    """Looks for a proof of one statement. The steps say what was tried and what it cost.
+    """Looks for a proof of one statement. ``known`` are earlier proofs, which are only a place to start."""
 
-    ``known`` are earlier proofs of the same statement, as source text. They are only a place to start.
-    """
-
-    def __call__(self, ground: Ground, statement: FrozenProposition, known: Sequence[bytes], folder: str,
-                 deadline: float) -> tuple[ProofEvidence | None, list[Step]]: ...
+    def __call__(self, ground: Ground, statement: FrozenProposition, known: Sequence[KnownProof], folder: str,
+                 deadline: float) -> Attempt: ...
 
 
 class Store(Protocol):
@@ -90,10 +87,10 @@ class Decider:
     prover: Prover
     store: Store
     meter: Meter
+    prepare: Preparation
     target: Path | None
     workers: int
     deadline: float
-    preparation: list[tuple[Cost, LeanUse]] = field(default_factory=list)
 
     def decide(self) -> tuple[Case, ...]:
         """Every claim of the run, each with its one result."""
@@ -104,21 +101,14 @@ class Decider:
             if case.result is None:
                 self._guard(case, lambda row: self._settled(row, repeated))
         open_ones = [row for row in cases if row.result is None]
-        for contract_id in sorted({row.contract_id for row in open_ones if row.contract_id}):
-            self.prepare(self.tools[contract_id].open_search)
-            self.prepare(self.tools[contract_id].open_checker)
         with PublicationThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="lean-proof") as pool:
             for case in open_ones:
                 self._guard(case, self._examine)
                 if case.result is None:
+                    # Opened here, because two proof searches must not start it at the same time.
+                    self.prepare(self.tools[case.contract_id].open_checker)
                     pool.submit(self._guard, case, self._prove)
         return tuple(cases)
-
-    def prepare(self, work: Callable[[], None]) -> None:
-        """Do something for all claims of a component, at nobody's cost in particular."""
-        with self.meter.measure() as use:
-            work()
-        self.preparation.append((use.cost, use.lean_use))
 
     # -- what is known before anything runs
 
@@ -199,16 +189,10 @@ class Decider:
     def _step(self, case: Case, kind: StepKind, folder: str, work: Callable[[], T],
               read: Callable[[T], tuple[StepResult, str]]) -> T:
         """Do one thing for a claim and record what it cost, also when it fails."""
-        problem, value = None, None
-        with self.meter.measure() as use:
-            try:
-                value = work()
-            except Exception as error:  # noqa: BLE001 - it is recorded with the claim
-                problem = f"{type(error).__name__}: {error}"
-        result, detail = (StepResult.FAILED, problem) if problem is not None else read(value)
-        case.steps.append(Step(kind, result, printable(detail, 20_000), use.cost, use.lean_use, folder))
-        if problem is not None:
-            raise _Failed(f"{kind.value}: {problem}")
+        value, step = self.meter.step(kind, folder, work, read)
+        case.steps.append(step)
+        if value is None:
+            raise _Failed(f"{kind.value}: {step.detail}")
         return value
 
     def _examine(self, case: Case) -> None:
@@ -228,6 +212,7 @@ class Decider:
             leave_undecided(case, UndecidedReason.RESOURCE_LIMIT, "The time for this job ended before this claim.")
             return
         tools, folder = self.tools[case.contract_id], claim_folder(ground, claim)
+        self.prepare(tools.open_search)
         case.found = found = self._step(
             case, StepKind.COUNTEREXAMPLE, f"{folder}/search",
             lambda: tools.search(claim, statement, entries.rendered), _read_search)
@@ -246,11 +231,11 @@ class Decider:
 
     def _after_search(self, case: Case, found: SearchResult, entries: Entries) -> None:
         if found.reason:
-            modeled = found.reason != "not modeled"
+            modeled = not not_modeled(found.reason)
             leave_undecided(
                 case, UndecidedReason.TOOL_FAILURE if modeled else UndecidedReason.FUNCTION_NOT_MODELED,
                 f"No inputs could be tried: {found.reason}" if modeled else
-                "No inputs could be tried, because the function uses code outside the model.")
+                f"No inputs could be tried, because the function uses code outside the model. {found.reason}")
         elif case.failing_input is not None:
             confirm(case)
         elif found.disagreements:
@@ -267,19 +252,21 @@ class Decider:
 
     def _keep_files(self, folder: str, files: Sequence[Path]) -> None:
         if files:
-            self.store.files(folder, _common_folder(files), files)
+            self.store.files(folder, common_folder(files), files)
 
     # -- a proof
 
     def _prove(self, case: Case) -> None:
         folder = f"{claim_folder(case.ground, case.claim)}/proof"
-        evidence, steps = self.prover(case.ground, case.statement, _earlier_proofs(case), folder, self.deadline)
-        case.steps.extend(steps)
-        if evidence is not None:
-            case.proof = evidence
+        known = _earlier_proofs(case)
+        attempt = self.prover(case.ground, case.statement, known, folder, self.deadline)
+        case.steps.extend(attempt.steps)
+        last = attempt.steps[-1]
+        if attempt.evidence is not None:
+            case.route = Route.RECHECKED if known and last.kind is StepKind.RERUN else case.route
+            case.proof = attempt.evidence
             refute(case)
             return
-        last = steps[-1]
         reason = {StepResult.FAILED: UndecidedReason.TOOL_FAILURE, StepResult.NOT_RUN: UndecidedReason.RESOURCE_LIMIT
                   }.get(last.result, UndecidedReason.NO_PROOF_OR_COUNTEREXAMPLE)
         leave_undecided(case, reason, f"No failing input and no proof was found. {last.detail}")
@@ -331,11 +318,16 @@ def _entry_statement(name: str, contract: ComponentContract, ground: Ground) -> 
         return None
 
 
+def not_modeled(reason: str) -> bool:
+    """Whether the search says that the function needs code outside its model. Trying again does not help."""
+    return reason.startswith("not modeled")
+
+
 def claim_folder(ground: Ground, claim: Claim) -> str:
     return f"{ground.folder}/claims/{hashlib.sha256(claim.claim_id.encode()).hexdigest()[:16]}"
 
 
-def _common_folder(files: Sequence[Path]) -> Path:
+def common_folder(files: Sequence[Path]) -> Path:
     first = files[0].parent
     return next(folder for folder in (first, *first.parents) if all(row.is_relative_to(folder) for row in files))
 
@@ -409,7 +401,7 @@ def _read_sensitivity(tried: SensitivityResult) -> tuple[StepResult, str]:
         f"{len(lines)} changed copies of the code tried." + "".join(f"\n{line}" for line in lines))
 
 
-def _earlier_proofs(case: Case) -> tuple[bytes, ...]:
+def _earlier_proofs(case: Case) -> tuple[KnownProof, ...]:
     """Proofs that earlier rounds had accepted for the same statement, newest decision first."""
     upkeep = case.upkeep
     if upkeep is None or case.earlier is None:
@@ -420,5 +412,5 @@ def _earlier_proofs(case: Case) -> tuple[bytes, ...]:
         if result is not None and result.proof is not None:
             source = case.earlier.bundle.sources.get(result.proof.proof_source_sha256)
             if source is not None:
-                found[result.proof.proof_source_sha256] = source
+                found[result.proof.proof_source_sha256] = KnownProof(result.proof.theorem, source)
     return tuple(found.values())
