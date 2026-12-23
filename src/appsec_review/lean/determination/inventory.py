@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
@@ -25,6 +26,24 @@ SNAPSHOT_INVENTORY_SCHEMA = "appsec-review/lean-snapshot-inventory/1"
 
 
 @dataclass(frozen=True, slots=True)
+class CodeLines:
+    """Whole lines of one source file."""
+
+    source_path: str
+    start_line: int
+    end_line: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CodeLines:
+        read = Fields(raw, where)
+        result = cls(read.path("source_path"), read.integer("start_line", 1), read.integer("end_line", 1))
+        read.done()
+        if result.end_line < result.start_line:
+            raise ValueError(f"{where}.end_line precedes start_line")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class FunctionFingerprint:
     """Digests of one compiled definition.
 
@@ -44,6 +63,11 @@ class FunctionFingerprint:
     Pointers count as far as what they point to. A different one does not change the function itself,
     so ``own_digest`` leaves it out. It is None if nothing describes the function, or in an older
     inventory. Two functions without one are not known to have the same interface.
+
+    ``code_elsewhere`` lists the target's lines that are compiled into the function and stand outside
+    its own, such as the initial values of members in a constructor. Outside code can have some too.
+    Like the function's own lines they say where its code is and are no part of a digest. An older
+    inventory does not have them.
     """
 
     linkage_name: str
@@ -63,6 +87,7 @@ class FunctionFingerprint:
     address_taken: bool
     has_indirect_calls: bool
     interface_sha256: str | None = optional_field(None)
+    code_elsewhere: tuple[CodeLines, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FunctionFingerprint:
@@ -73,8 +98,12 @@ class FunctionFingerprint:
             read.optional("source_text_sha256", read.sha256), read.keys("callees"),
             read.keys("external_callees"), read.boolean("address_taken"), read.boolean("has_indirect_calls"),
             read.optional("interface_sha256", read.sha256),
+            read.optional("code_elsewhere", lambda name: read.items(name, CodeLines.from_mapping, limit=100_000)) or (),
         )
         read.done()
+        rows = sorted(result.written_at, key=lambda row: (row.source_path, row.start_line))
+        if any(row.source_path == after.source_path and after.start_line <= row.end_line for row, after in pairwise(rows)):
+            raise ValueError(f"{where}.code_elsewhere names a line twice")
         return result
 
     @property
@@ -84,6 +113,13 @@ class FunctionFingerprint:
     @property
     def in_target(self) -> bool:
         return self.outside is None
+
+    @property
+    def written_at(self) -> tuple[CodeLines, ...]:
+        """All known lines of the target that are in it, its own first."""
+        if self.in_target and self.source_path and self.start_line and self.end_line:
+            return CodeLines(self.source_path, self.start_line, self.end_line), *self.code_elsewhere
+        return self.code_elsewhere
 
     @property
     def own_digest(self) -> str:
