@@ -163,7 +163,10 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
     that function in the target keeps its code under its own name, where the wrapper finds it.
 
     A library the image lacks is left out. Code that needs it then calls address zero, and those cases
-    count as failed."""
+    count as failed.
+
+    The target's static initializers do not run. A case sets every variable that its model reads, and all
+    cases start from one process, so an initializer that fails would end every one of them."""
     objects = []
     outside = request.get("outside", {}).get(name, {})
     renamed = [x for symbol, k in outside.items() for x in ("--redefine-sym", f"{symbol}=lx_out_{k}")]
@@ -175,6 +178,8 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
         # Units of different programs can be linked together, and each has its own main.
         edits = ["--redefine-sym", f"main=lx_target_main_{n}"]
         edits += [f"--globalize-symbol={s}" for s in item["globalize"]]
+        # The sanitizers' own initializers have a priority below 100, which programs may not use.
+        edits += [f"--remove-section={s}" for s in (".init_array*", "!.init_array.[0-9]", "!.init_array.[0-9][0-9]")]
         own = bodies(out, outside) if outside else []
         edits += renamed + [f"--weaken-symbol=lx_out_{outside[symbol]}" for _, _, symbol in own]
         added = [f"--add-symbol={symbol}={section}:0x{offset},function,{'global' if section == '.text' else 'weak'}"

@@ -38,16 +38,16 @@ def calling(symbol: str) -> Library:
 
 
 def test_a_harmless_library_function_answers_itself() -> None:
-    assert outside_calls(calling("atoi"), ("a.c", "start")) == (Outside("atoi", "atoi", "p", "i"),)
+    assert outside_calls(calling("atol"), ("a.c", "start")) == (Outside("atol", "atol", "p", "i"),)
 
 
-@pytest.mark.parametrize("symbol", ["system", "unlink", "close", "atoi_and_delete"])
+@pytest.mark.parametrize("symbol", ["system", "unlink", "close", "atol_and_delete"])
 def test_a_function_that_could_reach_beyond_memory_does_not_run(symbol: str) -> None:
     with pytest.raises(NotRecorded, match=f"calls {symbol}, which no run may call"):
         outside_calls(calling(symbol), ("a.c", "start"))
 
 
-@pytest.mark.parametrize(("inner", "allowed"), [("atoi", True), ("system", False)])
+@pytest.mark.parametrize(("inner", "allowed"), [("atol", True), ("system", False)])
 def test_a_function_of_the_target_runs_only_if_all_it_reaches_is_harmless(inner: str, allowed: bool) -> None:
     own = (
         f"declare i32 @{inner}(ptr)\n"
@@ -61,7 +61,7 @@ def test_a_function_of_the_target_runs_only_if_all_it_reaches_is_harmless(inner:
             outside_calls(found, ("a.c", "start"))
 
 
-BEHIND = """declare i32 @atoi(ptr)
+BEHIND = """declare i32 @atol(ptr)
 declare i32 @system(ptr)
 declare double @atof(ptr)
 """
@@ -70,25 +70,25 @@ declare double @atof(ptr)
 @pytest.mark.parametrize(
     ("other", "called", "found"),
     [
-        ("system", "", ["atoi"]),
-        ("null", "atoi", ["atoi"]),
-        ("null", "getenv", ["atoi", "getenv"]),
+        ("system", "", ["atol"]),
+        ("null", "atol", ["atol"]),
+        ("null", "getenv", ["atol", "getenv"]),
     ],
 )
 def test_a_function_behind_a_pointer_that_must_not_run_does_not_stop_the_others(
     other: str, called: str, found: list[str]
 ) -> None:
     body = f"""  %b = icmp eq ptr %p, null
-  %f = select i1 %b, ptr @atoi, ptr {other if other == "null" else "@" + other}
+  %f = select i1 %b, ptr @atol, ptr {other if other == "null" else "@" + other}
   %r = call i32 %f(ptr %p)
 """
     if called:
-        body += f"  %x = call {'i32' if called == 'atoi' else 'ptr'} @{called}(ptr %p)\n"
+        body += f"  %x = call {'i32' if called == 'atol' else 'ptr'} @{called}(ptr %p)\n"
     lib = library(body + "  ret i32 %r", BEHIND + ("declare ptr @getenv(ptr)" if called == "getenv" else ""))
     assert [c.name for c in outside_calls(lib, ("a.c", "start"))] == found
 
 
-OTHERS = """declare i32 @atoi(ptr)
+OTHERS = """declare i32 @atol(ptr)
 declare i32 @system(ptr)
 declare i32 @unlink(ptr)
 @_ZSt4cout = external global i64
@@ -104,7 +104,7 @@ define i32 @apply(ptr %f, ptr %p) {
   ret i32 %r
 }
 """
-THROUGH = "  %b = icmp eq ptr %p, null\n  %f = select i1 %b, ptr @atoi, ptr {}\n  %r = call i32 %f(ptr %p)\n  ret i32 %r"
+THROUGH = "  %b = icmp eq ptr %p, null\n  %f = select i1 %b, ptr @atol, ptr {}\n  %r = call i32 %f(ptr %p)\n  ret i32 %r"
 
 
 @pytest.mark.parametrize(
@@ -113,7 +113,7 @@ THROUGH = "  %b = icmp eq ptr %p, null\n  %f = select i1 %b, ptr @atoi, ptr {}\n
         (THROUGH.format("null"), []),
         (THROUGH.format("@system"), ["system"]),
         (THROUGH.format("@cleanup"), ["unlink"]),
-        ("  %r = call i32 @apply(ptr @atoi, ptr %p)\n  ret i32 %r", []),
+        ("  %r = call i32 @apply(ptr @atol, ptr %p)\n  ret i32 %r", []),
         ("  %r = call i32 @apply(ptr @system, ptr %p)\n  ret i32 %r", ["system"]),
         ("  %f = load ptr, ptr @table\n  %r = call i32 @apply(ptr %f, ptr %p)\n  ret i32 %r", ["system"]),
     ],
@@ -125,8 +125,8 @@ def test_no_run_calls_a_function_that_only_a_pointer_leads_to(body: str, found: 
 
 
 def test_a_call_that_no_run_may_make_ends_the_case_first() -> None:
-    calls = [(Outside("atoi", "atoi", "p", "i"),)]
-    assert wrappers(calls, {"system", "close"}) == {"atoi": 0, "close": 1, "system": 2}
+    calls = [(Outside("atol", "atol", "p", "i"),)]
+    assert wrappers(calls, {"system", "close"}) == {"atol": 0, "close": 1, "system": 2}
     text = native_outside(calls, [["start"]], {"system", "close"})
     recorded, _, last = (x.split("extern", 1)[0] for x in text.split("LX_PLAIN LxRegisters lx_out_")[1:])
     assert "lx_refuse" not in recorded and "lx_before" in recorded
@@ -135,7 +135,7 @@ def test_a_call_that_no_run_may_make_ends_the_case_first() -> None:
 
 
 def test_only_a_driver_with_outside_calls_names_what_answers_them() -> None:
-    lib, plain = calling("atoi"), library("  ret i32 0")
+    lib, plain = calling("atol"), library("  ret i32 0")
     texts = []
     for x in (lib, plain):
         t = x.translated(("a.c", "start"))
@@ -147,11 +147,11 @@ def test_only_a_driver_with_outside_calls_names_what_answers_them() -> None:
 
 def test_a_function_called_by_name_and_behind_a_pointer_with_other_types_is_not_recorded() -> None:
     body = """  %b = icmp eq ptr %p, null
-  %f = select i1 %b, ptr @atoi, ptr null
+  %f = select i1 %b, ptr @atol, ptr null
   %r = call i32 %f(ptr %p)
-  %x = call i64 @atoi(ptr %p, i32 3)
+  %x = call i64 @atol(ptr %p, i32 3)
   ret i32 %r"""
-    with pytest.raises(NotRecorded, match="calls atoi with different numbers or types"):
+    with pytest.raises(NotRecorded, match="calls atol with different numbers or types"):
         outside_calls(library(body, BEHIND), ("a.c", "start"))
 
 
@@ -164,9 +164,9 @@ def test_types_no_answer_can_hold_are_a_reason() -> None:
 
 
 def test_each_function_has_its_own_list_of_calls() -> None:
-    first, second = Outside("atoi", "atoi", "p", "i"), Outside("getenv", "getenv", "p", "p", -1)
+    first, second = Outside("atol", "atol", "p", "i"), Outside("getenv", "getenv", "p", "p", -1)
     text = native_outside([(second,), (), (first, second)], [["start"], [], ["other", "next"]])
-    assert '{1, "getenv", "p", "p", -1},\n{0, "atoi", "p", "i", 0},' in text
+    assert '{1, "getenv", "p", "p", -1},\n{0, "atol", "p", "i", 0},' in text
     assert (
         "lx_calls0[] = {0, -1}" in text
         and "lx_calls1[] = {-1}" in text

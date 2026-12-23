@@ -42,6 +42,9 @@ def ends (r : Outcome α) : String :=
 def answer (r : Outcome α) : Option α := match r with | .ok a _ => some a | _ => none
 def says (what : String) (r : Outcome α) : Bool := (ends r).endsWith what
 
+def node (color : Nat) (parent left right : Ptr) : List Byte :=
+  text [color, 0, 0, 0] ++ List.replicate 4 .undef ++ ptrBytes parent ++ ptrBytes left ++ ptrBytes right
+
 /-- A string object in block 0 with the bytes `l` as its text, next to the blocks `more`. -/
 def withString (l : List Byte) (more : List (List Byte)) (size : Nat := l.length) : Mem :=
   let m := mem (List.replicate 32 .undef :: more)
@@ -64,6 +67,30 @@ STRICT = {
     "(mem [text [1, 0], text [2, 0]]))",
     "strcmp needs both terminators": 'says "oobRead" (strcmp (P 0) (P 1) none none at\' '
     "(mem [text [65, 66], text [67, 0]]))",
+    "strncmp needs a terminator or n characters": 'says "oobRead" (strncmp (P 0) (P 1) 3 none none at\' '
+    "(mem [text [65, 66], text [67, 0]]))",
+    "strncmp reads on after a difference": 'says "uninitRead" (strncmp (P 0) (P 1) 2 none none at\' '
+    "(mem [text [65] ++ bad, text [66, 0]]))",
+    "strncat adds inside a member": 'says "subobjectOob" (strncat (P 0) (P 1) 2 (some 2) none at\' '
+    "(mem [text [65, 0, 0, 0], text [66, 67]]))",
+    "strncat needs room for its terminator": 'says "oobWrite" (strncat (P 0) (P 1) 1 none none at\' '
+    "(mem [text [65, 0], text [66, 67]]))",
+    "strncat needs a terminator or n characters": 'says "oobRead" (strncat (P 0) (P 1) 3 none none at\' '
+    "(mem [text [0, 0, 0, 0], text [66, 67]]))",
+    "strncat reads nothing that it writes": 'says "overlap" (strncat (P 0) (P 0 1) 1 none none at\' '
+    "(mem [text [0, 65, 0, 0]]))",
+    "strncat reads no NUL that it writes": 'says "libPrecondition" (strncat (P 0) (P 0) 1 none none at\' '
+    "(mem [text [0, 65]]))",
+    "atoi needs the terminator": 'says "oobRead" (atoi (P 0) none at\' (mem [text [49, 32]]))',
+    "atoi needs a number that fits": 'says "libPrecondition" (atoi (P 0) none at\' '
+    "(mem [text [50, 49, 52, 55, 52, 56, 51, 54, 52, 56, 0]]))",
+    "tolower takes no negative char": 'says "libPrecondition" (tolower (-2) at\' (mem []))',
+    "isalnum takes no negative char": 'says "libPrecondition" (isalnum (-2) at\' (mem []))',
+    "a tree node without links": 'says "uninitRead" (StdTree.increment (P 0) at\' (mem [List.replicate 32 .undef]))',
+    "a tree node of no tree": 'says "nullDeref" (StdTree.increment (P 0) at\' (mem [node 0 .null .null .null]))',
+    "a tree node that is too short": 'says "oobRead" (StdTree.increment (P 0) at\' (mem [(node 0 .null .null .null).take 24]))',
+    "links that never end": 'ends (StdTree.increment (P 0) at\' '
+    '(mem [node 0 .null .null (P 1), node 0 .null (P 1) .null])) == "fuel"',
     "strlen stays inside a member": 'says "subobjectOob" (strlen (P 0) (some 2) at\' (mem [text [65, 66, 67, 0]]))',
     "strchr needs the terminator": 'says "oobRead" (strchr (P 0) 65 none at\' (mem [text [65, 66]]))',
     "crc32 stays inside a member": 'says "subobjectOob" (Zlib.crc32 0 (P 0) 2 (some 1) at\' (mem [text [1, 2]]))',
@@ -95,6 +122,11 @@ STRICT = {
 RELAXED = {
     "a string from null": 'says "std::logic_error" (ctorCstr (P 0) .null none at\' '
     "{ withString [] [] with strict := false })",
+    "adding an empty text to itself": "answer (strncat (P 0) (P 0) 1 none none at' "
+    "{ mem [text [0, 65]] with strict := false }) == some (P 0)",
+    "a number too long for an int": "answer (atoi (P 0) none at' "
+    "{ mem [text [52, 50, 57, 52, 57, 54, 55, 50, 57, 55, 0]] with strict := false }) == some 1#32",
+    "a negative char in lower case": "answer (tolower (-2) at' { mem [] with strict := false }) == some 254#32",
     "insert at a bad position": 'says "std::out_of_range" (insertN (P 0) 9 (P 1) 3 none at\' '
     "{ withString (text [65]) [text [1, 2]] with strict := false })",
 }
@@ -106,6 +138,46 @@ def differ : Mem := mem [text [1], text [2]]
 #guard answer (memcmp (P 1) (P 0) 1 none none at' { differ with pick := fun _ => 6 }) == some 7
 #guard answer (bcmp (P 0) (P 1) 1 none none at' { differ with pick := fun _ => 255 }) == some 256
 #guard answer (isdigit 48 at' { differ with pick := fun _ => 2047 }) == some 2048
+
+#guard answer (isalnum 122 at' { differ with pick := fun _ => 2047 }) == some 2048 && answer (isalnum 95 at' differ) == some 0
+
+#guard answer (strncmp (P 0) (P 1) 1 none none at' (mem [text [65, 66], text [65, 67]])) == some 0
+#guard answer (strncmp (P 0) (P 1) 9 none none at' (mem [text [65, 0], text [65, 67, 0]])) == some (-1)
+-- No character is read, so the text may be gone.
+def gone : Mem := { mem [[], text [65]] with dyn := (mem [[], text [65]]).dyn.modify 0 fun b => { b with live := false } }
+#guard answer (strncmp (P 0) (P 1) 0 none none at' gone) == some 0
+#guard says "useAfterFree" (strncmp (P 0) (P 1) 1 none none at' gone)
+#guard [65, 90, 91, 97, 200, -1].map (fun c => answer (tolower c at' {})) == [97, 122, 91, 97, 200, -1].map some
+def parsed (l : List Nat) : Option (BitVec 32) := answer (atoi (P 0) none at' (mem [text l]))
+#guard parsed [9, 32, 45, 49, 50, 120, 51, 0] == some (-12) && parsed [43, 48, 55, 0] == some 7
+#guard parsed [45, 32, 49, 0] == some 0 && parsed [0] == some 0
+#guard parsed [45, 50, 49, 52, 55, 52, 56, 51, 54, 52, 56, 0] == some (BitVec.intMin 32)
+
+def extended (l : List Nat) (n : BitVec 64) (i : Int) : Option (BitVec 8) :=
+  answer ((do discard <| strncat (P 0) (P 1) n none none at'; loadInt 1 (P 0 i) 1 at') (mem [text l, text [66, 67, 0]]))
+#guard extended [65, 0, 9, 9] 1 1 == some 66#8 && extended [65, 0, 9, 9] 1 2 == some 0#8 && extended [65, 0, 9, 9] 1 3 == some 9#8
+#guard extended [65, 0, 9, 9] 9 2 == some 67#8 && extended [65, 0, 9, 9] 9 3 == some 0#8
+-- The text that it extends must not change, but the source may be a part of it. The model does not say what happens.
+#guard ends (strncat (P 0) (P 0) 1 none none at' (mem [text [65, 66, 0, 0, 0]])) == "stuck"
+
+-- Block 0 is the head of a tree. The nodes 1, 2 and 3 are added in this order, each behind the last.
+def three (k : M Ptr) : Option Ptr :=
+  let m := mem (node 0 .null (P 0) (P 0) :: List.replicate 3 (List.replicate 32 .undef))
+  answer ((do
+    StdTree.insertAndRebalance true (P 1) (P 0) (P 0) at'
+    StdTree.insertAndRebalance false (P 2) (P 1) (P 0) at'
+    StdTree.insertAndRebalance false (P 3) (P 2) (P 0) at'
+    k) m)
+#guard three (StdTree.parent (P 0) at') == some (P 2)
+#guard [1, 2, 3].map (fun i => three (StdTree.increment (P i) at')) == [some (P 2), some (P 3), some (P 0)]
+#guard [0, 3, 2].map (fun i => three (StdTree.decrement (P i) at')) == [some (P 3), some (P 2), some (P 1)]
+#guard three (StdTree.rebalanceForErase (P 2) (P 0) at') == some (P 2)
+#guard three (do discard <| StdTree.rebalanceForErase (P 2) (P 0) at'; StdTree.increment (P 1) at') == some (P 3)
+#guard three (do discard <| StdTree.rebalanceForErase (P 3) (P 0) at'; StdTree.increment (P 2) at') == some (P 0)
+
+-- Node 1 is its own parent. The change of the parent's link gives it a right child, which the library then sees.
+#guard answer ((do discard <| StdTree.rebalanceForErase (P 1) (P 0) at'; StdTree.child .left (P 0) at')
+  (mem [node 0 .null (P 1) (P 2), node 0 (P 1) (P 2) .null, node 0 (P 1) .null .null])) == some (P 2)
 
 /-- "A smaller block gives -1" is what the C library does today and cannot be proven. -/
 theorem not_minus_one : ¬ ∀ m : Mem, m.dyn = differ.dyn → m.strict = true →

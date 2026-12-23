@@ -179,7 +179,9 @@ LX_RANGE(int, bcmp, const void *, lx_signs ? out != 0 : out)
     return value;                             \
   }
 LX_SIGN(strcmp, sign(out), (const char *a, const char *b), a, b)
+LX_SIGN(strncmp, sign(out), (const char *a, const char *b, size_t n), a, b, n)
 LX_SIGN(isdigit, lx_signs ? out != 0 : out, (int c), c)
+LX_SIGN(isalnum, lx_signs ? out != 0 : out, (int c), c)
 
 // std::string::compare(string), (const char *), (at, n, string) and (at, n, const char *)
 //
@@ -214,6 +216,35 @@ LX_COMPARE(ERKS4_, (const Text &s, const Text &t), 0, SIZE_MAX, t.at, t.size)
 LX_COMPARE(EPKc, (const Text &s, const char *t), 0, SIZE_MAX, t, strlen(t))
 LX_COMPARE(EmmRKS4_, (const Text &s, size_t from, size_t n, const Text &t), from, n, t.at, t.size)
 LX_COMPARE(EmmPKc, (const Text &s, size_t from, size_t n, const char *t), from, n, t, strlen(t))
+
+// ---- texts that MemorySanitizer does not check
+//
+// It carries unset bytes along through strcpy and strncat, and does not know atoi. Each decides by the
+// bytes of a text where it ends, so an unset one is an error there.
+#if LX_MEMORY
+RAW static void set_text(const char *p, size_t n) {
+  for (; n; n--, p++) {
+    __msan_check_mem_is_initialized(p, 1);
+    if (!*p) return;
+  }
+}
+extern "C" char *__real_strcpy(char *, const char *);
+extern "C" char *__wrap_strcpy(char *to, const char *from) {
+  set_text(from, SIZE_MAX);
+  return __real_strcpy(to, from);
+}
+extern "C" char *__real_strncat(char *, const char *, size_t);
+extern "C" char *__wrap_strncat(char *to, const char *from, size_t n) {
+  set_text(from, n);
+  set_text(to, SIZE_MAX);
+  return __real_strncat(to, from, n);
+}
+extern "C" int __real_atoi(const char *);
+extern "C" int __wrap_atoi(const char *p) {
+  set_text(p, SIZE_MAX);
+  return __real_atoi(p);
+}
+#endif
 
 // ---- functions that nothing else provides
 //
@@ -357,6 +388,10 @@ extern "C" RAW void __sanitizer_cov_load4(uint32_t *p) { loaded(p, 4, __builtin_
 extern "C" RAW void __sanitizer_cov_load8(uint64_t *p) { loaded(p, 8, __builtin_return_address(0)); }
 extern "C" RAW void __sanitizer_cov_load16(__uint128_t *p) { loaded(p, 16, __builtin_return_address(0)); }
 #endif
+
+// ---- the trees under std::map and std::set
+
+#include "native_tree.h"
 
 // ---- output
 

@@ -86,7 +86,7 @@ OUTSIDE_READ = "the check for indeterminate values reports a function outside th
 UNREADABLE = "the program ended in a way that left no memory to read"
 
 #: Source files of the comparison itself. No report blames them.
-HARNESS = ("native_runtime.cpp", "native_outside.h", "native_calls.cpp")
+HARNESS = ("native_runtime.cpp", "native_outside.h", "native_tree.h", "native_calls.cpp")
 
 #: Exit codes of a native run that was stopped from outside: the KILL, ALRM and XCPU signals.
 LIMITS = (1009, 1014, 1024)

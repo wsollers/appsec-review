@@ -21,6 +21,11 @@ def size (t : Ptr) (s : Site) : M (BitVec 64) := do loadInt 8 (← ptrAdd t 8 s)
 
 def empty (t : Ptr) (s : Site) : M Bool := do pure ((← size t s) == 0#64)
 
+/-- `operator std::string_view()`: the length, then the start of the text. -/
+def view (t : Ptr) (s : Site) : M (BitVec 64 × Ptr) := do
+  let p ← data t s
+  pure (← size t s, p)
+
 def begin_ (t : Ptr) (s : Site) : M Ptr := data t s
 
 def end_ (t : Ptr) (s : Site) : M Ptr := do

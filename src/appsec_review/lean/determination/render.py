@@ -102,8 +102,8 @@ from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .libraries import outside_id, without_type
 from .library_calls import LibraryCall
-from .library_module import LibraryModule, described_libraries, lean_modules, scope_with
-from .library_words import shared_glossary
+from .library_module import OBJECTS, LibraryModule, described_libraries, lean_modules, scope_with
+from .library_words import needs_objects, shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
@@ -454,7 +454,7 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
         known = (*parameters, (named, "Ptr"))
     try:
         libraries = described_libraries(contract.libraries)
-        own, before, after = (scope_with(libraries, *row, variables=variables)
+        own, before, after = (scope_with(libraries, *row, variables=variables, functions=manifest.function_names)
                               for row in ((parameters,), (known,), (known, result)))
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
@@ -592,7 +592,7 @@ def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumpt
     for row in libraries:
         if assumption.library is not None and row.words.library_id == assumption.library.library_id:
             return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words, variables, code)
-    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code)
+    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code, manifest.function_names)
 
 
 def code_behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], manifest: ModelManifest) -> Code:
@@ -731,7 +731,7 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
         return LeanStatement(name, f"{name}.statement", _imports(questions), _source(questions, name),
-                             lean_modules(_libraries(questions)))
+                             lean_modules(_libraries(questions), shared=_only_shared(questions)))
     except ValueError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"the statement cannot be written down; use a shorter property ({error})") from error
@@ -743,7 +743,13 @@ def _libraries(questions: Iterable[Question]) -> tuple[LibraryModule, ...]:
 
 def _imports(questions: tuple[Question, ...]) -> tuple[str, ...]:
     libraries = [row.name for question in questions for row in question.libraries]
-    return tuple(dict.fromkeys(("CxxModel", *(row.module for row in questions), *libraries)))
+    shared = (OBJECTS,) if _only_shared(questions) else ()
+    return tuple(dict.fromkeys(("CxxModel", *(row.module for row in questions), *shared, *libraries)))
+
+
+def _only_shared(questions: tuple[Question, ...]) -> bool:
+    """Whether a condition uses a word such as ``string(p)``, which every library has, and none of a single library."""
+    return not _libraries(questions) and needs_objects(term for question in questions for term in _terms(question))
 
 
 def _terms(question: Question) -> tuple[Term, ...]:

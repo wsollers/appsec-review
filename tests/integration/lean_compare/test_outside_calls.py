@@ -80,7 +80,7 @@ int use_find(Node *p, bool same) {
   return found.set ? found.at->value : -1;
 }
 unsigned use_refuse(unsigned n) { return refuse(n) + refuse(n * 2); }
-int use_atoi(const char *p) { return atoi(p); }
+long use_atol(const char *p) { return atol(p); }
 bool use_getenv(unsigned char n) {
   const char *text = getenv(n % 2 ? "PATH" : "LX_NOT_SET");
   return text && *text;
@@ -103,16 +103,17 @@ int use_errno(short v) {
   return errno == EINTR ? -2 : got;
 }
 int use_system(const char *p) { return system(p); }
+int first(const char *p) { return *p; }
 int use_pointer(const char *p, unsigned char n) {
-  int (*f)(const char *) = n % 4 ? atoi : system;
+  int (*f)(const char *) = n % 4 ? first : system;
   return n % 4 == 3 ? n : f(p);
 }
 }
 """
-BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "note", "attempt")
+BOUNDARY = ("fill", "make", "drop", "join", "half", "find", "refuse", "note", "attempt", "first")
 NAMES = (
     *("use_fill", "use_node", "use_join", "use_half", "use_find"),
-    *("use_refuse", "use_atoi", "use_getenv", "use_note", "use_errno"),
+    *("use_refuse", "use_atol", "use_getenv", "use_note", "use_errno"),
 )
 
 #: Each function as it is compiled, what it really does, and a wrong description with the clause that shows it.
@@ -154,7 +155,7 @@ DESCRIBED = {
     # The wrong one doesn't say that the call may change errno.
     "attempt": ("i32 (i32)", "returns; ensures result.toInt = -1 ∨ result.toNat = arg1.toNat", ("returns", "changes")),
     "__errno_location": ("ptr ()", "returns; ensures result = errno ∧ unchanged(errno, 4)", None),
-    "atoi": ("i32 (ptr)", "returns; requires terminated(arg1)", None),
+    "atol": ("i64 (ptr)", "returns; requires terminated(arg1)", None),
     "getenv": (
         "ptr (ptr)",
         "returns; requires terminated(arg1); ensures result = null ∨ terminated(result)",
@@ -254,7 +255,7 @@ def test_native_stops_where_a_pointer_leads_to_a_function_that_must_not_run(nati
     stopped = [run for run in runs if run.status == "refused"]
     assert {run.detail for run in stopped} == {"system"} and len(stopped) > 4
     assert {run.memory.status for run in stopped if run.memory} == {"refused"}
-    assert {c.detail.split()[0] for run in runs for c in run.calls} == {"atoi"}
+    assert {c.detail.split()[0] for run in runs for c in run.calls} == {"first"}
     assert [run for run in runs if run.status == "ok" and not run.calls]
 
 
@@ -304,9 +305,9 @@ def test_a_wrong_description_is_contradicted_by_the_clause_that_is_wrong(
 
 
 def test_a_call_that_the_description_leaves_out_counts_neither_way(results: dict[str, Comparison]) -> None:
-    """The buffer of ``fill`` is often too short, and ``atoi`` gets texts that never end."""
+    """The buffer of ``fill`` is often too short, and ``atol`` gets texts that never end."""
     assert results["use_fill"].described["right:fill"].not_covered > 0
-    assert results["use_atoi"].described["right:atoi"].not_covered > 0
+    assert results["use_atol"].described["right:atol"].not_covered > 0
 
 
 def test_a_description_that_leaves_out_exceptions_is_neither_kept_nor_broken_by_one(results: dict[str, Comparison]) -> None:
@@ -323,4 +324,4 @@ def test_a_call_that_native_did_not_make_is_no_agreement(results: dict[str, Comp
     r = results["use_pointer"]
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
     assert r.inconclusive["the answer of system is not recorded"] > 0
-    assert r.agreed > 0 and set(r.recorded) == {"atoi"}
+    assert r.agreed > 0 and set(r.recorded) == {"first"}
