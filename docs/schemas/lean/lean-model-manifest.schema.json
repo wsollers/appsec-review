@@ -105,7 +105,15 @@
       "items": {
         "$ref": "#/$defs/linked_library"
       },
-      "description": "A function that is in none of them is one whose library is unknown."
+      "description": "Library files of the build image that have the outside functions. A function that is in none of them is one whose library is unknown."
+    },
+    "uncaught_exceptions": {
+      "type": "array",
+      "description": "For each program of the contract, whether an exception that leaves a function ends it at once. Absent when the contract lists no program.",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/program_exceptions"
+      }
     }
   },
   "$defs": {
@@ -431,7 +439,8 @@
               "required": [
                 "library_id",
                 "entry_id",
-                "sha256"
+                "sha256",
+                "compiled"
               ],
               "properties": {
                 "library_id": {
@@ -445,6 +454,13 @@
                 "sha256": {
                   "type": "string",
                   "pattern": "^[0-9a-f]{64}$"
+                },
+                "compiled": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "^[^()\\s][^()]* \\([^()]*\\)$",
+                  "description": "The type a generated assumption gives after \"compiled as\", with ... for variable arguments."
                 }
               }
             },
@@ -710,6 +726,86 @@
             "null"
           ],
           "minimum": 1
+        }
+      }
+    },
+    "unchecked_limit": {
+      "type": "object",
+      "description": "source_path and line are both null when the build has no line for the place. address goes from a pointer to a member of what it points to, and reads and writes nothing.",
+      "additionalProperties": false,
+      "required": [
+        "source_path",
+        "line",
+        "column",
+        "access",
+        "called_from"
+      ],
+      "properties": {
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "access": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "library_call",
+            "outside_call",
+            "address"
+          ]
+        },
+        "called_from": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The call in the function that leads to the place. Null when the function itself does it.",
+          "additionalProperties": false,
+          "properties": {
+            "source_path": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+            },
+            "line": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            }
+          },
+          "required": [
+            "source_path",
+            "line"
+          ]
         }
       }
     },
@@ -984,6 +1080,17 @@
           "items": {
             "$ref": "#/$defs/dependency"
           }
+        },
+        "unchecked_limits": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "Places in the function and everything it calls where the model reports an error only when an access leaves the whole object, so one that ends in the next member counts as fine. Empty when no such place was found. Absent or null when nobody looked, and for a function that is not modeled.",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/unchecked_limit"
+          }
         }
       }
     },
@@ -1170,6 +1277,122 @@
           },
           "uniqueItems": true,
           "description": "The outside functions that the build takes from it."
+        }
+      }
+    },
+    "uncaught_reason": {
+      "type": "object",
+      "description": "handler: a function above catches exceptions there. ends_late: the program ends at a function that lets no exception out, but destructors run first. unknown_caller: the address of a function is used, or library code can call it. The other kinds say that the program's code is not known well enough, or that it sets a function that runs first.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "detail",
+        "source_path",
+        "line"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "handler",
+            "ends_late",
+            "unknown_caller",
+            "not_called",
+            "unread",
+            "callers_not_checked",
+            "terminate_handler"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "uncaught_exception": {
+      "type": "object",
+      "description": "The answer for one function: a function of the manifest, or one that assumptions describe instead of a model. Exactly one of function_id and assumption_ids names it.",
+      "additionalProperties": false,
+      "required": [
+        "function_id",
+        "assumption_ids",
+        "ends_at_once",
+        "reasons"
+      ],
+      "properties": {
+        "function_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "assumption_ids": {
+          "type": "array",
+          "description": "Every assumption about the function. Only its calls in functions of the manifest count.",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "ends_at_once": {
+          "type": "boolean",
+          "description": "True only if every exception that leaves the function ends the program before a destructor or any other code runs. It does not say whether the function throws."
+        },
+        "reasons": {
+          "type": "array",
+          "description": "Empty exactly if ends_at_once is true. Otherwise the nearest reasons, not always all of them.",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/uncaught_reason"
+          }
+        }
+      }
+    },
+    "program_exceptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "program_id",
+        "main_path",
+        "functions"
+      ],
+      "properties": {
+        "program_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "main_path": {
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "type": "string"
+        },
+        "functions": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/uncaught_exception"
+          }
         }
       }
     }

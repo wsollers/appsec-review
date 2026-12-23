@@ -7,7 +7,9 @@ from typing import Any
 
 import pytest
 
+from appsec_review.config import load_config
 from appsec_review.jobs import artifacts as A
+from appsec_review.jobs.job_lean_round_record.job import build_job
 from appsec_review.jobs.job_lean_statement_check.records import QuestionResult, QuestionRow
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
@@ -17,6 +19,7 @@ from appsec_review.lean.determination.identity import Cost, SourceLocation
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.tracing import follow_claim
+from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.lean_determination.examples import (
     PATH,
     Target,
@@ -82,6 +85,13 @@ def saved(root: Path, up: Upstream, previous: Outcome | None = None) -> Outcome:
 def refused(root: Path, up: Upstream, message: str, previous: Outcome | None = None, **settings: Any) -> None:
     with pytest.raises(Exception, match=message):
         record(root, up, previous, **settings)
+
+
+def resumed(root: Path) -> tuple[tuple[str, ...], str | None]:
+    """Why a resume of the only run repeats this job, and the finished attempt it found."""
+    config = load_config(root / "appsec-review.toml")
+    run_root, = (row for row in config.runtime.runs_dir.iterdir() if (row / "jobs").is_dir())
+    return ResumePlanner(config, run_root, (build_job(),), "").accepted(build_job())
 
 
 def test_every_claim_of_a_finished_run_is_in_one_part(tmp_path: Path) -> None:
@@ -216,10 +226,22 @@ def test_a_contract_without_a_model_is_named_and_its_claims_are_kept(tmp_path: P
     assert "Clang ran out of memory" in now.gaps["packet"]
 
 
-def test_a_run_without_any_model_saves_all_claims(tmp_path: Path) -> None:
+def test_a_resume_does_not_repeat_a_saved_round(tmp_path: Path) -> None:
+    made = saved(tmp_path, Upstream(ONE, ALL, (serving(ONE),), failed=(ONE,), unfinished=frozenset({DECIDE})))
+    assert set(made.gaps) == {"packet", DECIDE, "claims"} and not made.run.record.complete
+    assert resumed(tmp_path) == ((), made.folder.parent.resolve().name)
+
+
+def test_a_run_without_any_model_fails_and_starts_again(tmp_path: Path) -> None:
+    refused(tmp_path, Upstream(ONE, ALL, failed=(ONE, serving(ONE))),
+            "no contract got a model, so there is no round to save: packet: Clang ran out of memory")
+    assert resumed(tmp_path) == (("no completed current attempt",), None)
+
+
+def test_an_unanswered_claim_names_its_contract_without_a_model(tmp_path: Path) -> None:
     before = saved(tmp_path, first_run())
-    now = saved(tmp_path, Upstream(TWO, later(*ALL), failed=(TWO, serving(TWO))), before)
-    assert now.rounds == () and set(now.where.values()) == {None}
+    now = saved(tmp_path, Upstream(TWO, later(*ALL), (serving(TWO),), failed=(TWO,)), before)
+    assert now.where["V-1"] is None
     first = now.result("V-1")
     assert first.contract == TWO.contract.ref and first.model is None
     assert first.previous is not None and first.previous.outcome is V.Outcome.CONFIRMED

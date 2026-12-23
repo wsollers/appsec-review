@@ -1,0 +1,17 @@
+{
+  "sources": [
+    "app/src/api.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::handle": "req:Ptr res:Ptr",
+    "(anonymous namespace)::subject": "agg_result:Ptr req:Ptr",
+    "(anonymous namespace)::timeout": "client:Ptr",
+    "main.-unnamed-.operator:3eb3e1665b": "this_:Ptr",
+    "main.-unnamed-.operator:2b2bdfa329": "this_:Ptr x0:Ptr res:Ptr error:Ptr",
+    "(anonymous namespace)::handle::(unnamed)::operator()": "agg_result:Ptr this_:Ptr",
+    "main": ""
+  },
+  "outside": {
+    "getenv": "ptr (ptr)"
+  }
+}
