@@ -64,7 +64,19 @@ from .expressions import (
 )
 from .frame import Code, Frame
 from .library_words import LibraryWords, Thing, number, renamed, under
-from .outside import BROKEN, EXT, READS_SET, Outside, Signature, clause, decidable, encoded, lean_type, only_written
+from .outside import (
+    BROKEN,
+    EXT,
+    READS_SET,
+    Outside,
+    Signature,
+    clause,
+    decidable,
+    encoded,
+    kind_words,
+    lean_type,
+    only_written,
+)
 from .vocabulary import ModelErrorKind
 
 if TYPE_CHECKING:
@@ -329,8 +341,7 @@ class LibraryCall:
 
     def reading(self) -> Iterator[str]:
         name, library = self.symbol, self.words.terms
-        kinds = {"Ptr": "a pointer", "Bool": "a truth value"}
-        taken = [f"{row} ({kinds.get(kind, kind.replace('BitVec ', '') + ' bits')})" for row, kind in self.signature.parameters]
+        taken = [f"{row} ({kind_words(kind)})" for row, kind in self.signature.parameters]
         yield (f"{name} belongs to {library.name} {library.version}, which is described and not modeled. It is called by "
                f"{', '.join(self.callers)}, compiled as {self.signature.compiled}"
                f"{', with arguments ' + ', '.join(taken) if taken else ''}. A compiled type does not tell which integers are signed.")

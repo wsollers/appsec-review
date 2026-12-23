@@ -7,7 +7,7 @@ import re
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.expressions import ExpressionError
+from appsec_review.lean.determination.expressions import ExpressionError, say
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered, fact_question
@@ -235,10 +235,26 @@ def test_function_that_no_assumption_describes_is_named() -> None:
     assert "external:clock" not in refusal.explanation
 
 
-@pytest.mark.parametrize("compiled", ["i32 (ptr, ...)", "void (ptr, i128)", "double (double)", "{ ptr, i64, i8 } (i32)", "{ double, i64 } (i32)"])
+@pytest.mark.parametrize("compiled", ["i32 (ptr, ...)", "void (ptr, i128)", "float (float)", "{ ptr, i64, i8 } (i32)", "{ float, i64 } (i32)"])
 def test_value_without_a_meaning_in_the_language_is_refused(compiled: str) -> None:
     refusal = why(calling("returns", compiled))
     assert refusal.reason is R.PROPERTY_NOT_EXPRESSIBLE and f"recv is compiled as {compiled}" in refusal.explanation
+
+
+def test_doubles_are_compared_by_their_bits_and_read_as_whole_numbers() -> None:
+    row = described("scale", "returns; requires trunc(arg1) < 100; ensures finite(arg1) → result = arg1 ∨ trunc(result) = 0",
+                    "double (double)")
+    text = "\n".join(row.definitions(0))
+    assert "[.fp 64 arg1]" in text and "value' = .fp 64 result'" in text and "∃ result' : (CxxModel.Fp 64)" in text
+    # The fraction of NaN has no value, so a call with it is not covered.
+    assert "((arg1).trunc.isSome = true)" in definition(f"{text}\n\n", "Covered0")
+    assert "the same bits as" in say(row.ensures) and "arg1 (a double)" in " ".join(row.reading())
+
+
+@pytest.mark.parametrize("text", ["arg1 < result", "arg1 + 1 = result", "arg1 = 0", "finite(arg2)", "arg1.toInt = 0"])
+def test_no_other_arithmetic_with_doubles_can_be_written(text: str) -> None:
+    with pytest.raises(ExpressionError):
+        described("scale", f"returns; ensures {text}", "double (double, i32)")
 
 
 def test_each_compiled_type_of_a_function_has_its_own_assumption() -> None:
