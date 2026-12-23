@@ -85,6 +85,8 @@ class Translated:
     code: set[str] = field(default_factory=set)
     #: Whether the function itself does floating-point arithmetic that depends on the rounding mode.
     rounds: bool = False
+    #: The loads that only move a structure into a register: debug location and size.
+    copies: list[tuple[int | None, int]] = field(default_factory=list)
 
 
 class _Tainted(Exception):
@@ -764,6 +766,7 @@ class _Translator:
         al = ins.info.get("align", 1)
         if spec := self.held(ins):
             used = raw(f"[{', '.join(f'({off}, {size})' for off, size in spec.ranges)}]")
+            self.out.copies.append((ins.dbg, spec.size))
             return self.bind(ins.name or "x", "loadHeld", spec.ty, nat(spec.size), used, self.val(p), nat(al), dbg=ins.dbg)
         self.check_coerced(p, ins.ty)
         base = self.val(p)

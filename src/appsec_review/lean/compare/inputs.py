@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from appsec_review.lean.extract.debuginfo import NoTypeInfo, Parameter, parameters, pointee, sizeof, strip
+from appsec_review.lean.extract.held import Held, Registers
 from appsec_review.lean.extract.llir import Function, Layout, Module
 
 from . import floats
@@ -70,6 +71,8 @@ class Case:
         for kind, x, y in self.args:
             if kind == "f":
                 out += ["f", str(y), f"{x:x}"]
+            elif kind == "h":
+                out += ["h", str(x)]
             else:
                 out += ["n"] if kind == "n" else ["i", f"{x:x}"] if kind == "i" else ["p", shown(x), str(y)]
         return " ".join(out)
@@ -126,9 +129,10 @@ class Generator:
 
     def __init__(
         self, module: Module, layout: Layout, fn: Function, related: Sequence[Function], heap: str, seed: int,
-        pointees: Pointees | None = None, unit: str = "",
+        pointees: Pointees | None = None, unit: str = "", registers: Registers = Registers(),
     ) -> None:
         self.m, self.fn, self.heap, self.seed = module, fn, heap, seed
+        self.held = registers.params or (None,) * len(fn.params)
         #: Without these, pointers to functions and objects with virtual functions have no generator.
         #: ``home`` is the unit that the debug types in ``self.m`` come from.
         self.pointees, self.unit, self.home = pointees, unit, unit
@@ -190,7 +194,7 @@ class Generator:
             elif p.role == "part":
                 if p.name not in whole:
                     whole[p.name] = self.object(p.type, 0)
-                slots[i] = self.piece(whole[p.name], p)
+                slots[i] = self.piece(whole[p.name], p, self.held[i])
             else:
                 self.value(p.type, p.name, scope, lambda v, i=i: slots.__setitem__(i, v), 0)
         self.settle(scope)
@@ -202,9 +206,16 @@ class Generator:
             self.scramble()
         return self.case
 
-    def piece(self, buffer: int, p: Parameter) -> tuple[str, Target, int]:
+    def piece(self, buffer: int, p: Parameter, held: Held | None = None) -> tuple[str, Target, int]:
         b = self.case.buffers[buffer]
         b.private = True
+        if held:
+            # Bytes that no member uses have no value, and now and then a member has none either.
+            left = [self.rng.choice(held.members)] if self.rng.random() < 0.2 else []
+            unset = {i for m in left for i in range(m.offset, m.offset + m.size)}
+            used = {i for at, size in held.ranges for i in range(at, at + size)} - unset
+            raw = [b.data[p.offset + i] if i in used else None for i in range(held.size)]
+            return "h", "".join("??" if x is None else f"{x:02x}" for x in raw), 0
         if p.llvm.ty[0] == "ptr":
             to = b.links.get(p.offset)
             return ("p", *to) if to else ("n", 0, 0)

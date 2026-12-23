@@ -85,6 +85,17 @@ extern "C" bool two_tables(unsigned char n) {
 }
 extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
 extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
+struct Answer { bool ok; int n; };
+extern "C" Answer answer(bool ok, int n) { return {ok, n}; }
+extern "C" Answer half_answer(bool ok, signed char n) {
+  Answer a;
+  a.ok = ok;
+  if (n > 0) a.n = n;
+  return a;
+}
+extern "C" int use_half(bool ok, signed char n) { return half_answer(ok, n).n; }
+extern "C" Answer relay(Answer a) { return a; }
+extern "C" int take(Answer a) { return a.ok ? a.n : 0; }
 """
 #: Since C++20 the code of std::string is part of the unit, and a part of std::allocator is missing.
 NEWER = "b.cpp"
@@ -106,9 +117,11 @@ PLACES = ("freed_block", "block_end", "array_end", "two_texts")
 NULL_TEXT = ("order_string", "refuse")
 #: The one reason for which a case of these functions may prove nothing.
 UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
+#: Structures in a register, with three bytes that belong to no member.
+HELD = ("answer", "half_answer", "use_half", "relay", "take")
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
-         NEXT)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline")
+         NEXT, *HELD)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD)
 
 
 @pytest.fixture(scope="module")
@@ -203,6 +216,24 @@ def test_an_undefined_length_of_a_string_is_seen(results: dict[str, Comparison])
     """The memory build cannot see it when std::string comes from the shared library."""
     r = results["length"]
     assert r.mismatches == [] and r.errors["uninitRead"] > 0
+
+
+@pytest.mark.parametrize("name", HELD)
+def test_a_structure_in_a_register_is_compared(results: dict[str, Comparison], name: str) -> None:
+    r = results[name]
+    assert r.tested and r.agreed > sum(r.errors.values())
+
+
+@pytest.mark.parametrize("name", ["use_half", "take"])
+def test_a_member_without_a_value_is_reported_where_it_is_used(results: dict[str, Comparison], name: str) -> None:
+    assert results[name].errors["uninitRead"] > 0
+
+
+def test_returning_a_member_without_a_value_is_no_error_but_is_seen(results: dict[str, Comparison]) -> None:
+    r = results["half_answer"]
+    assert r.errors["uninitRead"] == 0
+    caught = {c.name for c in r.controls if c.detected}
+    assert {"a member without a value gets one in a register", "an unused byte gets a value in a register"} <= caught
 
 
 def test_strings_get_storage_and_move_as_in_a_cpp20_unit(comparer: Comparer) -> None:

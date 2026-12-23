@@ -68,6 +68,7 @@ def argument : P Val := do
   | "f" => let w ← nat; pure (.fp w (.bits (BitVec.ofNat w (hexNat (← tok)))))
   | "p" => let b ← target; pure (.ptr (.loc b (← int)))
   | "n" => pure (.ptr .null)
+  | "h" => pure (.held (decodeBytes (← tok).toList))
   | t => throw s!"unknown argument kind {t}"
 
 structure Case where
@@ -93,6 +94,14 @@ def showPtr : Ptr → String
   | .loc (.glob g) off => s!"p g:{g} {off}"
   | .loc (.code f) off => s!"p f:{f} {off}"
 
+/-- Two characters for each byte. A pointer is only marked here, because its target needs more. -/
+def showBytes (xs : List Byte) (acc : String) : String :=
+  xs.foldl (init := acc) fun out x => match x with
+    | .undef => out ++ "??"
+    | .val v => hex2 v.toNat out
+    | .frag _ _ => out ++ "pp"
+    | .nan n i => out ++ (if i == 0 then s!"n{n}" else "nn")
+
 def showVal : Val → String
   | .unit => "u"
   | .int _ v => "i " ++ String.ofList (Nat.toDigits 16 v.toNat)
@@ -100,16 +109,12 @@ def showVal : Val → String
   | .fp w .nan => s!"f {w} nan"
   | .ptr p => showPtr p
   | .pair a b => showVal a ++ " " ++ showVal b
+  | .held xs => showBytes xs "h "
 
 def showBlock (name kind : String) (b : Block) : String := Id.run do
   let mut out := s!" R {name} {kind} {b.data.size} {if b.live then 1 else 0} "
   if !b.live || b.data.size == 0 then return out ++ "- ]"
-  for x in b.data do
-    out := match x with
-      | .undef => out ++ "??"
-      | .val v => hex2 v.toNat out
-      | .frag _ _ => out ++ "pp"
-      | .nan n i => out ++ (if i == 0 then s!"n{n}" else "nn")
+  out := showBytes b.data.toList out
   for k in [0:b.data.size] do
     if let .frag p 0 := b.data[k]! then
       out := out ++ s!" {k} {(showPtr p).drop 2}"

@@ -97,4 +97,22 @@ def printMore (d : Ptr) (fs : List Libc.Fmt) (dlim : Option Nat) (s : Site) : M 
 def toTextSpaced (t : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (s : Site) : M Unit :=
   StdString.toText t n (.lit [32#8] :: fs) s
 
+/-- Structures whose bytes change on the way into a register. `used` starts with a member. -/
+def heldWith (f : Nat → Byte → Byte) (n : Nat) (used : List (Nat × Nat)) (p : Ptr) (al : Nat) (s : Site) : M (Held n) := do
+  let h ← loadHeld n used p al s
+  pure ⟨Vector.ofFn fun i => f i.val (h.byte i.val)⟩
+
+def loadHeldPlusOne (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
+  heldWith (fun i b => match b with
+    | .val v => if some i = used.head?.map (·.1) then .val (v + 1) else b
+    | _ => b) n used
+
+def isUsed (used : List (Nat × Nat)) (i : Nat) : Bool := used.any fun r => r.1 ≤ i && i < r.1 + r.2
+
+def loadHeldFilled (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
+  heldWith (fun i b => if isUsed used i then b else .val 0) n used
+
+def loadHeldSet (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
+  heldWith (fun i b => if isUsed used i && b == .undef then .val 0 else b) n used
+
 end CxxModel.Wrong
