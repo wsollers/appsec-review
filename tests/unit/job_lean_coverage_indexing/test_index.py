@@ -159,6 +159,36 @@ def test_missing_and_unreadable_input_is_never_no_lean(tmp_path: Path) -> None:
             "job_post_build_security_assessment/build_security", "job_lean_claim_intake/lean_claim_set"} <= missing
 
 
+MODELS, CLAIMS, OLDER = A.LEAN_MODEL_MANIFEST.job, A.LEAN_CLAIM_SET.job, A.LEAN_FINDING_RESULTS.job
+#: Read only if the record that lists them is there, or not at all.
+CONDITIONAL = (A.LEAN_FACT_STATEMENT, A.LEAN_FACT_PROOF, A.LEAN_MAINTENANCE_ROUND, A.DEBUG_SYMBOL_SUMMARY)
+
+
+def test_what_the_runtime_leaves_for_a_failed_job_is_missing_input(tmp_path: Path) -> None:
+    target, crashed = Target(), {artifact.job for artifact in job_module.CONSUMES} - {MODELS, CLAIMS}
+    outcome = run(tmp_path, [*lean(target), *findings(target, (claim(target),))], crashed=crashed)
+
+    assert outcome.rows("functions") and outcome.rows("findings") and not outcome.rows("earlier_jobs")
+    missing = {row["subject"]: row["detail"] for row in outcome.rows("gaps", code="missing_input")}
+    assert {name for name, detail in missing.items() if detail.startswith("its job failed: ")} == {
+        f"{artifact.job}/{artifact.name}" for artifact in job_module.CONSUMES
+        if artifact.job in crashed and artifact not in CONDITIONAL}
+    assert "unreadable_input" not in outcome.codes
+
+
+@pytest.mark.parametrize(("job_id", "part"), ((MODELS, "functions"), (OLDER, "findings")))
+def test_a_run_whose_only_lean_job_failed_is_not_one_without_lean(tmp_path: Path, job_id: str, part: str) -> None:
+    outcome = run(tmp_path, (), crashed=(job_id,))
+    assert outcome.status["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert f"no_{part}_shard" in outcome.index.gap_notes(part)
+    assert any(f"no {part} part" in reason and job_id in reason for reason in outcome.gaps)
+
+
+def test_a_failed_job_without_lean_leaves_the_index_not_applicable(tmp_path: Path) -> None:
+    outcome = run(tmp_path, (), crashed=(A.NORMALIZED_SYMBOLS.job,))
+    assert outcome.status["terminal_status"] == "NOT_APPLICABLE"
+
+
 def test_a_run_without_lean_is_not_applicable(tmp_path: Path) -> None:
     outcome = run(tmp_path, built(tmp_path / "built"))
     assert outcome.status["terminal_status"] == "NOT_APPLICABLE" and outcome.index is None and not outcome.gaps

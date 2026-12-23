@@ -62,7 +62,7 @@ from appsec_review.retrieval import (
     RelationRecord, SourceLocation, index_fingerprint, write_manifest,
 )
 from appsec_review.retrieval.core import RetrievalGap, resolve_context_manifest
-from appsec_review.retrieval.index import load_verified_manifest
+from appsec_review.retrieval.index import _resolve_external_endpoints, load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, tool_input_json
@@ -1485,6 +1485,29 @@ def _build_producer_shard(unit: UnitContext, normalize_unit: str) -> Mapping[str
     builder.add_entity(EntityRecord(artifact_id, indexed_artifact["sha256"],
                                     producer + " evidence", producer,
                                     {"artifact": indexed_artifact, "tool_id": producer}))
+    missing_source_ids: set[str] = set()
+    if sources:
+        candidate_source_ids = tuple(sorted({
+            LogicalIdentity.derive(
+                EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
+                {"path": src_path, "sha256": src_table.sha256},
+            ).value
+            for src_path, src_table in sources.items()
+        }))
+        try:
+            manifest_path, manifest_sha = resolve_context_manifest(unit.job)
+            upstream_doc, _ = load_verified_manifest(unit.job.run_root, manifest_path, manifest_sha)
+            upstream_paths = [
+                (Path(unit.job.run_root).resolve() / str(item["relative_path"])).resolve()
+                for item in upstream_doc.get("indexes", ())
+                if isinstance(item, Mapping) and item.get("relative_path")
+            ]
+            if upstream_paths:
+                missing_source_ids = _resolve_external_endpoints(
+                    upstream_paths, (("observations", candidate_source_ids, shard_id),),
+                )
+        except (ValueError, KeyError, OSError):
+            missing_source_ids = set()
     for record in evidence.get("records", []):
         observation_id = LogicalIdentity.derive(
             EntityKind.TOOL_OBSERVATION, unit.job.source_fingerprint,
@@ -1508,8 +1531,10 @@ def _build_producer_shard(unit: UnitContext, normalize_unit: str) -> Mapping[str
                 start_line=start_line, end_line=end_line, start_column=1, end_column=1,
                 producer_location={"tool": producer, **location_value},
                 mapping_method="producer-line-location", confidence=1.0)
-            source_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
-                                               {"path": location_value["path"], "sha256": source_table.sha256})
+            candidate_sid = LogicalIdentity.derive(EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
+                                                   {"path": location_value["path"], "sha256": source_table.sha256})
+            if candidate_sid.value not in missing_source_ids:
+                source_id = candidate_sid
         builder.add_entity(EntityRecord(
             observation_id, record["evidence_id"], str(record.get("native_rule_id", "observation")),
             " ".join(str(record.get(key) or "") for key in (

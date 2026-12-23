@@ -18,8 +18,8 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.lean.contracts import validate_lean_document
 from appsec_review.lean.determination.bundle import save_bundle
+from appsec_review.lean.determination.reuse import UNFINISHED
 from appsec_review.lean.determination.run_record import SavedRun, save_run
-from appsec_review.lean.determination.vocabulary import UndecidedReason
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 
@@ -32,7 +32,6 @@ PRODUCES = (LEAN_RUN_RECORD, LEAN_ROUND_BUNDLE, LEAN_MAINTENANCE_ROUND, LEAN_NEX
 TOPOLOGY = {"publish": ("round_record",)}
 UNIT_ID = "publish.round_record"
 ROOT = Path(__file__).resolve().parents[4]
-_NOT_WORKED_THROUGH = (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK, UndecidedReason.NOT_REACHED)
 
 
 def _validate_input(context: JobContext, _result: Mapping[str, Any] | None) -> None:
@@ -98,7 +97,7 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
         record, saved.sha256, _located(context, context.output_dir(LEAN_RUN_RECORD)),
         _located(context, context.output_dir(LEAN_ROUND_BUNDLE))))
     results = [item for part in (*made.rounds, made.run.uncovered) for item in part.results]
-    unanswered = sum(row.undecided_reason in _NOT_WORKED_THROUGH for row in results)
+    unanswered = sum(row.undecided_reason in UNFINISHED for row in results)
     gaps = _gaps(made.run, unanswered)
     if record.complete == bool(gaps):
         raise ValueError("the run record and the gaps of this job disagree about whether the run is complete")

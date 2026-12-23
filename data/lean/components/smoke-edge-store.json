@@ -119,8 +119,8 @@
         },
         {
           "precondition_id": "cache-mutex",
-          "statement": "The mutex of the cache is of the default type and free.",
-          "lean_expr": "u32(this_) = 0 ∧ u32(this_ + 16) = 0",
+          "statement": "The mutex of the cache is of the default type.",
+          "lean_expr": "u32(this_ + 16) = 0",
           "assumption_ids": [
             "cache-mutex"
           ]
@@ -186,8 +186,8 @@
         },
         {
           "precondition_id": "cache-mutex",
-          "statement": "The mutex of the cache is of the default type and free.",
-          "lean_expr": "u32(this_) = 0 ∧ u32(this_ + 16) = 0",
+          "statement": "The mutex of the cache is of the default type.",
+          "lean_expr": "u32(this_ + 16) = 0",
           "assumption_ids": [
             "cache-mutex"
           ]
@@ -253,8 +253,8 @@
         },
         {
           "precondition_id": "cache-mutex",
-          "statement": "The mutex of the cache is of the default type and free.",
-          "lean_expr": "u32(this_) = 0 ∧ u32(this_ + 16) = 0",
+          "statement": "The mutex of the cache is of the default type.",
+          "lean_expr": "u32(this_ + 16) = 0",
           "assumption_ids": [
             "cache-mutex"
           ]
@@ -439,8 +439,8 @@
         },
         {
           "precondition_id": "cache-mutex",
-          "statement": "The mutex of the cache is of the default type and free.",
-          "lean_expr": "u32(ptr(this_)) = 0 ∧ u32(ptr(this_) + 16) = 0",
+          "statement": "The mutex of the cache is of the default type.",
+          "lean_expr": "u32(ptr(this_) + 16) = 0",
           "assumption_ids": [
             "cache-mutex"
           ]
@@ -506,8 +506,8 @@
         },
         {
           "precondition_id": "cache-mutex",
-          "statement": "The mutex of the cache is of the default type and free.",
-          "lean_expr": "u32(cache) = 0 ∧ u32(cache + 16) = 0",
+          "statement": "The mutex of the cache is of the default type.",
+          "lean_expr": "u32(cache + 16) = 0",
           "assumption_ids": [
             "cache-mutex"
           ]
@@ -1115,11 +1115,11 @@
     {
       "assumption_id": "cache-mutex",
       "kind": "data_invariant",
-      "statement": "Between calls, the mutex at the start of the object is of the default type and nobody holds it. The constructor makes this true. put, find_slice and evict_prefix have to keep it: each locks the mutex on entry and unlocks it on every way out. The destructor ends it.",
+      "statement": "The mutex at the start of the object is of the default type. The number at offset 16 shows this: it is 0. The constructor makes this true. put, find_slice and evict_prefix have to keep it, because locking and unlocking change the mutex. The destructor ends it.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
-      "lean_expr": "u32(this_) = 0 ∧ u32(this_ + 16) = 0",
+      "lean_expr": "u32(this_ + 16) = 0",
       "origin": "model",
       "source_refs": [
         "src/store.cpp BlobCache::BlobCache",
@@ -1177,11 +1177,11 @@
         "wordings": [
           {
             "function_id": "lookup_with_background_trim:f54eb6c281",
-            "lean_expr": "u32(cache) = 0 ∧ u32(cache + 16) = 0"
+            "lean_expr": "u32(cache + 16) = 0"
           },
           {
             "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
-            "lean_expr": "u32(ptr(this_)) = 0 ∧ u32(ptr(this_) + 16) = 0"
+            "lean_expr": "u32(ptr(this_) + 16) = 0"
           }
         ]
       }
@@ -1913,7 +1913,7 @@
     },
     {
       "subject": "the ring and its counter (g_ring and g_ring_seq)",
-      "reason": "record_ring_sample keeps its state in global variables. No condition can name a global variable, so nothing here says what they hold before a call."
+      "reason": "record_ring_sample keeps its state in global variables. No condition here says what these hold before a call."
     },
     {
       "subject": "the layout of the C++ library's objects",
@@ -1978,12 +1978,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "61c876e152d914ffd1a7b75e5f4ec71364d28fe4d4c84403f45c6f1a36a7d370",
+      "sha256": "9ba55a50a4b69d2cfbafc6f674619e471a02ca8a5b5b9aff19df4d3191f81202",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sha256": "ffbb6cfa0ad963a94ede73104261dd78bb6f95339f721c82d9cc4ce9109263de",
       "sizes": []
     }
   ]

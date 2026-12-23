@@ -37,7 +37,15 @@ def _write_ref(root: Path, rel_path: str, payload: dict) -> dict:
     return {"path": rel_path, "sha256": file_sha256(path), "size_bytes": path.stat().st_size}
 
 
-def _canned_upstream(run_root: Path, target: Path, files_map: dict[str, str], *, source: str, config=None) -> dict[str, str]:
+def _canned_upstream(
+    run_root: Path,
+    target: Path,
+    files_map: dict[str, str],
+    *,
+    source: str,
+    config=None,
+    binary_artifacts: dict[str, bytes] | None = None,
+) -> dict[str, str]:
     target.mkdir(parents=True, exist_ok=True)
     if config is not None:
         JobRunner(config)._bind_configuration(run_root)
@@ -52,6 +60,26 @@ def _canned_upstream(run_root: Path, target: Path, files_map: dict[str, str], *,
             "sha256": hashlib.sha256(raw).hexdigest(),
             "size_bytes": len(raw),
             "language": "C" if rel_path.endswith(".c") else None,
+        })
+    target_artifact_entries = []
+    target_artifact_refs = []
+    for rel_path, raw_bytes in sorted((binary_artifacts or {}).items()):
+        full = target / rel_path
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_bytes(raw_bytes)
+        sha = hashlib.sha256(raw_bytes).hexdigest()
+        stored_rel = f"jobs/job_target_catalog/default/attempt_0001/out/target_artifact_inputs/objects/{sha}"
+        stored = run_root / stored_rel
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_bytes(raw_bytes)
+        target_artifact_refs.append({"path": stored_rel, "sha256": sha, "size_bytes": len(raw_bytes)})
+        target_artifact_entries.append({
+            "schema": "appsec-review/target-artifact-intake/1",
+            "source_fingerprint": source,
+            "target_relative_path": rel_path,
+            "path": stored_rel,
+            "sha256": sha,
+            "size_bytes": len(raw_bytes),
         })
     units = discover_build_units(file_entries)
     for unit in units:
@@ -92,7 +120,11 @@ def _canned_upstream(run_root: Path, target: Path, files_map: dict[str, str], *,
         {"schema": "appsec-review/target-artifact-inputs/1", "source_fingerprint": source, "artifacts": []},
     )
     part = _write_ref(run_root, f"{cat_docs}/repository-partition.json", {
-        "schema": "appsec-review/repository-partition/1", "source_fingerprint": source, "files": file_entries, "gaps": [],
+        "schema": "appsec-review/repository-partition/1",
+        "source_fingerprint": source,
+        "files": file_entries,
+        "target_artifacts": target_artifact_entries,
+        "gaps": [],
     })
     proj = _write_ref(run_root, f"{cat_docs}/projects.json", {
         "schema": "appsec-review/project-catalog/1",
@@ -169,8 +201,11 @@ def _canned_upstream(run_root: Path, target: Path, files_map: dict[str, str], *,
     write_fixture_handoff(run_root, cat_attempt / "handoff.json", {
         "job_id": "job_target_catalog", "source_fingerprint": source,
         "upstream_handoff_sha256": {"job_review_intake": intake_sha},
-        "artifacts": [artifact_inputs, part, proj, comp, builds, comp_db, targets_ref, cat_ref, manifest_ref, *shard_refs],
-        "outputs": {"publish_catalog.publish_handoff": {"artifact": cat_ref, "index_manifest": manifest_ref}},
+        "artifacts": [artifact_inputs, *target_artifact_refs, part, proj, comp, builds, comp_db, targets_ref, cat_ref, manifest_ref, *shard_refs],
+        "outputs": {
+            "repository_discovery.partition_repository": {"artifact": part, "target_artifact_refs": target_artifact_refs},
+            "publish_catalog.publish_handoff": {"artifact": cat_ref, "index_manifest": manifest_ref},
+        },
     })
     cat_sha = accepted_handoff(run_root, "job_target_catalog").sha256
     return {"job_review_intake": intake_sha, "job_target_catalog": cat_sha}
@@ -330,3 +365,43 @@ def test_job_runner_normalizes_legacy_gaps_under_registered_non_strict_contract(
     pub = outcome["result"]["outputs"]["plan_acceptance.publish_handoff"]
     assert any("model is unavailable" in str(g) for g in pub["gaps"])
     assert any("toolchain probe skipped" in str(g) for g in pub["gaps"])
+
+
+def test_index_plan_closes_relations_for_binary_target_artifacts_absent_from_source_shard(tmp_path: Path) -> None:
+    from appsec_review.retrieval.index import load_verified_manifest
+
+    config = _isolated_config(tmp_path)
+    run_id = "2026-11-15-0003"
+    run_root = config.runtime.runs_dir / run_id
+    source = "3" * 64
+    target = tmp_path / "target-jar"
+    files = {
+        "CMakeLists.txt": "project(ddnet)\nadd_executable(ddnet src/main.c)\n",
+        "src/main.c": "int main(void) { return 0; }\n",
+    }
+    jar_rel = "scripts/android/files/gradle/wrapper/gradle-wrapper.jar"
+    upstream = _canned_upstream(
+        run_root,
+        target,
+        files,
+        source=source,
+        config=config,
+        binary_artifacts={jar_rel: b"PK\x03\x04fake-gradle-wrapper-jar"},
+    )
+
+    outcome = JobRunner(config).run(
+        build_job(infer=None),
+        run_id=run_id,
+        target_root=target,
+        source_fingerprint=source,
+        upstream_handoffs=upstream,
+    )
+    assert outcome["status"]["terminal_status"] in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}
+    pub = outcome["result"]["outputs"]["plan_acceptance.publish_handoff"]
+    assert pub["schema"] == PLAN_SCHEMA
+    manifest_ref = pub["index_manifest"]
+    manifest_doc, _ = load_verified_manifest(run_root, run_root / manifest_ref["path"], manifest_ref["sha256"])
+    assert any(idx.get("shard_id") == "target-analysis-plan" for idx in manifest_doc["indexes"])
+    plan_doc = load_accepted_plan(run_root)
+    spotbugs = next(s for s in plan_doc["scanner_selections"] if s["scanner_id"] == "tool-spotbugs")
+    assert any(entry["path"] == jar_rel for entry in spotbugs["scope"])

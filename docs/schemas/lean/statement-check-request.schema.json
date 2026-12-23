@@ -73,7 +73,7 @@
       "items": {
         "type": "string",
         "minLength": 1,
-        "maxLength": 10000,
+        "maxLength": 40000,
         "pattern": "\\S"
       }
     },
@@ -334,7 +334,7 @@
             "null"
           ],
           "minLength": 1,
-          "maxLength": 2000,
+          "maxLength": 8000,
           "pattern": "\\S"
         }
       }

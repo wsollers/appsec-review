@@ -15,6 +15,8 @@ The descriptions of a library name its types and the questions that can be asked
 ``distinct(json(p, n))``  so do any two of the n objects
 ``text(p)``, ``c_text(p)``  the text in the ``std::string``, or the C string, at p. ``has_text(p)`` and
                           ``has_c_text(p)`` say that there is one.
+``string(p)``             a valid ``std::string`` is at p, with its text. It can stand wherever ``json(p)`` can, so a
+                          function of the library can make, change or end one.
 ``size(json)``            how many bytes an object of the type has in the analysed build
 ``each(i, count(p), C)``  C holds for each whole number i from 0 to one less than the count
 
@@ -36,7 +38,9 @@ C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
 _OBJECTS = "CxxObjects"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TAKEN = frozenset({*FACTS, *KEYWORDS, "every", "total", "chained", "if", "format"})
-_OWN = ("at", "inside", "apart", "distinct", "text", "c_text", "has_text", "has_c_text", "size", "each")
+_OWN = ("at", "inside", "apart", "distinct", "text", "c_text", "has_text", "has_c_text", "string", "size", "each")
+# The one type of objects that every library has. The compiled code of the target lays it out in this way.
+_STRING = TypeSize("string", 32, 8)
 # The bytes a value has when the compiled code passes it in registers.
 _REGISTER = {"Ptr": (8, "CxxModel.ptrBytes {0}"),
              **{f"BitVec {8 * size}": (size, f"CxxModel.leBytes {size} {{0}}") for size in (1, 2, 4, 8)}}
@@ -49,6 +53,9 @@ _MEANS = {
             "has no value if one of them is missing or was never set.",
     "c_text": "p points to a zero-terminated string. The text is what comes before the first zero byte.",
     "has_text": "text(p) has a value.",
+    "string": "a std::string as libstdc++ lays it out in 32 bytes. Its text is inside the object if it has at most 15 "
+              "characters, or in a block of its own from operator new with exactly capacity + 1 bytes, which the string "
+              "owns. All characters are set, and a zero byte follows them.",
     "has_c_text": "c_text(p) has a value.",
     "each": "C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
             "whole condition is false. It holds if n is 0.",
@@ -122,11 +129,14 @@ class LibraryWords:
         return next((row for row in (self, *self.beside) if any(item.name == kind for item in row.objects)), None)
 
     def is_object(self, name: str) -> bool:
-        return self._home(name) is not None
+        return name == _STRING.type or self._home(name) is not None
+
+    def layout(self, name: str) -> TypeSize:
+        """Size and alignment of a type of objects, or of one of this library's types of values."""
+        return _STRING if name == _STRING.type else (self._home(name) or self).sizes[name]
 
     def size(self, name: str) -> int:
-        """How many bytes an object of the type has, or a value of one of this library's types."""
-        return (self._home(name) or self).sizes[name].bytes
+        return self.layout(name).bytes
 
     @property
     def readers(self) -> Mapping[str, Callable[[Parser], Term]]:
@@ -139,6 +149,7 @@ class LibraryWords:
                 lambda parser, name=row.name: _refuse(f"{name} is a type of values; write at(p) where a question asks for one"))
         for asked in self.terms.questions:
             rows[asked.name] = lambda parser, asked=asked: self._question(parser, asked)
+        rows["string"] = lambda parser: self._object(parser, "string")
         rows["inside"], rows["apart"], rows["distinct"] = self._inside, self._apart, self._distinct
         for name in ("text", "c_text", "has_text", "has_c_text"):
             rows[name] = lambda parser, name=name: _text(parser, name)
@@ -148,8 +159,8 @@ class LibraryWords:
         return rows
 
     def scope(self, parameters: tuple[tuple[str, str], ...], result: str | None = None,
-              variables: tuple[str, ...] = ()) -> Scope:
-        return Scope(parameters, result, self.readers, variables)
+              variables: tuple[str, ...] = (), functions: tuple[str, ...] = ()) -> Scope:
+        return Scope(parameters, result, self.readers, variables, functions)
 
     # Reading
 
@@ -246,11 +257,14 @@ class LibraryWords:
                 parser.want(parser.implication(), N) if row.type == "number" else
                 parser.want(parser.implication(), Sort.TEXT) if row.type == "text" else self._value(parser, row.type))
         parser.need(")")
-        return self.question(asked, tuple(args), parser.before)
+        term = self.question(asked, tuple(args), parser.before)
+        return parser.read(term, "BitVec 64") if term.sort is Sort.BITS else term
 
     # Building
 
     def _own(self, thing: Thing, at: str = "{m}") -> str:
+        if thing.kind == _STRING.type:
+            return f"{_OBJECTS}.string {at}"
         return f"{(self._home(thing.kind) or self).variable}.{thing.kind}' {at}"
 
     def _list(self, thing: Thing, first: int, at: str = "{m}") -> str:
@@ -277,14 +291,15 @@ class LibraryWords:
                 f"the {thing.kind} at {{{first}}}")
 
     def valid(self, thing: Thing, before: bool = True) -> Term:
-        known = next(row for row in (self._home(thing.kind) or self).objects if row.name == thing.kind)
+        home = self._home(thing.kind)
+        means = _MEANS["string"] if home is None else next(row.meaning for row in home.objects if row.name == thing.kind)
         if thing.several:
             text = f"({_OBJECTS}.valid {{0}} {{1}} {self.size(thing.kind)} ({self._own(thing)}) = true)"
             words = f"{{0}} points to {{1}} valid {thing.kind} objects in a row"
         else:
             text, words = f"(({self._own(thing)} {{0}}).isSome = true)", f"{{0}} points to a valid {thing.kind}"
         return Term("fact", C, thing.args, name=thing.kind, before=before, meaning=Fact(
-            (P, N)[:len(thing.args)], C, text, words, known.meaning))
+            (P, N)[:len(thing.args)], C, text, words, means))
 
     def inside(self, outer: Thing, inner: Thing, before: bool = True) -> Term:
         return Term("fact", C, (*outer.args, *inner.args), name="inside", before=before, meaning=Fact(
@@ -362,8 +377,9 @@ class LibraryWords:
             gives, text, kind = Sort.CHOICE, f"({value})", f"{self.module}.{asked.name}_answer'"
         elif asked.result is AnswerKind.NUMBER:
             gives, text, low = N, f"(({value} : Nat) : Int)", 0
-        elif asked.result is AnswerKind.POINTER:
-            gives, text = P, f"({value})"
+        elif asked.result is not AnswerKind.TRUTH:
+            gives = {AnswerKind.POINTER: P, AnswerKind.BITS: Sort.BITS, AnswerKind.DOUBLE: Sort.REAL}[asked.result]
+            text = f"({value})"
         shown = ", ".join(f"{{{number}}}" for number in range(len(args)))
         return Term("fact", gives, args, name=asked.name, before=before, low=low, meaning=Fact(
             tuple(row.sort for row in args), gives, text, f"{asked.name}({shown})", asked.meaning,
@@ -456,6 +472,11 @@ class LibraryWords:
 def meanings(term: Term) -> Iterator[Fact]:
     """What each word of a library in the condition stands for, the words that every library has included."""
     return (row.meaning for row in term.walk() if row.meaning is not None)
+
+
+def needs_objects(terms: Iterable[Term]) -> bool:
+    """Whether the Lean text of a condition uses the definitions that every library shares."""
+    return any(f"{_OBJECTS}." in text for term in terms for row in meanings(term) for text in (row.lean, row.defined))
 
 
 def shared_glossary(terms: Iterable[Term]) -> tuple[str, ...]:

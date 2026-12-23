@@ -455,7 +455,7 @@ def misfiled_state(function_ids: Iterable[str], contract: ComponentContract,
             scope = scope_with(described_libraries(contract.libraries), tuple(
                 (row.name, row.lean_type.removeprefix("CxxModel.").strip()) for row in function.parameters
                 if (row.name, row.lean_type) not in (("ext", "Ext"), ("fuel", "Nat"))),
-                variables=tuple(row.name for row in function.variables))
+                variables=tuple(row.name for row in function.variables), functions=manifest.function_names)
         except ExpressionError:
             continue
         for row in scoped.required:

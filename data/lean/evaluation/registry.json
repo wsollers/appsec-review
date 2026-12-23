@@ -106,9 +106,41 @@
       "commit": "3e7054630bd8519c8487fc946ad7babdaf3f2b2c"
     },
     {
+      "commit": "8506d3fe918cb15f535c51a5d3db9f1529c76607"
+    },
+    {
+      "commit": "b263a9e40aa47d0d52bd58a636078ca2c7bb7f4a"
+    },
+    {
+      "commit": "fa792e492555428aa9729f520152a3ed7b1b2b67"
+    },
+    {
+      "commit": "832f97e927671a0e703b27576f439b24ed819c14"
+    },
+    {
+      "commit": "f150c89013de944fe64c551aa83af8afb135864a"
+    },
+    {
       "commit": null,
       "target": "ddnet",
       "still_missing": "the fix for job_project_build, which can't handle DDNet's build files yet"
+    },
+    {
+      "commit": null,
+      "target": "appsec-review-smoke-cpp",
+      "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"
+    },
+    {
+      "commit": null,
+      "still_missing": "the model generator's fix for characters of a std::string that were never set"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix for the limit on the length of an output"
+    },
+    {
+      "commit": null,
+      "still_missing": "the record of the kind of failure given to a finding without a rule"
     }
   ],
   "exposures": [

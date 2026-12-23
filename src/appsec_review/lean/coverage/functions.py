@@ -8,7 +8,7 @@ from typing import Any
 
 from appsec_review.jobs.artifacts import LEAN_COMPONENT_CONTRACT, LEAN_MODEL_GENERATION_TOOL_IO, LEAN_MODEL_MANIFEST
 from appsec_review.lean.determination._fields import plain
-from appsec_review.lean.determination.component import ContractFunction, FormalRole
+from appsec_review.lean.determination.component import ContractFunction
 from appsec_review.lean.determination.inventory import FunctionFingerprint
 from appsec_review.lean.determination.libraries import bundled_library
 from appsec_review.lean.determination.model import BoundaryFunction, ModelFunction, assumption_index
@@ -219,7 +219,7 @@ def _assumption_rows(components: Iterable[Component], models: Sequence[Row]) -> 
                 "guarantor": row.guarantor.value, "guarantor_detail": row.guarantor_detail,
                 "formal_role": row.formal_role.value, "lean_expr": row.lean_expr, "origin": row.origin.value,
                 "source_refs": list(row.source_refs), "about": plain(row.describes), "keepers": plain(row.keepers),
-                "a_change_would_be_noticed": row.pinned, "text_sha256": row.text_sha256,
+                "a_change_would_be_noticed": row.pinned or row.searched, "text_sha256": row.text_sha256,
                 "sources": [(component.contract if name in written else component.manifest).source],
             })
         for model in models:
@@ -230,8 +230,7 @@ def _assumption_rows(components: Iterable[Component], models: Sequence[Row]) -> 
             own = set(manifest.function(model["function_id"]).assumption_ids)
             for name in model["assumption_ids"]:
                 how = ("precondition" if name in conditions else "own_model" if name in own else
-                       "whole_component" if name in index and index[name].formal_role is FormalRole.AMBIENT
-                       and name in written else "called_function")
+                       "whole_component" if name in contract.always_used else "called_function")
                 uses.append({"component": component.key, "assumption_id": name, "user_kind": "function",
                              "user_id": model["function_id"], "function_key": model["function_key"], "how": how,
                              "sources": component.sources})

@@ -86,6 +86,8 @@ LENGTHS = {
     "Libc.memcmp": {0: 2, 1: 2},
     "Libc.bcmp": {0: 2, 1: 2},
     "Libc.snprintf": {0: 1},
+    "Libc.strncat": {1: 2},
+    "Libc.strncmp": {0: 2, 1: 2},
     "Zlib.crc32": {1: 2},
     "StdString.appendN": {1: 2},
     "StdString.assignN": {1: 2},
@@ -94,12 +96,16 @@ LENGTHS = {
 }
 #: Bytes that a rule for std::string uses at the pointer to its object.
 OBJECTS = {"setData": 8, "createAt": 8}
+#: The bytes of a tree node that the rules for std::map use, in front of its value.
+NODE = 32
+#: Bytes that a rule for an exception class uses at the pointer to its object.
+EXCEPTIONS = {"Exn.runtimeError": 16, "Exn.dropRuntimeError": 16}
 #: Intrinsics that access nothing through their arguments.
-HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap", "expect"}
-UNREAD = {"Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
+HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap", "expect", "eh"}
+UNREAD = {"Exn.beginCatch", "Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
 FRESH = {"Libc.malloc": 0, "Libc.opNew": 0, "Libc.cxaAllocate": 0, "Libc.calloc": None, "Libc.realloc": None, "StdString.createAt": None}
 #: Rules that return a pointer into the text of a string, and how far from its start.
-TEXT = {"data": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
+TEXT = {"data": 0, "view": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
 
 Path = tuple[tuple[str, float, float], ...]
 #: A register, or an address that is known without running the code.
@@ -253,6 +259,11 @@ class _Reader:
         if ins.op == "lshr" and 0 < constant < width:
             return 0, (1 << (width - constant)) - 1
         return -inf, inf
+
+    def length(self, v: Value) -> float:
+        """The largest number of bytes that ``v`` can stand for. A library reads it without a sign."""
+        low, high = self.span(v)
+        return high if low >= 0 else inf
 
     # -- addresses
 
@@ -488,7 +499,7 @@ class _Reader:
     def intrinsic(self, name: str, ins: Instr, a: list[Value], result: str | None) -> None:
         kind = name.split(".")[1]
         if kind in ("memcpy", "memmove", "memset"):
-            n = self.span(a[2])[1]
+            n = self.length(a[2])
             for v in a[:1] if kind == "memset" else a[:2]:
                 self.library_access(v, n, ins.dbg)
             return
@@ -506,26 +517,53 @@ class _Reader:
         n = n if left is None else min(n, left)
         self.add("touch", self.seen_as(v, self.operand(v), None, n), size=n, kind="library_call", dbg=dbg)
 
+    def tree(self, ins: Instr, a: list[Value], result: str | None) -> None:
+        """A rule for the tree under std::map. It reads and writes the nodes that it is given and those that
+        they lead to, may store the address of each, and returns one of them."""
+        nodes: list[Operand] = []
+        for v in (v for v in a if v.ty == ("ptr",)):
+            self.library_access(v, NODE, ins.dbg)
+            nodes.append(name := f"node{len(self.steps)}")
+            self.add("move", self.operand(v), dst=name, path=(("part", NODE, 0),))
+        near = f"node{len(self.steps)}"
+        self.add("take", dst=near, kind="memory")
+        self.add("touch", near, size=NODE, kind="library_call", dbg=ins.dbg)
+        for x in nodes:
+            self.add("put", x, kind="memory")
+        if result is not None:
+            self.add("join", *nodes, near, dst=result)
+
     def rule(self, rule: contracts.Contract, ins: Instr, a: list[Value], result: str | None) -> None:
         op = rule.op
         kind, _, short = op.partition(".")
+        if kind == "StdTree":
+            self.tree(ins, a, result)
+            return
         lengths = LENGTHS.get(op, {})
         for i, v in enumerate(a):
             code = rule.args[i] if i < len(rule.args) else "f" if rule.args.endswith("f") else "-"
             if v.ty[0] != "ptr" or code == "-" or op in UNREAD:
                 continue
-            if code == "p" and kind == "StdString" and short != "copyChars" and not (short == "setData" and i == 1):
+            if i == 0 and op in EXCEPTIONS:
+                self.add("touch", self.operand(v), size=EXCEPTIONS[op], kind="library_call", dbg=ins.dbg)
+            elif code == "p" and kind == "StdString" and short != "copyChars" and not (short == "setData" and i == 1):
                 self.add("touch", self.operand(v), size=OBJECTS.get(short, STRING), kind="library_call", dbg=ins.dbg)
             elif short == "setData":
                 self.add("put", self.operand(v), kind="text")
             else:
+                self.library_access(v, self.length(a[lengths[i]]) if i in lengths else inf, ins.dbg)
                 self.library_access(v, self.span(a[lengths[i]])[1] if i in lengths else inf, ins.dbg)
+        if op == "Exn.endCatch":
+            this = self.library.translated(self.key)
+            assert isinstance(this, Translated)
+            for body in this.releases.values():
+                self.add("call", whole(inf), dbg=ins.dbg, target=self.library.canonical(body))
         if result is None:
             return
         first = self.operand(a[0]) if a and a[0].ty[0] == "ptr" else UNKNOWN
         if op in FRESH:
             size = FRESH[op]
-            self.add("give", whole(self.span(a[size])[1] if size is not None else inf), dst=result)
+            self.add("give", whole(self.length(a[size]) if size is not None else inf), dst=result)
         elif kind == "StdString" and short in TEXT:
             low, high = self.span(a[1]) if short == "index" else (0, TEXT[short])
             low, high = max(low, 0), min(high, TEXT[short])
@@ -536,7 +574,7 @@ class _Reader:
         elif op == "Libc.strchr":
             left = self.t.member_limit(self.plain(a[0]))
             self.add("move", first, dst=result, path=(("move", 0, inf if left is None else left - 1),))
-        elif kind == "StdString" or op == "Libc.strcpy":
+        elif kind == "StdString" or op in ("Libc.strcpy", "Libc.strncat", "Exn.beginCatch"):
             self.add("join", first, dst=result)
         else:
             self.add("give", UNKNOWN, dst=result)

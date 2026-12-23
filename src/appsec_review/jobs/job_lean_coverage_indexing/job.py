@@ -88,7 +88,7 @@ class _Index:
         self.gaps: list[dict[str, Any]] = []
 
     def write(self, name: str, build: Callable[[Inputs], Any]) -> Any:
-        inputs = Inputs(self.context.inputs, self.context.run_root)
+        inputs = Inputs(self.context.inputs, self.context.run_root, self._failed)
         try:
             built = build(inputs)
             rows = built.rows if isinstance(built, FunctionPart) else built
@@ -96,6 +96,9 @@ class _Index:
                 self.shards.append(write_shard(self.context.output_dir(LEAN_COVERAGE_INDEX), name, rows,
                                                target_snapshot=self.snapshot))
                 self.parts[name] = rows
+            elif inputs.failed_jobs:
+                failed = ", ".join(sorted(inputs.failed_jobs))
+                self.failures[name] = f"no Lean record could be read, and these jobs failed: {failed}"
             elif any(row["code"] == "unreadable_input" for row in inputs.gaps):
                 self.failures[name] = "every Lean record of this part is unreadable"
         except Exception as error:  # noqa: BLE001 - see the class
@@ -106,6 +109,14 @@ class _Index:
         if name in self.parts or name in self.failures:
             self._input_gaps(name, inputs)
         return built
+
+    def _failed(self, job_id: str) -> bool:
+        """What the runtime leaves for a failed job need not match the artifact's pattern. The job's gaps say it too."""
+        try:
+            return any("degraded to COMPLETED_WITH_GAPS after retry fault" in gap.reason
+                       for _instance, gap in self.context.iter_upstream_gaps(job_id))
+        except (OSError, ValueError):
+            return False
 
     def _input_gaps(self, name: str, inputs: Inputs) -> None:
         """One gap for each kind. The index has every single one."""

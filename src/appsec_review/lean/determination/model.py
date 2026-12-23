@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
 from ._fields import Document, Fields, optional_field, unique_by
-from .component import ComponentContract, ExternalAssumption
+from .component import ComponentContract, ExternalAssumption, limit_problems
 from .identity import (
     Cost,
     Dependency,
@@ -25,7 +25,9 @@ from .identity import (
     read_tool,
     symbol_key,
 )
+from .expressions import function_names
 from .outside import ends_program
+from .searching import ProgramSearch
 from .vocabulary import (
     BoundarySource,
     CorrespondenceLevel,
@@ -515,6 +517,27 @@ class LinkedLibrary:
 
 
 @dataclass(frozen=True, slots=True)
+class NamedFunction:
+    """A function that a condition of the contract names with ``is_function(p, "name")``.
+
+    ``name`` is how the models call its address: its linkage name, followed by ``@`` and its unit if only that
+    unit can call it. ``keys`` are its rows in the inventory. There are none if the build only declares it.
+    """
+
+    name: str
+    keys: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> NamedFunction:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 5000), read.keys("keys"))
+        read.done()
+        if function_names(f'"{result.name}"') != (result.name,):
+            raise ValueError(f"{where}.name must have no spaces, quotation marks or backslashes")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class UncaughtReason:
     """One thing above a function that could keep an exception from ending the program at once."""
 
@@ -655,6 +678,9 @@ class ModelManifest(Document):
     ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
     ``uncaught_exceptions`` has a row for each program of the contract. ``variable_starts`` has one for each
     variable of a model that is not constant, and for those that the contents of another row lead to.
+    ``named_functions`` are the only functions whose address a condition or statement may name.
+    ``searches`` has a row for each program when some condition of the contract is about names that no
+    program uses.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -676,7 +702,9 @@ class ModelManifest(Document):
     boundary_functions: tuple[BoundaryFunction, ...] = optional_field(())
     linked_libraries: tuple[LinkedLibrary, ...] = optional_field(())
     uncaught_exceptions: tuple[ProgramExceptions, ...] = optional_field(())
+    named_functions: tuple[NamedFunction, ...] = optional_field(())
     variable_starts: tuple[VariableStart, ...] = optional_field(())
+    searches: tuple[ProgramSearch, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -694,7 +722,9 @@ class ModelManifest(Document):
             read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
             read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
             read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),
+            read.optional("named_functions", lambda name: read.items(name, NamedFunction.from_mapping)) or (),
             read.optional("variable_starts", lambda name: read.items(name, VariableStart.from_mapping, limit=100_000)) or (),
+            read.optional("searches", lambda name: read.items(name, ProgramSearch.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
@@ -703,7 +733,9 @@ class ModelManifest(Document):
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
         unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
+        unique_by(result.searches, lambda row: row.program_id, "manifest.searches")
         unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
+        unique_by(result.named_functions, lambda row: row.name, "manifest.named_functions")
         _check_starts(result)
         linked: set[str] = set()
         for library in result.linked_libraries:
@@ -722,6 +754,11 @@ class ModelManifest(Document):
     @property
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.manifest_id, self)
+
+    @property
+    def function_names(self) -> tuple[str, ...]:
+        """The names that ``is_function(...)`` can have."""
+        return tuple(row.name for row in self.named_functions)
 
     def function(self, function_id: str) -> ModelFunction | None:
         return next((row for row in self.functions if row.function_id == function_id), None)
@@ -787,9 +824,11 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
                     for row in contract.functions if row.linkage_name in boundary
                     or (found := manifest.function(row.function_id)) is not None and found.key in boundary)
     unused = {row.assumption_id for row in manifest.generated_assumptions} - {
-        item for row in manifest.functions for item in row.assumption_ids}
+        item for rows in (manifest.functions, manifest.generated_assumptions) for row in rows
+        for item in (row.assumption_ids if isinstance(row, ModelFunction) else row.limits)}
     problems.extend(f"no function names the generated assumption {item}" for item in sorted(unused))
     known = assumption_index(contract, manifest)
+    problems.extend(limit_problems(known))
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
     ending = {row.assumption_id for row in manifest.generated_assumptions if ends_program(row.statement)}
@@ -805,6 +844,8 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
         problems.extend(f"uncaught exceptions in {program.program_id} name unknown {item}"
                         for row in program.functions for item in (row.function_id, *row.assumption_ids)
                         if item is not None and item not in listed and item not in known)
+    problems.extend(f"names were searched in {row.program_id}, which is not a program of the contract"
+                    for row in manifest.searches if programs.get(row.program_id) != row.main_path)
     problems.extend(f"the contract names library {row.library_id} without its terms, so its descriptions are missing"
                     for row in contract.libraries if row.terms is None)
     return tuple(problems)

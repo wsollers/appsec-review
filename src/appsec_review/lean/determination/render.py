@@ -60,6 +60,7 @@ from .component import ComponentContract, ExternalAssumption, Precondition
 from .expressions import (
     AFTER,
     BEFORE,
+    DOUBLE,
     ERRNO,
     KEYWORDS,
     MEM,
@@ -100,8 +101,8 @@ from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .libraries import outside_id, without_type
 from .library_calls import LibraryCall
-from .library_module import LibraryModule, described_libraries, lean_modules, scope_with
-from .library_words import shared_glossary
+from .library_module import OBJECTS, LibraryModule, described_libraries, lean_modules, scope_with
+from .library_words import needs_objects, shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
@@ -414,7 +415,7 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
         known = (*parameters, (named, "Ptr"))
     try:
         libraries = described_libraries(contract.libraries)
-        own, before, after = (scope_with(libraries, *row, variables=variables)
+        own, before, after = (scope_with(libraries, *row, variables=variables, functions=manifest.function_names)
                               for row in ((parameters,), (known,), (known, result)))
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
@@ -499,6 +500,8 @@ def _signature(function: ModelFunction,
         if any(len(value_types(kind)) != 1 for _, kind in parameters):
             raise ExpressionError("a parameter has no single value")
         value_types(function.result_type or "")
+        if DOUBLE in (*(kind for _, kind in parameters), *value_types(function.result_type or "")):
+            raise ExpressionError(f"values of type CxxModel.{DOUBLE} are not supported")
     except ExpressionError as error:
         raise broken(f"cannot be used: {error}") from error
     result = str(function.result_type).replace("CxxModel.", "").strip()
@@ -550,7 +553,7 @@ def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumpt
     for row in libraries:
         if assumption.library is not None and row.words.library_id == assumption.library.library_id:
             return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words, variables, code)
-    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code)
+    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code, manifest.function_names)
 
 
 def _behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], manifest: ModelManifest) -> Code:
@@ -687,13 +690,14 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     shared = shared_modules(*_blocks(questions, "@"))
     imports = tuple(dict.fromkeys((
         "CxxModel", *(row for row, _ in shared), *(row.module for row in questions),
-        *(row.name for item in questions for row in item.libraries))))
+        *((OBJECTS,) if _only_shared(questions) else ()), *(row.name for item in questions for row in item.libraries))))
     text = _source(questions, "@", imports)
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
-        statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports),
-                                  (*(StatementModule(*row) for row in shared), *lean_modules(_libraries(questions))))
+        statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports), (
+            *(StatementModule(*row) for row in shared),
+            *lean_modules(_libraries(questions), shared=_only_shared(questions))))
         if len(with_definitions(statement)) > LONGEST:
             raise ValueError("it is too long to be read by the independent check")
         return statement
@@ -704,6 +708,11 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
 
 def _libraries(questions: Iterable[Question]) -> tuple[LibraryModule, ...]:
     return tuple({row.name: row for question in questions for row in question.libraries}.values())
+
+
+def _only_shared(questions: tuple[Question, ...]) -> bool:
+    """Whether a condition uses a word such as ``string(p)``, which every library has, and none of a single library."""
+    return not _libraries(questions) and needs_objects(term for question in questions for term in _terms(question))
 
 
 def _terms(question: Question) -> tuple[Term, ...]:
