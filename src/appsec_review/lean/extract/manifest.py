@@ -759,7 +759,8 @@ class _Builder:
         out: list[tuple[str, int, int] | None] = []
         for ref in self.library.module(definition).sites:
             found = module.location(ref) if ref is not None else None
-            out.append((self.origins.locate(found[0])[0], found[1], found[2]) if found and found[0] else None)
+            path = self.origins.locate(posixpath.normpath(found[0]))[0] if found and found[0] else None
+            out.append((path, found[1], found[2]) if found and path else None)
         return tuple(out)
 
 
