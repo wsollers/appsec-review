@@ -209,8 +209,10 @@ class _Asking:
 
     def assumptions(self, relied: tuple[str, ...], others: Mapping[str, Code]) -> None:
         code = self._component.code
+        known = assumption_index(code.contract, code.manifest)
         for name in relied:
-            self._add(CheckSubject.ASSUMPTION, name, partial(about_assumption, code, name, others))
+            if name not in known or not known[name].searched:
+                self._add(CheckSubject.ASSUMPTION, name, partial(about_assumption, code, name, others))
         for row in kinds_to_check(relied, code.contract):
             self._add(CheckSubject.ASSUMPTION_KIND, row.assumption_id, partial(about_kind, code, row.assumption_id))
 

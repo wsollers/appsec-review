@@ -114,6 +114,14 @@
       "items": {
         "$ref": "#/$defs/program_exceptions"
       }
+    },
+    "searches": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/program_search"
+      },
+      "description": "For each program of the contract, where it uses the names that some assumption rules out. Absent when no assumption does."
     }
   },
   "$defs": {
@@ -352,7 +360,8 @@
             "environment",
             "concurrency",
             "data_invariant",
-            "model_abstraction"
+            "model_abstraction",
+            "program_code"
           ]
         },
         "statement": {
@@ -473,6 +482,24 @@
         "ends_by_exception": {
           "type": "boolean",
           "description": "The description leaves out calls that throw, because an exception that nothing catches ends the program."
+        },
+        "limits": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "description": "Assumptions that the description takes for granted. Only decisions that use the description rest on them."
+        },
+        "not_used": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/unused_name"
+          },
+          "description": "For program_code only: what no program of the contract uses."
         }
       }
     },
@@ -1524,6 +1551,159 @@
         },
         "constant": {
           "type": "boolean"
+        }
+      }
+    },
+    "unused_name": {
+      "type": "object",
+      "description": "A function or variable by its linkage name. Any use in the program's own code counts, and any use in a library it links apart from the builds in except.",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "except": {
+          "type": "array",
+          "maxItems": 64,
+          "description": "Builds of libraries whose use somebody inspected.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "library",
+              "sha256",
+              "why"
+            ],
+            "properties": {
+              "library": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "\\S"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "why": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
+              }
+            }
+          }
+        }
+      }
+    },
+    "name_use": {
+      "type": "object",
+      "description": "user is a function, a variable whose first contents have the name, or the file of a linked library.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "user",
+        "source_path",
+        "line",
+        "library_sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "user": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "library_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "program_search": {
+      "type": "object",
+      "description": "missing says which parts of the program could not be read.",
+      "additionalProperties": false,
+      "required": [
+        "program_id",
+        "main_path",
+        "names",
+        "uses",
+        "missing"
+      ],
+      "properties": {
+        "program_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "main_path": {
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "type": "string"
+        },
+        "names": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+          }
+        },
+        "uses": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/name_use"
+          }
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
         }
       }
     }

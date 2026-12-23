@@ -72,6 +72,14 @@
       "items": {
         "$ref": "#/$defs/library_function"
       }
+    },
+    "limits": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/$defs/library_limit"
+      },
+      "description": "Exactly the limits that some description names. Each becomes an assumption of its own."
     }
   },
   "$defs": {
@@ -327,6 +335,98 @@
         "ends_by_exception": {
           "type": "boolean",
           "description": "The description leaves out calls that throw, because an exception that nothing catches ends the program."
+        },
+        "limits": {
+          "type": "array",
+          "description": "The limits that the description takes for granted.",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          }
+        }
+      }
+    },
+    "unused_name": {
+      "type": "object",
+      "description": "A function or variable by its linkage name. Any use in the program's own code counts, and any use in a library it links apart from the builds in except.",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+        },
+        "except": {
+          "type": "array",
+          "maxItems": 64,
+          "description": "Builds of libraries whose use somebody inspected.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "library",
+              "sha256",
+              "why"
+            ],
+            "properties": {
+              "library": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "\\S"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "why": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "pattern": "\\S"
+              }
+            }
+          }
+        }
+      }
+    },
+    "library_limit": {
+      "type": "object",
+      "description": "Something that descriptions take for granted and no expression about one call can state. With names in not_used, a search of the whole program decides it. Without, it is about the installation, and the independent check is asked.",
+      "additionalProperties": false,
+      "required": [
+        "limit_id",
+        "statement",
+        "documentation",
+        "not_used"
+      ],
+      "properties": {
+        "limit_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "documentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "not_used": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/unused_name"
+          }
         }
       }
     }

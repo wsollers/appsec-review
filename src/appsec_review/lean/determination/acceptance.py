@@ -32,6 +32,7 @@ from .dependencies import (
     proposition_dependencies,
     questions,
     rests_on_callers,
+    searched_for,
 )
 from .facts import entry_problems, misfiled_state, relying_on_facts
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
@@ -54,6 +55,7 @@ from .result import (
     SensitivityCheck,
     SharedPart,
 )
+from .searching import why_not_met
 from .statement_check import has_known_caller, input_limits_sha256, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled, why_may_wait
@@ -168,9 +170,12 @@ def _callers(assumption: ExternalAssumption, ground: Grounds, state: DecisionSta
 
 def _support(assumption: ExternalAssumption, ground: Grounds,
              state: DecisionState) -> tuple[AssumptionSupport, tuple[str, ...]]:
-    """Whether this was proved, is judged from the target's own code, or is about something outside it."""
+    """Whether this was proved or searched for, is judged from the target's own code, or is about something outside it."""
     judged, name = AssumptionSupport.JUDGED, assumption.assumption_id
     kinds, graph = {row.kind for row in assumption.describes}, state.graph
+    if assumption.searched:
+        unmet = why_not_met(assumption, state.contract, state.manifest.searches)
+        return AssumptionSupport.ASSUMED if unmet else AssumptionSupport.SEARCHED, ()
     if assumption.internal:
         return AssumptionSupport.PROVED if name in ground.proved else judged, ()
     if assumption.kind is AssumptionKind.CALLER_OBLIGATION or not kinds.isdisjoint(_CALLERS):
@@ -337,7 +342,8 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in entry_problems(
         proposition.stated_functions, proposition.property.template, proposition.assumption_ids,
         state.contract, state.manifest, state.graph, state.others))
-    found.extend(Obstacle(R.ASSUMPTION_UNCONFIRMED, name, text) for name, text in _may_be_caught(ground, state))
+    found.extend(Obstacle(R.ASSUMPTION_UNCONFIRMED, name, text)
+                 for name, text in (*_limits_not_met(ground, state), *_may_be_caught(ground, state)))
     for part in ground.parts:
         found.extend(_shared_obstacles(part))
     found.extend(_left_out_stops(claim, proposition, ground, state))
@@ -419,6 +425,16 @@ def _not_shown_possible(proposition: FrozenProposition, ground: Grounds,
             yield name, f"nothing shows that a library can behave as everything said about {name} requires"
 
 
+def _limits_not_met(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
+    """Conditions about the programs that the search of them does not confirm. Unknown counts as no."""
+    known = assumption_index(state.contract, state.manifest)
+    for row in searched_for(ground, state):
+        name = row.assumption_id
+        users = ", ".join(item for item in ground.assumption_ids if item in known and name in known[item].limits)
+        for text in why_not_met(row, state.contract, state.manifest.searches):
+            yield name, f"{name} is not shown to hold{f' for {users}' if users else ''}: {text}"
+
+
 def _may_be_caught(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
     """Descriptions that leave out exceptions although one may not end every program. Unknown counts as no."""
     for name in leaves_out_exceptions(ground, state):
@@ -467,7 +483,7 @@ def _shared_obstacles(part: Part) -> Iterable[Obstacle]:
               for name, text in misfiled_state(ground.stated, state.contract, state.manifest)]
     texts += [f"function {item} has no correspondence evidence" for item in ground.functions
               if correspondence_use(item, state).level is CorrespondenceLevel.NONE]
-    texts += [text for _, text in _may_be_caught(ground, state)]
+    texts += [text for _, text in (*_limits_not_met(ground, state), *_may_be_caught(ground, state))]
     for text in texts:
         yield Obstacle(reason, part.facts[0], f"{where}, whose functions keep {', '.join(part.facts)}: {text}")
 

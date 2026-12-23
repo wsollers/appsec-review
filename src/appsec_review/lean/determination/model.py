@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
 from ._fields import Document, Fields, optional_field, unique_by
-from .component import ComponentContract, ExternalAssumption
+from .component import ComponentContract, ExternalAssumption, limit_problems
 from .identity import (
     Cost,
     Dependency,
@@ -26,6 +26,7 @@ from .identity import (
     symbol_key,
 )
 from .outside import ends_program
+from .searching import ProgramSearch
 from .vocabulary import (
     BoundarySource,
     CorrespondenceLevel,
@@ -573,7 +574,8 @@ class ModelManifest(Document):
     """What one translator run produced for one contract, snapshot and build.
 
     ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
-    ``uncaught_exceptions`` has a row for each program of the contract.
+    ``uncaught_exceptions`` has a row for each program of the contract, and so has ``searches`` when some
+    condition of the contract is about names that no program uses.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -595,6 +597,7 @@ class ModelManifest(Document):
     boundary_functions: tuple[BoundaryFunction, ...] = optional_field(())
     linked_libraries: tuple[LinkedLibrary, ...] = optional_field(())
     uncaught_exceptions: tuple[ProgramExceptions, ...] = optional_field(())
+    searches: tuple[ProgramSearch, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -612,6 +615,7 @@ class ModelManifest(Document):
             read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
             read.optional("linked_libraries", lambda name: read.items(name, LinkedLibrary.from_mapping)) or (),
             read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),
+            read.optional("searches", lambda name: read.items(name, ProgramSearch.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
@@ -620,6 +624,7 @@ class ModelManifest(Document):
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
         unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
         unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
+        unique_by(result.searches, lambda row: row.program_id, "manifest.searches")
         unique_by(result.linked_libraries, lambda row: row.file, "manifest.linked_libraries")
         linked: set[str] = set()
         for library in result.linked_libraries:
@@ -690,9 +695,11 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
                     for row in contract.functions if row.linkage_name in boundary
                     or (found := manifest.function(row.function_id)) is not None and found.key in boundary)
     unused = {row.assumption_id for row in manifest.generated_assumptions} - {
-        item for row in manifest.functions for item in row.assumption_ids}
+        item for rows in (manifest.functions, manifest.generated_assumptions) for row in rows
+        for item in (row.assumption_ids if isinstance(row, ModelFunction) else row.limits)}
     problems.extend(f"no function names the generated assumption {item}" for item in sorted(unused))
     known = assumption_index(contract, manifest)
+    problems.extend(limit_problems(known))
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
     ending = {row.assumption_id for row in manifest.generated_assumptions if ends_program(row.statement)}
@@ -708,6 +715,8 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
         problems.extend(f"uncaught exceptions in {program.program_id} name unknown {item}"
                         for row in program.functions for item in (row.function_id, *row.assumption_ids)
                         if item is not None and item not in listed and item not in known)
+    problems.extend(f"names were searched in {row.program_id}, which is not a program of the contract"
+                    for row in manifest.searches if programs.get(row.program_id) != row.main_path)
     problems.extend(f"the contract names library {row.library_id} without its terms, so its descriptions are missing"
                     for row in contract.libraries if row.terms is None)
     return tuple(problems)
