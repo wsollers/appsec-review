@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
+from appsec_review.lean.determination.model import RegisterLayout, RegisterMember
+from appsec_review.lean.extract import manifest
 from appsec_review.lean.extract.held import Held, Member, held
 from appsec_review.lean.extract.indirect import Table
+from appsec_review.lean.extract.inventory import Places
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.translate import Project, Translated
 
@@ -181,7 +186,7 @@ def test_the_bytes_of_members_come_from_the_debug_type(program: Project) -> None
     assert spec(program, 20, size=4) == ((0, 3),), "a static member has no bytes in an object"
     assert spec(program, 30) is None, "members use every byte"
     assert spec(program, 40) == ((0, 5),), "any part of a union may be in use"
-    assert spec(program, 50, size=4) == ((0, 2),), "13 bits in bit-fields"
+    assert spec(program, 50, size=4) is None, "bit-fields have no bytes of their own"
     assert spec(program, 60) == ((0, 3), (4, 4)), "a base class and an array"
     assert spec(program, 71, 0, alone=False) == ((0, 1),)
     assert spec(program, 71, 8, alone=False) == ((0, 4),)
@@ -198,6 +203,27 @@ def test_members_are_named_and_parts_of_a_union_are_marked(program: Project) -> 
     assert held(program.units["0.cpp"].module, 40, 0, 8, True) == Held(
         8, (Member("u.none", 0, 1, True), Member("u.some", 0, 4, True), Member("set", 4, 1))
     )
+
+
+def test_the_manifest_lists_the_members_of_each_such_register(program: Project) -> None:
+    builder = cast(Any, SimpleNamespace(program=SimpleNamespace(
+        project=program, places={"0.cpp": Places(program.units["0.cpp"].module)})))  # fmt: skip
+    members = (RegisterMember("ok", "bool", 0, 1, False), RegisterMember("n", "int", 4, 4, False))
+    for symbol, name in (("make", None), ("take", "a")):
+        t = program.translate("0.cpp", symbol)
+        assert isinstance(t, Translated)
+        assert manifest._Builder.registers(builder, t) == (RegisterLayout(name, 8, members),)
+    t = program.translate("0.cpp", "full")
+    assert isinstance(t, Translated) and manifest._Builder.registers(builder, t) == ()
+
+
+def test_a_renamed_member_makes_another_model(program: Project) -> None:
+    renamed = Library(project(PROGRAM + TYPES.replace('name: "ok"', 'name: "good"')))
+    before = Library(program)
+    for symbol, same in (("make", False), ("take", False), ("full", True)):
+        key = ("0.cpp", symbol)
+        assert before.texts(key) == renamed.texts(key)
+        assert (manifest.model_digest(before, key, "0" * 64) == manifest.model_digest(renamed, key, "0" * 64)) is same
 
 
 def test_a_structure_with_unused_bytes_is_moved_byte_by_byte(program: Project) -> None:

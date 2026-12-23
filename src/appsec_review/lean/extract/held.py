@@ -8,7 +8,7 @@ compiled with an explicit member there. So the bytes are taken from the debug ty
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from .debuginfo import NoTypeInfo, parameters, sizeof, strip
 from .llir import Function, IRSyntaxError, Layout, Module, Type
@@ -21,13 +21,15 @@ PARTS = {"DW_TAG_member", "DW_TAG_inheritance"}
 class Member:
     """A member without members of its own, at a byte ``offset`` in its register.
 
-    ``variant`` marks a part of a union, which need not be the part that is in use.
+    ``variant`` marks a part of a union, which need not be the part that is in use. ``type`` is its debug
+    type in the unit it was read from, so it says nothing about whether two units agree.
     """
 
     name: str
     offset: int
     size: int
     variant: bool = False
+    type: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,9 @@ class Held:
                 out.append((i, 1))
         return tuple(out)
 
+    def __str__(self) -> str:
+        return f"{self.size}: " + ", ".join(f"{m.name} {m.offset} {m.size}{' variant' * m.variant}" for m in self.members)
+
 
 @dataclass(frozen=True)
 class Registers:
@@ -60,15 +65,20 @@ class Registers:
     params: tuple[Held | None, ...] = ()
     result: Held | None = None
 
+    def __str__(self) -> str:
+        """The members of every such structure. Empty when there is none."""
+        return "\n".join(f"{i} {spec}" for i, spec in enumerate((self.result, *self.params)) if spec)
+
 
 def members(module: Module, ref: int | None, at: int = 0, name: str = "", variant: bool = False) -> Iterator[Member]:
     """The members of a debug type down to those without members of their own."""
+    written = ref
     ref, d = strip(module, ref)
     if d is None:
         raise NoTypeInfo("a member has no debug type")
     tag = d.get("tag")
     if d["tag_"] != "DICompositeType" or tag not in {*RECORDS, "DW_TAG_array_type"}:
-        yield Member(name, at, sizeof(module, ref), variant)
+        yield Member(name, at, sizeof(module, ref), variant, written)
         return
     if tag == "DW_TAG_array_type":
         size = sizeof(module, d.get("baseType"))
@@ -84,14 +94,11 @@ def members(module: Module, ref: int | None, at: int = 0, name: str = "", varian
             continue
         if "DIFlagVirtual" in flags:
             raise NoTypeInfo("the offset of a virtual base is not known")
-        first = int(part.get("offset", 0))
+        if "DIFlagBitField" in flags:
+            raise NoTypeInfo("a bit-field has no bytes of its own")
         inner = ".".join(x for x in (name, str(part.get("name", ""))) if x)
         varies = variant or tag == "DW_TAG_union_type"
-        if "DIFlagBitField" in flags:
-            last = first + int(part["size"]) - 1
-            yield Member(inner, at + first // 8, last // 8 - first // 8 + 1, varies)
-        else:
-            yield from members(module, part.get("baseType"), at + first // 8, inner, varies)
+        yield from members(module, part.get("baseType"), at + int(part.get("offset", 0)) // 8, inner, varies)
 
 
 def held(module: Module, ref: int | None, offset: int, size: int, alone: bool) -> Held | None:
@@ -107,7 +114,7 @@ def held(module: Module, ref: int | None, offset: int, size: int, alone: bool) -
         found = [m for m in members(module, ref) if m.offset < offset + size and offset < m.offset + m.size]
     except NoTypeInfo:
         return None
-    if any(m.offset < offset or m.offset + m.size > offset + size for m in found):
+    if not found or any(m.offset < offset or m.offset + m.size > offset + size for m in found):
         return None
     out = Held(size, tuple(replace(m, offset=m.offset - offset) for m in found))
     return None if out.ranges == ((0, size),) else out

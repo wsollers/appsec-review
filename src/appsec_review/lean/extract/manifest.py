@@ -33,6 +33,8 @@ from appsec_review.lean.determination.model import (
     ModelManifest,
     ModelParameter,
     ProgramExceptions,
+    RegisterLayout,
+    RegisterMember,
     TranslationUnit,
 )
 from appsec_review.lean.determination.outside import ends_program
@@ -52,7 +54,7 @@ from appsec_review.lean.determination.vocabulary import (
 
 from . import contracts
 from .capture import CAPTURE_FLAGS
-from .debuginfo import parameter_types
+from .debuginfo import parameter_types, source_type
 from .indirect import Table
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
@@ -127,8 +129,12 @@ def support_tool() -> Tool:
 
 
 def model_digest(library: Library, key: Key, support_sha256: str) -> str:
-    """The digest of a model: the text of its module, of every module it calls and of the support library."""
-    return digest(support_sha256, *(x for item in sorted(library.texts(key).items()) for x in item))
+    """The digest of a model: the text of its module, of every module it calls and of the support library.
+
+    The text does not name the members of a structure in a register, so these are added where there are any.
+    """
+    layout = str(library.project.registers(*key))
+    return digest(support_sha256, *(x for item in sorted(library.texts(key).items()) for x in item), *([layout] if layout else []))
 
 
 def contract_function(row: FunctionFingerprint, role: FunctionRole) -> ContractFunction:
@@ -666,6 +672,18 @@ class _Builder:
             rows.append(ModelParameter(name, printable(text, 5000), lean_type(ty)))
         return tuple(rows)
 
+    def registers(self, t: Translated) -> tuple[RegisterLayout, ...]:
+        """The members of each structure that the function gets or returns in a register with unused bytes."""
+        unit, found = self.program.project.units[t.unit], self.program.project.registers(t.unit, t.symbol)
+        scope = self.program.places[t.unit].scope
+        specs = [*zip((name for name, _ in t.program.params), found.params, strict=True), (None, found.result)]
+        return tuple(
+            RegisterLayout(name, spec.size, tuple(
+                RegisterMember(m.name, printable(source_type(unit.module, m.type, scope), 5000), m.offset, m.size, m.variant)
+                for m in spec.members))
+            for name, spec in specs if spec
+        )  # fmt: skip
+
     def row(self, key: str, ids: Mapping[str, str]) -> ModelFunction:
         place = self.graph.rows[key]
         definition = self.program.by_key[key]
@@ -695,7 +713,7 @@ class _Builder:
             model_digest(self.library, definition, self.support.sha256),
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), callees, names,
-            error_kinds(errors), None, None, self.depends(key, names),
+            error_kinds(errors), None, None, self.depends(key, names), registers=self.registers(t),
         )  # fmt: skip
 
     def not_modeled(self, t: Translated | Refused, key: Key, advice: str) -> tuple[NotModeledReason, str] | None:

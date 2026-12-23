@@ -883,6 +883,78 @@
         }
       }
     },
+    "register_member": {
+      "type": "object",
+      "description": "A member that can be read on its own. offset counts bytes from the start of the register. variant marks a part of a union, which need not have a value because another part may be in use.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "source_type",
+        "offset",
+        "size",
+        "variant"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "source_type": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "variant": {
+          "type": "boolean"
+        }
+      }
+    },
+    "register_layout": {
+      "type": "object",
+      "description": "parameter is null for the result. size counts bytes. Bytes that no member uses have no value.",
+      "additionalProperties": false,
+      "required": [
+        "parameter",
+        "size",
+        "members"
+      ],
+      "properties": {
+        "parameter": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "members": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/register_member"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
     "model_function": {
       "type": "object",
       "description": "A modeled function has a symbol, digest and result type. A function that is not modeled has a reason and detail instead. A modeled function may call only modeled functions.",
@@ -1090,6 +1162,18 @@
           "maxItems": 10000,
           "items": {
             "$ref": "#/$defs/unchecked_limit"
+          }
+        },
+        "registers": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "One entry for each parameter and for the result whose Lean type is Held n, a structure that travels in a register although no member uses some of its bytes. Absent when there is none.",
+          "minItems": 1,
+          "maxItems": 257,
+          "items": {
+            "$ref": "#/$defs/register_layout"
           }
         }
       }

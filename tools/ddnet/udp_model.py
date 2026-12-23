@@ -55,6 +55,7 @@ from appsec_review.lean.extract.capture import (  # noqa: E402
     capture,
     read_compile_commands,
 )
+from appsec_review.lean.extract.held import Registers  # noqa: E402
 from appsec_review.lean.extract.inventory import (  # noqa: E402
     Origins,
     Program,
@@ -284,6 +285,7 @@ class Function:
     key: tuple[str, str]
     code: Compiled
     result: Translated | Refused
+    registers: Registers
 
     @property
     def id(self) -> str:
@@ -302,13 +304,13 @@ class Function:
         """
         names: list[str] = []
         rows = []
-        for parameter in self.code.params:
+        for parameter, held in zip(self.code.params, self.registers.params, strict=True):
             base = ident((parameter.name or "arg").removesuffix(".coerce"))
             base += "_" * (base in RESERVED)
             name = next(item for item in (base, *(f"{base}_{n}" for n in range(2, 99))) if item not in names)
             names.append(name)
             try:
-                rows.append((name, lean_type(scalar(parameter.ty)), parameter))
+                rows.append((name, lean_type(held.ty if held else scalar(parameter.ty)), parameter))
             except Refuse:
                 continue
         if isinstance(self.result, Translated):
@@ -318,7 +320,10 @@ class Function:
     @property
     def returns(self) -> str:
         """The Lean type of the result, whether or not there is a model yet."""
-        return lean_type(self.result.program.ret if isinstance(self.result, Translated) else scalar(self.code.ret))
+        held = self.registers.result
+        if isinstance(self.result, Translated):
+            return lean_type(self.result.program.ret)
+        return lean_type(held.ty if held else scalar(self.code.ret))
 
 
 @dataclass(frozen=True)
@@ -478,7 +483,8 @@ class Description:
             where = self.program.by_key[key]
             code = self.program.project.units[where[0]].module.function(where[1])
             assert code is not None
-            out.append(Function(row, component, role, where, code, self.library.translated(where)))
+            found = self.program.project.registers(*where)
+            out.append(Function(row, component, role, where, code, self.library.translated(where), found))
         unknown = {(component, name) for component, names in entries.items() for name in names} - used
         if unknown:
             raise SystemExit(f"entries that this build does not compile: {sorted(unknown)}")
