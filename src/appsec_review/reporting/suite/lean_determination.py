@@ -357,6 +357,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The finding is or may be about running out of stack space, and no proof here would notice that."),
     _R.DISPUTED_ASSUMPTION: ReasonText(
         "The finding disputes an assumption", "The statement takes for granted what the finding questions."),
+    _R.INPUT_NOT_RULED_OUT: ReasonText(
+        "The reported input may arrive",
+        "The contract leaves out the input that the finding reports, and nothing shows that it never arrives."),
     _R.ASSUMPTIONS_NOT_SATISFIABLE: ReasonText(
         "The assumptions may contradict each other", "No input was found that meets them all, so a proof would be empty."),
     _R.CORRESPONDENCE_MISSING: ReasonText(
@@ -433,6 +436,8 @@ def limits_of(result: DeterminationResult) -> tuple[str, ...]:
     if judged := len(result.judged):
         limits.append(f"Rests on {judged} assumption{'s' * (judged > 1)} about the target that an agent judged and "
                       "nothing proved.")
+    if result.ruled_out_inputs:
+        limits.append("The code may well fail on the reported input. An agent judged that this input never arrives.")
     if not result.carries_over:
         limits.append("Holds for the analysed build and does not carry over to the deployed program.")
     limits.extend(_EFFECTS.get(row) or f"Still possible: {words(row)}." for row in result.remaining_effects)

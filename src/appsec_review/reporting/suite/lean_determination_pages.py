@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.identity import Cost, DocumentRef
+from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
 from appsec_review.lean.determination.result import NamedValue, NativeReproduction
 from appsec_review.lean.determination.statement_check import start_problem
 from appsec_review.lean.determination.vocabulary import (
@@ -129,11 +129,11 @@ def _line_anchors(line: Line) -> Iterator[str]:
 
 # --- Words ----------------------------------------------------------------------------------------
 
-def _many(count: int, one: str, more: str | None = None) -> str:
+def many(count: int, one: str, more: str | None = None) -> str:
     return f"{fmt_int(count)} {one if count == 1 else more or one + 's'}"
 
 
-def _codes(names: Iterable[str]) -> list[Span]:
+def codes(names: Iterable[str]) -> list[Span]:
     out: list[Span] = []
     for name in names:
         out.extend((", ", Code(name)) if out else (Code(name),))
@@ -152,17 +152,17 @@ def _cost_cells(cost: Cost) -> tuple[Line, ...]:
             fmt_int(cost.output_tokens), _price(cost))
 
 
-def _place(claim: Claim) -> list[Span]:
-    if not claim.locations:
+def place(places: Sequence[SourceLocation]) -> list[Span]:
+    if not places:
         return ["no place in the code"]
-    first = claim.locations[0]
+    first = places[0]
     lines = "" if first.start_line is None else f":{first.start_line}" + (
         f"-{first.end_line}" if first.end_line not in (None, first.start_line) else "")
     out: list[Span] = [Code(f"{first.path}{lines}")]
     if first.function:
         out += [" in ", Code(first.function)]
-    if more := len(claim.locations) - 1:
-        out.append(f" and {_many(more, 'more place')}")
+    if more := len(places) - 1:
+        out.append(f" and {many(more, 'more place')}")
     return out
 
 
@@ -173,7 +173,7 @@ def _facts_of(claim: Claim) -> list[Span]:
         out += [" as ", Code(claim.source_finding_id)]
     if claim.cwe:
         out.append(f", {claim.cwe}")
-    return [*out, ", ", *_place(claim)]
+    return [*out, ", ", *place(claim.locations)]
 
 
 def _values(rows: Iterable[NamedValue]) -> list[Span]:
@@ -199,7 +199,7 @@ def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     for job in record.jobs:
         if job.finished:
             continue
-        gaps = _many(sum(row.count for row in job.gaps), "gap")
+        gaps = many(sum(row.count for row in job.gaps), "gap")
         if job.status is None:
             yield (Code(job.job_id), " did not finish" + (f" and left {gaps}." if job.gaps else "."))
         else:
@@ -209,7 +209,7 @@ def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     counts = Counter(row.result.undecided_reason for row in decisions.findings)
     for reason in (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK):
         if counts[reason]:
-            yield (_many(counts[reason], "finding"), " undecided for the reason ",
+            yield (many(counts[reason], "finding"), " undecided for the reason ",
                    Link(reason_text(reason).label, f"#{_reason_anchor(reason)}"), ".")
     yield "What is missing here says nothing about whether a finding is real."
 
@@ -234,6 +234,7 @@ def _meaning(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
 def _summary(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     counts, refuted = decisions.outcomes, decisions.refutations
     left_out = len(decisions.claims.excluded)
+    input_left_out = sum(bool(row.result.ruled_out_inputs) for row in decisions.findings)
     yield Heading(2, "Summary")
     rows: list[tuple[Line, ...]] = [
         ("Records read from the sources", fmt_int(len(decisions.findings) + left_out)),
@@ -244,13 +245,14 @@ def _summary(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         (Link("Refuted", "#refuted"), fmt_int(refuted.refuted)),
         ("Of these, resting on no assumption that was only judged", fmt_int(refuted.refuted - refuted.judged)),
         ("Of these, resting on at least one that was only judged", fmt_int(refuted.judged)),
+        ("Of these, only because the reported input never arrives, as an agent judged", fmt_int(input_left_out)),
         ("Of these, for the analysed build only and not for the deployed program", fmt_int(refuted.not_carried_over)),
         ("Of these, where the code may still stop the program or throw", fmt_int(refuted.remaining_effects)),
         (Link("Undecided", "#undecided"), fmt_int(counts[Outcome.UNDECIDED])),
         (Link("Code removed", "#code-removed"), fmt_int(counts[Outcome.CODE_REMOVED])),
     ]
     yield Table(("", "Count"), tuple(rows))
-    if refuted.not_carried_over or refuted.remaining_effects:
+    if input_left_out or refuted.not_carried_over or refuted.remaining_effects:
         yield Para("A refuted finding can be in several of the lines that begin with \"Of these\".")
     yield Heading(3, "Cost of the run")
     yield Table(_COST_HEAD, (_cost_cells(decisions.record.cost),))
@@ -333,6 +335,7 @@ def _refuted(decisions: LeanDecisions, places: Places, *, answers: Answers) -> I
         if row.limits:
             yield Notice("Limits", row.limits)
         yield from _reading(row, "What was proved:")
+        yield from _left_out_input(row, places)
         yield Para(Strong("What it rests on"))
         yield Bullets(tuple(_rests_on(row, answers)))
         yield from _assumptions(row, places)
@@ -341,29 +344,43 @@ def _refuted(decisions: LeanDecisions, places: Places, *, answers: Answers) -> I
         yield from _evidence(row, places)
 
 
+def _left_out_input(row: FindingDecision, places: Places) -> Iterator[Block]:
+    if not (found := row.result.ruled_out_inputs):
+        return
+    texts = {item.use.assumption_id: item.text for item in row.reliances if item.contract_id is None}
+    yield Para((Strong("The reported input: "), "the code may well fail on it. The finding is refuted because an agent "
+                "judged that this input never arrives. What leaves it out:"))
+    yield Bullets(tuple(
+        (Code(item.assumption_id), f": {text.statement if text else 'its text is not in the records of this run.'} "
+         "Is this true? ", places.document(row.contract_id, item.assumption_check, "Yes"),
+         ". Does the source show that the input never arrives? ",
+         places.document(row.contract_id, item.input_check, "Yes"), ".")
+        for item in found for text in (texts.get(item.assumption_id),)))
+
+
 def _rests_on(row: FindingDecision, answers: Answers) -> Iterator[Line | Bullets]:
     """What a refutation takes for granted, the strongest support first."""
     proved = sum(fact.proof is not None for _, fact in row.facts)
     yield (Strong("Proved: "), "the statement itself" + (
-        f", and {_many(proved, 'proof')} that the target's own objects are as it needs them." if proved else "."))
+        f", and {many(proved, 'proof')} that the target's own objects are as it needs them." if proved else "."))
     judged = [item for item in row.reliances if item.judged]
-    yield (Strong("Judged by an agent and not proved: "), f"{_many(len(judged), 'assumption')} about the target.")
+    yield (Strong("Judged by an agent and not proved: "), f"{many(len(judged), 'assumption')} about the target.")
     if judged:
         yield Bullets(tuple(map(_reliance_line, judged)))
     if described := [item for item in row.resting_on(Ground.DESCRIBED) if not item.judged]:
         yield (Strong("Functions of the target that are described and not modeled: "),
-               f"{_many(len(described), 'assumption')}.")
+               f"{many(len(described), 'assumption')}.")
         yield Bullets(tuple(map(_reliance_line, described)))
     if library := row.resting_on(Ground.LIBRARY):
         yield (Strong("Libraries and third-party code, assumed to work as documented: "),
-               f"{_many(len(library), 'assumption')}. Known vulnerabilities in them would not change this decision.")
+               f"{many(len(library), 'assumption')}. Known vulnerabilities in them would not change this decision.")
         counts = Counter(copy for item in library for copy in item.copies)
         yield Bullets(tuple(
-            (Link(copy.title, f"#{_library_anchor(copy)}"), f": {_many(count, 'assumption')}, known vulnerabilities: "
+            (Link(copy.title, f"#{_library_anchor(copy)}"), f": {many(count, 'assumption')}, known vulnerabilities: "
              f"{answers[copy].short}.") for copy, count in counts.most_common()))
     if other := row.resting_on(Ground.OTHER):
         yield (Strong("Other things outside the target's code, assumed: "),
-               f"{_many(len(other), 'assumption')} about the model, the compiler, the environment or callers that the "
+               f"{many(len(other), 'assumption')} about the model, the compiler, the environment or callers that the "
                "build does not contain.")
 
 
@@ -375,7 +392,7 @@ def _reliance_line(item: Reliance) -> Line:
     if item.text and item.text.ends_by_exception:
         out.append(" Calls that throw are left out, because an exception that nothing catches ends the program.")
     if item.callers:
-        out += [" Asked about these callers: ", *_codes(item.callers), "."]
+        out += [" Asked about these callers: ", *codes(item.callers), "."]
     if item.contract_id:
         out += [" From contract ", Code(item.contract_id), "."]
     return out
@@ -403,7 +420,7 @@ def _assumptions(row: FindingDecision, places: Places) -> Iterator[Block]:
         if item.text:
             who = words(item.text.guarantor) + (f": {item.text.guarantor_detail}" if item.text.guarantor_detail else "")
         table.append((ground, _reliance_line(item), who))
-    yield Details(f"All {_many(len(table), 'assumption')}", (
+    yield Details(f"All {many(len(table), 'assumption')}", (
         Table(("Basis", "Assumption", "Who answers for it"), tuple(table)),))
 
 
@@ -411,6 +428,7 @@ _SUBJECTS: Mapping[CheckSubject, str] = {
     CheckSubject.LEAN_STATEMENT: "The Lean statement answers the finding",
     CheckSubject.ASSUMPTION: "The source supports the assumption",
     CheckSubject.ASSUMPTION_KIND: "The assumption is of the kind it says",
+    CheckSubject.REPORTED_INPUT: "The source shows that the reported input never arrives because of",
     CheckSubject.HARNESS: "The test code answers the finding",
     CheckSubject.HARNESS_CONDITION: "The condition in the test code is justified",
     CheckSubject.INPUT_LIMITS: "The listed input limits are complete",
@@ -479,10 +497,10 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
     if result.proof:
         lines.append(("Theorem ", Code(result.proof.theorem), ", ",
                       places.source(row.contract_id, result.proof.proof_source_sha256, "proof source"),
-                      ", axioms: ", *_codes(result.proof.axioms), "."))
+                      ", axioms: ", *codes(result.proof.axioms), "."))
     if result.correspondence:
         weakest = min(result.correspondence, key=lambda item: item.level.rank)
-        lines.append(f"The model was compared with the compiled code for {_many(len(result.correspondence), 'function')}. "
+        lines.append(f"The model was compared with the compiled code for {many(len(result.correspondence), 'function')}. "
                      f"Weakest level: {words(weakest.level)}.")
     if result.satisfiability:
         lines.append(("Input that meets all assumptions" + (" and reaches the claimed situation" if
@@ -493,7 +511,7 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
                      f"claimed failure ({words(shown.variant)}): {shown.description}")
     if result.other_versions:
         lines.append(("Also covers these compiled versions: ",
-                      *_codes(row.function_name(item.function_id) for item in result.other_versions), "."))
+                      *codes(row.function_name(item.function_id) for item in result.other_versions), "."))
     if result.build:
         lines.append(("Build ", Code(result.build.build_profile), "."))
         lines.extend(("The deployed program differs", " in a way that matters here" if item.difference_id in
@@ -525,7 +543,7 @@ def _native_lines(row: FindingDecision) -> Iterator[Line]:
     yield (("Reproduced " if native.reproduced else "Not reproduced ") + where + ", started at ",
            Code(native.started_at), f": {native.observation}")
     if native.setup:
-        yield ("The test set these assumptions up itself: ", *_codes(native.setup), ".")
+        yield ("The test set these assumptions up itself: ", *codes(native.setup), ".")
     for answer in native.scripted:
         yield ("A stand-in answered for ", Code(answer.symbol), f": {answer.result}")
     if found.satisfies_limits is False:
@@ -567,7 +585,7 @@ def _undecided(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         for explanation, group in sorted(groups.items(), key=lambda item: -len(item[1])):
             yield Para(explanation)
             blocks = tuple(block for row in group for block in _open_entry(row, places))
-            yield from (Details(_many(len(group), "finding"), blocks),) if len(group) > _OPEN_ROWS else blocks
+            yield from (Details(many(len(group), "finding"), blocks),) if len(group) > _OPEN_ROWS else blocks
 
 
 def _open_entry(row: FindingDecision, places: Places) -> Iterator[Block]:
@@ -592,9 +610,9 @@ def _removed(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         yield from _entry(row)
         if gone := row.result.removal:
             yield Bullets((
-                ("Removed: ", *_codes(map(row.function_name, gone.functions))),
-                ("Called before by: ", *_codes(map(row.function_name, gone.former_callers))),
-                ("New functions that those callers call: ", *_codes(map(row.function_name, gone.successors))),
+                ("Removed: ", *codes(map(row.function_name, gone.functions))),
+                ("Called before by: ", *codes(map(row.function_name, gone.former_callers))),
+                ("New functions that those callers call: ", *codes(map(row.function_name, gone.successors))),
                 (places.document(row.contract_id, row.result.ref, "Decision record"),)))
 
 
@@ -641,7 +659,7 @@ def _left_out(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         yield Para("These records are not in the numbers of findings above.")
         table = Table(("Source", "Record", "Reason", "Detail"), tuple(
             (Code(row.source_id), Code(row.source_finding_id), words(row.reason), row.detail or "") for row in rows))
-        yield Details(_many(len(rows), "record"), (table,)) if len(rows) > _OPEN_ROWS else table
+        yield Details(many(len(rows), "record"), (table,)) if len(rows) > _OPEN_ROWS else table
     if decisions.ended:
         yield Heading(2, f"No longer followed ({fmt_int(len(decisions.ended))})", "ended")
         yield Para("These findings of the run before have no decision in this one.")

@@ -18,7 +18,7 @@ from appsec_review.reporting.suite.lean_determination import Ground, LeanDecisio
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
 from tests.unit.job_lean_round_record.bench import Upstream, record
 
-from .examples import Target, claim, confirmed, freeze
+from .examples import Target, claim, confirmed, freeze, refuted
 from .published import full_run, run_before, small_run
 from .runs import Decided, Run, make_run, no_contract
 
@@ -99,6 +99,25 @@ def test_a_refutation_shows_its_statement_and_each_kind_of_support() -> None:
         assert assumption in text.split("<summary>All 7 assumptions</summary>")[1]
     assert "A buffer never counts more than four packets. From contract `buffers`." in text
     assert "<summary>The statement in Lean</summary>" in text
+
+
+def test_a_finding_that_is_not_real_only_because_its_input_never_arrives_says_so() -> None:
+    target = Target()
+    first, second = claim(target), claim(target, claim_id="V-2")
+    left_out, usual = freeze(target, first, disputed=("caller-length",)), freeze(target, second)
+    run = make_run(target, (first, second), (Decided(target, (
+        refuted(target, first, left_out), refuted(target, second, usual)), (left_out, usual)),), ())
+    found = decisions(run)
+    text = page(found)
+    limit = "The code may well fail on the reported input. An agent judged that this input never arrives."
+    assert (count(text, "[Refuted]"), count(text, "only because the reported input never arrives")) == ("2", "1")
+    part = section(text, "Refuted")
+    assert part.count(limit) == part.count("**The reported input:**") == 1
+    line, = (row for row in part.splitlines() if row.startswith("- `caller-length`: ") and "Is this true?" in row)
+    assert line.count("[Yes](../rounds/packet/documents/") == 2
+    assert "The source shows that the reported input never arrives because of: `caller-length`" in part
+    marks = make_marks(found, {"one": ["V-1"], "two": ["V-2"]}, {}, move_refuted=False)
+    assert limit in marks.mark("one").text and limit not in marks.mark("two").text
 
 
 def test_code_in_the_repository_of_the_target_is_a_library_only_if_the_contract_says_so() -> None:
