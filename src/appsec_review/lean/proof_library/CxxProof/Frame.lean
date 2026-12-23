@@ -469,6 +469,21 @@ theorem Has.bound (h : Has m b o xs) (hb : Blk m b K A n) (hx : ∀ x ∈ xs, x 
   have := a 0 hl; have := a (xs.length - 1) (by omega)
   omega
 
+/-- Initialized bytes lie inside their block. -/
+theorem Nums.bound (h : Nums m b o k) (hb : Blk m b K A n) (hk : 0 < k := by omega) : 0 ≤ o ∧ o + k ≤ n := by
+  obtain ⟨v, hv⟩ := h.value
+  have := hv.bound hb (fun x hx => by obtain ⟨u, rfl⟩ := leBytes_val x hx; nofun) (by rwa [length_leBytes])
+  rwa [length_leBytes] at this
+
+/-- Carries an initialized range over a step that writes numbers to a part of it. -/
+theorem Nums.write {k k' : Nat} (h : Nums m b o k) (s : Same (outside b o' k') m m') (h' : Nums m' b o' k') :
+    Nums m' b o k :=
+  ⟨fun hk => s.old (i := o' - 1) (.inr (.inl (by omega))) (h.old hk), fun i hi => by
+    by_cases hr : o' ≤ o + i ∧ o + i < o' + k'
+    · have := h'.byte (o + i - o').toNat (by omega)
+      rwa [show o' + ((o + i - o').toNat : Int) = o + i by omega] at this
+    · rw [s.byte b _ (.inr (by omega)) (h.old (by omega))]; exact h.byte i hi⟩
+
 /-- The bytes that were written. -/
 theorem has_write {m : Mem} {o : Nat} (h : Blk m b K A n) (hn : o + xs.length ≤ n) : Has (m.write b o xs) b o xs := by
   obtain ⟨bl, hb, _, _, _, rfl⟩ := h

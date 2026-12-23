@@ -1,8 +1,8 @@
 import CxxProof.Frame
 
 /-!
-One rule for each operation on memory and pointers. The rule is applied with `refine`: first the facts
-it needs, then `?_` for the rest of the function. Side conditions about ranges and alignment are closed
+One rule for each operation on memory and pointers, for `cxx_step`: first the facts it needs, then the
+names of what it gives for the rest of the function. Side conditions about ranges and alignment are closed
 on their own when `omega` can do it. If not, give them as last arguments.
 -/
 
@@ -118,7 +118,7 @@ theorem wp_storePtr {Q} (hb : Blk m b K A n)
 /-! ## Local variables -/
 
 /-- A new local variable. It is alive, and nothing is known about its bytes. -/
-theorem wp_alloca 
+theorem wp_alloca {Q : Ptr → Mem → Prop}
     (q : ∀ b m', (rank b = m.dyn.size ∧ m.dyn.size < m'.dyn.size) → Blk m' b .stack al n →
       Quiet m m' → Q (.loc b 0) m') : wp (alloca n al) Q E m := by
   have h := blk_push m (bl := { kind := .stack, align := al, data := Array.replicate n .undef }) rfl
@@ -182,8 +182,12 @@ theorem wp_checkBool {v : BitVec 8} (q : Q () m) (h : v.toNat < 2 := by cxx_side
   wp_guardUB (by simp; omega) q
 
 /-- The distance of two pointers into one object. -/
-theorem wp_ptrDiff {Q} (q : Q (BitVec.ofInt 64 (i - j)) m) : wp (ptrDiff (.loc b i) (.loc b j) s) Q E m := by
-  simp only [ptrDiff, BEq.rfl, ite_true]; exact q
+theorem wp_ptrDiff {Q} (q : ∀ r, r = BitVec.ofInt 64 (i - j) →
+      (-2 ^ 63 ≤ i - j ∧ i - j < 2 ^ 63 → r.toInt = i - j) → Q r m) :
+    wp (ptrDiff (.loc b i) (.loc b j) s) Q E m := by
+  simp only [ptrDiff, BEq.rfl, ite_true]
+  refine q _ rfl fun h => ?_
+  rw [BitVec.toInt_ofInt]; exact Int.bmod_eq_of_le (by omega) (by omega)
 
 /-- An order comparison of two pointers into one object. -/
 theorem wp_ptrRel {Q} (q : Q (r i j) m) : wp (ptrRel r (.loc b i) (.loc b j) s) Q E m := by

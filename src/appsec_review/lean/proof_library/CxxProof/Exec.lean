@@ -28,6 +28,14 @@ def wp (x : M α) (Q : α → Mem → Prop) (E : Ends) (m : Mem) : Prop :=
   | .aborted w m' => E.aborted w m'
   | _ => False
 
+/-! ## Tactics -/
+
+/-- One step: `cxx_step wp_rule args with x ⟨y, z⟩` splits off the first operation, applies the rule
+and names what it tells about the result, as `rintro` does. The goal is then the rest of the function. -/
+scoped syntax "cxx_step " term (" with" (ppSpace colGt rintroPat)+)? : tactic
+/-- Takes `let x := v` at the start of the rest of a function: `cxx_let x hx` gives `hx : x = v`. -/
+scoped syntax "cxx_let " ident ppSpace ident : tactic
+
 /-! ## From `wp` to the outcome in a statement -/
 
 /-- For a statement that accepts only a normal return: gives the result and the memory. -/
@@ -57,7 +65,7 @@ theorem wp_mono {x : M α} {Q Q' : α → Mem → Prop} {E E' : Ends} {m : Mem} 
   · exact ht _ _ h
   · exact ha _ _ h
 
-/-- `wp_mono` when only the normal return changes. -/
+/-- A call of a function that has a lemma `h`: `cxx_step wp_imp h with r m' ⟨h1, h2⟩`. -/
 theorem wp_imp {x : M α} {Q Q' : α → Mem → Prop} {E : Ends} {m : Mem} (h : wp x Q E m)
     (hq : ∀ a m', Q a m' → Q' a m') : wp x Q' E m := wp_mono h hq (fun _ _ => id) fun _ _ => id
 
@@ -70,6 +78,14 @@ theorem wp_pure (a : α) : wp (pure a : M α) Q E m = Q a m := rfl
 theorem wp_bind (x : M α) (f : α → M β) :
     wp (x >>= f) Q E m = wp x (fun a m' => wp (f a) Q E m') E m := by
   unfold wp; rw [M.bind_apply]; cases x m <;> rfl
+
+theorem wp_then {x : M α} {f : α → M β} (h : wp x (fun a m' => wp (f a) Q E m') E m) : wp (x >>= f) Q E m := by
+  rwa [wp_bind]
+
+macro_rules
+  | `(tactic| cxx_step $t) => `(tactic| ((try with_reducible refine wp_then ?_); refine $t ?_))
+  | `(tactic| cxx_step $t with $xs*) => `(tactic| (cxx_step $t; rintro $xs*))
+  | `(tactic| cxx_let $x $h) => `(tactic| (extract_lets +onlyGivenNames $x:ident; clear_value ($h:ident : $x = _)))
 
 /-- A call inside `try`, or one with a cleanup: `un` runs if it throws. -/
 theorem wp_invoke (x : M α) (ok : α → M β) (un : Ptr → M β) :
