@@ -23,6 +23,7 @@ from appsec_review.jobs.job_tree_sitter_ast.scope_execution import (
     _validate_container_output,
     _write_container_request,
     parse_scope,
+    parse_scope_parts,
 )
 from appsec_review.observability import aggregate_run_metrics
 from appsec_review.retrieval.source_resolution import publish_source
@@ -481,6 +482,75 @@ def test_parse_scope_handles_container_failures_missing_output_and_guard_errors(
     )
     with pytest.raises(ValueError, match="exceeds configured bounds"):
         parse_scope(small_unit, asdict(two_gen), lambda _: omit_exec)  # type: ignore[arg-type]
+
+
+class _MemoryBoundExecutor(_FakeScopeExecutor):
+    """Runs out of memory when a request holds more source bytes than fit."""
+
+    def __init__(self, fits: int, **identity: Any) -> None:
+        super().__init__(**identity)
+        self.fits = fits
+        self.requests: list[list[str]] = []
+
+    def execute(self, request: Any) -> ExecutionResult:
+        paths = [item["path"] for item in json.loads((request.scratch_root / "request.json").read_text())["files"]]
+        self.requests.append(paths)
+        self.oom_killed = sum((request.target_root / path).stat().st_size for path in paths) > self.fits
+        self.exit_code = 137 if self.oom_killed else 0
+        return super().execute(request)
+
+
+def _sized_scope(target: Path, sizes: dict[str, int]) -> Scope:
+    files = []
+    for path, size in sizes.items():
+        (target / path).parent.mkdir(parents=True, exist_ok=True)
+        (target / path).write_bytes(b"#" * (size - 1) + b"\n")
+        files.append({"path": path, "sha256": file_sha256(target / path), "size_bytes": size, "language": "Python"})
+    return replace(_scope(), files=tuple(files))
+
+
+def test_out_of_memory_scope_is_halved_until_only_the_file_that_cannot_fit_is_missing(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    unit, owner, asset_lock, image_id = _make_unit(tmp_path, target)
+    events: list[tuple[str, dict[str, Any]]] = []
+    unit.job.events = SimpleNamespace(write=lambda name, **fields: events.append((name, fields)))
+    scope = _sized_scope(target, {"a.py": 40, "b.py": 40, "huge.py": 200, "c.py": 40, "d.py": 40})
+    fake = _MemoryBoundExecutor(100, image_id=image_id, asset_lock=asset_lock)
+    with publication_scope_for_owner(owner):
+        results = parse_scope_parts(unit, asdict(scope), lambda _: fake)  # type: ignore[arg-type]
+
+    parsed = [result for result in results if "index_identity" in result]
+    assert sum(result["counts"]["files_parsed"] for result in parsed) == 4
+    failed = [result for result in results if "index_identity" not in result]
+    assert [result["gaps"] for result in failed] == [
+        ["huge.py: no syntax tree: container parser failed with exit 137 (out of memory)"]
+    ]
+    kept = [paths for paths in fake.requests if sum((target / path).stat().st_size for path in paths) <= 100]
+    assert sorted(path for paths in kept for path in paths) == ["a.py", "b.py", "c.py", "d.py"]
+    assert len({result["scope_id"] for result in results} | {scope.scope_id}) == len(results) + 1
+    assert {result["split_from"] for result in results} == {scope.scope_id}
+    assert [name for name, _ in events] == ["TREE_SITTER_SCOPE_SPLIT"] * (len(results) - 1)
+
+
+@pytest.mark.parametrize(("failure", "cause"), [
+    ({"exit_code": 137, "timed_out": True, "oom_killed": True}, "timeout"),
+    ({"exit_code": 2}, "parser error"),
+])
+def test_other_parser_failures_are_not_split_and_name_every_missing_file(
+    tmp_path: Path, failure: dict[str, Any], cause: str,
+) -> None:
+    target = tmp_path / "target"
+    unit, owner, asset_lock, image_id = _make_unit(tmp_path, target)
+    scope = _sized_scope(target, {"a.py": 40, "b.py": 40})
+    fake = _FakeScopeExecutor(image_id=image_id, asset_lock=asset_lock, **failure)
+    with publication_scope_for_owner(owner):
+        (result,) = parse_scope_parts(unit, asdict(scope), lambda _: fake)  # type: ignore[arg-type]
+    assert fake.calls == 1
+    assert result["scope_id"] == scope.scope_id and "split_from" not in result
+    assert result["gaps"] == [
+        f"{path}: no syntax tree: container parser failed with exit {failure['exit_code']} ({cause})"
+        for path in ("a.py", "b.py")
+    ]
 
 
 def _bounded_sources(tmp_path, *, generated, sizes, declared_sizes=None):
