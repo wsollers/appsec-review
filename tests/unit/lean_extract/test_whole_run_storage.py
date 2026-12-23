@@ -158,8 +158,8 @@ declare i32 @snprintf(ptr, i64, ptr, ...)
     assert refusals(project(text), "f") == [("format string that is not a constant", "")]
 
 
-@pytest.mark.parametrize(("operand", "answer"), [("%n", "false"), ("3", "true")], ids=["value", "literal"])
-def test_is_constant_answers_as_an_unoptimized_build(operand: str, answer: str) -> None:
+@pytest.mark.parametrize(("operand", "answer"), [("%n", "let r : Bool ← openAnswer"), ("3", "pure true")], ids=["value", "literal"])
+def test_is_constant_is_open_for_a_value(operand: str, answer: str) -> None:
     text = f"""
 define dso_local i1 @f(i64 %n) {{
   %r = call i1 @llvm.is.constant.i64(i64 {operand})
@@ -168,7 +168,7 @@ define dso_local i1 @f(i64 %n) {{
 declare i1 @llvm.is.constant.i64(i64)
 """
     p = project(text)
-    assert f"pure {answer}" in text_of(translated(p), p)
+    assert answer in text_of(translated(p), p)
 
 
 def test_an_unsupported_table_does_not_hide_the_reason() -> None:

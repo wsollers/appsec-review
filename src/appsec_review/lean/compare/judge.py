@@ -47,6 +47,8 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "missingReturn": ("execution reached the end of a value-returning function",),
     "unreachable": ("execution reached an unreachable program point",),
     "writeConst": ("SEGV",),
+    # libstdc++ marks what cannot happen in a valid std::string this way.
+    "libPrecondition": ("execution reached an unreachable program point",),
 }
 #: Kinds that no address or undefined-behaviour check reports, with why.
 UNOBSERVED = {

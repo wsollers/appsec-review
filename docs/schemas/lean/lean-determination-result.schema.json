@@ -78,6 +78,7 @@
         "function_not_modeled",
         "property_not_expressible",
         "stop_not_accepted",
+        "unset_data_not_covered",
         "disputed_assumption",
         "assumptions_not_satisfiable",
         "correspondence_missing",
@@ -302,6 +303,14 @@
       "items": {
         "$ref": "#/$defs/version_evidence"
       }
+    },
+    "shared": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/shared_part"
+      },
+      "description": "What the decision rests on in other contracts, whose functions keep the same facts."
     }
   },
   "$defs": {
@@ -452,6 +461,7 @@
             "statement_check",
             "fact_proof",
             "caller_coverage",
+            "shared_facts",
             "checker",
             "settings"
           ]
@@ -1323,6 +1333,65 @@
               "type": "null"
             }
           ]
+        }
+      }
+    },
+    "shared_part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "model",
+        "facts",
+        "assumptions",
+        "correspondence",
+        "checks",
+        "rests_on"
+      ],
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/reference"
+        },
+        "model": {
+          "$ref": "#/$defs/reference"
+        },
+        "facts": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/fact_use"
+          }
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/assumption_use"
+          }
+        },
+        "correspondence": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/correspondence_use"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/check_use"
+          }
+        },
+        "rests_on": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The differences to the deployed program that touch any of this."
         }
       }
     }

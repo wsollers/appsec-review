@@ -9,12 +9,19 @@ from typing import Any, cast
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, Precondition
-from appsec_review.lean.determination.identity import Dependency
-from appsec_review.lean.determination.inventory import CallGraph
+from appsec_review.lean.determination.identity import Dependency, symbol_key
+from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph
 from appsec_review.lean.determination.mapping import Choice, freeze
 from appsec_review.lean.determination.model import LeanModule, ModelManifest, ModelParameter
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
-from appsec_review.lean.determination.render import Question, Reading, describe, read_question, render_statement
+from appsec_review.lean.determination.render import (
+    Question,
+    Reading,
+    describe,
+    read_question,
+    read_versions,
+    render_statement,
+)
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.extract import manifest as generator
 from appsec_review.lean.extract.contracts import LIBC
@@ -25,6 +32,7 @@ COPY = (("p", "const uint8_t *", "Ptr"), ("n", "size_t", "BitVec 64"), ("out", "
         ("cap", "size_t", "BitVec 64"))
 SCALE = (("fuel", "", "Nat"), ("count", "uint32_t", "BitVec 32"), ("each", "uint32_t", "BitVec 32"))
 NO_UB = Property(T.NO_UNDEFINED_BEHAVIOR)
+UNITS = ("src/server.cpp", "src/tool.cpp")
 
 
 def ensures(text: str) -> Property:
@@ -94,13 +102,52 @@ class Scene:
             functions=tuple(replace(row, assumption_ids=(*row.assumption_ids, *ids))
                             if row.function_id == function_id else row for row in self.manifest.functions)))
 
+    def compiled_twice(self, *names: str, needs: tuple[str, ...] | None = None, listed: bool = True,
+                       **changes: Any) -> Scene:
+        """The same records if ``names``, by default ``parse``, are compiled in both ``UNITS``.
+
+        The ID of the second version of ``parse`` is ``parse_b``. ``needs`` are its preconditions and
+        ``changes`` are about its model. Without ``listed`` the contract does not have it.
+        """
+        names = names or ("parse",)
+        new = [(name, f"{name}{end}", symbol_key(name, unit), unit) for name in names
+               for end, unit in zip(("", "_b"), UNITS)]
+        ids: dict[tuple[str, str | None], str] = {(name, unit): item for name, item, _, unit in new}
+        keys = {(name, unit): key for name, _, key, unit in new}
+        graph = CallGraph(replace(self.graph.inventory, functions=tuple(
+            replace(row, unit=unit, callees=tuple(sorted(keys.get((key, unit or UNITS[0]), key) for key in row.callees)))
+            for row in self.graph.inventory.functions for unit in (UNITS if row.linkage_name in names else (None,)))))
+        contract, manifest = self.contract, self.manifest
+        assumptions = tuple(replace(row, describes=tuple(
+            graph.dependency(pin.kind, key) if pin.kind in CODE_DEPENDENCIES else pin for pin in row.describes
+            for key in ([keys[pin.subject, unit] for unit in UNITS] if pin.subject in names else [pin.subject])))
+            for row in contract.assumptions)
+        own = tuple(Precondition(f"q{number}", f"second need {number}", text, (assumptions[0].assumption_id,))
+                    for number, text in enumerate(needs or ()))
+        contract = replace(contract, assumptions=assumptions, functions=tuple(
+            replace(row, unit=unit, function_id=ids.get((row.function_id, unit), row.function_id),
+                    preconditions=own if needs is not None and unit == UNITS[1] else row.preconditions)
+            for row in contract.functions
+            for unit in ((UNITS if listed else UNITS[:1]) if row.function_id in names else (None,))))
+        changed = {"model_symbol": "Model.t.parse_b.run", **changes}
+        rows = [replace(row, unit=unit, function_id=ids.get((row.function_id, unit), row.function_id),
+                        callees=tuple(sorted(ids.get((key, unit or UNITS[0]), key) for key in row.callees)))
+                for row in manifest.functions for unit in (UNITS if row.function_id in names else (None,))]
+        return replace(self, contract=contract, graph=graph, manifest=replace(
+            manifest, contract=contract.ref, inventory=graph.inventory.ref,
+            modules=(*manifest.modules, LeanModule("Model.t.parse_b", "parse_b.lean", sha("parse_b"))),
+            functions=tuple(sorted((replace(row, **changed) if row.function_id == "parse_b" else row for row in rows),
+                                   key=lambda row: row.function_id))))
+
     def question(self, asked: Property) -> Question:
         function = self.manifest.function("parse")
         assert function is not None
         return read_question(asked, function, self.contract, self.manifest)
 
     def statement(self, asked: Property) -> LeanStatement:
-        return render_statement(self.question(asked))
+        function = self.manifest.function("parse")
+        assert function is not None
+        return render_statement(*read_versions(asked, function, self.contract, self.manifest).questions)
 
     def freeze(self, claim: Claim, asked: Property = NO_UB, function_id: str = "parse",
                **changes: Any) -> FrozenProposition | DeterminationResult:
