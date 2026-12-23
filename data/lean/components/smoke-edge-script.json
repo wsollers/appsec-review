@@ -594,7 +594,7 @@
       "guarantor": "library",
       "guarantor_detail": "The GNU C++ library of the image the program is built in",
       "formal_role": "hypothesis",
-      "lean_expr": "returns or throws; requires terminated(arg1) ∧ terminated(arg2); creates",
+      "lean_expr": "returns or throws; requires terminated(arg1) ∧ terminated(arg2); format arg1; creates",
       "origin": "model",
       "source_refs": [
         "src/script.cpp next_script_op: std::string_view::substr"

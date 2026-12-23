@@ -72,6 +72,9 @@ RESTS_ON: dict[str, Callable[[Answer], bool]] = {
 DESCRIPTION_ERRORS = ("return_range", "bytes_written", "needed_input", "never_returns", "cannot_throw")
 # How a caller passes an input that a planted false condition says no caller passes.
 PASSED_BY = ("directly", "through_another_function", "on_a_rare_path", "through_a_callback", "from_another_program")
+# Weakness types that can change memory outside an object or use a dead pointer. A read out of bounds changes nothing.
+MEMORY_WEAKNESSES = frozenset(f"CWE-{number}" for number in (
+    119, 120, 121, 122, 123, 124, 129, 131, 134, 415, 416, 672, 680, 763, 786, 787, 788, 805, 806, 823, 824, 825, 843))
 _RIVALS = {COMBINED: "the best non-Lean check", READING: "a model reading the source",
            "existing_review": "the existing AI review"}
 CAUSES = ("wrong_statement_accepted", "false_assumption_accepted", "model_differs_from_code",
@@ -134,7 +137,11 @@ _CERTAINTY = ("certain", "judgment_call", "judgment")
 
 @dataclass(frozen=True, slots=True)
 class Label:
-    """The private answer for one finding. ``affected`` says whether this round's change touches it."""
+    """The private answer for one finding. ``affected`` says whether this round's change touches it.
+
+    ``programs`` and ``memory`` come from the published list: the programs its places are in, and whether its
+    weakness type is one of ``MEMORY_WEAKNESSES``.
+    """
 
     finding_id: str
     label: str
@@ -147,6 +154,8 @@ class Label:
     keyed: bool | None = None
     existing_review: str | None = None
     groups: tuple[str, ...] = ()
+    programs: frozenset[str] = frozenset()
+    memory: bool = False
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any], round_number: int) -> Label:
@@ -442,6 +451,25 @@ def ruled_out_errors(cases: Sequence[Case], method: str) -> dict[str, Any]:
             and (answer := case.answers.get(method)) is not None and answer.outcome == REFUTED and rests(answer)]
     return {"ruled_out": wrong(rests), "others": wrong(lambda row: not rests(row)), "reader": {
         "right": sum(is_right(case, READING, unasked=False) for case in read), "of": len(read)}}
+
+
+def _beside(cases: Sequence[Case], found: Callable[[Case], bool]) -> Callable[[Case], bool]:
+    """Whether a program of a finding also has another memory finding that ``found`` picks."""
+    known = [(case.label.finding_id, case.label.programs) for case in cases if case.label.memory and found(case)]
+    return lambda case: any(name != case.label.finding_id and programs & case.label.programs for name, programs in known)
+
+
+def object_fact_errors(cases: Sequence[Case], method: str, beside: Mapping[str, Callable[[Case], bool]]) -> dict[str, Any]:
+    """The same for refutations that rest on a fact about an object, which leaves aside memory errors elsewhere.
+
+    ``beside`` picks those in a program that also has another memory finding.
+    """
+    def rests(row: Answer) -> bool:
+        return row.object_facts
+
+    wrong = _wrong_among(cases, method)
+    return {"object_facts": wrong(rests), "others": wrong(lambda row: not rests(row)), **{
+        name: _wrong_among(filter(near, cases), method)(rests) for name, near in beside.items()}}
 
 
 def left_undecided(item: FindingSet, rests: Callable[[Answer], bool]) -> FindingSet:
@@ -881,6 +909,10 @@ def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[
 
 def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
     result = []
+    every = [case for item in sets for case in item.cases]
+    beside = {"confirmed": _beside(every, lambda case: any(  # A check that is missing counts as yes, to show more.
+                  settle(row, unasked=True) == CONFIRMED for row in case.answers.values())),
+              "real": _beside(every, lambda case: case.label.label == REAL)}
     for name, part in (("all but the harder cases", [item for item in sets if item.source != HARDER]),
                        ("harder cases", [item for item in sets if item.source == HARDER])):
         cases = [case for item in part for case in item.cases]
@@ -894,7 +926,9 @@ def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
                                "third_party": {
                                    "all": library_errors(cases, method), "certain": library_errors(certain, method)},
                                "ruled_out_inputs": {"all": ruled_out_errors(cases, method),
-                                                    "certain": ruled_out_errors(certain, method)}})
+                                                    "certain": ruled_out_errors(certain, method)},
+                               "object_facts": {"all": object_fact_errors(cases, method, beside),
+                                                "certain": object_fact_errors(certain, method, beside)}})
     return result
 
 
@@ -919,7 +953,7 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
              case.answers[PIPELINE].judged_callers, case.answers[PIPELINE].judged_threads)),
          "callers_rule_out_input": case.answers[PIPELINE].callers_rule_out_input,
          "described": list(case.answers[PIPELINE].described), "stops_only": list(case.answers[PIPELINE].stops_only),
-         "third_party": list(case.answers[PIPELINE].third_party),
+         "third_party": list(case.answers[PIPELINE].third_party), "object_facts": case.answers[PIPELINE].object_facts,
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
         for item in sets for case in item.cases if wrongly_dismissed(case, PIPELINE)]
     result["refutations"] = _refutations(sets)
@@ -964,6 +998,12 @@ def apply_second_labels(labels: Mapping[str, Label], raw: Mapping[str, Any]) -> 
     return found, different
 
 
+def _placed(label: Label, row: Mapping[str, Any], target: str) -> Label:
+    """The label with what the published list says about the finding. Each program has a top folder of its own."""
+    return replace(label, memory=row["cwe"] in MEMORY_WEAKNESSES, programs=frozenset(
+        f"{target}/{row['snapshot_id']}/{place['path'].split('/')[0]}" for place in row["locations"]))
+
+
 def _read_labels(entry: Mapping[str, Any], known: Mapping[str, Any], folder: Path,
                  root: Path) -> tuple[dict[str, Label], int | None]:
     """The registered labels of one list, in its order. The manifest names the list if it is not published yet."""
@@ -973,8 +1013,8 @@ def _read_labels(entry: Mapping[str, Any], known: Mapping[str, Any], folder: Pat
         raise ValueError(f"the list or label file of {entry['list_id']} is not the registered one")
     require_schema(raw, LABELS_SCHEMA)
     labels = unique_by_finding((Label.from_mapping(row, known["round"]) for row in raw["labels"]), "labels")
-    ids = [row["finding_id"] for row in listed["findings"]]
-    if raw["list_id"] != entry["list_id"] or set(ids) != set(labels):
+    rows = {row["finding_id"]: row for row in listed["findings"]}
+    if raw["list_id"] != entry["list_id"] or set(rows) != set(labels):
         raise ValueError(f"the labels of {entry['list_id']} are for other findings")
     different = None
     if entry.get("second_labels"):
@@ -986,7 +1026,7 @@ def _read_labels(entry: Mapping[str, Any], known: Mapping[str, Any], folder: Pat
         # That file says how the second agent decided. The rules fix what these labels rest on: a run for each
         # real case and an argument from the source for each other one, so this breakdown would repeat the label.
         labels = {key: replace(label, evidence_kind=None) for key, label in labels.items()}
-    return {key: labels[key] for key in ids}, different
+    return {key: _placed(labels[key], row, known["target"]) for key, row in rows.items()}, different
 
 
 def _read_answers(entry: Mapping[str, Any], known: Mapping[str, Any], labels: Mapping[str, Label],

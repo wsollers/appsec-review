@@ -5,7 +5,7 @@ The manifest lists each of them as an assumption ``external:<symbol>`` that says
 the function does. A contract describes the function by restating that assumption, with the same ID,
 as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 
-    returns; requires C; changes P, N; releases P; creates; ensures C
+    returns; requires C; format P; changes P, N; releases P; creates; ensures C
 
 ``returns``            comes first. A covered call comes back, without undefined behaviour. Write
                        ``returns or throws`` if an exception may leave it instead, and ``returns or
@@ -13,6 +13,12 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
                        only if it failed. Without ``may_abort``, a statement about code that can reach
                        such a call is false.
 ``requires C``         the calls the assumption covers, as a condition on arguments and memory.
+``format P``           for a function like ``printf``: P, one of the arguments, is its format, and the
+                       arguments after the fixed ones are printed. The call is covered only if they fit
+                       the text that P leads to when the call is made, everything it reads is there, and
+                       nothing it reads is in a range the call changes. A function with a variable number
+                       of arguments cannot be described without this clause, because the statement would
+                       call a wrong format harmless. ``open`` and the like have no format and need none.
 ``changes P, N``       the call may overwrite the N bytes at P with anything. May be repeated. Every
                        such range also has to be writable for the call to be covered. With ``changes
                        P, N if C``, for a pointer that may be null as in ``strtol``, both only count
@@ -20,10 +26,10 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 ``releases P``         the call releases the heap object that starts at P, as ``free`` would. For the
                        call to be covered, P has to be the start of a live heap object. Any later use
                        or release of that object is an error in the model. At most once, because two
-                       pointers could name the same object. Not with ``returns or ends``, because the
-                       program may end before the release. Nothing checks that the object came from the
-                       function that belongs to this one, such as ``fopen`` to ``fclose``, so ``mapping.py``
-                       leaves every finding about that undecided.
+                       pointers could name the same object. With ``returns or ends`` it is released only
+                       if the call returns. Nothing checks that the object came from the function that
+                       belongs to this one, such as ``fopen`` to ``fclose``, so ``mapping.py`` leaves
+                       every finding about that undecided.
 ``creates``            the call may add new objects to memory. Without ``ensures created(result)``, the
                        result may still point into memory that was there before.
 ``ensures C``          what is true of the result and of memory once it has returned.
@@ -44,7 +50,7 @@ there with a name for the place, and ``stop_name`` says which one.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 import re
 from typing import TypeVar
@@ -61,6 +67,8 @@ from .expressions import (
     both,
     condition,
     decidable_by,
+    encoded,
+    format_of,
     from_heap,
     has_output,
     implies,
@@ -84,10 +92,21 @@ EXAMPLE = "returns; requires writable(arg1, arg2.toNat); changes arg1, arg2.toNa
 
 # What this file relies on in the Lean support library, and in the text the generator writes.
 EXT, _VALUE, _OUTCOME = "CxxModel.Ext", "CxxModel.Val", "CxxModel.Outcome"
-_ENCODED = {"Ptr": ".ptr {0}", "Bool": ".int 1 (CxxModel.b2i 1 {0})"}
 _TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
 # A function that only its own file can call is named with its file, as in ``name@src/file.c``.
 _COMPILED = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
+# The generator adds this sentence for a function declared with ``...``.
+_FIXED = re.compile(r"\bIt takes (\d+) fixed arguments? and then a variable number of others\.")
+# A C++ name says the same with a ``z`` at its end. A C name does not, so the usual ones are listed.
+_VARIABLE = re.compile(r"_Z\w*z(?:\..*)?")
+_FORMAT_AT = {"printf": 1, "warn": 1, "warnx": 1, **dict.fromkeys(
+    ("fprintf", "sprintf", "dprintf", "asprintf", "obstack_printf", "syslog", "err", "errx", "__printf_chk"), 2),
+    **dict.fromkeys(("snprintf", "error", "__fprintf_chk", "__dprintf_chk", "__asprintf_chk", "__obstack_printf_chk",
+                     "__syslog_chk"), 3), "__sprintf_chk": 4, "__snprintf_chk": 5, "error_at_line": 5}
+_NO_FORMAT = re.compile(r"open(?:at)?(?:64)?|(?:mq|sem)_open|fcntl(?:64)?|ioctl|prctl|ptrace|syscall|semctl|mremap|execl[ep]?")
+# Their arguments say what is written, are behind a pointer, or are wide characters. No clause covers that.
+_NOT_DESCRIBED = re.compile(r"(?:__isoc\d+_)?v?[fs]?w?scanf|v(?:f|s|sn|d|as)?printf|__v\w*printf_chk|(?:__)?vsyslog(?:_chk)?"
+                            r"|v(?:err|warn)x?|_*v?[fs]?wprintf(?:_chk)?|_Z\w*__va_list_tag\w*")
 _FIRST = ("returns", "returns or throws", "returns or ends")
 _ENDS = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as .*, ends the program\.")
 # The library functions with a rule in the model that stops, and the name it gives.
@@ -102,9 +121,10 @@ _ORIGINS = ("from_malloc", "from_new", "from_new_array")
 _BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
            **dict.fromkeys(("initialized", "plain", "terminated", "lacks"),
                            _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ}),
+           "format": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ},
            **dict.fromkeys(_ORIGINS, _BAD_POINTER), "from_heap": _BAD_POINTER}
 # The facts that are false, or have no value, where memory was never set.
-_READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr",
+_READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr", "format",
                         *(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))})
 
 
@@ -123,12 +143,13 @@ def stop_name(assumption_id: str, statement: str) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class Signature:
-    """A function outside the model as the compiled code calls it."""
+    """A function outside the model as the compiled code calls it. ``fixed`` counts the arguments before ``...``."""
 
     symbol: str
     compiled: str
     parameters: tuple[tuple[str, str], ...]
     result: str
+    fixed: int | None = None
 
     @classmethod
     def read(cls, statement: str) -> Signature:
@@ -143,7 +164,25 @@ class Signature:
             raise ExpressionError(f"{symbol} is compiled as {compiled}, and only pointers and integers of 1, 8, 16, "
                                   "32 or 64 bits can be described")
         result, *parameters = map(str, kinds)
-        return cls(symbol, compiled, tuple((f"arg{number}", kind) for number, kind in enumerate(parameters, 1)), result)
+        fixed = _FIXED.search(statement)
+        return cls(symbol, compiled, tuple((f"arg{number}", kind) for number, kind in enumerate(parameters, 1)), result,
+                   _FORMAT_AT.get(symbol) if fixed is None else int(fixed[1]))
+
+    @property
+    def variable(self) -> bool:
+        """Whether it takes a variable number of arguments, as far as its name and the generator tell."""
+        return self.fixed is not None or _VARIABLE.fullmatch(self.symbol) is not None
+
+    def printed(self, start: Term) -> tuple[tuple[str, str], ...]:
+        """The arguments that a format at ``start`` prints. Raises ``ExpressionError`` if it cannot be there."""
+        names = [name for name, _ in self.parameters]
+        at = names.index(start.name) + 1 if start.op == "parameter" else 0
+        expected = _FORMAT_AT.get(self.symbol)
+        if not at or at > (self.fixed or at) or at != (expected or at):
+            raise ExpressionError(f"format: {show(start)} is not " + (
+                f"arg{expected}, which is where {self.symbol} takes its format" if expected else
+                "one of the arguments that every call has"))
+        return self.parameters[self.fixed or at:]
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,10 +212,10 @@ class Outside:
         found: dict[str, str] = {}
         for row in rows:
             word, _, rest = row.partition(" ")
-            if word not in ("requires", "changes", "releases", "creates", "ensures") or (
+            if word not in ("requires", "format", "changes", "releases", "creates", "ensures") or (
                     bool(rest) == (word == "creates")):
-                raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'changes P, N', 'changes P, N if C', "
-                                      "'releases P', 'creates' and 'ensures C'")
+                raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'format P', 'changes P, N', "
+                                      "'changes P, N if C', 'releases P', 'creates' and 'ensures C'")
             if word == "changes":
                 span, _, only = rest.partition(" if ")
                 changes.append((*_clause(word, region, span, before),
@@ -184,18 +223,19 @@ class Outside:
             elif word in found:
                 raise ExpressionError(f"{word} is given twice; " + (
                     "two pointers could name the same object, which the call would then release twice"
-                    if word == "releases" else "join the conditions with ∧"))
+                    if word == "releases" else "a call has one format" if word == "format" else
+                    "join the conditions with ∧"))
             else:
                 found[word] = rest
         ends = first == "returns or ends"
-        if ends and "releases" in found:
-            raise ExpressionError("releases: the program may end before the call releases anything, so this cannot be "
-                                  "said of a function that 'returns or ends'")
         releases = _clause("releases", place, found["releases"], before) if "releases" in found else None
+        start = _clause("format", place, found["format"], before) if "format" in found else None
         needed = [*(required(_clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
+                  *(() if start is None else (format_of(start, signature.printed(start), changes),)),
                   *(writable(start, size) if when is None else implies(when, writable(start, size))
                     for start, size, when in changes), *(() if releases is None else (from_heap(releases),))]
         covered = both(*dict.fromkeys(needed)) if needed else None
+        _check_arguments(signature, needed)
         ensures = _clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
         for _, _, when in changes:
             if when is not None and len(truth(when)) == 1:
@@ -225,6 +265,19 @@ class Outside:
         return tuple(row for row in rows if row is not None)
 
     @property
+    def unstated(self) -> tuple[tuple[Term, Term, Term | None], ...]:
+        """The ranges it changes of which ``requires`` does not say that all their bytes are set."""
+        needed = required(self.covered) if self.covered is not None else []
+
+        def is_set(row: Term, start: Term, size: Term) -> bool:
+            return row.op == "fact" and row.name in ("initialized", "plain") and row.args[0] == start and (
+                row.args[1] == size or row.args[1].op == size.op == "number" and row.args[1].value >= size.value)
+
+        return tuple((start, size, when) for start, size, when in self.changes if not any(
+            is_set(row, start, size) or when is not None and row.op == "→" and row.args[0] == when
+            and any(is_set(item, start, size) for item in required(row.args[1])) for row in needed))
+
+    @property
     def helpers(self) -> tuple[str, ...]:
         return (*dict.fromkeys("taken'" if when is None else "takenIf'" for _, _, when in self.changes), *(("released'",) if self.releases is not None else ()),
                 *(("grown'",) if self.creates else ()))
@@ -251,26 +304,31 @@ class Outside:
         return frozenset(always).union(
             *(_BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
 
-    def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
-        """The Lean definitions, of which ``Outside<number>`` is the assumption."""
-        binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {_lean(kind)})" for name, kind in
-                                                 self.signature.parameters)
-        on = f" {BEFORE}" + "".join(f" {name}" for name, _ in self.signature.parameters)
-        values = ", ".join(_encoded(kind, name) for name, kind in self.signature.parameters)
-        returns = self.signature.result != "Unit"
-        left = f"{f' ({RESULT} : {_lean(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
+    def kept(self, returned: bool = True) -> str:
+        """The memory after a covered call as a Lean expression, without the change to the list of calls.
+
+        A call that ends the program has not released anything.
+        """
         memory = BEFORE
         for start, size, when in self.changes:
             what = "taken'" if when is None else "takenIf'"
             may = "" if when is None else f" (decide ({lean_condition(when)}))"
             memory = f"({what} {memory} {AFTER}{may} {lean(start)} {lean(size)})"
-        if self.releases is not None:
+        if returned and self.releases is not None:
             memory = f"(released' {memory} {lean(self.releases)})"
-        if self.creates:
-            memory = f"(grown' {memory} {AFTER})"
-        kept = f"{AFTER} = {{ {memory} with calls := {AFTER}.calls }}"
+        return f"(grown' {memory} {AFTER})" if self.creates else memory
+
+    def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
+        """The Lean definitions, of which ``Outside<number>`` is the assumption."""
+        binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {_lean(kind)})" for name, kind in
+                                                 self.signature.parameters)
+        on = f" {BEFORE}" + "".join(f" {name}" for name, _ in self.signature.parameters)
+        values = ", ".join(encoded(kind, name) for name, kind in self.signature.parameters)
+        returns = self.signature.result != "Unit"
+        left = f"{f' ({RESULT} : {_lean(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
+        kept, stopped = (f"{AFTER} = {{ {self.kept(returned)} with calls := {AFTER}.calls }}" for returned in (True, False))
         ends = f"{kept} ∧ " + (f"∃ {RESULT} : {_lean(self.signature.result)}, value' = "
-                               f"{_encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
+                               f"{encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
                                if returns else f"Returned{number}{on} {AFTER}")
         value = "value'" if returns else ".unit"
         possible = (f"(∃ {f'{value} ' if returns else ''}{AFTER}, Answer{number}{on} (.ok {value} {AFTER})) →\n    "
@@ -287,7 +345,7 @@ class Outside:
             f"def Answer{number}{binders} (answer' : {_OUTCOME} {_VALUE}) : Prop :=\n  match answer' with\n"
             f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n"
             + (f"  | .threw _ {AFTER} => {kept}\n" if self.throws else "")
-            + (f"  | .aborted place' {AFTER} => place' = \"{self.symbol}\" ∧ {kept}\n" if self.ends else "")
+            + (f"  | .aborted place' {AFTER} => place' = \"{self.symbol}\" ∧ {stopped}\n" if self.ends else "")
             + "  | _ => False",
             f"/-- The assumption about `{self.symbol}`. A call that is not covered may do anything"
             f"{', and so may one that no return could answer as assumed' if possible else ''}. -/\n"
@@ -308,15 +366,14 @@ class Outside:
         yield (f"The assumption covers every call to {name}." if self.covered is None else
                f"The assumption covers a call to {name} only if this is true when it is made: {say(self.covered)}. "
                f"In the exact notation: {show(self.covered)}")
-        ranges = " and ".join(f"the {say(size)} bytes at {say(start)}"
-                              + (f" (only if {say(when)} when it is called)" if when is not None else "")
-                              for start, size, when in self.changes)
+        ranges = _ranges(self.changes)
         way = " or throws an exception" if self.throws else " or ends the program there" if self.ends else ""
         yield (f"A covered call to {name} returns{way}, without undefined "
                f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
                f"It {'may create' if self.creates else 'creates no'} new objects and "
                + ("releases none." if self.releases is None else
-                  f"always releases the heap object that starts at {say(self.releases)}, and no other. Any later use "
+                  f"{'releases, if it returns,' if self.ends else 'always releases'} the heap object that starts at "
+                  f"{say(self.releases)}, and no other. Any later use "
                   "or release of that object makes the statement false, and so does this call if the pointer is null, "
                   "was already released or is not the start of a heap object."))
         if self.ends:
@@ -333,12 +390,18 @@ class Outside:
                f"{', or that no return could answer as assumed' if self.ensures is not None else ''}, may do anything "
                "at all, so the statement is false if one can be reached.")
 
-    def warnings(self) -> Iterator[str]:
+    def warnings(self, unset: bool = False) -> Iterator[str]:
+        """What a reader has to check. ``unset``: whether the claim is about data that was never set."""
         name, named = self.symbol, parameters_of(self.covered) if self.covered is not None else frozenset()
         loose = [row for row, kind in self.signature.parameters if kind == "Ptr" and row not in named]
         if loose:
             yield (f"Nothing is required of {' and '.join(loose)} of {name}. A call that passes a null, released or "
                    "wrong pointer, or too little memory, there is assumed to be harmless.")
+        if unset and (open_ranges := self.unstated):
+            yield (f"{name} may change {_ranges(open_ranges)}. The contract does not say that these bytes are set before "
+                   f"the call, and not whether {name} reads them before it changes them. The statement takes it that "
+                   "they are only written. Check that in the documentation, because the finding is about data that was "
+                   "never set.")
         if self.releases is not None and not any(
                 row.op == "fact" and row.name in _ORIGINS and row.args == (self.releases,)
                 for row in required(self.covered or from_heap(self.releases))):
@@ -351,6 +414,12 @@ class Outside:
                    "really does.")
 
 
+def _ranges(rows: Iterable[tuple[Term, Term, Term | None]]) -> str:
+    return " and ".join(f"the {say(size)} bytes at {say(start)}"
+                        + (f" (only if {say(when)} when it is called)" if when is not None else "")
+                        for start, size, when in rows)
+
+
 def _clause(word: str, read: Callable[[str, Scope], _T], text: str, scope: Scope) -> _T:
     try:
         return read(text, scope)
@@ -358,12 +427,22 @@ def _clause(word: str, read: Callable[[str, Scope], _T], text: str, scope: Scope
         raise ExpressionError(f"{word}: {error}") from error
 
 
+def _check_arguments(signature: Signature, needed: list[Term]) -> None:
+    """Whether the description says all it has to about arguments whose number and types vary."""
+    name = signature.symbol
+    if _NOT_DESCRIBED.fullmatch(name):
+        raise ExpressionError(f"no clause can describe {name}: what it reads or writes follows from a format, and that is "
+                              "for scanf, for wide characters or for arguments that the call does not show")
+    if not signature.variable or _NO_FORMAT.fullmatch(name) or any(
+            row.op == "fact" and (row.name == "format" or row.name == "lacks" and row.args[1].value == ord("%")
+                                  and row.args[0].name == f"arg{_FORMAT_AT.get(name)}") for row in needed):
+        return
+    raise ExpressionError(f"{name} takes a variable number of arguments. Add the clause 'format P' for the argument P that is "
+                          "its format. Without it, the statement would call a format harmless that does not fit the arguments")
+
+
 def _lean(kind: str) -> str:
     return POINTER if kind == "Ptr" else kind
-
-
-def _encoded(kind: str, name: str) -> str:
-    return _ENCODED.get(kind, f".int {kind.removeprefix('BitVec ')} {{0}}").format(name)
 
 
 def _decidable(what: str, binders: str, on: str, long: bool, terms: tuple[Term, ...]) -> str:
