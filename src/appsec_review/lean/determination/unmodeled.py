@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 import re
 
-from .blind_spots import failure_of, hint_of, rule_of, words_of
+from .blind_spots import NAMES_NO_FAILURE, failure_of, hint_of, rule_of, words_of
 from .claims import Claim
 from .vocabulary import ModelErrorKind, PropertyTemplate, UndecidedReason
 
@@ -230,6 +230,7 @@ _UNCHECKED = _any(  # a missing length check
     r"\b(?:check|validat|verif|compar)\w*[^.;]{0,40}\b(?:length|size|count|number|bound|index|offset|limit)s?\b")
 _UNSET = r"\b(?:un(?:initiali[sz]ed|set|defined value)|garbage|indeterminate|(?:never|not|without) (?:\w+ )?(?:initiali[sz]\w*|set|setting|written|filled))\b"
 _FAULT_WORDS = {
+    ModelErrorKind.CALLEE_PRECONDITION: _any(r"\bformat\w*", r"printf\b", r"\bconversion specif\w*"),
     ModelErrorKind.OUT_OF_BOUNDS_READ: _any(_LEAVES, _UNCHECKED.pattern, _LEAK.pattern),
     ModelErrorKind.OUT_OF_BOUNDS_WRITE: _any(_LEAVES, _UNCHECKED.pattern),
     ModelErrorKind.INVALID_POINTER_ARITHMETIC: _any(_LEAVES, r"\bpointer arithmetic\b"),
@@ -254,8 +255,8 @@ _RETURNS_SOON = re.compile(
     r"|_ZSt\d+__throw_\w+|_ZNSt\d+\w*_error[CD]\d\w*|_ZNK?St7__cxx1112basic_stringIc\w+|_ZNK?St6vectorI[a-z]Sa\w+"
     r"|_ZSt11_Hash_bytes\w*|_ZNSt6chrono3_V212system_clock3nowEv|_Zn[wa]m\w*|_Zd[la]Pv\w*")
 
-NOT_NAMED = ("no rule says what the claim is about, and its words name none of the chosen faults, so a proof that nothing goes "
-             "wrong could leave out what the claim means")
+NOT_NAMED = ("no rule says what goes wrong, and the words of the claim name none of the chosen faults, so a proof that "
+             "nothing goes wrong could leave out what the claim means")
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,7 +302,7 @@ def names_fault(claim: Claim, kinds: Iterable[ModelErrorKind], derived_failure: 
     Without it, a proof that nothing goes wrong could stand for a claim about something else. ``CALLEE_PRECONDITION``
     is a fault in how another function is called, so it goes with the words for any of them.
     """
-    if hint_of(claim) is not None or rule_of(claim) is not None:
+    if (hint_of(claim) is not None or rule_of(claim) is not None) and rule_of(claim) not in NAMES_NO_FAILURE:
         return True
     text, asked = words_of(claim, derived_failure), {*kinds}
     if ModelErrorKind.CALLEE_PRECONDITION in asked:
