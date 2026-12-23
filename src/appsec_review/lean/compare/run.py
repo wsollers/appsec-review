@@ -22,6 +22,7 @@ from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, Mount
 from appsec_review.lean.extract.capture import Capture, native_request
+from appsec_review.lean.extract.exceptions import RULE_CONSTANTS
 from appsec_review.lean.extract.indirect import Table, print_closed
 from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.library import Key, LeanBuild, Library
@@ -419,6 +420,7 @@ class Comparer:
         found = {("f:" if kind == "code" else "g:") + name
                  for text in (*texts, *(p.module.text for p in plans)) for kind, name in NAMED.findall(text)}
         found |= {name for p in plans for c in p.cases for name in c.names}
+        found |= {"g:" + name for rule, names in RULE_CONSTANTS.items() if any(rule in text for text in texts) for name in names}
         return {name: statics.home(name[2:]) for name in sorted(found, key=lambda n: (n[0] != "f", n[2:]))}
 
     def variables(self, plans: Sequence[_Plan]) -> dict[str, Storage]:
@@ -649,7 +651,7 @@ class Comparer:
                     other = False  # The native side did not run, so nothing could tell them apart.
                 w = verdict(k).result if v.result in ("value", "error") else v.result
                 # A model that never ends fails its comparison, so that catches the fault as well.
-                endless = w == "failed" and model.get(f"{n}.{i}.{k}", missing).status == "fuel"
+                endless = w == "failed" and shown[1].status == "fuel"
                 if v.result in ("value", "error") and (w == "mismatch" or endless):
                     detected[k] = verdict(k).why
                 elif other:

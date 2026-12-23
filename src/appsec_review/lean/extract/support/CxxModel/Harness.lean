@@ -207,6 +207,14 @@ def exnType (m : Mem) : Ptr → String
     | _ => "unknown"
   | .null => "unknown"
 
+/-- The message of an exception derived from `std::runtime_error`, if the model has it. In such an object
+the address of the text follows the one of the virtual table. -/
+def showMessage (m : Mem) (p : Ptr) : String :=
+  let text : M (List (BitVec 8)) := do Libc.cstring (← loadPtr (← ptrAdd p 8 default) 8 default) none default
+  match text m with
+  | .ok bs _ => " w " ++ (if bs.isEmpty then "-" else bs.foldl (fun out b => hex2 b.toNat out) "")
+  | _ => ""
+
 /-- What a finished run leaves behind: whether an exception is still being handled, and the live
 storage from `operator new`. After a call to an outside function this is not known. -/
 def showLeft (m : Mem) : String := Id.run do
@@ -220,9 +228,10 @@ def showLeft (m : Mem) : String := Id.run do
 /-- An exception that leaves the function is destroyed first, as the caller's handler does in
 `native_runtime.cpp`. -/
 def showThrown (p : Ptr) (m : Mem) : String :=
+  let what := exnType m p ++ showMessage m p
   match Exn.destroy p default (own := fun _ => none) m with
-  | .ok _ m' => s!"threw {exnType m p}{showMem m'}{showConstants m' []}{showLeft m'}"
-  | _ => s!"threw {exnType m p}{showMem m}{showConstants m []}"
+  | .ok _ m' => s!"threw {what}{showMem m'}{showConstants m' []}{showLeft m'}"
+  | _ => s!"threw {what}{showMem m}{showConstants m []}"
 
 def showOutcome : Outcome (List Val) → String
   | .ok [] m => s!"ok u{showMem m}{showConstants m []}{showLeft m}"

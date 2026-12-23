@@ -43,6 +43,12 @@ LIBRARY_CLASSES: dict[str, str | None] = {
     **dict.fromkeys(("std::overflow_error", "std::range_error", "std::underflow_error"), "std::runtime_error"),
 }
 
+#: Constants of the C++ library that a rule names, so that no generated text does.
+RULE_CONSTANTS = {
+    "Exn.runtimeError": ("_ZTVSt13runtime_error", "_ZNSs4_Rep20_S_empty_rep_storageE"),
+    "Exn.dropRuntimeError": ("_ZTVSt13runtime_error",),
+}
+
 _KIND = "_ZTVN10__cxxabiv1{}E"
 #: The class of a typeinfo object says what it describes.
 NO_BASE = {_KIND.format("17__class_type_info"), _KIND.format("16__enum_type_info")}

@@ -36,6 +36,17 @@
 
 #include "native_case.h"
 
+// The library's own class, without <stdexcept>, which brings in the templates of `std::string`.
+namespace std {
+class runtime_error : public exception {
+  const char *text;
+
+ public:
+  virtual ~runtime_error() noexcept;
+  virtual const char *what() const noexcept;
+};
+}  // namespace std
+
 #define RAW __attribute__((no_sanitize("address", "undefined", "memory")))
 
 static void forbid(void *p, size_t n) {
@@ -469,6 +480,21 @@ RAW static void dump_left() {
 #endif
 }
 
+/// Write down the exception that the target threw: the symbol of its type information, as the model names
+/// a class, and its message if it is derived from `std::runtime_error`.
+RAW static void dump_thrown(const std::runtime_error *e) {
+  const std::type_info *t = abi::__cxa_current_exception_type();
+  put("threw %s%s", t ? "_ZTI" : "unknown", t ? t->name() : "");
+#if !LX_MEMORY
+  if (!e) return;
+  const char *what = e->std::runtime_error::what();
+  size_t n = 0;
+  while (what[n]) n++;
+  put(" w %s", n ? "" : "-");
+  put_hex(reinterpret_cast<const uint8_t *>(what), n);
+#endif
+}
+
 /// Write down the memory of a target that ended the program itself, for example in a failed assertion.
 RAW static void stopped() {
   if (!g_active) return;
@@ -613,13 +639,14 @@ static void run_case() {
         put(" @%llx", static_cast<unsigned long long>(result[k].i));
       }
     }
+  } catch (const std::runtime_error &e) {
+    g_active = false;
+    dump_thrown(&e);
   } catch (...) {
     g_active = false;
-    const std::type_info *t = abi::__cxa_current_exception_type();
-    // The symbol of the type information, as the model names a class.
-    put("threw %s%s", t ? "_ZTI" : "unknown", t ? t->name() : "");
-    if (LX_MEMORY) finish();
+    dump_thrown(nullptr);
   }
+  if (LX_MEMORY) finish();
   // The exception is destroyed by now, so its own storage is not left behind.
   dump_state();
   dump_left();

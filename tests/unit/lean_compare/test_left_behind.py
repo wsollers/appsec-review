@@ -53,3 +53,11 @@ def test_a_side_that_cannot_tell_what_is_left_says_nothing(native: str, model: s
 )
 def test_both_name_the_class_of_an_exception_alike(native: str, model: str, result: str) -> None:
     assert verdict(THREW.replace("std::bad_alloc", native), THREW.replace("std::bad_alloc", model))[0] == result
+
+
+def test_the_message_of_an_exception_is_compared_if_both_know_it() -> None:
+    bad, bat, empty = (THREW.replace("std::bad_alloc", f"std::runtime_error w {text}") for text in ("626164", "626174", "-"))
+    assert verdict(bad, bad)[0] == verdict(empty, empty)[0] == verdict(bad, THREW.replace("bad_alloc", "runtime_error"))[0] == "value"
+    assert verdict(bad, bat) == ("mismatch", "the exception says 'bat' in the model, 'bad' in native")
+    assert verdict(empty, bad)[0] == "mismatch"
+    assert not same_outcome(parse(f"1 {bad}")[1], parse(f"1 {bat}")[1], lambda site: site)

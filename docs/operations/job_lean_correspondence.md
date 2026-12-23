@@ -36,7 +36,8 @@ could not start. Such a record says nothing about the function, and the next rou
 ### What is compared
 
 - **How the function ends:** a return with its value, an error, a stop of the program, or an exception
-  with its type and, where the type has one, its text.
+  with its type. A class derived from `std::runtime_error` also has its message compared, if the model
+  describes that text.
 - **Memory** that the caller can still reach through the arguments, the result and global data.
 - **What the function leaves behind:** heap storage that it allocated and that nothing reaches any more,
   and how many exceptions are still being handled. A handler that never ends, or a model that forgets to

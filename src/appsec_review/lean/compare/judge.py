@@ -127,6 +127,9 @@ class Run:
     left: tuple[tuple[int, str], ...] | None = None
     #: Whether an exception still counts as being handled.
     handling: bool = False
+    #: The message of the exception that left the function, as hexadecimal bytes. None if it is not known,
+    #: as for a class that is not derived from ``std::runtime_error``.
+    message: str | None = None
 
 
 @dataclass(frozen=True)
@@ -220,6 +223,9 @@ def parse(line: str) -> tuple[str, Run]:
             at += 3
         elif k == "h":
             run.values.append(("h", words[at + 1]))
+            at += 2
+        elif k == "w":
+            run.message = "" if words[at + 1] == "-" else words[at + 1]
             at += 2
         elif k[0] == "@":
             run.held[len(run.values) - 1] = int(k[1:], 16)
@@ -382,8 +388,8 @@ def same_memory(
 def same_outcome(a: Run, b: Run, locate: Callable[[tuple[str, int]], tuple[str, int] | None]) -> bool:
     """Whether two model runs ended the same way. A native report names a line, so sites on one line are equal."""
     sa, sb = a.site and locate(a.site), b.site and locate(b.site)
-    x = (a.status, a.detail, a.values, a.regions, a.handling, a.kind, sa)
-    return x == (b.status, b.detail, b.values, b.regions, b.handling, b.kind, sb)
+    x = (a.status, a.detail, a.message, a.values, a.regions, a.handling, a.kind, sa)
+    return x == (b.status, b.detail, b.message, b.values, b.regions, b.handling, b.kind, sb)
 
 
 def visible(model: Run, relaxed: Run | None) -> Run:
@@ -483,6 +489,9 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         return Verdict("mismatch", f"model {model.status}, native {native.status}")
     if model.status == "threw" and model.detail != native.detail:
         return Verdict("mismatch", f"model throws {model.detail}, native {native.detail}")
+    if None not in (model.message, native.message) and model.message != native.message:
+        texts = [bytes.fromhex(str(x.message)).decode("latin-1") for x in (model, native)]
+        return Verdict("mismatch", f"the exception says {texts[0]!r} in the model, {texts[1]!r} in native")
     why = same_memory(native, model, case.buffers, case.private, case.variables, case.used)
     if why:
         return Verdict("mismatch", why)

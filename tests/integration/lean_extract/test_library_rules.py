@@ -186,6 +186,27 @@ def handed (k : Ptr → M α) : Outcome α :=
 """
 
 #: Throwing, handling and rethrowing, as the C++ runtime does it. The exception is block 1, its text block 2.
+STRINGS = """
+def letters (n : Nat) : List Byte := List.replicate n (.val 65#8)
+/-- A text of `n` letters in block 0, and room for another string in block 1. -/
+def two (n : Nat) (size : Nat := n) : Mem := withString (letters n) [List.replicate 32 .undef] size
+def textOf (k : M Ptr) (m : Mem) : Option (List Byte) := answer ((do contents (← k) at') m)
+
+-- A text can be appended to itself, also when it moves to new storage.
+#guard textOf (appendStr (P 0) (P 0) at') (two 4) == some (letters 8)
+#guard textOf (appendStr (P 0) (P 0) at') (two 12) == some (letters 24)
+-- A longer text needs new storage in the string it is assigned to.
+#guard textOf (do ctorFill (P 1) 20 66#8 at'; assign (P 0) (P 1) at') (two 4) == some (List.replicate 20 (.val 66#8))
+#guard textOf (do ctorCopy (P 1) (P 0) at'; pure (P 1)) (two 15) == some (letters 15)
+-- An impossible length is refused before anything is read.
+#guard says "std::length_error" (ctorCopy (P 1) (P 0) at' (two 4 (2 ^ 63)))
+#guard says "std::length_error" ((do ctorFill (P 1) 1 66#8 at'; assign (P 1) (P 0) at' : M Ptr) (two 4 (2 ^ 63)))
+#guard says "std::length_error" ((do ctorFill (P 1) 1 66#8 at'; appendStr (P 1) (P 0) at' : M Ptr) (two 4 (2 ^ 63)))
+-- A string built from itself loses its first bytes to the new capacity, which is stored where they were.
+#guard textOf (do ctorCopy (P 0) (P 0) at'; pure (P 0)) (two 15 16) ==
+  some ((BitVec.ofNat 8 16 :: List.replicate 7 0#8 ++ List.replicate 7 65#8 ++ [0#8]).map .val)
+"""
+
 EXCEPTIONS = """
 def raisingOf (what : Ptr) (dtor : String) : M Unit := do
   let p ← cxaAllocate 16 at'
@@ -263,5 +284,5 @@ def test_rules_report_every_check_and_leave_the_rest_open(tmp_path: Path) -> Non
         pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
     checks = [f"-- {name}\n#guard {test}\n" for table in (STRICT, RELAXED) for name, test in table.items()]
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
-    build.add({"Rules": SETUP + "".join(checks) + OPEN + EXCEPTIONS})
+    build.add({"Rules": SETUP + "".join(checks) + OPEN + STRINGS + EXCEPTIONS})
     assert build.compile(["Rules"]) == {}
