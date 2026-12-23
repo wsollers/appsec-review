@@ -176,6 +176,8 @@ def print_cycle(
         for key, (t, _) in members.items()
     }
     parts = {key: p.definitions("body") for key, p in printers.items()}
+    limit = other.ops.get("nested", "fuel")  # A number only in a deliberately wrong model.
+    end = "M.outOfFuel" if limit == "fuel" else "pure default"
     ext = any(part.ext for part in parts.values())
 
     imports = {name_of(c).name for t, _ in members.values() for c in t.callees if canonical(c) not in members}
@@ -196,7 +198,7 @@ def print_cycle(
         calls = "".join(f" ({names[owner[n]]}.within{passed} depth)" for n, _ in part.peers)
         lines += [
             f"def {names[key]}.within{given} : Nat → {peers[key][1]}",
-            f"  | 0 => {ignored}M.outOfFuel",
+            f"  | 0 => {ignored}{end}",
             f"  | depth + 1 => {names[key]}.body{own}{calls}",
             "termination_by structural depth => depth",
             "",
@@ -205,7 +207,7 @@ def print_cycle(
     for key, (t, _) in members.items():
         params = t.program.params
         lines.append(f"def {names[key]}.run{given}{binders((n, lean_type(ty)) for n, ty in params)} : M {argument_type(t.program.ret)} :=")
-        lines += [f"  {names[key]}.within{passed} fuel{''.join(f' {n}' for n, _ in params)}", ""]
+        lines += [f"  {names[key]}.within{passed} {limit}{''.join(f' {n}' for n, _ in params)}", ""]
     out = {first: printers[first].result("\n".join(lines), True, ext)}
     if changed is None:
         for key in members.keys() - out:

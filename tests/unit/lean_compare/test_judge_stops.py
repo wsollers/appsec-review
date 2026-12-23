@@ -55,3 +55,11 @@ def test_an_undefined_read_before_the_end_must_be_in_the_model(function: str, re
     run.memory = Run("report", report={"tool": "memory", "message": "use-of-uninitialized-value",
                                        "frames": [[function, "/target/a.c", 2]]})
     assert judge(run, parse(MODEL)[1], None, CASE).result == result
+
+
+def test_a_full_stack_and_a_model_at_its_limit_prove_nothing() -> None:
+    full = native("stack-overflow on address 0x7ffc", None)
+    out, returned = parse("1.0.0 fuel -")[1], parse("1.0.0 ok - R 0 b 2 1 0102 ]")[1]
+    assert judge(full, out, None, CASE).result == "inconclusive"
+    assert judge(full, returned, None, CASE).result == "mismatch"
+    assert judge(native("stack-buffer-overflow on address 0x7ffc", None), out, None, CASE).result == "failed"
