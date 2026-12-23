@@ -824,8 +824,8 @@
   "differences": [
     {
       "difference_id": "libraries",
-      "analysed": "Small replacements for cpp-httplib, OpenSSL, nlohmann-json, TurboJPEG and libzip from third_party/studio_compat.",
-      "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL, nlohmann-json, TurboJPEG and libzip from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
       "assumptions": [
         "login-request",
         "client-object",
@@ -845,8 +845,8 @@
     },
     {
       "difference_id": "compiler",
-      "analysed": "Clang without optimization.",
-      "deployed": "app/Dockerfile builds the server with GCC and the Release setting.",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
       "assumptions": [],
       "source_paths": []
     },
@@ -858,6 +858,14 @@
         "model:one-thread"
       ],
       "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
     }
   ]
 }

@@ -282,7 +282,7 @@
         {
           "precondition_id": "request-and-resolver",
           "statement": "req is a live httplib::Request apart from the result, and require_subject holds a function.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8)",
           "assumption_ids": [
             "optional-subject-inputs"
           ]
@@ -455,10 +455,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -547,10 +556,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -639,10 +657,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -731,10 +758,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -823,10 +859,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -915,10 +960,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1007,10 +1061,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1099,10 +1162,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1191,10 +1263,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1283,10 +1364,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1375,10 +1465,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1467,10 +1566,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1559,10 +1667,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1651,10 +1768,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1743,10 +1869,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -2663,7 +2798,7 @@
       "guarantor": "caller",
       "guarantor_detail": "The ten route handlers that answer requests without a login as well",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8)",
       "origin": "model",
       "source_refs": [
         "app/src/game_services.cpp: register_game_routes, the optional_subject calls",
@@ -4243,11 +4378,11 @@
     {
       "assumption_id": "ended-handler",
       "kind": "caller_obligation",
-      "statement": "this_ is a live handler object of 32 bytes. register_game_routes destroys its temporaries, and std::function the handlers it keeps. The pointer in it that says whether it holds a function has a value, which is null after the handler was moved from.",
+      "statement": "this_ is a live handler object of 32 bytes that nothing uses afterwards. register_game_routes destroys its temporaries, and std::function the handlers it keeps.",
       "guarantor": "caller",
       "guarantor_detail": "register_game_routes and std::function, each for handlers they made",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
       "origin": "model",
       "source_refs": [
         "app/src/game_services.cpp: register_game_routes",
@@ -4397,6 +4532,322 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_13D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_14D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ended-handler-state",
+      "kind": "caller_obligation",
+      "statement": "The pointer in the handler that says whether it holds a function has a value. register_game_routes and std::function only destroy handlers that a constructor made, and every constructor sets it. It is null after the handler was moved from.",
+      "guarantor": "caller",
+      "guarantor_detail": "register_game_routes and std::function, each for handlers they made",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/game_services.cpp: register_game_routes",
+        "third_party/studio_compat/httplib.h: Server::Handler, Server::Get, Server::Post"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/game_services.cpp",
+          "sha256": "c6c649dfcbe32ff7c10172b727f79bc3c352fc18221e3fed7c44d0691f320be3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/game_services.cpp",
+          "sha256": "8a9324d2fb8c83df0b15a7347a241c207434c12fe4e2218ffdff63fc37fafd33"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/game_services.cpp",
+          "sha256": "0e9de2f87453430030975c98bf7439dd3ce1595d664e0d1356891172663ddf20"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/game_services.cpp",
+          "sha256": "7061a2b1a4977b2b8b5511e92c8ebc547d6e00a418aaa4bc04cb1ceb1de24a56"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev@app/src/game_services.cpp",
+          "sha256": "9b5cd0f6a78df6dd86293f46be362a7966472d3caf22581209590115fcf02035"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev@app/src/game_services.cpp",
+          "sha256": "a84fd587e6270f2245b568d519495c5dc029a251fdf4e11598e3447a7fa9113f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev@app/src/game_services.cpp",
+          "sha256": "44a26db8e4e6d8704f66cc7d72dc8b72000a71b615c216f201dcd44157ae569b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_7D2Ev@app/src/game_services.cpp",
+          "sha256": "33688e26e351607f54e04a3266592cf354b59c10b3f797526fbf5be803adfa75"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_8D2Ev@app/src/game_services.cpp",
+          "sha256": "826772f1ebcc0d910ea6e76eba30946f6c733999305636ba60bd8f16cc5bc354"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_9D2Ev@app/src/game_services.cpp",
+          "sha256": "16301b26875f054566fb3614cdf782ad56ddeb3a99a92428d3ba2f516c9b8261"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_10D2Ev@app/src/game_services.cpp",
+          "sha256": "41df8cf761fd71575630e304011c4795177f525e5384d131785e54eafe95b1d1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_11D2Ev@app/src/game_services.cpp",
+          "sha256": "051b23c787abdd1c6c44134c9d35fba0d1e59bc5e263ee95247033622e692d83"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_12D2Ev@app/src/game_services.cpp",
+          "sha256": "b446543de39966c5807df34ffb7bfcc6c6fcfd14fe8e73af73b3b113f921d57f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_13D2Ev@app/src/game_services.cpp",
+          "sha256": "a03b59299ee3eabf56e4bd519aff65936cf8256c4d28975fb53b9d4825c4b047"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_14D2Ev@app/src/game_services.cpp",
+          "sha256": "df2ced6a1aa4e3109d2f5bc5ed01cd917bf1ad4f6528ead8a83c68ba99c8e9cd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/game_services.cpp",
+          "sha256": "6384eba8d61e3c2c585add921343942c2b64d69f63a1208c028bffe698531be0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/game_services.cpp",
+          "sha256": "23eb06a0de8650411788f915f6c99044e20f4f882f6a33cceae740fb8078914b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/game_services.cpp",
+          "sha256": "0322ec49a65c23600c95fb91eb90f601387a1aaa1ccb6ebd4f92293627b38d66"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/game_services.cpp",
+          "sha256": "b824bfa72a8bf368d3c762c6d9d421b3e8d2c26cb790ad15333716d794da3802"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_@app/src/game_services.cpp",
+          "sha256": "f5e19a7c639f00160d38becdf7b88860b932d37672f2810bfe08c1ade7ef2ab7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2EOSF_@app/src/game_services.cpp",
+          "sha256": "8eda98d6442808647e937bc3ff91c4d27c295ad2bb8f779e33e29166ba945ae6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2EOSF_@app/src/game_services.cpp",
+          "sha256": "7022148fd1891f27e0fdf579c0127e1825d85806ecd123f1d6c74f4767669816"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_7C2EOSF_@app/src/game_services.cpp",
+          "sha256": "e3e822b670b9b115bedb9a79a7df71df31086876a4952659b12d17d79cc3a087"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_7C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_7D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_8C2EOSF_@app/src/game_services.cpp",
+          "sha256": "853ab4a9cf9bd8cd0d27508c06f56a4ee15f70ae6357a4b077686bcdeec59bc2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_8C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_8D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_9C2EOSF_@app/src/game_services.cpp",
+          "sha256": "9306f2121df26b301f8219acb86af921ccf3c6d03fb8489edb1bd712221c5d16"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_9C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_9D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_10C2EOSF_@app/src/game_services.cpp",
+          "sha256": "fac6a2c74eb944c12bbe1d8cda0fb48fd6275b2449aaeba82d7c23bc21414b05"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_10C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_10D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_11C2EOSF_@app/src/game_services.cpp",
+          "sha256": "c5702d72ca62df63170c6a9e3c5eb929089c0da0c69be73bbb4f4818f163a54a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_11C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_11D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_12C2EOSF_@app/src/game_services.cpp",
+          "sha256": "4ab74a9ffeb1478e31a22cf30d082b16112bf2ab849bdad985c90c6ba7998d01"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_12C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_12D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_13C2EOSF_@app/src/game_services.cpp",
+          "sha256": "99c3a7463b9480800298f01bf7d04da8d09e08fdd89f6d994903425cab2d98df"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_13C2ERKSF_@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_13D2Ev@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_14C2EOSF_@app/src/game_services.cpp",
+          "sha256": "425f49d85d7a32950a0af423783cf2f34d48a615f265d238e87ecd57f34579d6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_14C2ERKSF_@app/src/game_services.cpp",
           "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
         },
         {
@@ -5036,8 +5487,8 @@
   "differences": [
     {
       "difference_id": "libraries",
-      "analysed": "Small replacements for cpp-httplib, OpenSSL, nlohmann-json and TurboJPEG from third_party/studio_compat.",
-      "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL, nlohmann-json and TurboJPEG from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
       "assumptions": [
         "json-request",
         "query-inputs",
@@ -5059,8 +5510,8 @@
     },
     {
       "difference_id": "compiler",
-      "analysed": "Clang without optimization.",
-      "deployed": "app/Dockerfile builds the server with GCC and the Release setting.",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
       "assumptions": [],
       "source_paths": []
     },

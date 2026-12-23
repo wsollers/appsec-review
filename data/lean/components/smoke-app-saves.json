@@ -335,7 +335,7 @@
         {
           "precondition_id": "request-and-resolver",
           "statement": "req is a live httplib::Request apart from the result, and require_subject holds a function.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8)",
           "assumption_ids": [
             "optional-subject-inputs"
           ]
@@ -713,10 +713,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -805,10 +814,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -897,10 +915,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -989,10 +1016,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1081,10 +1117,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1173,10 +1218,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1265,10 +1319,19 @@
         {
           "precondition_id": "handler-object",
           "statement": "The handler object is live.",
-          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "ended-handler"
           ]
+        },
+        {
+          "precondition_id": "ended-handler-state",
+          "statement": "The handler says whether it holds a function.",
+          "lean_expr": "initialized(this_ + 16, 8)",
+          "assumption_ids": [
+            "ended-handler-state"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -2184,7 +2247,7 @@
       "guarantor": "caller",
       "guarantor_detail": "The crash report handler, the only caller",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8)",
       "origin": "model",
       "source_refs": [
         "app/src/save_crash.cpp: register_save_crash_routes, the optional_subject call",
@@ -3064,11 +3127,11 @@
     {
       "assumption_id": "ended-handler",
       "kind": "caller_obligation",
-      "statement": "this_ is a live handler object of 32 bytes. register_save_crash_routes destroys its temporaries, and std::function the handlers it keeps. The pointer in it that says whether it holds a function has a value, which is null after the handler was moved from.",
+      "statement": "this_ is a live handler object of 32 bytes that nothing uses afterwards. register_save_crash_routes destroys its temporaries, and std::function the handlers it keeps.",
       "guarantor": "caller",
       "guarantor_detail": "register_save_crash_routes and std::function, each for handlers they made",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 8)",
+      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
       "origin": "model",
       "source_refs": [
         "app/src/save_crash.cpp: register_save_crash_routes",
@@ -3138,6 +3201,162 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ended-handler-state",
+      "kind": "caller_obligation",
+      "statement": "The pointer in the handler that says whether it holds a function has a value. register_save_crash_routes and std::function only destroy handlers that a constructor made, and every constructor sets it. It is null after the handler was moved from.",
+      "guarantor": "caller",
+      "guarantor_detail": "register_save_crash_routes and std::function, each for handlers they made",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/save_crash.cpp: register_save_crash_routes",
+        "third_party/studio_compat/httplib.h: Server::Handler, Server::Get, Server::Post"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/save_crash.cpp",
+          "sha256": "05f4a1d3969f459d7491941dc62bebafd09c9c7c11cc526cc9aba00d1cb8c860"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/save_crash.cpp",
+          "sha256": "12c427ff27e1aaeab9e6ce9d8a681e24fd619af982af704a6e20a0577136db35"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/save_crash.cpp",
+          "sha256": "80701ff87a668bfdf4dded1852bff039b23faca30ab8a89971bcef90c16d4c38"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/save_crash.cpp",
+          "sha256": "155d70d2cce1c880bafd1a570416f69924818c8b0cfb4bd4543c62e184146cfa"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev@app/src/save_crash.cpp",
+          "sha256": "dda0fabbb340fc7990371c803c8dfed70d1fa45809cfd1657b3a5b9b4df3d468"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev@app/src/save_crash.cpp",
+          "sha256": "b844f15b96c51a1f9f30a5b1dfa2af847c4fe24a007545dd6459ed0910367c75"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6D2Ev@app/src/save_crash.cpp",
+          "sha256": "66b376071079985003678d85eb1762f911bdb3b6d3bdc6f3f4950dc2604bf39c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/save_crash.cpp",
+          "sha256": "b12cacda9857729669b8eb9ba2869b5f84c3008c81c9f37c3b2ba8e6658f1a91"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/save_crash.cpp",
+          "sha256": "ec18213bd455520c5bf073e79225a16d4c5c7db4163964fc3ce05ea0f566b07b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/save_crash.cpp",
+          "sha256": "3c958145538e8bbf8a1b8a0fe3eb9335d2a8422285b327a9ac069c3e656dcdaa"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/save_crash.cpp",
+          "sha256": "68ef119cce4c485e7380eb2a25431ecb2a58340601acad5fd44dd941f5c69617"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_@app/src/save_crash.cpp",
+          "sha256": "8f5bbf57b33bda1a703e1ebf807e4d8250d11eefaf63005cc8962d74dc0b4c1c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2EOSF_@app/src/save_crash.cpp",
+          "sha256": "4003ef62d07fa9bfb95750d9b26f5ebf2aed6f5eb8799d25b50c691acad6fbf0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5C2ERKSF_@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_5D2Ev@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2EOSF_@app/src/save_crash.cpp",
+          "sha256": "902301dc1618b7f80afa795f6268c59bf94a558db3ca565c6be67a1b699c8c48"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
           "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
         },
         {
@@ -3708,8 +3927,8 @@
   "differences": [
     {
       "difference_id": "libraries",
-      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat.",
-      "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
       "assumptions": [
         "save-size",
         "dump-bytes",
@@ -3735,8 +3954,8 @@
     },
     {
       "difference_id": "compiler",
-      "analysed": "Clang without optimization.",
-      "deployed": "app/Dockerfile builds the server with GCC and the Release setting.",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
       "assumptions": [],
       "source_paths": []
     },
