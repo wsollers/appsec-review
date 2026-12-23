@@ -113,6 +113,14 @@ def Model.t.marks.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : 
   else if n == 9#64 then Libc.abort (site 4)
   else pure 0#32
 """, "[]"),
+    # Sends a struct of which only the first half was ever written.
+    "hollow": ("""
+def Model.t.hollow.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) := do
+  let reply ← alloca 8 4
+  storeInt 4 reply 7#32 4 (site 0)
+  Libc.memcpy out reply 8#64 none none (site 1)
+  pure 0#32
+""", "[]"),
     "ends": ("""
 def Model.t.ends.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) :=
   Libc.noreturn "assert_failed" (site 0)
@@ -130,6 +138,7 @@ REJECTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", para
 STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
 ASSERTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", model="Model.t.asserts").ending("assert_failed")
 MARKS = Scene.of("n.toNat > 0", "plain(p, n.toNat)", "writable(out, 1)", model="Model.t.marks").ending("assert_failed")
+HOLLOW = Scene.of("writable(out, 8)", model="Model.t.hollow")
 LEFT = "distance(ptr(r), ptr(r + 8))"
 
 
@@ -137,11 +146,14 @@ def reader(*needs: str) -> Scene:
     return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model="Model.t.next")
 
 
-
-
 def long(start: int) -> str:
     """A condition about as long as one may be."""
     return " ∧ ".join(f"i32(p + {4 * number}) ≤ {number}" for number in range(start, start + 27))
+
+
+def row(start: int, more: int) -> str:
+    """A long condition on row i of a table of bytes with 20 in a row."""
+    return " ∧ ".join(f"u8(r + 20 * i + {column}) ≤ {column * more} + i" for column in range(start, start + 10))
 
 
 STATEMENTS = {
@@ -181,6 +193,14 @@ STATEMENTS = {
     "KEPT": reader().statement(ensures("unchanged(r, 8)")),
     "OWNED": Scene.of("from_heap(p)", model="Model.t.checked").statement(NO_UB),
     "BACK": reader(f"{LEFT} = -2").statement(NO_UB),
+    "TABLE": reader("every(i, 3, i < u8(r) → u8(r + 1 + 2 * i) < 9)").statement(NO_UB),
+    "EACH": Scene.of(*NEEDS, model="Model.t.checked").statement(
+        ensures("every(i, 2, result.toInt > i → u8(out + i) = old(u8(p + 2 + i)))")),
+    "ANY": Scene.of(*NEEDS, model="Model.t.checked").statement(ensures("¬every(i, 3, u8(out + i) = 0)")),
+    "WIDE": reader(f"every(i, 4, {row(0, 1)})", f"every(i, 4, u8(r) = 0 → {row(10, 1)})",
+                   f"¬every(i, 4, {row(5, 0)})").statement(NO_UB),
+    "GRID": reader("every(i, 3, every(j, 2, u8(r + 2 * i + j) = i + j))").statement(NO_UB),
+    "HUGE": reader("every(i, 128, every(j, 16, u8(r + 16 * i + j) = 1))").statement(NO_UB),
     "ENDSNOT": ASSERTS.statement(NO_UB),
     "ENDS": ASSERTS.statement(STOPS),
     "ENDSTOO": ASSERTS.statement(replace(STOPS, may_throw=True)),
@@ -191,6 +211,12 @@ STATEMENTS = {
         T.GUARDED_EFFECT, effect="result.toInt = 5 ∨ u8(out) = 7", guard="n.toNat = 2", may_abort=True)),
     "ENDSMADE": MARKS.statement(Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_abort=True)),
     "ENDSONLY": Scene.of(parameters=COPY, model="Model.t.ends").ending("assert_failed").statement(STOPS),
+    "QUIET": HOLLOW.statement(NO_UB),
+    "FILLED": HOLLOW.statement(ensures("result.toInt = 0 → initialized(out, 8)")),
+    "PARTLY": HOLLOW.statement(ensures("result.toInt = 0 → initialized(out, 4)")),
+    "BOTH": Scene.of(*NEEDS, model="Model.t.checked").compiled_twice(
+        needs=(), model_symbol="Model.t.unchecked.run").statement(NO_UB),
+    "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
 set_option maxRecDepth 10000
@@ -330,6 +356,37 @@ example : ¬ OWNED.Allowed (kept .malloc) (P 0 1) 0#64 (P 0) 0#64 := by decide
 example : ¬ OWNED.Allowed (kept .malloc false) (P 0) 0#64 (P 0) 0#64 := by decide
 example : ¬ OWNED.Allowed (kept .malloc) .null 0#64 (P 0) 0#64 := by decide
 
+-- What `every` says holds for each index, and what it reads has to be there for each of them.
+example : TABLE.Allowed (mem [bytes [2, 8, 0, 8, 0]]) (P 0) := by decide
+example : TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0, 8]]) (P 0) := by decide
+example : ¬ TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0]]) (P 0) := by decide
+example : ¬ TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0, 9]]) (P 0) := by decide
+example : ¬ TABLE.Allowed (mem [bytes [3, 9, 0, 8, 0, 8]]) (P 0) := by decide
+example (m : Mem) (r : Ptr) (h : TABLE.Allowed m r) (two : (TABLE.number' m r 1).getD 0 = 2) :
+    ((TABLE.number' m (TABLE.moved' (TABLE.moved' r 1) 2) 1).getD 0 : Int) < 9 := h.2.2.2 1 (by decide) (by omega)
+example : EACH.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+example : EACH.Occurs 0 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+example : ¬ EACH.Occurs 0 0 (mem [bytes [0, 0], bytes [0]] tab) (P 0) 2#64 (P 1) 1#64 := by decide
+example : WIDE.Allowed (mem [bytes (List.replicate 65 0 ++ [8] ++ List.replicate 14 0)]) (P 0) := by decide
+example : ¬ WIDE.Allowed (mem [bytes (List.replicate 80 0)]) (P 0) := by decide
+example : ¬ WIDE.Allowed (mem [bytes (List.replicate 65 0 ++ [8] ++ List.replicate 13 0)]) (P 0) := by decide
+example : ¬ WIDE.Allowed (mem [bytes (List.replicate 65 0 ++ [9] ++ List.replicate 14 0)]) (P 0) := by decide
+example : GRID.Allowed (mem [bytes [0, 1, 1, 2, 2, 3]]) (P 0) := by decide
+example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2, 4]]) (P 0) := by decide
+example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2]]) (P 0) := by decide
+example (m : Mem) (r : Ptr) (h : HUGE.Allowed m r) :
+    ((HUGE.number' m (HUGE.moved' (HUGE.moved' r (16 * (127 : Nat))) (15 : Nat)) 1).getD 0 : Int) = 1 :=
+  h.2.2.2 127 (by decide) 15 (by decide)
+
+-- Its negation needs one index, and each of them can be the one that matters.
+example : ANY.Holds 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
+example : ANY.Holds 0 (mem [bytes [0, 0, 7], bytes [0, 0, 4]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
+example : ¬ ANY.Holds 0 (mem [bytes [1, 0, 0], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
+example : ¬ ANY.Holds 0 (mem [bytes [1, 0, 7], bytes [0, 0]] tab) (P 0) 3#64 (P 1) 2#64 := by decide
+example : ANY.situations = 3 := rfl
+example : ANY.Occurs 2 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
+example : ¬ ANY.Occurs 0 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
+
 -- A function that always throws meets the statement, so the check for a normal return has to fail.
 example : NEVER.statement := fun _ _ _ _ _ _ => ⟨0, trivial⟩
 example : ¬ NEVER.exercised := by
@@ -381,6 +438,27 @@ example : ¬ ENDSONLY.exercised := by
   intro h
   obtain ⟨_, _, _, _, _, _, _, h⟩ := h 0 (by decide)
   exact h.2.elim
+
+-- Copying data that was never set is no error. Only a statement about the copy finds it.
+def reply : Mem := mem [bytes [], bytes [0, 0, 0, 0, 0, 0, 0, 0]]
+example : FILLED.Allowed reply (P 0) 0#64 (P 1) 8#64 := by decide
+example : QUIET.Holds 0 reply (P 0) 0#64 (P 1) 8#64 := by decide
+example : PARTLY.Holds 0 reply (P 0) 0#64 (P 1) 8#64 := by decide
+example : ¬ FILLED.Holds 0 reply (P 0) 0#64 (P 1) 8#64 := by decide
+
+-- Each compiled version has its own inputs and outcome. A failure in one of them breaks the statement.
+example : BOTH.Version0.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+example : ¬ BOTH.Version0.Allowed (mem [bytes [1, 2, 3, 4]] tab) (P 0) 4#64 (P 0 1) 4#64 := by decide
+example : BOTH.statement = (BOTH.Version0.statement ∧ BOTH.Version1.statement) := rfl
+example : ¬ BOTH.statement := by
+  intro ⟨_, h⟩
+  obtain ⟨f, h⟩ := h (mem [bytes [1, 2, 3, 4]]) (P 0) 4#64 (P 0 1) 4#64 (by decide)
+  exact absurd h (by simp only [BOTH.Version1.Holds, BOTH.Version1.outcome]; decide)
+
+-- Only the version with a place to stop accepts a stop.
+example : MIXED.Version0.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : MIXED.Version0.situations = 1 ∧ MIXED.Version1.situations = 0 := ⟨rfl, rfl⟩
+example : MIXED.Version1.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
 """
 
 

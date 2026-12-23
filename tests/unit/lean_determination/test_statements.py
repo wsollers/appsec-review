@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.expressions import Scope, condition, situations, truth
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.render import NotRendered
 from tests.unit.lean_determination.examples import ROOT, Target, claim, lead
@@ -57,10 +58,22 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("lacks(out, 0)", "from 1 to 255"),
     ("lacks(out, 256)", "from 1 to 255"),
     ("lacks(out, result.toNat)", "from 1 to 255"),
+    ("every(i, 0, u8(out + i) = 0)", "at least 1"),
+    ("every(i, n.toNat, u8(out + i) = 0)", "written as a number"),
+    ("every(i, 65, every(j, 64, u8(out + 64 * i + j) = 0))", "4160 times"),
+    ("every(i, 4, result.toNat = 1)", "does not use i"),
+    ("every(n, 4, u8(out + n) = 0)", "n already has a meaning"),
+    ("every(i, 4, u8(out + i) = 0) ∧ i = 0", "i is not a parameter"),
+    ("every(i, 4, i < 4 ∨ u8(out + i) = 0)", "always true"),
+    ("every(i, 4, i < 3 ∧ u8(out + i) = 0)", "never true"),
+    ("¬every(i, 17, u8(out + i) = 0)", "17 ways"),
 ], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
         "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
         "input-only", "impossible-case", "chain", "pointer-order", "distance-from-one-pointer",
-        "distance-fixed-before-the-call", "lacks-the-end", "lacks-no-byte", "lacks-an-unknown-byte"])
+        "distance-fixed-before-the-call", "lacks-the-end", "lacks-no-byte", "lacks-an-unknown-byte",
+        "every-of-none", "every-of-an-unknown-number", "every-too-often", "every-without-its-index",
+        "every-named-like-a-parameter", "index-outside-its-every", "every-always-true", "every-false-for-one-index",
+        "too-many-ways"])
 def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(*NEEDS).statement(ensures(text))
@@ -73,7 +86,8 @@ def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str
     ("n.toNat < 0",),
     ("result.toNat = 1",),
     ("length = buffer.size",),
-], ids=["contradiction", "impossible", "about-the-result", "outside-the-language"])
+    ("every(i, 4, i < 3 ∧ u8(p + i) = 0)",),
+], ids=["contradiction", "impossible", "about-the-result", "outside-the-language", "impossible-for-one-index"])
 def test_preconditions_that_allow_nothing_or_mean_nothing_are_refused(needs: tuple[str, ...]) -> None:
     with pytest.raises(NotRendered, match="precondition"):
         Scene.of(*needs).statement(NO_UB)
@@ -137,6 +151,35 @@ def test_each_condition_of_a_long_statement_has_its_own_definition() -> None:
 def test_a_string_that_does_not_end_neither_has_nor_lacks_a_byte() -> None:
     allowed = definition(Scene.of("¬lacks(p, 0x25)").statement(NO_UB).source, "Allowed")
     assert "¬(lacks' mem' p (37 : Int) = true)" in allowed and "((length' mem' p).isSome = true)" in allowed
+
+
+def test_reading_says_a_repeated_condition_in_words() -> None:
+    row, scene = claim(Target()), Scene.of("every(i, 16, i < n.toNat → readable(p + 24 * i, 24))")
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert ("for each of the 16 values of i from 0 to 15, [if [i is less than n (unsigned)] then "
+            "[(p + (24 × i) bytes) points to at least 24 bytes of live memory]]") in text
+
+
+@pytest.mark.parametrize(("text", "cases", "warned"), [
+    ("every(i, 4, i < result.toInt → u8(out + i) = old(u8(p + i)))", 1,
+     "Nothing is claimed when this is false: i < result.toInt. Here i is any number from 0 to 3."),
+    ("every(i, 4, result.toInt < 0 ∨ u8(out + i) = old(u8(p + i)))", 2,
+     "There is more than one way to meet result.toInt < 0 ∨ every(i, 4, u8(out + i) = old(u8(p + i)))."),
+    ("¬every(i, 4, u8(out + i) = old(u8(p + i)))", 4,
+     "There is more than one way to meet ¬every(i, 4, u8(out + i) = old(u8(p + i)))."),
+], ids=["condition-inside", "way-out-for-all", "one-index-is-enough"])
+def test_every_way_past_a_repeated_condition_is_checked_and_named(text: str, cases: int, warned: str) -> None:
+    row, scene = claim(Target(), cwe="CWE-20", hint=None), Scene.of(*NEEDS)
+    assert f"def situations : Nat := {cases}\n" in scene.statement(ensures(text)).source
+    assert any(line.startswith(warned) for line in scene.reading(row, scene.frozen(row, ensures(text))).warnings)
+
+
+def test_part_about_only_the_outer_index_stays_with_its_index() -> None:
+    term = condition("every(i, 8, every(j, 8, i < j → ptr(p + 8 * i) = null ∨ ptr(p + 8 * i) ≠ ptr(p + 8 * j)))",
+                     Scope((("p", "Ptr"),)))
+    assert situations(term)
+    for case in situations(term):
+        assert truth(case)
 
 
 def test_reading_says_which_inputs_a_distance_leaves_out() -> None:
