@@ -20,7 +20,7 @@ Choose from `functions`. Prefer the function where untrusted input enters, so th
 Use only a name listed in `templates`. Set every expression that the template does not use to `null`.
 
 - With `no_undefined_behavior`, the call never does anything undefined. Use it for invalid memory access, invalid release, signed overflow and other undefined operations. It takes no expression. An unsigned number that wraps around is defined, so this template does not cover it.
-- With `postcondition`, when the call returns, `ensures` is true. Use it when the finding says that the result or the memory left behind is wrong. For wraparound, relate the output to the exact value computed from the input. Arithmetic here never wraps.
+- With `postcondition`, when the call returns, `ensures` is true. Use it when the finding says that the result or the memory left behind is wrong. For wraparound, relate the output to the exact value computed from the input, with input that is read from memory inside `old(...)`. Arithmetic here never wraps.
 - With `guarded_effect`, if `effect` is true after the call, `guard` was true before it. Use it when something is granted or done without a required check. `effect` has to include every way in which this function can grant it.
 - With `bounded_output`, `measure` is at most `bound`. Use it when one call can return, write or allocate too much. A `bound` that the input controls limits nothing.
 
@@ -36,6 +36,7 @@ Use only a name listed in `templates`. Set every expression that the template do
 
 - Leave `error_kinds` empty when `error_kinds` in the task says `fixed_by_the_rule`, and for every template except `no_undefined_behavior`. Otherwise name each kind of error that the finding describes.
 - In `disputed_assumption_ids`, name an assumption from `assumptions` only if the finding says that it does not hold.
+- An assumption whose id starts with `external:` says all that is known about a function outside the model. Do not claim more about that function's result or what it writes.
 - When `claimed_failure_needed` is true, the finding names no failure of its own. State the specific failure that the reported code and rule describe in one sentence of `claimed_failure`. Otherwise it has to be `null`.
 
 ## Exceptions

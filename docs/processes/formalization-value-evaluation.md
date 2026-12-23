@@ -433,6 +433,21 @@ separately and does not use up a tool's budget.
 reaches the situation the statement is about. A CBMC or ESBMC refutation has to show the same: the tool
 finds an input, within the listed limits, that reaches the reported place. Without that it is undecided.
 
+**A tool's pass counts only if the search could have shown the failure.** Small test programs, unrelated to
+any finding, showed two ways a CBMC or ESBMC run can pass and prove nothing:
+
+- **An overrun that stays inside one object**, such as six bytes copied into a four-byte member. Of eight
+  such programs, CBMC 6.11.0 reported one and ESBMC 8.9.0 reported seven. For a claim of this kind the harness
+  has to state the limit itself, as an assertion at the reported place.
+- **A call to a function with no body.** ESBMC prints a warning, lets the function return anything and
+  assumes it changes no memory. Each such function the search reaches has to be listed as an assumption
+  of the harness, and the checking agent has to support it.
+
+Without this the finding is undecided, with that reason. To state a limit or test whether a place is
+reached, a harness may add assertions to the copy of the source it searches. It may change nothing else,
+and the checking agent sees the added lines. What a confirmation needs does not change. The pipeline has the same duties: its Lean statement names the
+failure, and its assumptions say what functions outside the model do.
+
 ### Facts about the target's own code
 
 A refutation may rest on facts about the target's own code. The rule depends on the kind of fact.
@@ -489,16 +504,26 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
   refutation needs either a successful result with unwinding assertions enabled or a completed
   k-induction proof, with inputs limited only by listed assumptions. Code it cannot compile is
   undecided, with that reason. Copies are treated as for CBMC. The two tools may share a harness.
-  The version is ESBMC 8.9.0. The parallel job being built adds a header for standard library parts that
-  ESBMC lacks. This baseline uses the published image and header unchanged, and records both digests
-  here before its first run.
+  The version is ESBMC 8.9.0, with the header the parallel job adds for standard library parts that ESBMC
+  lacks. This baseline uses both unchanged:
+  - image `sha256:1a271c287379e94443679011dd3df15476bc39ec424361c44b2b91830b653c47`
+  - header `sha256:9eb069c6c7b2de316c68c9af758538de0a8c358c2d7ec980ec79c9756f937ede`, from commit `09e32352e`
 - **What the two tools can read.** Before any search, a check that only parsed files was run on Smoke
-  C++ and the four DDNet snapshots. It tested no property and looked at no finding. Of the ten core Smoke
-  files in `src/` (all but `main.cpp`), CBMC read one, the C file, and ESBMC read nine with a draft of that
-  header. ESBMC also read the network, snapshot, packer, Huffman, compression and ring buffer files in
-  every DDNet snapshot, except `network.cpp` in two of them, which lacks one standard include. CBMC was
-  not tried on DDNet. Most CBMC results on Smoke C++ will therefore be undecided. CBMC's own row says
-  little about bounded checking in general, so read the combined row.
+  C++, the four DDNet snapshots and DDNet 20.2.1. It tested no property and looked at no finding.
+
+  | Code | ESBMC | CBMC |
+  |---|---|---|
+  | Smoke C++ `src/` | 10 of 11 files, all but `store.cpp` | 1 of 11, the C file |
+  | Smoke C++ `gameserver/src/` | 0 of 2 | 0 of 2 |
+  | Smoke C++ `app/src/` | 0 of 11 | 0 of 11 |
+  | DDNet UDP code, each of the five versions | all 13 to 15 files | none |
+
+  In ESBMC, every game server and app file fails on the JSON or HTTP library it includes. CBMC reads almost
+  none of this code, so its own row says little about bounded checking in general. Read the combined row.
+- **When a tool cannot read the code**, a lead for the pipeline may only mean that the tool could not open
+  the file. The report gives the number of findings each method could read. Beside each result against
+  the best non-Lean check, it also gives the lead for only the findings that CBMC or ESBMC could read.
+  This does not change the result.
 - **Best non-Lean check**: CBMC, ESBMC and sanitizers combined. This is the baseline in the decision
   rule. It confirms a finding if any of the three meets the full confirmation standard.
   Otherwise it refutes the finding if CBMC or ESBMC has a valid refutation. Otherwise it is undecided.
@@ -833,3 +858,4 @@ every refutation that uses an assumption about callers or threads.
 | 2026-12-22 | Added the harder Smoke C++ cases to the scorer, following their registered rules, before any case was received. The scores of the first two lists did not change. Rules and thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | Matched the rules to the published contracts. Each CBMC, ESBMC or native test gets the input-limit question about the limits it lists, not the contract's answer, because its author never sees the contract. The contracts now require a refutation to show that an allowed input reaches the situation in question, so CBMC and ESBMC refutations need the same. That makes a refutation harder for both sides. The scorer now reads the pipeline's answers about input limits and test setup. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
 | 2026-12-22 | Added a rule for facts about the target's own code that were judged but not proved. A refutation resting on an object's own state is undecided. One resting on callers stands, counts in full in every verdict, and is also reported apart, with the result each verdict would have without such refutations. CBMC and ESBMC follow the same rule. Added a test of the checking agent with false facts about callers. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Pinned the published ESBMC image and header and repeated the check of what each tool can read, now with the game server, the app and CBMC on DDNet. Small test programs showed that a CBMC or ESBMC pass can miss an overrun inside one object, or a change made by a function without a body, so such a pass now needs an explicit assertion or a listed assumption. The report also shows the pipeline's lead on only the code those tools could read. No search has run on a finding. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |

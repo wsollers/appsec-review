@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.reporting.formalization_answers import READINGS
 from appsec_review.reporting.formalization_score import score_manifest
 
 _QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)",
@@ -64,10 +65,11 @@ def _list(row: Mapping[str, Any]) -> list[str]:
             continue
         lines += ["", f"### {view['view'].capitalize()}, {view['labels']} labels"]
         lines += _table(("Method", "Right", "Of", "Real confirmed", "False positives removed", "Real wrongly refuted",
-                         "Undecided", "Refutations not checked", "Evidence failures"), (
+                         "Undecided", "Could read", "Refutations not checked", "Evidence failures"), (
             (_NAMES[method], part["right"], part["findings"], f"{part['real_confirmed']} of {part['real']}",
              f"{part['false_positives_removed']} of {part['not_real']}", _share(part["real_wrongly_refuted"]),
-             part["undecided"], part["refutations_not_checked"], part["evidence_failures"])
+             part["undecided"], "-" if method in READINGS else part["could_read"],
+             part["refutations_not_checked"], part["evidence_failures"])
             for method, part in view["methods"].items()))
     if row["groups"]:
         lines += ["", "### Right answers by group, in scope, certain labels"]

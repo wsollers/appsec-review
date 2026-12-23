@@ -215,6 +215,12 @@ def wrongly_dismissed(case: Case, method: str) -> bool:
                if (row := case.answers.get(name)) is not None)
 
 
+def could_read(case: Case, method: str) -> bool:
+    """Whether the method got as far as a statement or a harness. The combined check needs a tool that can refute."""
+    names = REFUTING_TOOLS if method == COMBINED else (method,)
+    return any((answer := case.answers.get(name)) is not None and answer.modelled for name in names)
+
+
 def evidence_failures(case: Case, method: str) -> tuple[str, ...]:
     answer = case.answers.get(method)
     if answer is None:
@@ -286,6 +292,7 @@ def tally(cases: Iterable[Case], method: str, *, first_try: bool = False) -> dic
                                           for case, value in found),
         "real_wrongly_refuted": _rate(sum(wrongly_dismissed(case, method) for case in real), len(real)),
         "undecided": sum(value in (UNDECIDED, REMOVED) for _, value in found),
+        "could_read": sum(could_read(case, method) for case in rows),
         "undecided_reasons": {} if method == COMBINED else _why_undecided(rows, method, first_try),
         "refutations_not_checked": states["not_checked"], "refutations_rejected": states["rejected"],
         "undecided_only_for_internal_start": sum(
@@ -588,6 +595,17 @@ def verdict_notes(name: str, verdict: Mapping[str, Any], readings: Iterable[Mapp
     return notes
 
 
+def readable_note(cases: Iterable[Case]) -> list[str]:
+    """The comparison with the best non-Lean check where a tool that can refute could read the code."""
+    rows = [case for case in cases if case.label.scored and case.label.in_scope]
+    if _missing(rows, (PIPELINE, *REFUTING_TOOLS)):
+        return []
+    part = [case for case in rows if could_read(case, COMBINED)]
+    both = compare(part, PIPELINE, COMBINED)
+    return [f"CBMC or ESBMC could read the code for {len(part)} of {len(rows)} findings. On those, only the pipeline "
+            f"was right on {both['only_left']} and only the best non-Lean check on {both['only_right']}."]
+
+
 def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wrong: int) -> dict[str, dict[str, Any]]:
     """The two comparisons on the harder Smoke C++ cases, each with both sides' scores."""
     rows, result = [case for case in cases if case.label.scored and case.label.in_scope], {}
@@ -597,7 +615,8 @@ def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wron
                  f"{sum(is_right(case, PIPELINE, unasked=False) for case in rows)} and {_RIVALS[rival]} on "
                  f"{sum(is_right(case, rival, unasked=False) for case in rows)}.",
                  f"Real cases wrongly dismissed: {counts['real_wrongly_refuted']} by the pipeline, "
-                 f"{sum(wrongly_dismissed(case, rival) for case in rows)} by {_RIVALS[rival]}."]
+                 f"{sum(wrongly_dismissed(case, rival) for case in rows)} by {_RIVALS[rival]}.",
+                 *(readable_note(rows) if rival == COMBINED else [])]
         result[name] = {**found, "notes": notes if found["rule"] else [], "readings": []}
     return result
 
@@ -668,7 +687,8 @@ def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[
             else decide_github(part, planted_wrong) for part, kind in ((certain, "certain"), (rows, "all")))
         readings = against_readings(certain)
         result[name] = {
-            **main, "notes": verdict_notes(name, main, readings, not _missing(certain, TOOLS)),
+            **main, "notes": verdict_notes(name, main, readings, not _missing(certain, TOOLS)) + (
+                readable_note(certain) if name == "value" else []),
             "with_judgment_calls": wider, "readings": readings}
     if harder_counts:
         rows = latest(item for item in sets if item.source == HARDER)
