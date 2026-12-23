@@ -11,11 +11,15 @@
 # The build holds the dedicated server, the game client and the tools. `every_program = true` in a component's
 # file says that each of its facts about callers was checked for all of them. Without it, the contract says that
 # it covers the server's callers only.
+#
+# `libraries` names files in data/lean/libraries. They describe functions of the C and C++ libraries for every
+# project. A contract that reaches such a function names the file, so these functions may have no [[outside]] row.
 
 schema = "appsec-review/ddnet-udp-components/1"
 profile = "linux-x86_64-clang18-relwithdebinfo"
 scope = '^src/engine/shared/(network|packer|compression|huffman|snapshot|protocol|uuid_manager|ringbuffer)'
 components = ["codec", "packet", "message-id", "snapshot", "client-buffers", "connection", "server", "client", "console"]
+libraries = ["glibc-2.39"]
 
 [build]
 cmake = [
@@ -52,6 +56,27 @@ deviations = [
 
 # Lean conditions that functions of several components share. {Class.member} is a member's offset, {Class} a size.
 [macros]
+# NETADDR up to its last member, the two-byte port at 20. Two bytes of padding follow.
+address_bytes = "22"
+# The members of connection $1 that its methods read before they write them. The first ten bytes are the security
+# token and the three sequence numbers. The eight from m_State are the state and m_RemoteClosed.
+connection_values = """
+plain($1, 10) ∧ plain($1 + {CNetConnection.m_State}, 8)
+∧ u8($1 + {CNetConnection.m_BlockCloseMsg}) ≤ 1 ∧ u8($1 + {CNetConnection.m_UnknownSeq}) ≤ 1
+∧ plain($1 + {CNetConnection.m_LastUpdateTime}, 32) ∧ u8($1 + {CNetConnection.m_ResendRequested}) ≤ 1
+∧ plain($1 + {CNetConnection.m_Construct}, {CNetPacketConstruct.m_aChunkData})
+∧ plain($1 + {CNetConnection.m_NumConnectAddrs}, 4) ∧ plain($1 + {CNetConnection.m_PeerAddr}, {address_bytes:})
+∧ initialized($1 + {CNetConnection.m_Socket}, 8) ∧ u8($1 + {CNetConnection.m_TimeoutProtected}) ≤ 1
+∧ u8($1 + {CNetConnection.m_TimeoutSituation}) ≤ 1 ∧ u8($1 + {CNetConnection.m_Sixup}) ≤ 1
+∧ plain($1 + {CNetConnection.m_Token}, 4)"""
+sequence_numbers = """
+u16($1 + {CNetConnection.m_Sequence}) ≤ 1023 ∧ u16($1 + {CNetConnection.m_Ack}) ≤ 1023
+∧ u16($1 + {CNetConnection.m_PeerAck}) ≤ 1023"""
+# The values of connection $1 that Disconnect reads. It returns at once if the state is OFFLINE (0).
+connection_in_use = """
+(i32($1 + {CNetConnection.m_State}) = 0 ∨ (plain($1, 10) ∧ plain($1 + {CNetConnection.m_State}, 8)
+∧ u16($1 + {CNetConnection.m_Ack}) ≤ 1023 ∧ u8($1 + {CNetConnection.m_TimeoutSituation}) ≤ 1
+∧ u8($1 + {CNetConnection.m_Sixup}) ≤ 1))"""
 # $1 is the pointer to the packer or unpacker.
 packer_buffer = '''
 u64($1 + {CAbstractPacker.m_BufferSize}) ≤ 0x7fffffff
@@ -475,24 +500,6 @@ changes arg1 + strlen(arg1), arg3.toNat + 1;
 ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat"""
 
 [[outside]]
-symbol = "fwrite"
-library = true
-guarantor = "operating_system"
-repeated = "differs"
-statement = """`fwrite` writes `count` items of `size` bytes to an open stream and returns how many whole items it wrote.
-The items must have values and must not overlap the `FILE` object. The call changes only that object, and the stream stays
-open. It can also allocate a buffer that belongs to the stream. A failed write can end the program with a signal instead
-(SIGPIPE, SIGXFSZ). A `FILE` of the GNU C library has 216 bytes. The upper half of its first four bytes is 0xFBAD while the
-stream is open."""
-why = """C standard library (C17 7.21.8.2), and the GNU C library of the build for the `FILE` object. io_write calls it
-(src/base/io.cpp:212-215). CNetBase writes the sizes and bytes of packets with it while the network log is on."""
-refs = ["src/base/io.cpp:212-215", "src/engine/shared/network.cpp:202-209", "src/engine/shared/network.cpp:402-409"]
-lean = """returns or ends; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF
-∧ initialized(arg1, arg2.toNat * arg3.toNat) ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216);
-changes arg4, 216; creates;
-ensures result.toNat ≤ arg3.toNat ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF"""
-
-[[outside]]
 symbol = "fflush"
 library = true
 guarantor = "operating_system"
@@ -506,21 +513,6 @@ why = """C standard library (C17 7.21.5.2), and the GNU C library of the build f
 refs = ["src/base/io.cpp:231-234", "src/engine/shared/network.cpp:202-209", "src/engine/shared/network.cpp:402-409"]
 lean = """returns or ends; requires 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216;
 ensures (result.toInt = 0 ∨ result.toInt = -1) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF"""
-
-[[outside]]
-symbol = "fclose"
-library = true
-guarantor = "operating_system"
-repeated = "differs"
-statement = """`fclose` ends an open stream, releases its `FILE` object and returns 0 or `EOF`, which is -1. The object is
-released even if it returns `EOF`. A `FILE` of the GNU C library has 216 bytes and is the start of a block from malloc.
-While the stream is open, the upper half of its first four bytes is 0xFBAD. A failed write of the rest can end the program
-with a signal instead (SIGPIPE, SIGXFSZ)."""
-why = """C standard library (C17 7.21.5.1), and the GNU C library of the build for the `FILE` object. io_close calls it
-(src/base/io.cpp:226-229). CNetBase::CloseLog closes the two files of the network log with it (network.cpp:517-532)."""
-refs = ["src/base/io.cpp:226-229", "src/engine/shared/network.cpp:517-532"]
-lean = """returns or ends; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF;
-changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1"""
 
 # ------------------------------------------------------------- how a deployed DDNet can differ from this build
 #
@@ -547,6 +539,59 @@ analysed = "MYSQL, UPNP, WEBSOCKETS, ANTIBOT, AUTOUPDATE, STEAM and DISCORD are 
 deployed = "A build can switch each of them on, which adds or replaces code around the UDP code."
 assumptions = []
 source_paths = []
+
+# ------------------------------------------------------------- facts that several contracts keep
+
+[[fact]]
+id = "CONNECTION-VALUES"
+statement = """Every number and address that the methods of a connection read has a value, and every flag is 0 or 1. This
+holds when CNetConnection::Init returns. CNetServer::Open makes it true for all 128 slots, also when it returns false. Every
+other method of a connection but the assignment keeps it. UnpackNextChunk of CPacketChunkUnpacker and OnPreConnMsg and
+IgnoreTimeouts of CNetServer store some of these values too, and keep it. The fact says nothing about the unused parts of
+the texts, of the packet and of the resend buffer, about padding, or about m_pNetBase, which no method reads.
+CNetServer::Open and CNetClient::Open write to a connection only while they create it."""
+why = """Init sets all of them through Reset and ResetStats or itself (network_conn.cpp:38-99), and the other methods only
+store other values. CNetServer::Open replaces all slots by zeros and calls Init for each (network_server.cpp:47-49, 67-68).
+CNetClient::Open calls Init right after replacing the object (network_client.cpp:22-27). From outside, only 0, 1 and other whole
+values are stored (network.cpp:100, network_server.cpp:385, 831)."""
+refs = ["src/engine/shared/network.h:233-356", "src/engine/shared/network_conn.cpp:31-99", "src/engine/shared/network_conn.cpp:337-354", "src/engine/shared/network_conn.cpp:579-608", "src/engine/shared/network.cpp:57-150", "src/engine/shared/network_server.cpp:45-71", "src/engine/shared/network_server.cpp:360-400", "src/engine/shared/network_server.cpp:829-832", "src/engine/shared/network_client.cpp:13-32"]
+state = ["CNetConnection.m_SecurityToken", "CNetConnection.m_RemoteClosed", "CNetConnection.m_BlockCloseMsg", "CNetConnection.m_UnknownSeq", "CNetConnection.m_ResendRequested", "CNetConnection.m_TimeoutProtected", "CNetConnection.m_TimeoutSituation", "CNetConnection.m_Sixup", "CNetConnection.m_Token"]
+classes = ["CNetConnection", "CPacketChunkUnpacker", "CNetServer"]
+lean = "{connection_values:this_}"
+pins = ["program"]
+
+[[fact]]
+id = "CONNECTION-IN-USE"
+statement = """While the state of a connection is not OFFLINE (0), its security token, its three sequence numbers,
+m_RemoteClosed, m_TimeoutSituation and m_Sixup have values. m_Ack is at most 1023, and the last two are 0 or 1. This holds
+when the constructor or Init returns, and every other method but the assignment keeps it. UnpackNextChunk of
+CPacketChunkUnpacker and OnPreConnMsg of CNetServer store some of these values too, and keep it. CNetServer::Open and
+CNetClient::Open write to a connection only while they create it."""
+why = """The constructor and Reset store OFFLINE (network.h:257, network_conn.cpp:62). Only Connect, Connect7, DirectInit,
+Feed, Update and ResumeConnection store another state (network_conn.cpp:247-608). They run only after Init, which sets the
+other values, and leave them set. Disconnect does nothing in the state OFFLINE (313-314), and the game client can call it
+before Init (client.cpp:735-767, 865-867)."""
+refs = ["src/engine/shared/network.h:241-283", "src/engine/shared/network_conn.cpp:31-99", "src/engine/shared/network_conn.cpp:247-354", "src/engine/shared/network_conn.cpp:356-608", "src/engine/shared/network.cpp:57-150", "src/engine/shared/network_server.cpp:45-71", "src/engine/shared/network_server.cpp:360-400", "src/engine/client/client.cpp:735-768", "src/engine/client/client.cpp:865-868"]
+state = ["CNetConnection.m_SecurityToken", "CNetConnection.m_Sequence", "CNetConnection.m_Ack", "CNetConnection.m_PeerAck", "CNetConnection.m_State", "CNetConnection.m_RemoteClosed", "CNetConnection.m_TimeoutSituation", "CNetConnection.m_Sixup"]
+classes = ["CNetConnection", "CPacketChunkUnpacker", "CNetServer"]
+lean = "{connection_in_use:this_}"
+pins = ["program"]
+
+[[fact]]
+id = "CONNECTION-NUMBERS"
+statement = """m_Sequence, m_Ack and m_PeerAck of a connection are at most 1023. This holds when CNetConnection::Init returns,
+and every other method of the class but the assignment keeps it. CPacketChunkUnpacker::UnpackNextChunk, which writes m_Ack
+too, also keeps it. CNetConnection::ResumeConnection gets the numbers of another connection as `Sequence` and `Ack`.
+CNetServer::Open and CNetClient::Open write to a connection only while they create it."""
+why = """Reset stores 0 (network_conn.cpp:54-56). QueueChunk counts modulo 1024 (200), and UnpackNextChunk stores the
+number in a chunk header, which has 10 bits (network.cpp:103, 465). Feed stores the acknowledgement of an unpacked packet,
+at most 1023 (network_conn.cpp:393). SetSequence gets 6 (network_server.cpp:298). ResumeConnection copies two numbers of
+another connection (network_server.cpp:825)."""
+refs = ["src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:197-202", "src/engine/shared/network_conn.cpp:382-393", "src/engine/shared/network.cpp:57-150", "src/engine/shared/network.cpp:458-470", "src/engine/shared/network_server.cpp:289-299", "src/engine/shared/network_server.cpp:823-827"]
+state = ["CNetConnection.m_Sequence", "CNetConnection.m_Ack", "CNetConnection.m_PeerAck"]
+classes = ["CNetConnection", "CPacketChunkUnpacker"]
+lean = "{sequence_numbers:this_}"
+pins = ["program"]
 
 # ------------------------------------------------------------- what no contract covers
 

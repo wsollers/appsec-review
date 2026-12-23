@@ -20,6 +20,10 @@ BINDING_SCHEMA = "appsec-review/source-history-binding/1"
 _TARGET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _HEX_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+# What acquisition and intake report when the target holds something other than the acquired commits.
+_CHANGED_AFTER_ACQUISITION = frozenset({
+    "target_changed_since_acquisition", "component_verification_failed", "component_acquisition_failed",
+    "unconfigured_system_entry"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +238,22 @@ def _bound_source(bindings: Sequence[Mapping[str, Any]]) -> tuple[str | None, st
     return _agreed(at_root or [repository for _, repository in named]), _agreed(commits) if complete else None
 
 
+def _reviews_the_commit(run_root: Path, bindings: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the run records no difference between the reviewed files and their commit.
+
+    A binding compares every reviewed file with the commit. Without one, intake still records whether an
+    acquired target was changed before the review.
+    """
+    from appsec_review.jobs.artifacts import REVIEW_INTAKE
+
+    if bindings:
+        return all(row.get("binding") == "exact" for row in bindings)
+    acquired = [_mapping(_mapping(doc.get("fingerprint")).get("acquisition"))
+                for doc in _artifact_docs(run_root, REVIEW_INTAKE, REVIEW_INTAKE.schema)]
+    return not any(_mapping(gap).get("reason") in _CHANGED_AFTER_ACQUISITION
+                   for record in acquired for gap in record.get("gaps") or ())
+
+
 def _git_head_commit(repo_dir: Path) -> str | None:
     git_entry = repo_dir / ".git"
     if not git_entry.exists():
@@ -280,7 +300,12 @@ def resolve_target_identity(
     *,
     repository_root: Path | None = None,
 ) -> ResolvedTargetIdentity:
-    """Resolve canonical ``target_id`` and ``source_revision`` from accepted run artifacts."""
+    """Resolve canonical ``target_id`` and ``source_revision`` from accepted run artifacts.
+
+    ``snapshot_commit`` is the commit the target is at. ``source_revision`` says which source was reviewed,
+    so it is that commit only if the reviewed files are the commit's. Otherwise it is the fingerprint of the
+    files, because two runs at one commit with different local changes did not review the same source.
+    """
     run_root = Path(run_root)
     raw_target: str | None = None
     repository: str | None = None
@@ -406,7 +431,8 @@ def resolve_target_identity(
             resolution_source = "fallback_unknown"
 
     target_id = normalize_target_id(raw_target)
-    source_revision = snapshot_commit or source_fingerprint or "unknown-revision"
+    reviewed_commit = snapshot_commit if _reviews_the_commit(run_root, binding_docs) else None
+    source_revision = reviewed_commit or source_fingerprint or "unknown-revision"
     return ResolvedTargetIdentity(
         target_id=target_id,
         source_revision=source_revision,

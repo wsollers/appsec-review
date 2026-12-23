@@ -106,6 +106,22 @@ that input out, and only a yes lets the finding be refuted. The model may also d
 assumption, which leaves the finding undecided. The guidance prefers a statement about a caller that
 receives the reported input from outside, because there the limit is proved and not assumed.
 
+**Findings whose rule and CWE say nothing about the failure.** For these, the same answer also names
+every kind of failure that the finding's text reports, from a closed list. If the list is missing or
+has an unknown name, the model is asked again. Every name stays for all later answers about the claim,
+even if the answer it came from was refused, so the model cannot drop one to get a statement. The
+statement has to cover all of them. These claims end undecided without another call:
+
+| What the author names | Undecided reason |
+|---|---|
+| Something that is not given back when it is no longer needed | `release_not_modeled` |
+| Threads, processes or signal handlers that interfere with or wait for each other | `concurrency_not_modeled` |
+| Too much time, memory or other resources used | `cost_not_modeled` |
+| Another failure that no statement covers, or several that none covers together | `failure_not_covered` |
+| An empty list, because the text reports no failure | `no_claimed_failure` |
+
+`job_lean_statement_check` asks another model the same question separately.
+
 **Telemetry.** Every model call is written to the run's telemetry when it starts
 (`MODEL_CALL_STARTED`) and when it ends (`MODEL_CALL_COMPLETED`, with its tokens and time). An
 interrupted run therefore still shows which calls it made.
