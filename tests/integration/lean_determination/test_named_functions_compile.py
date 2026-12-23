@@ -32,7 +32,7 @@ CONDITIONS = {
     "MISSING": f'is_function({HOOK}, "low", "wait")',
     "MAYBE": f'{HOOK} = null ∨ is_function({HOOK}, "low")',
     "OPEN": f"{HOOK} ≠ null",
-    "PAIR": f'is_function({HOOK}, "low") ∨ (is_function({HOOK}, "useful") ∧ plain({DATA}, 4) ∧ aligned({DATA}, 4))',
+    "PAIR": f'is_function({HOOK}, "low") ∨ (is_function({HOOK}, "useful") ∧ plain({DATA}, 4))',
     "LOOSE": f'is_function({HOOK}, "low", "useful")',
 }
 FILES = {"a.c": "\n".join((
@@ -97,7 +97,7 @@ theorem safe : SAFE.statement := by
   intro m x ⟨_, _, _, h1, h2⟩
   refine ⟨1, ?_⟩
   simp only [SAFE.Holds, SAFE.outcome, Model.a_c.safe.Closed.run, Model.a_c.safe.run, M.bind_apply, called h1 h2]
-  trivial
+  exact True.intro
 example : SAFE.Allowed (holding (fn "low")) 3#32 := by decide
 -- The condition is about the start of that function, and about nothing else that a pointer can hold.
 example : ¬ SAFE.Allowed (holding .null) 3#32 := by decide
@@ -138,13 +138,67 @@ example : ¬ MAYBE.statement := fun h =>
   | _ + 1, h => h
 
 -- What a function needs from its data pointer belongs to the same condition.
-theorem number_loaded {m : Mem} {p : Ptr} (h : PAIR.plain' m p 4 = true) (ha : PAIR.aligned' m p 4 = true) (s : Site) :
-    ∃ v, loadInt 4 p 4 s m = .ok v m := by
-  sorry
+theorem numbers : ∀ {bs : List Byte}, (bs.all fun | .val _ => true | _ => false) = true → ∃ v, leNat bs = .ok v
+  | [], _ => ⟨0, rfl⟩
+  | b :: bs, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    obtain ⟨v, hv⟩ := numbers h.2
+    cases b with
+    | val w => exact ⟨w.toNat + 256 * v, by simp only [leNat, hv]⟩
+    | _ => cases h.1
+
+theorem number_loaded {m : Mem} {p : Ptr} (h : PAIR.plain' m p 4 = true) (s : Site) :
+    ∃ v, loadInt 4 p 1 s m = .ok v m := by
+  obtain ⟨hr, hv⟩ := Bool.and_eq_true_iff.mp h
+  obtain ⟨v, hv⟩ := numbers hv
+  cases p with
+  | null => cases hr
+  | loc b i =>
+    simp only [PAIR.readable', PAIR.object'] at hr
+    cases hb : m.block? b with
+    | none => simp [hb] at hr
+    | some o =>
+      cases hl : o.live with
+      | false => simp [hb, hl] at hr
+      | true =>
+        have hn : ¬ (i < 0 ∨ i + (4 : Nat) > o.data.size) := by simp [hb, hl] at hr; omega
+        have ha : m.access (.loc b i) 4 1 false = .ok (b, i.toNat) := by
+          simp only [Mem.access, hb, hl]; simp [hn]
+        have hr : m.bytes b i.toNat 4 = PAIR.bytes' m (.loc b i) 4 := by
+          simp [Mem.bytes, PAIR.bytes', PAIR.object', hb, hl]
+        exact ⟨BitVec.ofNat 32 v, by
+          simp only [loadInt, readBytes, M.bind_apply, ha, hr, hv, liftFault, M.pure_apply]⟩
+
+/-- A function of the table that returns `v` does so for the caller too. -/
+theorem answers {e : Ext} {f : String} {g : BitVec 32 → M (BitVec 32)} {x v : BitVec 32} {m a : Mem}
+    (he : e f [.int 32 x] = Callable.apply g [.int 32 x]) (hg : g x m = .ok v a) (s : Site) :
+    ∃ a, e.through (BitVec 32) (fn f) [.int 32 x] s m = .ok v a := by
+  have : e f [.int 32 x] m = .ok (.int 32 v) a := by
+    rw [he]
+    show (do pure (Word.enc (← g x)) : M Val) m = _
+    simp only [M.bind_apply, hg]; rfl
+  exact ⟨{ a with calls := max a.calls (m.calls + 1) }, by
+    simp only [Ext.through_code, M.bind_apply, atCall, this]; rfl⟩
+
 theorem pair : PAIR.statement := by
-  intro m x ⟨_, _, _, h⟩
+  intro m x ⟨_, _, _, ⟨h1, h2⟩, h⟩
   refine ⟨1, ?_⟩
-  sorry
+  have ends {p : Ptr} {v : BitVec 32} {a : Mem} (hp : (SAFE.pointer' m (at' "hook")).getD .null = p)
+      (hr : (Ext.table (Model.a_c.pair.Closed.functions' 1) Ext.none 1).through (BitVec 32) p [.int 32 x]
+        (Model.a_c.run.site 1) m = .ok v a) : PAIR.Holds 1 m x := by
+    simp only [PAIR.Holds, PAIR.outcome, Model.a_c.pair.Closed.run, Model.a_c.pair.run, M.bind_apply, called h1 hp, hr]
+    exact True.intro
+  rcases h with hp | ⟨hp, hd⟩
+  · obtain ⟨_, hr⟩ := answers (e := Ext.table (Model.a_c.pair.Closed.functions' 1) Ext.none 1) (f := "low")
+      (g := Model.a_c.low.run) (x := x) (m := m) rfl rfl (Model.a_c.run.site 1)
+    exact ends hp hr
+  · have ⟨h3, _⟩ := (h2 (by rw [hp]; decide)).2 hp
+    obtain ⟨v, hv⟩ := number_loaded hd (Model.a_c.useful.site 1)
+    have hu : Model.a_c.useful.run x m = .ok v m := by
+      simp only [Model.a_c.useful.run, M.bind_apply, loaded h3 rfl, hv, M.pure_apply]
+    obtain ⟨_, hr⟩ := answers (e := Ext.table (Model.a_c.pair.Closed.functions' 1) Ext.none 1) (f := "useful")
+      (g := Model.a_c.useful.run) rfl hu (Model.a_c.run.site 1)
+    exact ends hp hr
 example : LOOSE.outcome 1 (holding (fn "useful")) 0#32 = .ub .nullDeref (Model.a_c.useful.site 1) := rfl
 example : ¬ LOOSE.statement := fun h =>
   have ⟨f, h⟩ := h (holding (fn "useful")) 0#32 (by decide)
@@ -153,15 +207,59 @@ example : ¬ LOOSE.statement := fun h =>
   | _ + 1, h => h
 
 -- The list itself is proved for each function that sets the pointer. One that is not on it shows.
+theorem lookup_write {g : String} {o : Block} (i : Nat) (xs : List Byte) (m : Mem) (h : m.glob.lookup g = some o) :
+    (m.write (.glob g) i xs).glob.lookup g = some { o with data := Mem.writeAt o.data i xs } := by
+  simp only [Mem.write, Mem.modifyBlock]
+  revert h
+  induction m.glob with
+  | nil => intro h; cases h
+  | cons row rest ih =>
+    obtain ⟨k, b⟩ := row
+    by_cases hk : g = k
+    · subst hk; intro h; simp [List.lookup] at h ⊢; rw [h]
+    · have h1 : (g == k) = false := beq_eq_false_iff_ne.mpr hk
+      have h2 : (k == g) = false := beq_eq_false_iff_ne.mpr (Ne.symm hk)
+      simp only [List.map_cons, List.lookup, h1, h2, Bool.false_eq_true, ite_false]
+      exact ih
+
+theorem set {m : Mem} {f : String} (h : m.hasState [{ name := "hook", align := 1, size := 8 }] = true)
+    (hd : decodePtr (ptrBytes (fn f)) = .ok (fn f)) (s : Site) :
+    ∃ a, storePtr (at' "hook") (fn f) 1 s m = .ok () a ∧ SAFE.pointer' a (at' "hook") = some (fn f) := by
+  have h : Storage.present m { name := "hook", align := 1, size := 8 } = true := by simpa [Mem.hasState] using h
+  obtain ⟨⟨kind, align, live, ⟨data⟩, release⟩, hb, hl, hk, ha, hz⟩ := Storage.present_iff.mp h
+  dsimp only at hl ha hb
+  have hk : kind = .global := hk
+  have hz : data.length = 8 := hz
+  subst hl hk ha
+  match data, hz with
+  | [b0, b1, b2, b3, b4, b5, b6, b7], _ =>
+    have ha : m.access (at' "hook") (ptrBytes (fn f)).length 1 true = .ok (.glob "hook", 0) := by
+      simp only [Mem.access, Mem.block?, hb]; rfl
+    refine ⟨m.write (.glob "hook") 0 (ptrBytes (fn f)), by simp only [storePtr, writeBytes, ha], ?_⟩
+    simp only [SAFE.pointer', SAFE.readable', SAFE.bytes', SAFE.object', Mem.block?, lookup_write 0 _ m hb]
+    exact congrArg Except.toOption hd
+
 example : ONE_low.statement := by
-  sorry
+  intro m x ⟨_, _, hs, _⟩
+  obtain ⟨a, hr, hp⟩ := set (f := "low") hs rfl (Model.a_c.setlow.site 0)
+  refine ⟨0, ?_⟩
+  simp only [ONE_low.Holds, ONE_low.outcome, Model.a_c.setlow.run, M.bind_apply, hr, M.pure_apply]
+  exact ⟨congrArg Option.isSome hp, congrArg (Option.getD · .null) hp⟩
 example : ¬ ONE_share.statement := fun h =>
   have ⟨_, h⟩ := h (holding (fn "low")) 0#32 (by decide)
   absurd h (show ¬ ONE_share.Holds _ (holding (fn "low")) 0#32 by decide)
 example : TWO_low.statement := by
-  sorry
+  intro m x ⟨_, _, hs, _⟩
+  obtain ⟨a, hr, hp⟩ := set (f := "low") hs rfl (Model.a_c.setlow.site 0)
+  refine ⟨0, ?_⟩
+  simp only [TWO_low.Holds, TWO_low.outcome, Model.a_c.setlow.run, M.bind_apply, hr, M.pure_apply]
+  exact ⟨congrArg Option.isSome hp, .inl (congrArg (Option.getD · .null) hp)⟩
 example : TWO_share.statement := by
-  sorry
+  intro m x ⟨_, _, hs, _⟩
+  obtain ⟨a, hr, hp⟩ := set (f := "share") hs rfl (Model.a_c.setshare.site 0)
+  refine ⟨0, ?_⟩
+  simp only [TWO_share.Holds, TWO_share.outcome, Model.a_c.setshare.run, M.bind_apply, hr, M.pure_apply]
+  exact ⟨congrArg Option.isSome hp, .inr (congrArg (Option.getD · .null) hp)⟩
 """
 
 

@@ -888,15 +888,15 @@ def build_manifest(
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
 
-    ``graph`` must come from the inventory of ``program``. ``also`` names further inventory keys to
-    report on. ``library`` is what ``component_library`` returned. ``rejected`` is what ``LeanBuild.compile``
-    returned for the modules of this library: a function that needs one of them is reported as not modeled.
-    Without it, nothing here shows that Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
-    adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
-    code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked`` returned.
-    ``different`` has the functions for which the build has other code than a model would describe, with the
-    reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no model.
-    Without it, nothing here shows that the models describe the code of the build.
+    ``graph`` must come from the inventory of ``program``. ``also`` names further inventory keys to report on.
+    ``library`` is what ``component_library`` returned. ``rejected`` is what ``LeanBuild.compile`` returned
+    for the modules of this library: a function that needs one of them is reported as not modeled. Without it,
+    nothing here shows that Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary``
+    returned, and adds to the reasons of the functions it names. ``exceptions`` is for the same build, and
+    saves reading its code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked``
+    returned. ``different`` has the functions for which the build has other code than a model would describe,
+    with the reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no
+    model. Without it, nothing here shows that the models describe the code of the build.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")

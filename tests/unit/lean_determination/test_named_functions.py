@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from appsec_review.jobs.job_lean_proposition_freeze.author import memory_facts
+from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.expressions import ExpressionError, Scope, condition, function_names, show
 from appsec_review.lean.determination.member_bounds import unseen
 from appsec_review.lean.determination.model import ModelManifest, NamedFunction
@@ -70,6 +71,15 @@ def test_a_statement_without_names_stays_as_it_was() -> None:
     plain = Scene.of("readable(p, n.toNat)")
     assert named(plain).statement(NO_UB) == plain.statement(NO_UB)
     assert "named_functions" not in plain.manifest.to_dict()
+
+
+def test_a_condition_can_be_longer_than_a_sentence() -> None:
+    names = tuple(f"_ZN{n}{'x' * 400}Ev" for n in range(16))
+    text = "is_function(p, " + ", ".join(f'"{name}"' for name in names) + ")"
+    row = named(Scene.of(text), *(NamedFunction(name, ()) for name in names))
+    contract = ComponentContract.from_mapping(row.contract.to_dict())
+    assert text in [need.lean_expr for function in contract.functions for need in function.preconditions]
+    assert names[-1] in definition(row.statement(NO_UB).source, "Allowed")
 
 
 def test_the_manifest_keeps_the_names_and_what_they_stand_for() -> None:
