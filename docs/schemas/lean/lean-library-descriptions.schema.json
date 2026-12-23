@@ -397,7 +397,7 @@
     },
     "library_limit": {
       "type": "object",
-      "description": "Something that descriptions take for granted and no expression about one call can state. With names in not_used, a search of the whole program decides it. Without, it is about the installation, and the independent check is asked.",
+      "description": "Something that descriptions take for granted and no expression about one call can state. With names in not_used or not_defined, a search of the whole program decides it. Without, it is about the installation, and the independent check is asked.",
       "additionalProperties": false,
       "required": [
         "limit_id",
@@ -428,6 +428,16 @@
           "items": {
             "$ref": "#/$defs/unused_name"
           }
+        },
+        "not_defined": {
+          "type": "array",
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+          },
+          "description": "What no program has its own definition of. Calling it is fine."
         }
       }
     }

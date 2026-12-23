@@ -21,6 +21,7 @@ from .libraries import (
     bundled_library,
     limit_assumption_id,
     may_end,
+    read_undefined,
     read_unused,
 )
 from .vocabulary import (
@@ -199,8 +200,9 @@ class ExternalAssumption:
 
     ``limits`` names the assumptions that a description takes for granted without saying so in its
     expression. They count for the decisions that use the description, not for every decision. A
-    ``program_code`` assumption says that no program of the contract uses the names in ``not_used``.
-    Code searches the programs for them, so no agent is asked, and it pins no code itself.
+    ``program_code`` assumption says that no program of the contract uses the names in ``not_used`` or
+    has its own definition of those in ``not_defined``. Code searches the programs for them, so no agent is
+    asked, and it pins no code itself.
     """
 
     assumption_id: str
@@ -218,6 +220,7 @@ class ExternalAssumption:
     ends_by_exception: bool = optional_field(False)
     limits: tuple[str, ...] = optional_field(())
     not_used: tuple[UnusedName, ...] = optional_field(())
+    not_defined: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str = "assumption") -> ExternalAssumption:
@@ -233,6 +236,7 @@ class ExternalAssumption:
             read.optional("ends_by_exception", read.boolean) or False,
             read.optional("limits", lambda name: read.scalars(name, "identifier", limit=64)) or (),
             read.optional("not_used", lambda name: read_unused(read, name)) or (),
+            read.optional("not_defined", lambda name: read_undefined(read, name)) or (),
         )
         read.done()
         if result.guarantor not in _GUARANTORS[result.kind]:
@@ -250,8 +254,9 @@ class ExternalAssumption:
                              "library_behavior with a formal expression")
         if result.limits and result.kind is not AssumptionKind.LIBRARY_BEHAVIOR:
             raise ValueError(f"{where} {result.assumption_id} has limits, so it must be a library_behavior")
-        if result.searched != bool(result.not_used):
-            raise ValueError(f"{where} {result.assumption_id} requires not_used exactly when it is a program_code")
+        if result.searched != bool(result.not_used or result.not_defined):
+            raise ValueError(f"{where} {result.assumption_id} requires not_used or not_defined exactly when it is a "
+                             "program_code")
         if result.searched and (result.formal_role is not FormalRole.AMBIENT or result.describes):
             raise ValueError(f"{where} {result.assumption_id} is a program_code, so it must be ambient and describe "
                              "nothing: every program is searched for it")
@@ -303,6 +308,8 @@ class ExternalAssumption:
             text["limits"] = plain(self.limits)
         if self.not_used:
             text["not_used"] = plain(self.not_used)
+        if self.not_defined:
+            text["not_defined"] = plain(self.not_defined)
         return canonical_json_sha256(text)
 
     @property
@@ -680,7 +687,7 @@ class ComponentContract(Document):
         """The limits as the library's file has them."""
         rows = {name: self.assumption(name) for name in names}
         return tuple(LibraryLimit(name.removeprefix(limit_assumption_id(library_id, "")), row.statement,
-                                  " ".join(row.source_refs), row.not_used)
+                                  " ".join(row.source_refs), row.not_used, row.not_defined)
                      for name, row in rows.items() if row is not None)
 
     @property

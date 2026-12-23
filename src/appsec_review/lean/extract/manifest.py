@@ -53,7 +53,7 @@ from appsec_review.lean.determination.model import (
     VariableStart,
 )
 from appsec_review.lean.determination.outside import ends_program
-from appsec_review.lean.determination.searching import ProgramSearch, names_to_search
+from appsec_review.lean.determination.searching import ProgramSearch, WantedNames
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -740,8 +740,8 @@ class _Builder:
                              lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
 
     def searches(self, code: NamesUsed, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramSearch, ...]:
-        """What each program uses of the names that a condition of the contract, or of a model, rules out."""
-        names = names_to_search((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
+        """What each program uses or defines of the names that a condition of the contract, or of a model, rules out."""
+        names = WantedNames.of((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
         return code.searches(self.contract, names, {row.function_id: row.key for row in rows if row.key in self.graph.rows})
 
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:

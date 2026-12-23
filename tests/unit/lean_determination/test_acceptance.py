@@ -26,13 +26,14 @@ from appsec_review.lean.determination.result import (
     NativeReproduction,
     ScriptedAnswer,
 )
-from appsec_review.lean.determination.searching import NameUse
+from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
 from tests.unit.lean_determination.examples import (
     AUTHOR,
     CHECKER,
     FACT,
+    NO_HOOK,
     PATH,
     Target,
     buffered,
@@ -464,6 +465,14 @@ def used_in(library: str, digest: str) -> NameUse:
 OWN_CODE = NameUse("set_recv_hook", "serve", PATH, 205, None)
 
 
+def defining(*found: NameUse, missing: tuple[str, ...] = (), names: tuple[str, ...] = ("recv_pool",)) -> dict[str, Any]:
+    """Settings for a description that holds while the program has no ``recv_pool`` of its own, and what was found."""
+    limit = replace(NO_HOOK, statement="The program has no recv_pool of its own.", not_used=(), not_defined=("recv_pool",))
+    settings = searching(("server", ()))
+    return {**settings, "facts": (settings["facts"][0], limit),
+            "searches": (ProgramSearch("server", PATH, (), (), (), DefinitionSearch(names, found, missing)),)}
+
+
 @pytest.mark.parametrize("settings, problem", [
     (searching(("server", ()), ("client", ())), None),
     (searching(("server", ()), ("client", (OWN_CODE,))),
@@ -478,8 +487,20 @@ OWN_CODE = NameUse("set_recv_hook", "serve", PATH, 205, None)
     (searching(("server", ()), names=("other",)),
      "program server could not be searched completely: the model job did not search it for set_recv_hook"),
     (searching(), "the contract lists no program, so none could be searched"),
+    (defining(), None),
+    (defining(NameUse("recv_pool", "recv_pool", PATH, 210, None)),
+     "in program server, recv_pool is defined by recv_pool in src/packet.cpp:210"),
+    (defining(NameUse("recv_pool", "build/server", None, None, sha("server"))),
+     "in program server, recv_pool is defined by the file build/server"),
+    (defining(missing=("the build left no program",)),
+     "program server could not be searched completely: the build left no program"),
+    (defining(names=("other",)),
+     "program server could not be searched completely: the model job did not search it for definitions of recv_pool"),
+    ({**defining(), "searches": searching(("server", ()))["searches"]},
+     "program server could not be searched completely: the model job did not search it for definitions of recv_pool"),
 ], ids=["used-nowhere", "own-code", "inspected-library", "other-build-of-it", "incomplete", "not-searched",
-        "searched-for-something-else", "no-programs"])
+        "searched-for-something-else", "no-programs", "defined-nowhere", "own-definition", "linked-definition",
+        "definitions-incomplete", "definitions-of-something-else", "only-uses-searched"])
 def test_what_a_description_takes_for_granted_has_to_hold_in_every_program(
         settings: dict[str, Any], problem: str | None) -> None:
     target, row, proposition, state = case(Target(**settings))
