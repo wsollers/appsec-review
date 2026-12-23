@@ -504,7 +504,7 @@ def {name}.run (_p : Ptr) (_n : BitVec 64) : M (BitVec 32) := pure 0#32
         ("buffer-count", "buffer_add"), ("buffer-count", "buffer_new"), ("buffer-size", "buffer_add"))}
     (asked, about), *others = questions.items()
     mine = facts[asked].statement
-    proof = f"theorem {THEOREM} : {mine.constant} := fun _ _ _ allowed => ⟨0, .inl allowed.2.2⟩\n"
+    proof = f"theorem {THEOREM} : {mine.constant} := fun _ _ _ allowed => ⟨0, .inr allowed.2.2⟩\n"
     done = checker.check(about, THEOREM, f"import {mine.module}\n{proof}")
     assert done.evidence is not None, done.detail
     allowed = SatisfiabilityCheck(facts[asked].ref.sha256, True, False, (), sha("not checked here"))

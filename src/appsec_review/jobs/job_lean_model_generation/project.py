@@ -131,18 +131,37 @@ def snapshot_of(target: str, identity: ResolvedTargetIdentity) -> SnapshotRef:
     })
 
 
-def choose_scope(scopes: Sequence[IndexScope], contract: ComponentContract) -> IndexScope:
-    """The C++ project that has the source files of a contract."""
+def _files(scope: IndexScope) -> set[str]:
+    return {str(row["target_path"]) for row in scope.files}
+
+
+def files_all_missing(scopes: Sequence[IndexScope], contract: ComponentContract) -> tuple[str, ...]:
+    """The source files of a contract if the snapshot has none of them, otherwise nothing.
+
+    A project lists every file below its root, compiled or not. So only a project whose root is above a file
+    can show that the file is missing.
+    """
     wanted = {row.source_path for row in contract.functions}
-    found = {scope.scope_id: len(wanted & {str(row["target_path"]) for row in scope.files}) for scope in scopes}
+    there = set().union(*map(_files, scopes))
+    missing = all(path not in there and any(path.startswith(project_prefix(scope.root)) for scope in scopes)
+                  for path in wanted)
+    return tuple(sorted(wanted)) if missing else ()
+
+
+def choose_scope(scopes: Sequence[IndexScope], contract: ComponentContract) -> IndexScope:
+    """The C++ project that has the source files of a contract. Of several, the one that contains the others."""
+    wanted = {row.source_path for row in contract.functions}
+    found = {scope.scope_id: len(wanted & _files(scope)) for scope in scopes}
     best = max(found.values(), default=0)
     fitting = [scope for scope in scopes if found[scope.scope_id] == best]
     if not best:
         raise ValueError(f"no accepted C++ project has a source file of component {contract.contract_id}")
-    if len(fitting) > 1:
-        raise ValueError(f"component {contract.contract_id} fits several C++ projects equally: "
-                         + ", ".join(scope.scope_id for scope in fitting))
-    return fitting[0]
+    outermost = [scope for scope in fitting
+                 if all(project_prefix(other.root).startswith(project_prefix(scope.root)) for other in fitting)]
+    if len(outermost) != 1:
+        raise ValueError(f"component {contract.contract_id} fits several C++ projects equally, and none of them contains "
+                         f"the others: {', '.join(f'{scope.scope_id} in {scope.root}' for scope in fitting)}")
+    return outermost[0]
 
 
 @dataclass(frozen=True)

@@ -47,6 +47,7 @@ from . import stated
 from .acceptance import counterexample_matches
 from .claims import Claim
 from .component import ComponentContract
+from .expressions import ERRNO, ERRNO_STORAGE
 from .facts import FactStatement
 from .identity import NamedValue, SourceLocation, lines_sha256
 from .library_module import OBJECTS
@@ -320,7 +321,7 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
     ``imports`` are the model's modules by name. A variable they use holds what the case says, and
-    zeros if the case does not have it.
+    zeros if the case does not have it. ``errno`` starts as zero.
     ``limited`` says that the statement's file also defines ``Limits``.
     """
     names, args = [], []
@@ -336,6 +337,8 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
     modules = sorted(set(imports))
     zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
+    if f'"{ERRNO}"' in statement.source:
+        zeroed.append(f"({ERRNO_STORAGE} : List Storage).map Storage.zeroed")
     on = " ".join(["mem", *args])
     return "\n".join([
         "import Counterexample", *(f"import {m}" for m in sorted({*modules, statement.module})), "",
@@ -405,7 +408,7 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
         raise NotRun("not runnable", "the statement is about all possible contents of a library's objects")
     closure = models(library, [start.key])
     build.add({**(others or {}), **closure, "Counterexample": SUPPORT.read_text(),
-               **statement.sources})
+               statement.module: statement.source})
     rejected = build.compile([*sorted(closure), "Counterexample", statement.module])
     if rejected:
         name, why = min(rejected.items(), key=lambda row: (row[1].startswith("imports "), row[0]))

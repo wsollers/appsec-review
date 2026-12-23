@@ -407,8 +407,10 @@ def test_reading_does_not_list_functions_that_cannot_be_called() -> None:
 
 
 def test_checker_of_the_assumption_sees_what_the_statement_takes_from_it() -> None:
-    scene = calling(RECV)
-    recv, stated = scene.contract.assumptions[-1], "\n".join(scene.frozen(claim(Target())).reading)
+    """The checker reads it as for a statement that uses ``errno``, because some other statement may."""
+    place = ("ptr ()", "returns; ensures result = errno ∧ unchanged(errno, 4)")
+    scene = Scene.of("writable(out, cap.toNat)", outside={"recv": (RECV_TYPE, RECV), "__errno_location": place})
+    recv, stated = scene.contract.assumptions[-2], "\n".join(scene.frozen(claim(Target())).reading)
     reading = assumption_task(recv, (), manifest=scene.manifest).request.reading
     assert "-1 is at most the returned value" in "\n".join(reading)
     assert all(row in stated for row in reading)
