@@ -6,7 +6,7 @@ import pytest
 from appsec_review.inference import ModelRequest, ModelResult, ReviewModelRequest
 from appsec_review.inference.errors import (
     ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled, ModelOutputError,
-    ProviderError,
+    PromptLimitExceeded, ProviderError,
 )
 from appsec_review.inference.execution import CallContext, Deadline, Execution, RetryPolicy
 from appsec_review.inference.usage import Usage
@@ -347,6 +347,25 @@ def test_input_token_cap_overrun_records_failed_telemetry_and_settles_accounting
     assert completed[0]["details"]["terminal_status"] == "FAILED"
     assert completed[0]["details"]["failure_category"] == "budget"
     assert completed[0]["details"]["input_tokens"] == 176_389
+
+
+def test_prompt_refused_before_sending_releases_its_reservation():
+    settled = []
+
+    class Accounting:
+        def reserve(self, req):
+            return "res-1"
+
+        def settle(self, token, *, usage, dispatched):
+            settled.append((token, usage.input_tokens, usage.output_tokens, usage.unavailable_reason, dispatched))
+
+    def refuse(*_args, **_kwargs):
+        raise PromptLimitExceeded(tokens=12_000, cap=10_000)
+
+    engine = Execution(timeout_seconds=20, max_calls=1, accounting=Accounting())
+    with pytest.raises(PromptLimitExceeded):
+        engine.call(refuse, request(), timeout_seconds=20)
+    assert settled == [("res-1", 0, 0, None, True)]
 
 
 def test_invalid_boundary_result_is_a_contract_error():

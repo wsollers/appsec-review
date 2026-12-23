@@ -45,3 +45,18 @@ def test_a_row_names_the_parameters_that_its_list_relies_on(tmp_path: Path, monk
 
     assert {name: (len(row.unchecked_limits or ()), row.own_objects) for name, row in found.items()} == {
         "own_second": (0, (OwnObject("r", 12),)), "part_one_of_two": (1, (OwnObject("r", 12),)), "not_the_last": (1, ())}
+
+
+#: Reads a number through a pointer that a variable holds.
+FOLLOW = ("%b = alloca i32, align 4; store i32 %x, ptr %b, align 4; %s = alloca {i32, ptr}, align 8; "
+          "%f = getelementptr inbounds {i32, ptr}, ptr %s, i64 0, i32 1; store ptr %b, ptr %f, align 8; "
+          "%q = load ptr, ptr %f, align 8; %v = load i32, ptr %q, align 4; ret i32 %v")
+
+
+def test_a_row_says_whether_the_function_or_a_callee_follows_a_pointer_from_memory(tmp_path: Path) -> None:
+    files = {"a.c": f"low ir {FOLLOW}\nhigh and 1\nnext call high low low\nwait asm\n"}
+    code = Code(tmp_path, files, ("next", "high", "wait"))
+    rows = {row.linkage_name: row for row in code.manifest(code.contract()).functions}
+    assert {name: rows[name].uses_stored_pointers for name in ("low", "next", "high", "wait")} == {
+        "low": True, "next": True, "high": False, "wait": None}
+    assert rows["low"].unchecked_limits == ()

@@ -22,7 +22,7 @@ from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection, raise_for_soft_cyber_refusal
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .untrusted_boundary import sanitize_transport_request
-from .errors import CopilotRoutingError, ExecutionLimit, ModelTimeout, ProviderError
+from .errors import CopilotRoutingError, ExecutionLimit, ModelTimeout, PromptLimitExceeded, ProviderError
 from ._copilot_worker import (
     ConnectionObservation,
     _cleanup_failure,
@@ -279,6 +279,8 @@ _PROMPT_BUDGET_LIMIT_RE = re.compile(
     r"\s*\(\s*(\d+)\s+tokens;\s*limit\s+(\d+)\s*\)",
     re.IGNORECASE,
 )
+_OUTPUT_LIMIT_REJECTED_RE = re.compile(
+    r"output token limit \d+ exceeds the advertised maximum of \d+ tokens", re.IGNORECASE)
 _MAX_UNREQUESTED_MODEL_RETRIES = 5
 
 
@@ -305,6 +307,28 @@ def _context_tier_for_request(model: Any, max_input_tokens: int) -> str | None:
     return None
 
 
+def _model_output_maximum(model: Any | None) -> int | None:
+    limits = getattr(getattr(model, "capabilities", None), "limits", None)
+    return _positive_int(getattr(limits, "max_output_tokens", None))
+
+
+def _model_limits(request: ModelRequest | ReviewModelRequest, reported: Any = None,
+                  prompt_limit: int | None = None) -> dict[str, dict[str, Any]]:
+    """The configured limits next to the ones the runtime reports, so that an ignored limit shows in the record."""
+    in_effect = {"input": prompt_limit or _positive_int(getattr(reported, "max_prompt_tokens", None)),
+                 "output": _positive_int(getattr(reported, "max_output_tokens", None))}
+    record = {}
+    for name, configured in (("input", request.max_input_tokens), ("output", request.max_output_tokens)):
+        limit = in_effect[name]
+        if limit is None:
+            # The runtime reports both limits or none; an output limit missing next to an input limit was not sent.
+            status = "not_applied" if name == "output" and in_effect["input"] and prompt_limit is None else "unknown"
+        else:
+            status = "applied" if limit == configured else "capped" if limit < configured else "not_applied"
+        record[name] = {"configured": configured, "in_effect": limit, "status": status}
+    return record
+
+
 def _expected_prompt_limit_floor(
     model: Any | None,
     request: ModelRequest | ReviewModelRequest,
@@ -322,6 +346,7 @@ def _expected_prompt_limit_floor(
     cap_window = _positive_int(getattr(limits, "max_context_window_tokens", None))
     req_in = _positive_int(request.max_input_tokens)
     req_out = _positive_int(request.max_output_tokens) or 0
+    req_out = min(req_out, _model_output_maximum(model) or req_out)
     window_after_output = (
         cap_window - req_out
         if cap_window is not None and cap_window > req_out
@@ -410,7 +435,13 @@ def _classify_session_error(
                     "unrequested_budget_limit": True,
                 },
             )
-        return ExecutionLimit("model_token_cap")
+        return PromptLimitExceeded(tokens=actual_tokens, cap=enforced_limit)
+    if _OUTPUT_LIMIT_REJECTED_RE.search(raw_combined):
+        return ProviderError(
+            "Copilot runtime does not support this output limit for the model",
+            code="output_limit_rejected",
+            provider_detail=provider_detail,
+        )
     if (status_code == 413
             or error_code in _CONTEXT_LENGTH_CODES
             or provider_error_type in _CONTEXT_LENGTH_CODES
@@ -491,10 +522,17 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
     client, catalog = await _connection(observation)
     attempt = 0
     call_timeout: float = timeout_seconds
+    limit_output = True
     while True:
         try:
-            return await _send_once(client, catalog, request, call_timeout, observation)
+            return await _send_once(client, catalog, request, call_timeout, observation, limit_output=limit_output)
         except ProviderError as exc:
+            if exc.code == "output_limit_rejected" and limit_output:
+                # The runtime's own limit for this model is higher and fixed. It refused before sending anything.
+                safety.check_running()
+                limit_output = False
+                call_timeout = timeout_seconds - (time.monotonic() - started)
+                continue
             if exc.code in {"session_error", "network"}:
                 taint_current_worker(exc.code)
             if observation.policy_refusal is not None:
@@ -598,7 +636,7 @@ def _whole_answer(final: Any, usage: Sequence[Any],
 
 async def _send_once(client: Any, catalog: Mapping[str, Any],
                      request: ModelRequest | ReviewModelRequest, timeout_seconds: float,
-                     observation: ConnectionObservation) -> ModelResult:
+                     observation: ConnectionObservation, *, limit_output: bool = True) -> ModelResult:
     async with _managed(_private_directory("appsec-copilot-turn-"), "turn directory") as working:
         from copilot.session import (
             ModelCapabilitiesOverride, ModelLimitsOverride, PermissionDecisionUserNotAvailable,
@@ -619,12 +657,11 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         from .wire_codec import encode_request_for_wire
         wire_request, wire_codec = encode_request_for_wire(request)
         prompt = _prompt_text(wire_request)
-        effective_max_output = (
-            min(request.max_output_tokens, 32768)
-            if str(request.model).startswith("gemini-")
-            else request.max_output_tokens
-        )
+        # Above its own maximum a model may reject the request, so without a known maximum send no output limit.
+        output_maximum = _model_output_maximum(model)
+        output_limit = min(request.max_output_tokens, output_maximum) if limit_output and output_maximum else None
         expected_prompt_limit = _expected_prompt_limit_floor(model, request)
+        observation.model_limits = _model_limits(request)
         observation.peak_input_tokens = None
         observation.peak_output_tokens = None
         usage: list[AssistantUsageData] = []
@@ -650,6 +687,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             data = event.data
             if isinstance(data, AssistantUsageData):
                 usage.append(data)
+                observation.model_limits = _model_limits(request, data)
             elif raw_event_cls is not None and isinstance(data, raw_event_cls):
                 raw_event = data.raw if isinstance(data.raw, Mapping) else {}
                 message = raw_event.get("message")
@@ -659,6 +697,8 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             elif session_error_cls is not None and isinstance(data, session_error_cls):
                 last_session_error = data
                 error = classify_error(data)
+                if isinstance(error, PromptLimitExceeded):
+                    observation.model_limits = _model_limits(request, prompt_limit=error.cap)
                 if isinstance(error, ProviderError):
                     if error.code == "content_filter" and observation.policy_refusal is None:
                         observation.policy_refusal = error
@@ -694,7 +734,8 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             enable_session_telemetry=False, request_extensions=False,
             infinite_sessions={"enabled": False},
             model_capabilities=ModelCapabilitiesOverride(limits=ModelLimitsOverride(
-                max_prompt_tokens=request.max_input_tokens, max_output_tokens=effective_max_output)),
+                max_prompt_tokens=expected_prompt_limit or request.max_input_tokens,
+                max_output_tokens=output_limit)),
             on_event=observe,
             **session_kwargs,
         )
@@ -879,6 +920,7 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
                 expected_prompt_limit=error.provider_detail["expected_prompt_limit"])
         failure.client_reused = observation.client_reused
         failure.client_cold_start_ms = observation.client_cold_start_ms
+        failure.model_limits = observation.model_limits
         if failure is not error:
             raise failure from None
         raise
@@ -887,6 +929,7 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
         base,
         client_reused=observation.client_reused,
         client_cold_start_ms=observation.client_cold_start_ms,
+        model_limits=observation.model_limits,
     )
     return attach_peak_tokens(
         updated,

@@ -255,6 +255,29 @@ def test_an_own_object_requires_a_list_of_limits() -> None:
         ModelManifest.from_mapping(raw)
 
 
+@pytest.mark.parametrize("found", [None, False, True])
+def test_a_manifest_says_whether_anybody_looked_for_stored_pointers(found: bool | None) -> None:
+    manifest = Target().manifest
+    first, *others = manifest.functions
+    given = replace(manifest, functions=(replace(first, uses_stored_pointers=found), *others))
+    written = given.to_dict()["functions"][0]
+    assert written.get("uses_stored_pointers") is found and ("uses_stored_pointers" in written) is (found is not None)
+    assert closed(given).functions[0].uses_stored_pointers is found
+    assert ModelManifest.from_mapping({**given.to_dict(), "functions": [
+        {**written, "uses_stored_pointers": found}, *given.to_dict()["functions"][1:]]}) == given
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_stored_pointers_are_only_known_of_a_function_with_a_model(answer: bool) -> None:
+    raw = Target().manifest.to_dict()
+    row = raw["functions"][0]
+    row.update(status="not_modeled", model_symbol=None, model_sha256=None, result_type=None,
+               not_modeled_reason="inline_assembly", not_modeled_detail="asm at line 3",
+               unchecked_limits=None, uses_stored_pointers=answer)
+    with pytest.raises(ValueError, match="requires a model"):
+        ModelManifest.from_mapping(raw)
+
+
 MEMBER = {"name": "_M_payload.u", "source_type": "int", "offset": 4, "size": 4, "variant": False}
 LAYOUT = {"parameter": None, "size": 8, "members": [MEMBER]}
 
