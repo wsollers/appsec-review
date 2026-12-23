@@ -88,13 +88,16 @@ class Ran:
 
 
 def run(root: Path, files: Published, model: Model | None = None, *, name: str = "run-1",
-        previous: tuple[RoundBundle, ...] = (), **settings: Any) -> Ran:
-    """Run the job with its validators. Each saved round of ``previous`` is configured, oldest first."""
+        previous: tuple[RoundBundle, ...] = (), named: str = "", **settings: Any) -> Ran:
+    """Run the job with its validators. Each saved round of ``previous`` is configured, oldest first.
+
+    ``named`` is the file in its folder that the configured path names, if any.
+    """
     run_root, rounds = root / name, []
     publish(run_root, files)
     for number, bundle in enumerate(previous):
         folder = root / f"{name}-round-{number}"
-        rounds.append({"contract_id": bundle.contract.contract_id, "path": str(folder.relative_to(ROOT)),
+        rounds.append({"contract_id": bundle.contract.contract_id, "path": str((folder / named).relative_to(ROOT)),
                        "sha256": save_bundle(folder, bundle).sha256})
     configuration = run_root / "data" / "configuration" / "resolved.json"
     configuration.parent.mkdir(parents=True)
@@ -189,9 +192,10 @@ def earlier_round(checks: tuple[StatementCheck, ...]) -> RoundBundle:
     return replace(bundle, statement_checks=(*bundle.statement_checks, *checks))
 
 
-def test_answers_of_an_earlier_round_are_kept(tmp_path: Path) -> None:
+@pytest.mark.parametrize("named", ["", "bundle.json"], ids=["folder", "file"])
+def test_answers_of_an_earlier_round_are_kept(tmp_path: Path, named: str) -> None:
     first = run(tmp_path, inputs(), about(CheckSubject.LEAN_STATEMENT, "no"))
-    second = run(tmp_path, inputs(), name="run-2", previous=(earlier_round(first.checks),))
+    second = run(tmp_path, inputs(), name="run-2", previous=(earlier_round(first.checks),), named=named)
     assert second.model.requests == [] and set(second.checks) == set(first.checks)
     assert second.documents(A.LEAN_STATEMENT_CHECK_REQUEST) == {}
     assert {row.disposition for row in second.items[0].items} == {Disposition.REUSED}

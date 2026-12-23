@@ -316,6 +316,15 @@ def same_outcome(a: Run, b: Run, locate: Callable[[tuple[str, int]], tuple[str, 
     return (a.status, a.detail, a.values, a.regions, a.kind, sa) == (b.status, b.detail, b.values, b.regions, b.kind, sb)
 
 
+def visible(model: Run, relaxed: Run | None) -> Run:
+    """The part of a model run that a native run can show.
+
+    The model stops where a bad pointer is formed. No sanitizer checks that, so natively only what
+    follows counts. The memory build does check reads of indeterminate values."""
+    hidden = model.status == "ub" and model.kind in UNOBSERVED and model.kind != "uninitRead"
+    return relaxed if hidden and relaxed is not None else model
+
+
 _ADDRESS = re.compile(r"0x[0-9a-f]+")
 #: AddressSanitizer names the signal of a program that stopped itself: ``abort`` or a trap instruction.
 _STOPPED = re.compile(r"(?:ABRT|ILL|TRAP) ")

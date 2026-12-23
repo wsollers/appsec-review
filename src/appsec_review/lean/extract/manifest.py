@@ -589,6 +589,7 @@ class _Builder:
     origins: Origins
     rejected: Mapping[str, str]
     blocking: Mapping[str, Sequence[BlockingFunction]]
+    different: Mapping[Key, str]
 
     def __post_init__(self) -> None:
         self.translator, self.support = translator_tool(), support_tool()
@@ -722,6 +723,11 @@ class _Builder:
     def not_modeled(self, t: Translated | Refused, key: Key, advice: str) -> tuple[NotModeledReason, str] | None:
         if isinstance(t, Refused):
             return refusal_detail(t, self.program.project.done, self.called, self.readable(t), self.origins, advice)
+        if key in self.different:
+            return NotModeledReason.SOURCE_UNAVAILABLE, printable(self.different[key], DETAIL_LIMIT)
+        if found := next((k for k in self.library.closure(key) if k in self.different), None):
+            text = f"It calls {self.called(found)}. {self.different[found]}"
+            return NotModeledReason.DEPENDS_ON_UNMODELED, printable(text, DETAIL_LIMIT)
         own = self.library.module(key).name
         for name in [own, *(self.library.module(k).name for k in self.library.closure(key))]:
             if name in self.rejected:
@@ -799,6 +805,7 @@ def build_manifest(
     blocking: Mapping[str, Sequence[BlockingFunction]] | None = None,
     exceptions: Exceptions | None = None,
     libraries: Sequence[LinkedLibrary] = (),
+    different: Mapping[Key, str] | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -809,6 +816,9 @@ def build_manifest(
     Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
     adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
     code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked`` returned.
+    ``different`` has the functions for which the build has other code than a model would describe, with the
+    reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no model.
+    Without it, nothing here shows that the models describe the code of the build.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -817,7 +827,8 @@ def build_manifest(
     scoped, missing = scoped_functions(contract, graph)
     boundary = boundary_sources(contract, program, scoped)
     library = library or Library(program.project, program.canonical)
-    make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {})
+    make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {},
+                    different or {})
     wanted = set(scoped.values()) | set(also)
     keys = set(wanted)
     for key in wanted:

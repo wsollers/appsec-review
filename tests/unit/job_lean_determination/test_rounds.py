@@ -43,10 +43,11 @@ def first(root: Path, place: Target | None = None, **answers: object) -> Ran:
     return run(root, given(place or target()), **answers)
 
 
-def test_a_decision_is_kept_when_nothing_it_rests_on_changed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("named", ["", "bundle.json"], ids=["folder", "file"])
+def test_a_decision_is_kept_when_nothing_it_rests_on_changed(tmp_path: Path, named: str) -> None:
     before = first(tmp_path)
     done = run(tmp_path, kept(before, edited(before.given.target, "unrelated")), name="run-2",
-               previous=[before.as_round()])
+               previous=[before.as_round()], named=named)
     assert done.decided == REFUTED and not done.bench.used and not done.writer.requests
     result, old = done.results["V-1"], before.results["V-1"]
     assert (result.basis, result.previous.result, result.proof) == (DecisionBasis.CARRIED_OVER, old.ref, old.proof)
