@@ -732,6 +732,7 @@
             "assumption_kind",
             "reported_input",
             "outside_answer",
+            "failure_class",
             "harness",
             "harness_condition",
             "input_limits",

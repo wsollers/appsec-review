@@ -12,7 +12,14 @@ from .claims import Claim
 from .component import ComponentContract, with_limits
 from .identity import Agent, Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
 from .model import ModelManifest, assumption_index
-from .vocabulary import AssumptionKind, DependencyKind, ModelErrorKind, PropertyTemplate, RunEnding
+from .vocabulary import (
+    AssumptionKind,
+    DependencyKind,
+    FailureClass,
+    ModelErrorKind,
+    PropertyTemplate,
+    RunEnding,
+)
 
 FROZEN_PROPOSITION_SCHEMA = "appsec-review/lean-frozen-proposition/1"
 
@@ -121,20 +128,27 @@ class ClaimMapping:
 
     ``derived_failure`` is the specific failure chosen when the claim did not state one. A
     decision then answers that failure only, not whatever else the lead may point to.
+
+    ``failure_classes`` are the kinds of failure that the author reads in the finding, where its rule and
+    CWE do not say. A second agent names them as well, without seeing these.
     """
 
     author: Agent
     rationale: str
     derived_failure: str | None
+    failure_classes: tuple[FailureClass, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ClaimMapping:
         read = Fields(raw, where)
         result = cls(Agent.from_mapping(read.take("author"), f"{where}.author"), read.text("rationale"),
-                     read.optional("derived_failure", read.text))
+                     read.optional("derived_failure", read.text),
+                     read.optional("failure_classes", lambda name: read.enums(name, FailureClass)) or ())
         read.done()
         if not result.author.known:
             raise ValueError(f"{where}.author must name the model that wrote the statement")
+        if result.failure_classes != tuple(sorted(result.failure_classes)):
+            raise ValueError(f"{where}.failure_classes must be sorted")
         return result
 
 

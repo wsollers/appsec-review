@@ -527,6 +527,38 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        },
+        "failure_classes": {
+          "type": "array",
+          "description": "The kinds of failure that the author reads in the finding, sorted. Left out when its rule or CWE says it.",
+          "minItems": 1,
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "out_of_bounds",
+              "null_pointer",
+              "released_memory",
+              "unset_data",
+              "undefined_operation",
+              "invalid_call",
+              "endless_loop",
+              "program_stops",
+              "wrong_value",
+              "check_bypassed",
+              "over_limit",
+              "resource_not_released",
+              "concurrency",
+              "exhaustion",
+              "injection",
+              "access_policy",
+              "weak_protection",
+              "disclosure",
+              "several_calls",
+              "other"
+            ]
+          }
         }
       }
     },
