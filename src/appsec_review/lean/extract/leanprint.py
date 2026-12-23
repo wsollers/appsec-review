@@ -183,6 +183,9 @@ def lean_int(n: int) -> str:
 
 #: Module names become file names, and template and lambda names can be longer than a file name may be.
 NAME_LIMIT = 96
+#: How much data one definition may hold: its numbers, and 4 for each constant. With more, Lean can reach its
+#: recursion limit. One constant always fits, because ``statics.GLOBAL_LIMIT`` bounds it.
+DEFINITION_DATA = 6000
 
 
 def _bounded(name: str, full: str) -> str:
@@ -603,11 +606,26 @@ def header(symbols: Iterable[str], imports: Iterable[str]) -> list[str]:
     return [*lines, "set_option linter.unusedVariables false", "set_option maxRecDepth 4096", ""]
 
 
-def constants(data: Iterable[GlobalData]) -> list[str]:
-    rows = []
+def constants(data: Iterable[GlobalData], before: str = "") -> list[str]:
+    """The definition of the list ``globals``, with ``before`` in front of it. Data that is too much for
+    one definition gets several."""
+    parts: list[list[str]] = [[]]
+    held = 0
     for g in sorted(data, key=lambda g: g.name):
-        rows.append(f"  ({lean_string(g.name)}, {block_text(g)})")
-    return ["def globals : List (String × Block) := [", ",\n".join(rows) + "]"]
+        row = f"  ({lean_string(g.name)}, {block_text(g)})"
+        size = row.count(",") + 4
+        if parts[-1] and held + size > DEFINITION_DATA:
+            parts.append([])
+            held = 0
+        parts[-1].append(row)
+        held += size
+    type_ = "List (String × Block)"
+    if len(parts) == 1:
+        return [f"def globals : {type_} := {before}[", ",\n".join(parts[0]) + "]"]
+    lines = []
+    for n, part in enumerate(parts):
+        lines += [f"def globals{n} : {type_} := [", ",\n".join(part) + "]", ""]
+    return [*lines, f"def globals : {type_} := {before}{' ++ '.join(f'globals{n}' for n in range(len(parts)))}"]
 
 
 def variables(data: Iterable[Storage]) -> list[str]:
