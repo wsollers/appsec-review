@@ -40,7 +40,13 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
     load_accepted_gate, verify_gate_snapshot as _verify_bindings,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.jobs.lean_decisions import check_page, read_decisions, with_decisions, write_page
+from appsec_review.jobs.lean_decisions import (
+    PAGE_INPUTS,
+    check_page,
+    read_decisions,
+    with_decisions,
+    write_page,
+)
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
 from appsec_review.observability.funnel import is_non_scanner_tool_id, scanner_owner_job
 from appsec_review.reporting.dimensions import radar_telemetry
@@ -99,6 +105,7 @@ PRODUCES: tuple[Artifact, ...] = (
 
 CONSUMES: tuple[Artifact, ...] = (
     PUBLICATION_GATE_DECISIONS,
+    *PAGE_INPUTS,
 )
 
 

@@ -7,12 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.jobs.accepted_review import dedup_artifacts
-from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE
+from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE, LEAN_RUN_RECORD
 from appsec_review.jobs.job_final_report_publication import build_job
 from appsec_review.jobs.job_final_report_publication import job as report_job
 from appsec_review.jobs.lean_decisions import PAGE_INPUTS, read_decisions
+from appsec_review.orchestration.topology import wave1_dependencies
 from appsec_review.reporting.lean_marks import PAGE_HTML, PAGE_MARKDOWN, SECTION, LeanReportError
+from appsec_review.runtime.registry import builtin_registry
 from tests.unit.lean_determination.published import full_run, publish, run_before
 
 from .test_job_units import _setup_run, fake_executor, run_units
@@ -24,10 +25,14 @@ REFUTED, UNDECIDED = "V-1", "V-6"
 
 def written(root: Path, monkeypatch: pytest.MonkeyPatch, *, lean: bool = True, saved: bool = True,
             move: bool = False) -> dict[str, str]:
-    """The text files that the job publishes, without the digests that differ from folder to folder."""
+    """The text files that the job publishes, without the digests that differ from folder to folder.
+
+    Without ``lean`` the job is the one from before, which did not know the Lean jobs.
+    """
     with monkeypatch.context() as patch:
-        if lean:
-            patch.setattr(report_job, "CONSUMES", dedup_artifacts(*report_job.CONSUMES, *PAGE_INPUTS))
+        if not lean:
+            patch.setattr(report_job, "CONSUMES", tuple(
+                row for row in report_job.CONSUMES if row not in PAGE_INPUTS))
         run = _setup_run(root, patch)
         if move:
             run.job_ctx.config.settings["move_refuted_findings"] = True
@@ -41,6 +46,12 @@ def written(root: Path, monkeypatch: pytest.MonkeyPatch, *, lean: bool = True, s
                 for row in sorted(folder.rglob("*"))
                 if row.suffix in {".md", ".html", ".tex", ".json", ".sarif", ".jsonl"} and "container" not in row.name
                 and not row.name.startswith("receipt")}
+
+
+@pytest.mark.parametrize("name", ["job_detailed_finding_report", report_job.JOB_ID])
+def test_the_report_waits_for_the_lean_run_when_it_is_on(name: str) -> None:
+    waits_for = wave1_dependencies(set(builtin_registry().job_ids()))[name]
+    assert waits_for == ("job_final_publication_gate", LEAN_RUN_RECORD.job)
 
 
 def test_the_decisions_change_only_what_people_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,7 +92,6 @@ def test_no_page_names_a_path_outside_the_run(tmp_path: Path, monkeypatch: pytes
 
 
 def test_findings_that_were_read_again_later_stop_the_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(report_job, "CONSUMES", dedup_artifacts(*report_job.CONSUMES, *PAGE_INPUTS))
     run = _setup_run(tmp_path, monkeypatch)
     publish(run.root, full_run(), {}, run_before())
     assert read_decisions(run.job_ctx, move_refuted=False)

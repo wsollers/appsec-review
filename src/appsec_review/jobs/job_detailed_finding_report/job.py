@@ -70,7 +70,7 @@ from appsec_review.jobs.job_final_report_publication.pdf import (
     valid_pdf,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.jobs.lean_decisions import read_decisions, with_decisions
+from appsec_review.jobs.lean_decisions import INPUTS, read_decisions, with_decisions
 from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.reporting.detailed_finding_report import (
     CpgSliceIndex,
@@ -112,6 +112,7 @@ CONSUMES = dedup_artifacts(
     CODE_GRAPH_SUMMARY,
     ALTERNATE_CPG,
     LANGUAGE_BUILD_RECEIPTS,
+    *INPUTS,
 )
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
 _NATIVE_BIN_MAGICS = (

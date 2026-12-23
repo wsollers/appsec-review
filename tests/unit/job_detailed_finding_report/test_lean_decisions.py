@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from appsec_review.config import load_config
-from appsec_review.jobs.accepted_review import dedup_artifacts
 from appsec_review.jobs.artifacts import DETAILED_FINDING_REPORTS
 from appsec_review.jobs.job_detailed_finding_report import build_job
 from appsec_review.jobs.job_detailed_finding_report import job as report_job
@@ -28,8 +27,9 @@ def written(root: Path, monkeypatch: pytest.MonkeyPatch, *, lean: bool = True, s
     """The job's status and published text files, without the digests that differ from folder to folder."""
     root.mkdir()
     with monkeypatch.context() as patch:
-        if lean:
-            patch.setattr(report_job, "CONSUMES", dedup_artifacts(*report_job.CONSUMES, *INPUTS))
+        if not lean:
+            patch.setattr(report_job, "CONSUMES", tuple(
+                row for row in report_job.CONSUMES if row not in INPUTS))
         config, runner = _runner_environment(root, include_backlog=True, render_pdf=False)
         if move:
             path, = root.glob("*.toml")
