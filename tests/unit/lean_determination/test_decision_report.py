@@ -140,6 +140,15 @@ def with_second(run: Run, **changes: Any) -> Run:
     return replace(run, bundles=(replace(packet, results=results), *others))
 
 
+@pytest.mark.parametrize(("project", "expected"), [
+    ("game", "Build `release` of the project in `game`."), (".", "Build `release` of the project in the top folder."),
+    (None, "Build `release`."),
+], ids=["inner", "top", "unknown"])
+def test_a_confirmed_finding_names_the_project_it_is_about(project: str | None, expected: str) -> None:
+    run = with_second(full_run(), build=lambda build: replace(build, build_profile="release", project=project))
+    assert expected in section(page(decisions(run)), "Confirmed")
+
+
 def test_a_refutation_with_a_proof_about_an_object_says_what_that_takes_for_granted() -> None:
     text = page(decisions(full_run()))
     basis = section(text, "Refuted").split("**What it rests on**")[1].split("<details>")[0]
@@ -221,6 +230,19 @@ def test_undecided_findings_are_grouped_by_reason_and_the_reason_is_said_once() 
     part = section(text, "Undecided")
     assert part.count("No contract covers its code.") == 1
     assert "does not make the finding less likely to be real" in text
+
+
+def test_every_outcome_says_when_the_source_version_was_not_confirmed() -> None:
+    run = full_run()
+    remark = "**Source version not confirmed:**"
+    text = page(decisions(run))
+    assert remark not in text and count(text, "another version of the source") == "0"
+    unsure = tuple(row.with_gaps(V.ClaimGap.SOURCE_VERSION_NOT_CONFIRMED) if row.claim_id != "V-7" else row
+                   for row in run.saved.claims.claims)
+    text = page(LeanDecisions.of(replace(run.saved, claims=replace(run.saved.claims, claims=unsure)), run.bundles))
+    assert [section(text, rf"{title} \(").count(remark) for title in (
+        "Refuted", "Confirmed", "Code removed", "Undecided")] == [1, 1, 1, 3]
+    assert count(text, "another version of the source") == "6"
 
 
 def test_removed_code_is_not_called_a_false_positive() -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+import json
 from typing import Any
 
 import pytest
@@ -26,14 +27,16 @@ from appsec_review.lean.determination.result import (
     NativeReproduction,
     ScriptedAnswer,
 )
-from appsec_review.lean.determination.searching import NameUse
+from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
 from tests.unit.lean_determination.examples import (
     AUTHOR,
     CHECKER,
     FACT,
+    NO_HOOK,
     PATH,
+    ROOT,
     Target,
     buffered,
     claim,
@@ -385,6 +388,36 @@ def test_a_confirmation_keeps_to_the_limits_of_the_function_it_started_at() -> N
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
 
 
+@pytest.mark.parametrize("said, only", [
+    ("map(p, 64)", False), ("map(p, 64)", True), ("p = null \u2228 u64(p + 40) = 1 \u2227 u8(entry(p, 64, 0)) = 7", False),
+], ids=["map", "limit", "entry"])
+def test_a_run_that_started_with_a_map_confirms_nothing_until_its_keys_are_checked(said: str, only: bool) -> None:
+    order = replace(FACT, assumption_id="call-order", kind=V.AssumptionKind.CALLER_OBLIGATION,
+                    guarantor=V.Guarantor.CALLER, keepers=None)
+    target, row, proposition, state = case(Target(
+        facts=(order,), on_entry=(Precondition("table", "p is the table of sessions.", said, ("call-order",), only),)))
+    result = with_part("counterexample", satisfies_limits=True)(confirmed(target, row, proposition))
+    assert check_determination(result, row, proposition, state) == (
+        "the run started with a std::map (table of parse), and nothing checked that its keys are in order",)
+    assert check_determination(reopened(result, R.MAP_ORDER_NOT_CHECKED, "parse"), row, proposition, state) == ()
+    assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+    whole = confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM))
+    assert check_determination(whole, row, proposition, state) == (), "a program builds its maps itself"
+
+
+@pytest.mark.parametrize("reason", sorted(R))
+def test_a_result_can_be_written_with_every_reason(reason: V.UndecidedReason) -> None:
+    schema = json.loads((ROOT / "docs/schemas/lean/lean-determination-result.schema.json").read_text(encoding="utf-8"))
+    assert reason in schema["properties"]["undecided_reason"]["enum"]
+
+
+def test_a_missing_check_of_a_map_needs_a_map() -> None:
+    target, row, proposition, state = case()
+    result = reopened(confirmed(target, row, proposition), R.MAP_ORDER_NOT_CHECKED, "parse")
+    assert check_determination(result, row, proposition, state) == (
+        "the result keeps no failure of a run that started with an unchecked std::map",)
+
+
 def test_a_decision_names_the_differences_from_the_deployed_program_that_it_rests_on() -> None:
     rows = (BuildDifference("callers", "One caller.", "A plugin also calls it.", ("caller-length",), ()),
             BuildDifference("other-file", "A stub.", "The real library.", (), ("src/stub.cpp",)))
@@ -464,6 +497,14 @@ def used_in(library: str, digest: str) -> NameUse:
 OWN_CODE = NameUse("set_recv_hook", "serve", PATH, 205, None)
 
 
+def defining(*found: NameUse, missing: tuple[str, ...] = (), names: tuple[str, ...] = ("recv_pool",)) -> dict[str, Any]:
+    """Settings for a description that holds while the program has no ``recv_pool`` of its own, and what was found."""
+    limit = replace(NO_HOOK, statement="The program has no recv_pool of its own.", not_used=(), not_defined=("recv_pool",))
+    settings = searching(("server", ()))
+    return {**settings, "facts": (settings["facts"][0], limit),
+            "searches": (ProgramSearch("server", PATH, (), (), (), DefinitionSearch(names, found, missing)),)}
+
+
 @pytest.mark.parametrize("settings, problem", [
     (searching(("server", ()), ("client", ())), None),
     (searching(("server", ()), ("client", (OWN_CODE,))),
@@ -478,8 +519,20 @@ OWN_CODE = NameUse("set_recv_hook", "serve", PATH, 205, None)
     (searching(("server", ()), names=("other",)),
      "program server could not be searched completely: the model job did not search it for set_recv_hook"),
     (searching(), "the contract lists no program, so none could be searched"),
+    (defining(), None),
+    (defining(NameUse("recv_pool", "recv_pool", PATH, 210, None)),
+     "in program server, recv_pool is defined by recv_pool in src/packet.cpp:210"),
+    (defining(NameUse("recv_pool", "build/server", None, None, sha("server"))),
+     "in program server, recv_pool is defined by the file build/server"),
+    (defining(missing=("the build left no program",)),
+     "program server could not be searched completely: the build left no program"),
+    (defining(names=("other",)),
+     "program server could not be searched completely: the model job did not search it for definitions of recv_pool"),
+    ({**defining(), "searches": searching(("server", ()))["searches"]},
+     "program server could not be searched completely: the model job did not search it for definitions of recv_pool"),
 ], ids=["used-nowhere", "own-code", "inspected-library", "other-build-of-it", "incomplete", "not-searched",
-        "searched-for-something-else", "no-programs"])
+        "searched-for-something-else", "no-programs", "defined-nowhere", "own-definition", "linked-definition",
+        "definitions-incomplete", "definitions-of-something-else", "only-uses-searched"])
 def test_what_a_description_takes_for_granted_has_to_hold_in_every_program(
         settings: dict[str, Any], problem: str | None) -> None:
     target, row, proposition, state = case(Target(**settings))
@@ -492,6 +545,21 @@ def test_what_a_description_takes_for_granted_has_to_hold_in_every_program(
     open_ = closed(reopened(result, R.ASSUMPTION_UNCONFIRMED, "limit:libc/no-hook", remaining_effects=()))
     assert check_determination(open_, row, proposition, state) == (
         () if problem else ("nothing shows that limit:libc/no-hook is assumption_unconfirmed",))
+
+
+@pytest.mark.parametrize("settings, problem", [
+    (searching(("server", ())), None),
+    (searching(("server", (OWN_CODE,))), "in program server, set_recv_hook is used by serve in src/packet.cpp:205"),
+    (searching(("server", ()), names=("other",)),
+     "program server could not be searched completely: the model job did not search it for set_recv_hook"),
+], ids=["used-nowhere", "own-code", "searched-for-something-else"])
+def test_what_a_rule_of_the_generator_takes_for_granted_has_to_hold_too(settings: dict[str, Any], problem: str | None) -> None:
+    (described, limit), ((caller, unknown),) = settings["facts"], settings["generated"]
+    rule = replace(unknown, assumption_id="library:recv", statement="recv returns.", limits=described.limits)
+    limit = replace(limit, origin=V.AuthorKind.DETERMINISTIC)
+    target, row, proposition, state = case(Target(**{**settings, "facts": (), "generated": ((caller, rule), ("", limit))}))
+    found = check_determination(refuted(target, row, proposition), row, proposition, state)
+    assert found == ((f"limit:libc/no-hook is not shown to hold for library:recv: {problem}",) if problem else ())
 
 
 def test_a_decision_that_does_not_use_the_description_does_not_need_what_it_takes_for_granted() -> None:

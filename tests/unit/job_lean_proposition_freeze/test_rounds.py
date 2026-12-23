@@ -19,6 +19,7 @@ from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import follow_claims, uncovered_cases
+from appsec_review.lean.determination.vocabulary import ClaimGap
 from tests.unit.job_lean_claim_intake.review import PARSE, READ, SERVE, code
 from tests.unit.lean_determination.examples import CLAIM_PLACE, claim, claim_set, finished, follows, refuted
 
@@ -166,6 +167,17 @@ def test_a_claim_whose_code_is_gone_is_undecided_and_names_the_earlier_decision(
     assert (result.undecided_reason, result.basis, model.asked) == ("code_not_traceable", "withdrawn", [])
     assert result.previous is not None and result.previous.outcome == "refuted"
     assert (only(outcome).disposition, only(outcome).current) == ("untraceable", None)
+
+
+def test_a_finding_about_other_text_is_not_attached_to_the_code_at_its_line_in_a_later_round(repository: Bench) -> None:
+    target, model = repository.target(), Model([answer()])
+    other = claim(target, claim_id="V-1").with_gaps(ClaimGap.LOCATION_NOT_IN_SNAPSHOT)
+    first = repository.freeze(target, [other], model)
+    bundle = finished(target, (other,), (), (first.unfrozen["V-1"],))
+    followed = follow_claims(bundle, target.graph)["V-1"].claim
+    second = repository.freeze(target, [followed], model, rounds=[repository.save(bundle)])
+    assert [row.unfrozen["V-1"].undecided_reason for row in (first, second)] == ["snapshot_mismatch", "code_not_traceable"]
+    assert "with the text the finding was reported for" in second.unfrozen["V-1"].explanation and model.asked == []
 
 
 def test_a_claim_whose_build_was_not_measured_names_the_earlier_decision_only_as_earlier(repository: Bench) -> None:

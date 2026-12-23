@@ -105,5 +105,17 @@
       "callers_checked": true,
       "function_ids": null
     }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "ba0aeb343a84ffece6a6dfb4c1b655bb0e4f6ebbc9f1968ba7db0256f352e3a3",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "101f0175e24a0785beb045f2ba7fdc33bc592ea46db585ff77e84a3b102de9ab",
+      "sizes": []
+    }
   ]
 }

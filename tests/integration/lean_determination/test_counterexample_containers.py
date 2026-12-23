@@ -33,7 +33,7 @@ from appsec_review.lean.determination.counterexample import (
     version_evidence,
 )
 from appsec_review.lean.determination.facts import FactStatement
-from appsec_review.lean.determination.model import ModelVariable
+from appsec_review.lean.determination.model import ModelVariable, RegisterLayout, RegisterMember
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.repair import Attempt, Types
 from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel, RunEnding
@@ -106,7 +106,8 @@ def items(tmp_path: Path) -> Question:
 
 
 def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB, *,
-          parameters: tuple[tuple[str, str, str], ...] = ROW, result: str = "BitVec 8") -> Question:
+          parameters: tuple[tuple[str, str, str], ...] = ROW, result: str = "BitVec 8",
+          registers: tuple[RegisterLayout, ...] = ()) -> Question:
     """The question with a rendered statement: ``said`` is true when ``need`` holds.
 
     ``limit`` is what else the contract says about an input that confirms a finding.
@@ -116,7 +117,7 @@ def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB, *
     held = tuple(ModelVariable(row.name, row.symbol, "unsigned int", row.size, row.constant)
                  for row in library.state(asked.key).values())
     scene = Scene.of(need, *([limit] if limit else []), parameters=(*((FUEL,) if model.needs_fuel else ()), *parameters),
-                     result=result, model=model.name, variables=held)
+                     result=result, model=model.name, variables=held, registers=registers)
     parse = scene.contract.function("parse")
     assert parse is not None
     needs = tuple(replace(row, confirms_only=row.lean_expr == limit) for row in parse.preconditions)
@@ -233,6 +234,35 @@ def test_padding_that_nobody_writes_is_no_failure(tmp_path: Path) -> None:
     result = search(about(asked, "plain(row, 1) /\\ n.toNat = 0", said=ensures("u8(row + 1) = old(u8(row + 1))")), FEW)
     assert not result.reason and result.allowed and not result.disagreements
     assert not result.failing and "leaves unset" in result.unset
+
+
+@pytest.mark.parametrize("given", ("made.at = 0;", ""), ids=("set", "never set"))
+def test_a_returned_member_that_was_never_set_is_confirmed(given: str, tmp_path: Path) -> None:
+    """Both structures are in a register. Only a search that aims at ``mark.at`` finds an allowed input."""
+    text = f"""struct mark {{ char on; int at; }};
+struct mark item(struct mark mark, unsigned int n) {{
+  struct mark made;
+  {given}
+  made.on = mark.on;
+  if (mark.at >> 4 != 4820) made.at = n;
+  return made;
+}}
+"""
+    asked = replace(question(tmp_path / "records", kind=ModelErrorKind.UNINITIALIZED_READ),
+                    comparer=compile_and_model(tmp_path, {UNIT: text}, (UNIT, ())))
+    members = RegisterMember("on", "char", 0, 1, False), RegisterMember("at", "int", 4, 4, False)
+    said = ensures("is_set(result)")
+    asked = replace(asked, proposition=replace(asked.proposition, property=said))
+    result = search(about(
+        asked, "is_set(mark) /\\ mark.at.toInt = 77123", said=said, result="Held 8",
+        parameters=(("mark", "struct mark", "Held 8"), ("n", "unsigned int", "BitVec 32")),
+        registers=(RegisterLayout("mark", 8, members), RegisterLayout(None, 8, members))), FEW)
+    assert not result.reason and not result.disagreements and result.allowed
+    assert result.as_claimed is bool(result.failing) is not bool(given)
+    if not given:
+        example = result.counterexample
+        assert example is not None and example.native is not None and example.model_error is None
+        assert "The memory build shows that the bytes 4, 5, 6, 7 of the result were never set" in example.native.observation
 
 
 def test_a_failure_that_needs_a_variable_is_confirmed(tmp_path: Path) -> None:

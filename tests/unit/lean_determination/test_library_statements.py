@@ -20,6 +20,7 @@ from appsec_review.lean.determination.library_module import about_contents, libr
 from appsec_review.lean.determination.member_bounds import unseen
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
 from appsec_review.lean.determination.render import NotRendered, describe_outside
+from appsec_review.lean.determination.stated import read
 from appsec_review.lean.determination.statement_check import assumption_task
 from tests.unit.lean_determination.boxes import COMPILED, box, described
 from tests.unit.lean_determination.examples import Target, claim, closed, confirmed, refuted, sha, tool
@@ -103,6 +104,119 @@ def test_strings_can_be_described_in_a_contract_without_a_library(need: str) -> 
     assert "CxxObjects." in definition(statement.source, "Allowed")
     assert statement == without_calls(need).statement(NO_UB)
     assert not about_contents(statement)
+
+
+# Conditions about a std::map from numbers to numbers, which has 16 bytes in an entry, or from strings to strings.
+@pytest.mark.parametrize("need, said", [
+    ("map(b, 16)", "(CxxMaps.map mem' 16 b).isSome = true"),
+    ("ptr(b) = null ∨ map(ptr(b), 16)", "(CxxMaps.map mem' 16 ((pointer' mem' b).getD .null)).isSome = true"),
+    ("every(i, 3, map(b + 48 * i, 16))", "(CxxMaps.map mem' 16 (moved' b ((48 : Int) * (i'' : Int)))).isSome = true"),
+    ("apart(map(b, 16), string(b + 48))", "CxxObjects.apart b 48 (CxxObjects.owns (CxxMaps.map mem' 16 b)) (moved' b (48 : Int)) 32"),
+    ("apart(owned(string(q)), map(b, 16))",
+     "CxxObjects.apart CxxModel.Ptr.null 0 (CxxObjects.owns (CxxObjects.string mem' q)) b 48 (CxxObjects.owns"),
+    ("map(b, 64) ∧ apart(b, 48, owned(string(q, 2)))",
+     "[(b, (48 : Int), {})] ((CxxObjects.row q (2 : Int) 32 (CxxObjects.string mem')).map fun x' => (CxxModel.Ptr.null, 0, x'.2.2))"),
+    ("entry(b, 16, 0) = q", "(CxxMaps.hasEntry mem' 16 b (0 : Int) = true) ∧ ((CxxMaps.entry mem' 16 b (0 : Int)) = q)"),
+    ("map(b, 64) ∧ each(i, u64(b + 40), string(entry(b, 64, i)))", "CxxObjects.string mem' (CxxMaps.entry mem' 64 b (i'' : Int))"),
+    ("map(b, 64) ∧ each(i, u64(b + 40), each(j, u64(b + 40), i < j → "
+     "apart(string(entry(b, 64, i)), string(entry(b, 64, j)))))", "CxxMaps.hasEntry mem' 64 b (j'' : Int) = true")])
+def test_maps_and_their_entries_can_be_described_without_a_library(need: str, said: str) -> None:
+    statement = Scene.of(need, parameters=BOX).statement(NO_UB)
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects", "CxxMaps"]
+    assert statement.imports[-2:] == ("CxxObjects", "CxxMaps")
+    assert said in definition(statement.source, "Allowed")
+    assert not about_contents(statement)
+
+
+@pytest.mark.parametrize("need, why", [
+    ("map(b)", "expected ','"), ("map(b, n.toNat)", r"map\(p, SIZE\): the size of an entry has to be written as a number"),
+    ("map(b, 0)", "at least 1; 0 is not"), ("entry(b, 0) = q", r"entry\(p, SIZE, i\): the size of an entry"),
+    ("distinct(map(b, 16))", r"map\(p, SIZE\) is one"), ("apart(owned(b, 8), map(b, 16))", r"owned\(...\) is about objects"),
+    ("apart(owned(text(q)), map(b, 16))", r"owned\(...\) is about objects"), ("owned(map(b, 16))", r"a side of apart\(...\)"),
+    ("distinct(owned(string(b, 2)))", r"a side of apart\(...\)"), ("map(b, 16, 3)", r"expected '\)'")])
+def test_map_without_the_size_of_its_entries_is_refused(need: str, why: str) -> None:
+    with pytest.raises(NotRendered, match=why):
+        Scene.of(need, parameters=BOX).statement(NO_UB)
+
+
+COUNT = "Int.toNat (((number' mem' (moved' b (40 : Int)) 8).getD 0 : Nat) : Int)"
+
+
+@pytest.mark.parametrize("need, said", [
+    ("disjoint(string(b), text(q), (b + 32, n.toNat))",
+     ["(CxxObjects.distinct (List.flatten [[(b, 32, CxxObjects.owns (CxxObjects.string mem' b))], (CxxObjects.",
+      "[((moved' b (32 : Int)), (BitVec.toNat n : Int), {})]]) = true)"]),
+    ("map(b, 64) ∧ disjoint(map(b, 64), each(i, u64(b + 40), owned(string(entry(b, 64, i)))))",
+     [f"(∀ i'' : Nat, i'' < {COUNT} → (CxxMaps.hasEntry mem' 64 b (i'' : Int) = true))",
+      f"((List.range ({COUNT})).flatMap fun i'' => ([(CxxModel.Ptr.null, 0, CxxObjects.owns (CxxObjects.string mem' "
+      "(CxxMaps.entry mem' 64 b (i'' : Int))))] : List CxxObjects.Thing))"]),
+    # The condition is read first, and the memory only where it holds.
+    ("disjoint(every(i, 8, (ptr(ptr(b) + 8 * i), 4) if ptr(b) ≠ null ∧ 8 * i < n.toNat))",
+     ["(∀ i'' : Nat, i'' < 8 → (((pointer' mem' b).isSome = true) ∧ ((",
+      "((pointer' mem' (moved' ((pointer' mem' b).getD .null) ((8 : Int) * (i'' : Int)))).isSome = true)",
+      "((List.range (8)).flatMap fun i'' => (if (((", "else [] : List CxxObjects.Thing))"]),
+    ("disjoint((q, 8), each(i, u32(b), every(k, 130, each(j, u32(b + 8 * i), string(ptr(b + 8) + 32 * i + k + j)) if i ≠ k)))",
+     ["(∀ i'' : Nat, i'' < Int.toNat", "(∀ k'' : Nat, k'' < 130 → ", "(∀ j'' : Nat, j'' < Int.toNat",
+      ".flatMap fun k'' => (if (", ") then ((List.range (Int.toNat"])],
+    ids=["pieces", "for-each-entry", "condition", "three-levels"])
+def test_a_list_of_memory_with_nothing_in_common_can_be_described(need: str, said: list[str]) -> None:
+    allowed = definition(Scene.of(need, parameters=BOX).statement(NO_UB).source, "Allowed")
+    assert [row for row in said if row not in allowed] == []
+
+
+@pytest.mark.parametrize("need, why", [
+    ("disjoint(string(b))", "at least two pieces of memory, or one for each index"),
+    ("disjoint(string(b), q, 8)", r"takes a range in brackets: \(q, 8\)"),
+    ("disjoint(string(b), readable(q, 8))", "is a condition, but a pointer is needed"),
+    ("disjoint(string(b), string(b))", r"names string\(b\) twice"),
+    ("disjoint(string(b), every(i, 4, string(q)))", r"string\(q\) does not use i"),
+    ("disjoint(string(b), each(i, 4, string(q + 32 * i)))", r"write every\(...\)"),
+    ("disjoint(string(b), every(i, n, string(q + 32 * i)))", r"as in every\(i, 16, X if i < n.toNat\)"),
+    ("disjoint(string(b), every(i, 4, (q + i, 1) if readable(q, i)))", r"After 'if', disjoint\(...\) can only compare"),
+    ("disjoint(string(b), every(i, 4, (q + i, 1) if i < 4))", "i < 4 is always true, so it is no condition"),
+    ("disjoint(string(b), each(i, u32(q), (q + i, 1) if i < 0))", "i < 0 is never true, so it is no condition"),
+    ("disjoint(string(b), owned(q, 8))", r"owned\(...\) is about objects"),
+    ("disjoint(string(b), every(i, 4, (q + i, 1)), (q + i, 1))", "'?i'? is not"),
+    ("string(b) = every(i, 4, string(q + i))", "is a condition")],
+    ids=["one-piece", "no-brackets", "no-memory", "twice", "same-each-time", "known-count", "unknown-count", "asks-about-memory",
+         "always", "never", "owned-range", "index-outside", "elsewhere"])
+def test_a_list_of_memory_that_is_not_clear_is_refused(need: str, why: str) -> None:
+    with pytest.raises(NotRendered, match=why):
+        Scene.of(need, parameters=BOX).statement(NO_UB)
+
+
+def test_the_limit_for_a_condition_is_for_each_part_of_a_list_of_memory() -> None:
+    def pieces(count: int, start: str) -> str:
+        return ", ".join(f"each(i, u64(b + {8 * k}), (ptr({start} + {8 * k}) + 8 * i, 8) if i ≠ {k})" for k in range(count))
+    long = Scene.of(f"disjoint({pieces(40, 'q')})", parameters=BOX).statement(NO_UB)
+    assert long.source.count("flatMap") == 40 and "@Nat.decidableBallLT" in long.source
+    with pytest.raises(NotRendered, match="more than 200 parts"):
+        Scene.of(f"disjoint({pieces(3, ' + '.join(['q', *['8'] * 100]))})", parameters=BOX).statement(NO_UB)
+    with pytest.raises(NotRendered, match="more than 200 parts"):
+        Scene.of(f"disjoint({pieces(2, 'q')}) ∧ {' ∧ '.join(f'u8(q + {k}) ≠ 1' for k in range(60))}", parameters=BOX).statement(NO_UB)
+
+
+def test_a_list_of_memory_is_explained_and_left_to_lean() -> None:
+    need = "map(b, 64) ∧ disjoint((q, 8), each(i, u64(b + 40), every(a, 2, owned(string(entry(b, 64, i) + 32 * a)) if a < i)))"
+    scene = Scene.of(need, parameters=BOX)
+    reading = scene.reading(CLAIM, scene.frozen(CLAIM))
+    assert {"disjoint", "string", "map", "owned"} <= {re.split(r"[:(]", row)[0] for row in reading.meanings}
+    assert any("for each whole number i from 0 to one less than [" in row and "for each of the 2 values of a from 0 to 1 for which [" in row
+               and need in row for row in reading.assumed)
+    # The search for inputs doesn't build such memory, so it has to know that it can't read this.
+    statement = scene.statement(NO_UB)
+    assert len(read(statement, statement.constant.rpartition(".")[0]).unread) == 1
+
+
+def test_map_together_with_a_library_imports_both() -> None:
+    statement = without_calls("map(b, 16)", "box(q)", "apart(map(b, 16), box(q))").statement(NO_UB)
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects", "CxxMaps", MODULE]
+    # Only the description of a call has the word here.
+    library = box(described("empty", "returns; requires box(arg1) ∧ map(arg1 + 24, 16)"))
+    statement = calling(calls=("empty",), library=library).statement(NO_UB)
+    assert [row.name for row in statement.modules][1:3] == ["CxxObjects", "CxxMaps"] and "CxxMaps" in statement.imports
+    alone = stand_in_statement(*library)
+    assert "CxxMaps" in alone.imports and [row.name for row in alone.modules][1:3] == ["CxxObjects", "CxxMaps"]
 
 
 @pytest.mark.parametrize("need, why", [

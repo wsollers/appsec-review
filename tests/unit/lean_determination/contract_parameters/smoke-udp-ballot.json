@@ -8,7 +8,7 @@
     "studio_udp::Ballot::close": "this_:Ptr",
     "studio_udp::Ballot::finish": "this_:Ptr passed:Ptr",
     "studio_udp::Ballot::reopen": "this_:Ptr",
-    "studio_udp::Ballot::withdraw": "ext:Ext this_:Ptr voter:Ptr",
+    "studio_udp::Ballot::withdraw": "this_:Ptr voter:Ptr",
     "studio_udp::Ballot::Ballot": "this_:Ptr",
     "studio_udp::Ballot::~Ballot": "this_:Ptr",
     "studio_udp::Ballot::phase_name": "this_:Ptr",

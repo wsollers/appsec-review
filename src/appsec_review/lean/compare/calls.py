@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from appsec_review.lean.extract.held import Registers
 from appsec_review.lean.extract.leanprint import LeanModule
@@ -137,21 +138,35 @@ def native_shims(entries: Sequence[tuple[Function, Layout] | tuple[Function, Lay
     return "\n".join([*texts, *table, f"const int lx_function_count = {len(rows)};", ""])
 
 
-def native_symbols(names: Mapping[str, str]) -> str:
+def native_symbols(names: Mapping[str, str], wrapped: Mapping[str, int] = MappingProxyType({})) -> str:
     """C++ text of the table with the address of each symbol, by the name a model prints for it.
 
-    A symbol that the native build lacks has address 0."""
+    A symbol that the native build lacks has address 0. The target only sees the wrapper of a function that
+    has one."""
     lines, rows = [], []
     for n, (name, symbol) in enumerate(sorted(names.items())):
+        if symbol in wrapped:
+            rows.append(f'{{"{name}", reinterpret_cast<const void *>(&lx_out_{wrapped[symbol]})}}')
+            continue
         lines.append(f'extern "C" __attribute__((weak)) const char lx_s{n}[] __asm__("{symbol}");')
         rows.append(f'{{"{name}", lx_s{n}}}')
     return "\n".join([*lines, "const LxSymbol lx_symbols[] = {", ",\n".join([*rows, "{nullptr, nullptr}"]), "};", ""])
 
 
-def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int) -> str:
-    """A Lean program that runs every entry on the cases of a file."""
-    out = ["import CxxModel.Harness", *(f"import {m}" for m in sorted(set(imports))), "", "open CxxModel", ""]
-    out.append("def table : Nat → List Val → M (List Val)")
+def lean_driver(
+    entries: Sequence[Entry], imports: Sequence[str], limit: int, described: Sequence[str] = (), choosing: bool = False
+) -> str:
+    """A Lean program that runs every entry on the cases of a file. ``described`` names the modules with
+    descriptions of functions outside the models. It checks their calls against them or, when ``choosing``,
+    makes up the answers of these functions and writes only those."""
+    used = [*sorted(set(imports)), *described]
+    out = [f"import CxxModel.{'Choose' if choosing else 'Answers'}", *(f"import {m}" for m in used), "", "open CxxModel", ""]
+    def open_calls(m: LeanModule | None) -> bool:
+        return m is not None and m.needs_ext
+
+    # Lean refuses a name that nothing uses.
+    ext = "ext" if any(open_calls(e.module) or open_calls(e.right) for e in entries) else "_"
+    out.append(f"def table ({ext} : Ext) : Nat → List Val → M (List Val)")
     for n, e in enumerate(entries):
         names, args = [], []
         for i, (_, ty) in enumerate(e.translated.program.params):
@@ -168,7 +183,7 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int) ->
                 names.append(f".int _ x{i}")
                 args.append(f"(BitVec.getLsbD x{i} 0)" if ty == "b" else f"(BitVec.setWidth {ty[1:]} x{i})")
         right = e.right if e.right and e.right.needs_fuel and e.module.needs_fuel else None
-        head = f"{e.module.name}.run" + " Ext.none" * e.module.needs_ext
+        head = f"{e.module.name}.run" + " ext" * e.module.needs_ext
         head += f" {'limit' if right else e.fuel}" * e.module.needs_fuel
         ret = e.translated.program.ret
         parts = ret if isinstance(ret, tuple) else () if ret == "u" else (ret,)
@@ -181,7 +196,7 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int) ->
             shown.append(f".ptr {v}" if ty == "p" else f".fp {ty[1:]} {v}" if ty[0] == "f" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
         body = [f"    let {'r' if parts else '_'} ← {' '.join([head, *args])}", f"    pure [{', '.join(shown)}]"]
         if right:
-            known = " ".join([f"{right.name}.run" + " Ext.none" * right.needs_ext, str(SHORT_FUEL), *args])
+            known = " ".join([f"{right.name}.run" + " ext" * right.needs_ext, str(SHORT_FUEL), *args])
             out.append(f"  | {n}, [{', '.join(names)}] => fun m =>")
             out.append(f"    let limit := (match {known} m with | .outOfFuel => {e.fuel} | _ => {SHORT_FUEL});")
             out += ["    (do", *(f"  {x}" for x in body)]
@@ -191,6 +206,9 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int) ->
     out.append('  | _, _ => M.stuck "case does not fit the function" default')
     out += ["", "def constants : List (String × Block) :="]
     out.append("  " + (" ++ ".join(f"{m}.globals" for m in sorted(set(imports))) or "[]"))
+    kind, name, start = ("Choose.Rule", "rule", "Choose.main") if choosing else ("Answers.Description", "description", "Answers.main")
+    out += ["", f"def described : List {kind} :="]
+    out.append(f"  [{', '.join(f'{m}.{name}' for m in described)}]")
     out += ["", "def main (args : List String) : IO UInt32 :="]
-    out += [f"  Harness.main table constants {limit} args", ""]
+    out += [f"  {start} table described constants {limit} args", ""]
     return "\n".join(out)

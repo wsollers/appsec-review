@@ -23,7 +23,9 @@ This leaves three things to the independent check of the assumption: whether any
 these functions can change what the fact speaks of, whether no function that needs the fact starts
 after an ending function and before the fact is true again, and whether each wording for one function
 says the same as the fact.
-``facts_needed`` finds by itself every member of the named classes that is in none of the lists.
+``facts_needed`` finds by itself every member of the named classes that is in none of the lists. A
+static one receives no object, so it does not have to be in a list. It could still change an object
+that it is passed or finds, like any function outside the class, and is part of the first question.
 """
 from __future__ import annotations
 
@@ -60,7 +62,8 @@ NOT_ATTEMPTED = "no attempt to prove it is recorded"
 
 # Facts of the expression language that say what memory contains, and not only that it is there.
 _CONTENT = frozenset({"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "ptr", "initialized", "plain",
-                      "terminated", "strlen", "same", "string", "text", "has_text", "c_text", "has_c_text"})
+                      "terminated", "strlen", "same", "string", "text", "has_text", "c_text", "has_c_text",
+                      "map", "entry"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,7 +336,8 @@ def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[
     rows += [FactNeed(name, None, None, f"{row.qualified_name} ({key}) is a member of {split_name(row.qualified_name)[0]}, "
                      "and the contract does not say what it does to the fact")
             for key, row in sorted(graph.rows.items())
-            if key not in listed and split_name(row.qualified_name)[0] in keepers.classes]
+            if key not in listed and row.receives_object is not False
+            and split_name(row.qualified_name)[0] in keepers.classes]
     if graph.inventory.incomplete_units:
         rows.append(FactNeed(name, None, None, "part of the target did not compile, so other functions that can change "
                              "the object are unknown"))

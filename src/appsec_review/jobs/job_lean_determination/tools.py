@@ -13,6 +13,7 @@ from appsec_review.jobs.job_lean_correspondence.saved import SavedModels
 from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID, ModelGenerationSettings
 from appsec_review.lean.determination import counterexample
+from appsec_review.lean.determination.acceptance import shared_classes
 from appsec_review.lean.determination.checker import (
     Compiled,
     CompiledModel,
@@ -33,6 +34,7 @@ from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement
 from appsec_review.lean.determination.result import SatisfiabilityCheck
+from appsec_review.lean.images import LeanVersions
 from appsec_review.runtime import UnitContext
 
 from .inputs import Ground
@@ -108,7 +110,8 @@ class ComponentTools:
         return counterexample.Question(
             comparisons.comparer, comparisons.key(rows[proposition.function_id]), claim, proposition,
             tuple(rows.values()), self.ground.component.contract,
-            tuple(Entry(name, comparisons.key(manifest.function(name)), statement) for name, statement in entries))
+            tuple(Entry(name, comparisons.key(manifest.function(name)), statement) for name, statement in entries),
+            shared=shared_classes(claim, proposition, self.ground.state))
 
     def search(self, claim: Claim, proposition: FrozenProposition,
                entries: Iterable[tuple[str, LeanStatement]]) -> SearchResult:
@@ -153,6 +156,7 @@ class Workshop:
         compared = CorrespondenceSettings.from_mapping(resolved["jobs"]["job_lean_correspondence"]["settings"])
         self._limits = compared.cases, compared.seed, compared.controls
         self._receipts: dict[str, int] = {}
+        self._versions = LeanVersions()
         shutil.rmtree(self.work, ignore_errors=True)
 
     def proof_checker(self) -> Tool:
@@ -175,7 +179,7 @@ class Workshop:
             ground.state, harness, saved, self.saved.program(manifest),
             self.saved.compiled(ground.folder, self.work / "no-compiled-models"),
             self.work / ground.folder / "compare", self.shared, Path(job.repository_root), Path(job.run_root),
-            self.resolved, lambda receipt: self._keep(ground.folder, receipt))
+            self.resolved, lambda receipt: self._keep(ground.folder, receipt), self._versions)
 
     def _keep(self, folder: str, receipt: Path) -> None:
         if receipt.is_file():

@@ -11,7 +11,8 @@ program could have would make a failure look real. So the types decide what may 
 * A number can take any value, a ``bool`` only 0 and 1, and an enumeration only its enumerators.
 * A pointer can only lead to an object of its own type that the input already has. One to a function
   can only become null. Pointers to virtual tables stay as generated, and so do ``std::function``
-  objects and structures that arrive in a register.
+  objects.
+* A structure that arrives in a register changes member by member. Only its numbers do.
 * Only plain arrays of numbers grow. The characters of a ``std::string`` and the numbers in a
   ``std::vector`` can change, and their count changes together with everything that records it. The other
   links and counts of library objects stay as generated.
@@ -396,6 +397,9 @@ class Attempt:
             return pointer(x, y) if kind == "p" else NULL if kind == "n" else x
         if op == "null":
             return NULL
+        if op in ("member", "isSet"):
+            raw = self.member(t)
+            return raw is not None if op == "isSet" else None if raw is None else int.from_bytes(raw, "little")
         if op == "variable":
             return pointer(self.stored.get(kind := PREFIX + t.value, kind), 0)
         if op in ("∧", "∨"):
@@ -431,6 +435,13 @@ class Attempt:
             a, b = args
             return a + b if op == "+" else a - b if op == "-" else a * b
         return self.fact(op, args)
+
+    def member(self, t: Node) -> bytes | None:
+        """The bytes of a member of a structure in a register, or none if one of them has no value."""
+        name, at, size = t.value
+        kind, text, _ = self.case.args[self.index[name]]
+        part = str(text)[2 * at:2 * (at + size)] if kind == "h" else ""
+        return bytes.fromhex(part) if len(part) == 2 * size and "?" not in part else None
 
     def fact(self, op: str, args: list[Any]) -> Any:
         p, *rest = args
@@ -688,8 +699,29 @@ class Attempt:
         self.reshaped()
         return True
 
+    def replaced(self, t: Node, to: int | None) -> bool:
+        """Gives a member of a structure in a register this number, or any that its type allows."""
+        name, at, size = t.value
+        n = self.index[name]
+        row, (kind, text, _) = self.rows[n], self.case.args[n]
+        if row is None or kind != "h":
+            return False
+        start, allowed = row.offset + at, None
+        for c in self.types.cells(row.type):
+            if c.kind == "number" and c.at <= start and start + size <= c.at + c.size:
+                allowed = range(1 << 8 * size)
+            elif c.kind in ("bool", "enum") and (c.at, c.size) == (start, size):
+                allowed = c.values
+        if not allowed or to is not None and to not in allowed:
+            return False
+        raw = (self.rng.choice(allowed) if to is None else to).to_bytes(size, "little").hex()
+        self.case.args[n] = "h", f"{str(text)[:2 * at]}{raw}{str(text)[2 * (at + size):]}", 0
+        return True
+
     def store(self, t: Node, to: Any) -> bool:
-        """Changes what is read from memory: a number, a pointer, a text length or a distance."""
+        """Changes what is read: a member, or from memory a number, a pointer, a text length or a distance."""
+        if t.op == "member":
+            return self.replaced(t, to)
         first = self.value(t.args[0])
         if t.op == "stored":
             size = self.value(t.args[1])
@@ -767,6 +799,8 @@ class Attempt:
             return self.compare(op if want else OPPOSITE[op], args)
         if op == "some":
             return want and self.present(args[0])
+        if op == "isSet":
+            return want and self.replaced(t, None)
         if op in CHAINS:
             return self.chain(t) if want else self.put(args[0], self.value(args[0]) + rng.choice((-1, 1)))
         if not want:
@@ -826,7 +860,9 @@ class Attempt:
         return rng.randint(min(0, n), n) if less else n + rng.choice((1, 2, rng.randrange(256)))
 
     def present(self, t: Node) -> bool:
-        """Makes sure that a value can be read from memory."""
+        """Makes sure that a value can be read."""
+        if t.op == "member":
+            return self.replaced(t, None)
         if t.op == "stored":
             return self.meet("plain", t.args)
         if t.op == "pointer":

@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -34,6 +35,7 @@ from .vocabulary import ClaimGap, ClaimSourceKind, ExclusionReason
 
 _ROOT_BASES = frozenset({"%SRCROOT%", "SRCROOT"})
 _NOT_FINDINGS = frozenset({"pass", "informational", "notApplicable"})
+_WITHHELD = frozenset({"requires login"})  # what Semgrep writes instead of the code without an account
 
 
 class SourceTree:
@@ -143,7 +145,39 @@ def _resolved(row: object, table: Sequence[Any]) -> Mapping[str, Any]:
     return {**shared, **found}
 
 
-class _SarifRun:
+@dataclass(frozen=True, slots=True)
+class CarriedText:
+    """Source text that a scan has for a region. Columns are those of the region, if it has any."""
+
+    text: str
+    start_line: int
+    end_line: int
+    start_column: int | None
+    end_column: int | None
+
+    @classmethod
+    def of(cls, raw: object) -> CarriedText | None:
+        """The text of a SARIF region, or ``None`` when it has none that can be compared."""
+        region = _mapping(raw)
+        text = _mapping(region.get("snippet")).get("text")
+        numbers = [region.get(name) for name in ("startLine", "endLine", "startColumn", "endColumn")]
+        start, end, *columns = (row if type(row) is int and row > 0 else None for row in numbers)
+        if not isinstance(text, str) or not text.strip() or text.strip() in _WITHHELD or start is None:
+            return None
+        return cls(text, start, end or start, *columns)
+
+
+@dataclass(frozen=True, slots=True)
+class CarriedPlace:
+    """A place inside the target that a scan names, and what the scan has of the file there."""
+
+    location: SourceLocation
+    in_data_flow: bool
+    hashes: Mapping[str, str]
+    texts: tuple[CarriedText, ...]
+
+
+class SarifRun:
     """One ``runs[]`` entry and the shared tables its results refer to."""
 
     def __init__(self, raw: object, where: str) -> None:
@@ -207,6 +241,34 @@ class _SarifRun:
         return SourceLocation.from_mapping({
             "path": path, "start_line": start, "end_line": region.get("endLine", start),
             "start_column": region.get("startColumn"), "function": function}, "location"), uri
+
+    @cached_property
+    def hashes(self) -> Mapping[str, Mapping[str, str]]:
+        """The hashes that the scan has of each file inside the target, by path and algorithm."""
+        found: dict[str, dict[str, str]] = {}
+        for raw in map(_mapping, _rows(self.raw.get("artifacts"))):
+            rows = {str(name).lower().replace("-", ""): value.lower()
+                    for name, value in _mapping(raw.get("hashes")).items() if isinstance(value, str)}
+            if rows and _mapping(raw.get("location")).get("uri"):
+                path, _ = self.path(raw["location"])
+                if path is not None:
+                    found.setdefault(path, {}).update(rows)
+        return found
+
+    def carried(self, result: Mapping[str, Any]) -> tuple[CarriedPlace, ...]:
+        """Every place of an alert and of its data flows that is inside the target."""
+        flows = [_mapping(_resolved(step, self.steps).get("location"))
+                 for flow in _rows(result.get("codeFlows")) for thread in _rows(_mapping(flow).get("threadFlows"))
+                 for step in _rows(_mapping(thread).get("locations"))]
+        found = []
+        for in_data_flow, rows in ((False, _rows(result.get("locations"))), (True, flows)):
+            for physical in (_mapping(_mapping(row).get("physicalLocation")) for row in rows):
+                place = self.place({"physicalLocation": physical})[0] if physical else None
+                if place is not None:
+                    texts = [CarriedText.of(physical.get(name)) for name in ("region", "contextRegion")]
+                    found.append(CarriedPlace(place, in_data_flow, self.hashes.get(place.path, {}),
+                                              tuple(row for row in texts if row is not None)))
+        return tuple(found)
 
     def places(self, result: Mapping[str, Any]) -> tuple[SourceLocation, ...]:
         found = [self.place(row) for row in _rows(result.get("locations"))]
@@ -296,7 +358,7 @@ def read_sarif(content: bytes, *, source_id: str, target: str, snapshot: Snapsho
     excluded: list[ExcludedRecord] = []
     used: Counter[str] = Counter()
     for run_index, raw_run in enumerate(document["runs"]):
-        run = _SarifRun(raw_run, f"runs[{run_index}]")
+        run = SarifRun(raw_run, f"runs[{run_index}]")
         about = run.snapshot(target, snapshot)
         for index, raw in enumerate(run.raw["results"]):
             record, result = f"{run.where}.results[{index}]", _mapping(raw)

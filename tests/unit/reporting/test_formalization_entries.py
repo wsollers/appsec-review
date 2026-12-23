@@ -76,6 +76,21 @@ def test_a_function_only_another_commit_has_does_not_count(source: Path) -> None
     assert (names(found.added), found.not_here) == ("check", 2)
 
 
+def configured(checkout: Path, **settings: str) -> None:
+    """The settings of the model job in the checkout's configuration file."""
+    rows = {"target": "", "contracts_dir": "contracts", "other_projects_tool_id": "", **settings}
+    (checkout / "appsec-review.toml").write_text("\n".join(
+        ["[jobs.job_lean_model_generation.settings]", *(f"{key} = {json.dumps(value)}" for key, value in rows.items())]),
+        encoding="utf-8")
+
+
+def pinned(checkout: Path, name: str, digest: str) -> None:
+    (checkout / "deploy/dagster").mkdir(parents=True, exist_ok=True)
+    (checkout / "deploy/dagster/host-pins.toml").write_text(
+        f'schema = "appsec-review/host-pins/1"\npreinstalled_runtimes = []\n[images]\n"{name}" = "sha256:{digest}"\n',
+        encoding="utf-8")
+
+
 @pytest.fixture
 def name_run(tmp_path: Path, source: Path) -> Callable[..., int]:
     """Run the command on a small pipeline checkout. ``change`` edits the registry first."""
@@ -83,6 +98,7 @@ def name_run(tmp_path: Path, source: Path) -> Callable[..., int]:
     (checkout / "contracts").mkdir(parents=True)
     (checkout / "data/lean/libraries").mkdir(parents=True)
     (checkout / "contracts/packets.json").write_text(json.dumps(Target().contract.to_dict()), encoding="utf-8")
+    configured(checkout)
     for step in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
         subprocess.run(["git", "-C", str(checkout), *step], check=True)
     (root / "data/lean/evaluation").mkdir(parents=True)
@@ -159,3 +175,39 @@ def test_other_source_a_replaced_list_and_an_edited_checkout_are_refused(
     assert "is not the source of this list" in capsys.readouterr().err
     subprocess.run(["git", "-C", str(tmp_path / "pipeline"), "add", "contracts"], check=True)
     assert name_run() == 1 and "not committed" in capsys.readouterr().out
+
+
+def test_the_configuration_must_have_the_settings_that_are_registered(
+        tmp_path: Path, name_run: Callable[..., int], capsys: pytest.CaptureFixture[str]) -> None:
+    checkout = tmp_path / "pipeline"
+    configured(checkout, contracts_dir="elsewhere")
+    assert name_run() == 1 and "contracts_dir of job_lean_model_generation to 'elsewhere'" in capsys.readouterr().out
+    configured(tmp_path)
+    assert name_run("--config", str(tmp_path / "appsec-review.toml")) == 0
+
+
+def test_a_target_with_other_projects_needs_the_image_that_can_build_them(
+        tmp_path: Path, name_run: Callable[..., int], capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("APPSEC_REVIEW_HOST_PINS", raising=False)
+    checkout, image = tmp_path / "pipeline", {"tool_id": "tool-more", "name": "review/more:1", "sha256": "a" * 64}
+
+    def refused(target: str = Target().contract.snapshot.target) -> str:
+        code = name_run(change=lambda raw: raw.update(other_projects_image={target: image}))
+        said = capsys.readouterr().out
+        assert code == ("REFUSED" in said)
+        return said if code else ""
+
+    said = refused()
+    assert "other_projects_tool_id of job_lean_model_generation to ''" in said and "host pins are missing" in said
+    configured(checkout, other_projects_tool_id="tool-more")
+    pinned(checkout, "review/other:1", "a" * 64)
+    assert "give no image for review/more:1" in refused()
+    pinned(checkout, "review/more:1", "b" * 64)
+    assert f"give sha256:{'b' * 64} for review/more:1" in refused()
+    pinned(checkout, "review/more:1", "a" * 64)
+    assert not refused()
+
+
+def test_an_image_for_another_target_is_not_needed(name_run: Callable[..., int]) -> None:
+    assert name_run(change=lambda raw: raw.update(other_projects_image={"another": {}})) == 0

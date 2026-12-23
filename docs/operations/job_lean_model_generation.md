@@ -35,6 +35,8 @@ One unit, `generate.component_models`, does all of the work:
    Nobody writes a model by hand. The published contract gets the line numbers and digests of this code.
    Then [compare each modeled function with the build's code](#whether-the-build-has-the-same-code).
 5. Compile every module in the Lean image. A function whose module Lean rejects is listed as not modeled.
+   Components often call the same library functions. The job compiles a module once if its text, its imports,
+   the options and the Lean version are the same, and links the result into the folder of each component.
 6. If the settings name an earlier round of the component, [compare with it](#what-is-kept-from-an-earlier-round).
 7. Write the documents and `summary.json`, and a gap for everything that has no model or is in doubt.
 
@@ -69,6 +71,81 @@ report the contract. It does not hide a build that failed: the job says that a f
 project that was built has its folder and does not list the file. Otherwise the component has no model, and that
 is a gap.
 
+### Other projects that compile the same files
+
+The models describe the code of one project. Another project of the target can compile the same file with other
+macros, options or headers. In Smoke C++, the review builds the top folder, while the Dockerfiles build `app` and
+`gameserver` on their own. A proof about one version says nothing about the other, so the job compares them.
+
+**Which projects.** Every C++ project that the build plan has or left out:
+
+- One that the review built is compiled again with the commands of its build.
+- Another CMake project inside the main one is configured but not built. That gives its compiler commands.
+- A project that the main build adds with `add_subdirectory` is already part of that build. It is compared only if
+  the contract's functions run its code and it can also be configured alone. Otherwise `summary.json` has a note.
+- Test programs do not count. A program is one if CTest runs it, it is not installed and one of its source files
+  has `test` in its name. If that is unclear, the program counts.
+
+**What is compared.** The files that contain or may include code of the contract's functions are compiled to LLVM IR.
+A function is the same if its own code, everything it runs and the layout of the types in it are the same.
+Functions that the contract describes instead of modeling have to be the same too, down to the last one they call.
+So do the library files behind outside functions. The optimization level alone is no difference, but the other
+code that it selects in headers is.
+
+**The result.** `other_builds` in the manifest has one row for each function that another project compiles in a
+file of the manifest:
+
+| Field | Meaning |
+| --- | --- |
+| `project`, `build_unit_id` | the other project |
+| `source_path`, `start_line`, `end_line`, `qualified_name` | the function there. Without lines and name, the row is about the whole file |
+| `code_elsewhere` | more lines that the function runs, such as the default value of a member |
+| `function_ids` | the functions of the manifest it was compared with. Empty if only the other project has code there |
+| `result` | `same`, `different` or `not_compared` |
+| `reason` | the nearest difference, or why there was no comparison. Null for `same` |
+| `main_paths` | the project's files with a `main`. Empty if they are not known |
+
+- **`different` or `not_compared`:** a finding at this place, or one whose proof uses one of these functions, cannot
+  be refuted. It stays undecided with `other_build_not_covered`. It can still be confirmed, and the decision then names
+  the project whose code failed.
+- **`same`:** the refutation holds for both. If it rests on the callers, every file in `main_paths` also has to be a
+  program of the contract. Otherwise the finding is undecided with `callers_not_covered`.
+- **An empty list** means that no other project compiles these files. A manifest without the list, such as one from an
+  earlier version of this job, supports no refutation.
+
+**If a project can't be configured,** for example because a package is missing, every manifest file that it may
+compile gets a row for the whole file with the error. To find these files, the job follows `#include` lines and
+compares only the last part of the path. It finds too many files rather than too few. A single file that does not
+compile, or was built with another compiler than Clang, is treated the same way.
+
+**The image.** Projects are configured in the compiler image, or in the image that the setting
+`other_projects_tool_id` names. Nothing is installed during a run. For Smoke C++, use the image with the packages that
+its two projects need, [`tool-native-cpp-packages`](../../containers/tools/native-cpp-packages/README.md):
+
+```toml
+[jobs.job_lean_model_generation.settings]
+other_projects_tool_id = "tool-native-cpp-packages"
+```
+
+`other_projects` in `summary.json` names the image and its digest, and for each project what was compiled, what was
+not, and which test programs were left out.
+
+**What this does not show:**
+
+- The image has its own package versions and Clang. The Dockerfiles of Smoke C++ use Debian and older Ubuntu packages
+  and `g++`. A difference that only those bring is not found.
+- Clang sometimes writes the same call in two ways, for example with or without a path for exceptions, depending on
+  what it compiled before in the same file. Such a function counts as different.
+- A function that asks the compiler whether a value is constant, such as `std::advance`, counts as different if that
+  project's build is optimized, because the optimizer gives the answer. In Smoke C++ this affects `sha256` in `gameserver`.
+- Library files are compared by their digest. If the compiler image and the image for the other projects have different
+  versions of libstdc++ or libc, nearly every function counts as different. Update both images together.
+- In Smoke C++, most functions of `app` are different, because its own build uses the real `cpp-httplib`, `OpenSSL`
+  and JSON headers and the top folder uses replacements. Findings there can be confirmed but mostly not refuted.
+  Generated functions of the route handlers can be the same, but a finding on their line stays blocked by the
+  handler. The known way out is to make `app` the main build of the `smoke-app-*` contracts, so that the models
+  describe the code that its Dockerfile builds. That is not done yet (T-5293).
+
 ## What a model covers
 
 An optimized build gets `-O0` after its own flags. The compiler follows the last `-O`, so the
@@ -85,6 +162,16 @@ of the build has an option that loads code into the compiler or takes more optio
 `-fplugin=`, `-mllvm`, `-specs=`, `--config` or `@file`. The gap shows the option. This includes options
 that `job_cpp_compiled_analysis` left out of the command. A response file (`@file`) is not expanded, even
 if the build capture saved its contents, so a build that uses response files gets no models for those files.
+
+A header that CMake precompiled is included as text, with the file's own options. The precompiled file itself
+fits only the build's options: Clang refuses one made with `-O2` in a compile without optimization. The text
+is known if the command also includes the header that the precompiled file is named after, as CMake writes it
+(`cmake_pch.hxx` for `cmake_pch.hxx.pch`). A file counts as not compiled, with the reason in the gap, if
+
+- its command names a precompiled header without including that header,
+- the text of the header is missing, or
+- its command includes other headers as well. Clang loads the precompiled file before all of them, so their
+  order would not be the same.
 
 ### Whether the build has the same code
 
@@ -244,6 +331,10 @@ A description that knows more says so in its formal text, for example
 `ensures unchanged(variable(<name>), 4)`. Only the job's own analysis can say that a variable stays without
 such a text.
 
+Such a text is often needed for functions that write a log line. DDNet's logger calls through a pointer, so
+`dbg_msg`, `net_udp_send` and every other function that can log may change every variable. A proof that needs
+the value of a variable after such a call fails unless the description says that the variable stays.
+
 ### What variables hold when the program starts
 
 A model never says what a variable holds, because other code may have run before. What it holds before any
@@ -392,6 +483,8 @@ say that. The library file names it under `limits`, and each description that ne
    "not_used": [{"name": "fopencookie",
                  "except": [{"library": "libexample.so.1", "sha256": "<digest of the file>",
                              "why": "It does so only for a stream that it closes itself."}]}]},
+  {"limit_id": "no-own-allocator", "statement": "The program does not define an operator new of its own.",
+   "documentation": "[new.delete.single]", "not_used": [], "not_defined": ["_Znwm", "_Znam"]},
   {"limit_id": "no-debug-allocator", "statement": "The machine does not preload a debugging allocator.",
    "documentation": "mallopt(3)", "not_used": []}
 ],
@@ -404,10 +497,12 @@ say that. The library file names it under `limits`, and each description that ne
   program links.
 - **`except` lists builds of libraries** that somebody inspected and whose use changes nothing. Only the digest
   counts, so another build of the same library is a use again. The program's own code can't be excepted.
-- **With an empty `not_used`,** the limit is about the installation. It becomes an `environment` assumption, and
+- **With names in `not_defined`,** code decides it too. It holds only if no program of the contract has a definition
+  of its own for any of the names. Calling them is fine. A limit can have both lists, and then both have to hold.
+- **With neither,** the limit is about the installation. It becomes an `environment` assumption, and
   the independent check answers it.
 - **In the contract,** each limit is an assumption with the ID `limit:<library_id>/<limit_id>`. Only decisions
-  that use a description with that limit rest on it. The words, names and exceptions of a limit are part of the
+  that use a description with that limit rest on it. The words, both lists and the exceptions of a limit are part of the
   hash of every description that names it.
 - **An assumption that the contract states itself** and that has no `lean_expr` still counts for every decision
   of the contract, even if a description names it under `limits`.
@@ -415,31 +510,58 @@ say that. The library file names it under `limits`, and each description that ne
   undecided with `assumption_unconfirmed`, and the text names what was found and where. Confirmed findings are
   not affected.
 
-The job searches every program of the contract. The manifest has the result under `searches`, one row for each
-program, with every use found and everything that could not be read. If a limit is not met, the job also
-reports a gap that names the program, the use and the descriptions concerned.
+**The generator's own rules** have limits too. Every rule that gets memory from `operator new` takes for granted
+that nobody calls `std::set_new_handler`, because the function set there would run when memory has run out. The
+manifest then has the assumption `limit:model/no-new-handler`, and the search decides it in the same way. A
+contract that describes such a function in its own words doesn't get this limit from it.
 
-**What is searched:**
+The job searches every program of the contract. The manifest has the result under `searches`, one row for each
+program, with every use found and everything that could not be read. The result for `not_defined` is in
+`definitions` of the same row. If a limit is not met, the job also reports a gap that names the program, what was
+found and the descriptions concerned.
+
+**What is searched for a use:**
 
 - Every function that can run: what `main` reaches, what runs before and after it, functions whose address one
   of these takes, and the functions of the contract with what they reach. Code that nothing calls doesn't
   count, for example an unused part of a bundled library.
 - What the variables these functions name hold at first, such as a table of function pointers. Names in inline
   assembly count too.
-- The libraries that a program linked in the build image would get, together with the libraries those need. The
-  library that defines a name doesn't count as using it.
+- The libraries that a program linked in the project's build image would get, together with the libraries those
+  need. The library that defines a name doesn't count as using it.
 
-**What makes a search incomplete,** so that no limit with names is met in that program:
+**What makes this search incomplete,** so that no limit with `not_used` is met in that program:
 
 - A file did not compile, or one has assembly outside its functions.
 - The contract does not say that the callers of this program were checked, or the build has no such `main`.
 - The program uses `dlopen`, `dlmopen`, `dlsym` or `dlvsym`.
 - No library of the image has an outside function that the program uses, or a needed library is not there.
-- The project has its own system root. The libraries that it links are not the ones in the image.
+- The image that the project was built in is gone or can't be used, or the project has its own system root and
+  its build receipt names no image.
 
 **Not covered:** a library that another library loads while the program runs, a library that the build links
 although no code that can run names anything from it, and an outside function whose name is only put together
 in assembly.
+
+**What is searched for a definition.** A definition replaces the library's in the whole program even if no code
+names it. So this search also covers code that nothing calls, and it reads what the build linked:
+
+- Every function, alias and variable of the project that other files can see, except in a file with another
+  program's `main`. A definition in a file that this program doesn't link counts too.
+- The symbol tables of the finished programs with this `main`, and of the project's own shared libraries that
+  they load.
+- The libraries of the build image that those files ask for, together with the libraries these need. The library
+  that a symbol comes from anyway, such as libstdc++ for `operator new`, doesn't count. Another allocator or a
+  sanitizer's library does.
+
+It is incomplete if a file did not compile or has assembly outside its functions, if the build left no finished
+program with this `main`, if a finished file was changed since or has no full symbol table, or if the image does
+not have a library that one of them asks for. A finished program that has the standard library built in counts as
+defining the name, because its symbol table doesn't say where a function came from. `libraries.json` lists the
+files read, with their digests.
+
+**Not covered here:** a library that somebody preloads with `LD_PRELOAD`, and a deployed program that is linked
+in another way than the analysed one. The second is a build difference, which the contract lists.
 
 ### Showing that a library's descriptions are possible
 
@@ -476,9 +598,13 @@ descriptions of the file at once. `stand_in` in the file names it:
 `tests/integration/lean_determination/test_stand_ins_lean.py` checks every stand-in, and that descriptions which
 contradict each other can't have one.
 
+A library file without types or questions needs no stand-in. For those files `test_library_files_compile.py`, in the same
+folder, only has Lean compile a statement that assumes every description. That shows that the texts are well formed,
+not that they fit together.
+
 ### Library files of outside functions
 
-`linked_libraries` in the manifest names the library file in the compiler image that has each outside
+`linked_libraries` in the manifest names the library file in the project's build image that has each outside
 function the models use, with its SHA-256 and its Debian package. Nothing is linked, so this is what a
 build in that image would link, and no reading of the shipped program. The rule has three steps:
 
@@ -489,8 +615,46 @@ build in that image would link, and no reading of the shipped program. The rule 
 3. If several do, or none does, the function is in no row. The same holds for functions that become part of
    the program from a static library of the compiler.
 
-A project with its own system root gets no rows, because it was built in another image. If the
-libraries cannot be read, a gap says so and the models are published without this list.
+The libraries are read in the image that the build receipt of the project names, without a network and with
+the image's own compiler. The job finds the image by its ID, because the tag may name another image by now.
+It never rebuilds the image, and no other image answers for it. Only a project whose receipt names no image
+and that has no system root of its own is answered from the tool image. If the libraries cannot be read, a
+gap says so and the models are published without this list.
+
+`<build profile>/libraries.json` in the job's tool output records which image was asked, and the path and
+SHA-256 of every library file that was read. The `library` pins of the assumptions still name the tool image,
+so they don't show when only the project's build image gets a new library.
+
+## Which functions can change what a fact says about an object
+
+A contract can state a fact about an object that several functions share, for example that a counter never
+goes above 4. Such an assumption has `keepers`, the functions that keep it true. This job follows the pointers of
+each program that the contract names and lists every compiled function that can write, release or create such an
+object. The [statement check](job_lean_statement_check.md) needs that list.
+
+It is worked out once for all contracts of a build profile, and only if one of them has such a fact. An answer
+belongs to the exact text of the fact. It has `obstacles` where something could not be followed, for example a file
+that did not compile, assembly, or a program that is too large. Then the answer clears no function. `object_facts`
+in `summary.json` says for each build profile how many facts there are, how many have an answer without obstacles,
+and what the obstacles are. Obstacles are no gap of this job. If the whole step fails, that is a gap, and the models
+are published as usual.
+
+## What other threads can write
+
+A model runs one thread, so each statement assumes that nothing else changes the memory its function uses. For
+every function of a contract and every program that the contract names, this job lists what could: the threads and
+signal handlers of the program, the ways each can get to the function, and each object that the function uses and
+something else can write. The [statement check](job_lean_statement_check.md) decides with that list whether the
+assumption holds. It comes from the same step as the list above, and a contract without `programs` gets none.
+
+- **Counted as a possible write:** a write to the same place in an object whose address another thread can find in a
+  variable, in what it was given at the start, or in memory of a library. Every thread can run at any time, because
+  locks and the order in which threads start and end are not followed.
+- **Not counted:** objects that only their own thread can reach, `thread_local` variables and constants.
+- **Unknown:** what could not be followed is named, and then the list says nothing about writes that could be missing.
+
+`thread_facts` in `summary.json` says for each build profile how many programs were followed, why others were not, and
+for how many functions nothing else can write what they use.
 
 ## Calls through pointers
 
@@ -659,13 +823,20 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Access | Not in the list if |
 | --- | --- |
 | `memcpy`, `memcmp` and other library functions with a length, called through a wrapper such as `mem_copy(to, from, n)` | The caller passes an array member itself: the model then takes its size along and reports a longer access as `subobjectOob`. Or the length that the caller passes is constant or bounded, and fits. |
+| The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
+
+The rule for the last member holds only while the contract says nothing about bytes outside that one object. So `own_objects`
+in the manifest names each such parameter with the size of its class. If the contract does describe other bytes there, or
+an amount that is not known, no out-of-bounds finding about the function can be refuted either.
 
 These stay in the list even if they are fine:
 
 - a length that may be negative, because it becomes huge as an unsigned number
 - a pointer that was moved before it was passed on, or that points to a member that is no array, if the length is
   not known
+- the last member of a class if padding follows it, because a derived class may use the padding
+- a member of a parameter of a *called* function, because its caller may pass a part of a larger object
 - anything passed on inside functions that call each other in a circle
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
@@ -674,6 +845,8 @@ parameter, a variable, or memory that the code creates itself. When in doubt it 
 
 - a pointer that the code kept in memory itself and reads back, unless the compiler's `mem2reg` step removes that
 - text of a `std::string`, except when the string is only built, measured or released
+- the text of a `std::runtime_error` or `std::out_of_range` that is destroyed, and the end of any `catch` block, because
+  the library counts the owners of that text in front of it
 - any call out of the model that gets a pointer, and any function that a pointer can lead to
 - a function with an entry in `unchecked_limits`
 
@@ -702,6 +875,11 @@ So is one about the callers of a function that can be reached through a function
 code could be such a caller.
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
+
+A library function that is not compiled into the program has the digest of the build image, so another image
+invalidates every assumption that names it. If a description of a compiled function also names a library function,
+such as `sendto` behind `net_udp_send`, the compiled code must really call it. A name without such a call gets no
+digest, and a [gap](#gaps) says so.
 
 ### What happened to each function
 
@@ -749,6 +927,7 @@ changed in the source:
 | `target` | Target name the contracts use, when it differs from the run's own target name. See the example below. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. `path` is the round's folder or that file. |
 | `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. `path` is the record's folder or that file. Not set by default. It has the claims that no contract covers. |
+| `other_projects_tool_id` | Image for configuring and compiling the [other projects of the target](#other-projects-that-compile-the-same-files). It has to be built on `tool-native-cpp`. Empty by default, which means `tool-native-cpp` itself. |
 | `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 
@@ -809,6 +988,8 @@ full error.
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
 | `producer_reported_gap` with `are not on the list` | A `caller_obligation` names the functions that a pointer can hold. The program uses the address of other functions of the same type. A function without debug information is not noticed. | Look at the callers. Add the functions that they can pass, or leave the list if they pass only the listed ones. |
+| `producer_reported_gap` with `no call by that name` | An assumption describes a compiled function and names library functions behind it, but the compiled code never calls one of them. | Correct the name in `describes`, or take it out. |
+| `producer_reported_gap` with `of the target also compiles its code` | Another project compiles the same files, and its code is different or could not be compared. No finding there can be refuted. | Read `other_builds` in the manifest. If a package is missing, set [`other_projects_tool_id`](#other-projects-that-compile-the-same-files) to an image that has it. A real difference stays. |
 | `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
@@ -855,20 +1036,25 @@ folder name.
 | `lean_component_contract` | `<component>/component-contract.json`: the contract with this run's snapshot, line numbers and dependency digests |
 | `lean_contract_choice` | `contract-choice.json`: the original commit of every contract, and which one answers for a function that several list |
 | `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
+| `lean_object_access` | `<build profile>/object-access.json`: [which functions can change what a fact says about an object](#which-functions-can-change-what-a-fact-says-about-an-object). Missing if no contract has such a fact |
+| `lean_thread_access` | `<build profile>/thread-access.json`: [what other threads and signal handlers can write](#what-other-threads-can-write) of the memory a contract's functions use. Missing if no contract names a program |
 | `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
 | `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
 | `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
 | `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
-| `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |
+| `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<build profile>/libraries.json`, `<component>/lean/`, `failures/` and receipts |
 
-`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules.
+`capture/` has the IR and the exact command of every file. `lean/` has the compiled modules. It is complete for
+its component, but components can share files as hard links, so never change a file in place. The output of Lean is
+in the folder of the first component that used the module.
 `job_lean_correspondence` uses both, so that it tests the published model and not a new one.
 `summary.json` has one row for each component whose files the source has. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the
 build contains more than once. The contract then has to say which `unit` it means. Its `not_modeled`
 lists the contract functions without a model, with the reason and `blocked_by`. Its `since_previous_round`
-counts the functions by what happened to them, and is null without a previous round.
+counts the functions by what happened to them, and is null without a previous round. `other_projects` says for each
+build profile what happened with the [other projects of the target](#other-projects-that-compile-the-same-files).
 
 <!-- generated:begin job=job_lean_model_generation -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -883,7 +1069,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L590) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L685) |
 
 ### Accepted input declarations
 
@@ -891,6 +1077,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | --- | --- | --- | --- | --- | --- |
 | `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
 | `job_source_history_analysis` | `history_documents` | `appsec-review/source-history-analysis/2` | current_out | required | reject |
+| `job_target_analysis_plan` | `analysis_plan_documents` | `appsec-review/target-analysis-plan/1` | current_out | required | reject |
 | `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | current_out | required | reject |
 | `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
 
@@ -905,8 +1092,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `lean_model_package` | `publish` | `appsec-review/lean-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_round_items` | `publish` | `appsec-review/lean-model-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_source_map` | `publish` | `appsec-review/lean-model-source-map/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_object_access` | `publish` | `appsec-review/lean-object-access/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_snapshot_inventory` | `publish` | `appsec-review/lean-snapshot-inventory/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_source_regions` | `publish` | `appsec-review/lean-source-regions/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_thread_access` | `publish` | `appsec-review/lean-thread-access/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -921,7 +1110,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_model_generation/test_boundary.py`<br>`tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
+| unit | `tests/unit/job_lean_model_generation/test_boundary.py`<br>`tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_other_projects.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
 
 ### Dagster placement
 
@@ -944,16 +1133,21 @@ flowchart LR
   input_schema1["appsec-review/source-history-analysis/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
-  producer2["job_cpp_compiled_analysis"]
-  input2["cpp_plan_and_summary"]
-  input_schema2["appsec-review/cpp-compiled-analysis/2"]
+  producer2["job_target_analysis_plan"]
+  input2["analysis_plan_documents"]
+  input_schema2["appsec-review/target-analysis-plan/1"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
   producer3["job_cpp_compiled_analysis"]
-  input3["cpp_case_material"]
-  input_schema3["application/octet-stream"]
+  input3["cpp_plan_and_summary"]
+  input_schema3["appsec-review/cpp-compiled-analysis/2"]
   producer3 --> input3 --> job
   input3 -. schema .-> input_schema3
+  producer4["job_cpp_compiled_analysis"]
+  input4["cpp_case_material"]
+  input_schema4["application/octet-stream"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
   output0["lean_component_contract"]
   output_schema0["appsec-review/lean-component-contract/1"]
   job --> output0
@@ -982,14 +1176,22 @@ flowchart LR
   output_schema6["appsec-review/lean-model-source-map/1"]
   job --> output6
   output6 -. schema .-> output_schema6
-  output7["lean_snapshot_inventory"]
-  output_schema7["appsec-review/lean-snapshot-inventory/1"]
+  output7["lean_object_access"]
+  output_schema7["appsec-review/lean-object-access/1"]
   job --> output7
   output7 -. schema .-> output_schema7
-  output8["lean_source_regions"]
-  output_schema8["appsec-review/lean-source-regions/1"]
+  output8["lean_snapshot_inventory"]
+  output_schema8["appsec-review/lean-snapshot-inventory/1"]
   job --> output8
   output8 -. schema .-> output_schema8
+  output9["lean_source_regions"]
+  output_schema9["appsec-review/lean-source-regions/1"]
+  job --> output9
+  output9 -. schema .-> output_schema9
+  output10["lean_thread_access"]
+  output_schema10["appsec-review/lean-thread-access/1"]
+  job --> output10
+  output10 -. schema .-> output_schema10
 ```
 
 <!-- generated:end -->

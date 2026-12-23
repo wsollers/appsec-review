@@ -93,6 +93,11 @@ class LeanContainerRunner:
         factory = self._executor_factory or (lambda cat, rr: ContainerExecutor(cat, rr))
         return factory(self._catalog, self.run_root)
 
+    def image_id(self) -> str:
+        """The ID of the image that a command would run in now. Raises if it is missing or not the pinned one."""
+        executor = self._load_executor()
+        return executor.resolve_image(executor.catalog.tool(self.tool_id))
+
     def base_environment(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
         env = {
             "HOME": "/tmp",

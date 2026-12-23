@@ -48,10 +48,9 @@ _UNLIMITED = re.compile(
     r"\bun(?:limited|bounded|controlled|restricted|constrained)\b|\binfinite\w*|\bendless\w*|\bexcessive\w*"
     r"|\btoo (?:deep\w*|large|big|many|much)\b|\b(?:without|no|missing) (?:\w+ ){0,3}(?:limits?|bounds?)\b", re.I)
 
-# Rules about data that was never set, and one that is only about it if the words say so.
+# Rules about data that was never set.
 _ABOUT_UNSET = frozenset({"CWE-456", "CWE-457", "CWE-824", "CWE-908", "CWE-909",
                           "cpp/conditionally-uninitialized-variable", "cpp/uninitialized-local"})
-MAYBE_UNSET = "CWE-665"
 _HOW = (r"(?:(?:be|been|being|get|gets|fully|properly|correctly|always|ever|yet|completely|entirely|explicitly|first|"
         r"necessarily|all|actually|otherwise|previously|even|itself|securely|safely|the|its|this|that|any|every) )*")
 _SET = r"(?:initiali[sz]\w*|zero(?:e[ds]|ing)?|clear(?:s|ed|ing)?|fill(?:s|ed|ing)?|populat\w+|assign(?:s|ed|ing)?|memset)"
@@ -133,7 +132,7 @@ def out_of_stack(claim: Claim, derived_failure: str | None = None) -> str | None
         text = words_of(claim, derived_failure)
         said, overflows, maybe = (row.search(text) for row in (_USES_STACK, _STACK_OVERFLOW, _MAY_USE_STACK))
         failure = hint_of(claim)
-        if rule is None or rule in NAMES_NO_FAILURE or (
+        if failure_of(claim) is None or (
                 failure is not None and PropertyTemplate.BOUNDED_OUTPUT in failure.templates):
             said = said or overflows or maybe
         elif overflows or _UNLIMITED.search(text):
@@ -148,7 +147,7 @@ def out_of_stack(claim: Claim, derived_failure: str | None = None) -> str | None
 def why_unset(claim: Claim, derived_failure: str | None = None) -> str | None:
     """What makes the claim one about data that was never set, or None."""
     rule = rule_of(claim)
-    if rule is not None and hint_of(claim) is None and rule not in (*_ABOUT_UNSET, MAYBE_UNSET):
+    if claim.alert is not None and hint_of(claim) is None and rule not in _ABOUT_UNSET:
         return None
     if about := sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_UNSET):
         return f"{about[0]} is about data that was never set"

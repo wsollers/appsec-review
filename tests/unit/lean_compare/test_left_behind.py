@@ -62,3 +62,16 @@ def test_the_message_of_an_exception_is_compared_if_both_know_it() -> None:
     assert verdict(bad, bat) == ("mismatch", "the exception says 'bat' in the model, 'bad' in native")
     assert verdict(empty, bad)[0] == "mismatch"
     assert not same_outcome(parse(f"1 {bad}")[1], parse(f"1 {bat}")[1], lambda site: site)
+
+
+@pytest.mark.parametrize(
+    ("block", "result"),
+    [("R 1 h 4 1 01020304 ]", "mismatch"), ("R 1 h 4 0 - ]", "value"), ("", "value")],
+    ids=["heap", "freed", "stack"],
+)
+def test_a_pointer_to_no_printed_block_has_no_live_block_in_native(block: str, result: str) -> None:
+    """The model prints neither its stack nor a block that it does not have."""
+    link = "p 1 0" if block else "x"
+    native = parse(f"1.0 ok {link} @5000 R 0 b 1 1 00 ] {block}".rstrip())[1]
+    model = parse("1.0.0 ok p 7 0 R 0 b 1 1 00 ]")[1]
+    assert judge(native, model, None, CASE).result == result

@@ -59,6 +59,7 @@ from appsec_review.reporting.formalization_score import (
     round_summary,
     safety,
     score,
+    score_manifest,
     settle,
     upper_bound,
     views,
@@ -1055,6 +1056,31 @@ def test_run_on_other_source_than_the_list_is_no_result(tmp_path: Path) -> None:
             read_runs("list-1", named(made), [entry], tmp_path)
 
 
+def test_run_that_compared_other_projects_in_another_image_is_no_result(tmp_path: Path) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+    run = tmp_path / made.saved.record.run_id
+    intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+    took_in(intake, target, row)
+    known = {**named(made), "other_projects_image": {"tool_id": "tool-more", "name": "review/more:1", "sha256": "a" * 64}}
+
+    def read(number: int, status: str, digest: str | None, tool: str = "tool-more") -> Answers:
+        folder = attempt(run, "job_lean_model_generation", number, status)
+        write(folder / "out/lean_model_generation_tool_io/summary.json", {
+            "components": [{"contract_id": "packets"}],
+            "other_projects": {"root": {"image": digest and {"name": "review/more:1", "sha256": digest}, "projects": []}}})
+        started_with(run, other_projects_tool_id=tool)
+        return read_runs("list-1", known, [{"claims": str(intake / "out")}], tmp_path)
+
+    assert read(1, "FAILED", "b" * 64).rows
+    assert read(2, "COMPLETED_WITH_GAPS", None).rows and read(2, "COMPLETED_WITH_GAPS", "a" * 64).rows
+    with pytest.raises(ValueError, match="other_projects_tool_id ''.*needs 'tool-more'"):
+        read(2, "COMPLETED_WITH_GAPS", "a" * 64, tool="")
+    with pytest.raises(ValueError, match="not the registered review/more:1"):
+        read(2, "COMPLETED_WITH_GAPS", "b" * 64)
+
+
 def test_run_that_did_not_use_its_registered_contracts_is_no_result(tmp_path: Path) -> None:
     target = Target()
     row = claim(target)
@@ -1401,6 +1427,24 @@ def test_a_named_run_needs_an_entry_list_that_still_counts(files: Path) -> None:
         load_sets(listed, files / "private", files / "root", ())
 
 
+def test_the_image_for_other_projects_is_the_one_registered_for_the_target_of_the_list(
+        files: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path, manifest = files / "root/data/lean/evaluation/registry.json", files / "private/manifest.json"
+    registry, listed = (json.loads(item.read_text(encoding="utf-8")) for item in (path, manifest))
+    listed["sets"][0].update(answers=[], runs=[{"path": "out", "sha256": sha("run")}])
+    registry["other_projects_image"] = {registry["rounds"][0]["target"]: {"name": "a"}, "another": {"name": "b"}}
+    write(path, registry)
+    seen: list[Any] = []
+
+    def read(list_id: str, known: dict[str, Any], *rest: Any) -> Answers:
+        seen.append(known["other_projects_image"])
+        return Answers(list_id, "pipeline", {})
+
+    monkeypatch.setattr("appsec_review.reporting.formalization_score.read_runs", read)
+    load_sets(listed, files / "private", files / "root", ())
+    assert seen == [{"name": "a"}]
+
+
 @pytest.fixture
 def outside(files: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The test folder is inside this repository, so pretend that no parent folder is one."""
@@ -1421,6 +1465,27 @@ def test_command_scores_the_original_and_the_corrected_labels(files: Path, outsi
     report = (outside / "score.md").read_text(encoding="utf-8")
     assert "Real issues wrongly refuted: 1 of 1" in report and "1 labels were corrected" in report
     assert "Cost not measured: Lean pipeline." in report and "$0.00" not in report
+
+
+@pytest.mark.parametrize(("asked", "row"), [
+    (20, {"set_sha256": "a" * 64, "native_runs": 19}), (19, {"set_sha256": "a" * 64, "native_runs": 19}),
+    (20, {"conditions_sha256": "a" * 64})], ids=["whole-set", "item-missing", "set-not-registered"])
+def test_a_planted_set_with_a_mark_counts_only_whole_and_registered(
+        files: Path, outside: Path, asked: int, row: dict[str, Any]) -> None:
+    for path, change in (
+            (files / "root/data/lean/evaluation/registry.json", lambda raw: raw.update(planted=[
+                {"kind": "ruled_out_inputs", "wrong": 20, "correct": 20, "replaced": 3, **row}])),
+            (files / "private/planted.json", lambda raw: raw.update(ruled_out_inputs=ruled_out(asked, 1, 0)))):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        change(raw)
+        write(path, raw)
+    if asked < 20 or "set_sha256" not in row:
+        with pytest.raises(ValueError, match="planted ruled_out_inputs are not the whole registered set"):
+            score_manifest(files / "private/manifest.json", files / "root")
+        return
+    assert run(files, outside) == 0
+    report = (outside / "score.md").read_text(encoding="utf-8")
+    assert "replaced before the first call because of a doubt: 3. False ones with a native run that shows it: 19 of 20." in report
 
 
 def test_a_list_that_is_not_published_yet_is_read_from_the_private_folder(files: Path, outside: Path) -> None:

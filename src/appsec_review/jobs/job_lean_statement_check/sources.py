@@ -15,6 +15,7 @@ import posixpath
 import re
 
 from appsec_review.jobs.job_lean_statement_check.signatures import Signatures
+from appsec_review.jobs.job_lean_statement_check.thread_notes import RUNS_FIRST, STARTS, thread_notes
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, split_name
 from appsec_review.lean.determination.expressions import function_names
@@ -26,6 +27,7 @@ from appsec_review.lean.determination.object_access import AccessWay, FactAccess
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import version_of
 from appsec_review.lean.determination.statement_check import Excerpt, HarnessReading
+from appsec_review.lean.determination.thread_access import ThreadAccess
 from appsec_review.lean.determination.tracing import functions_at
 from appsec_review.lean.determination.vocabulary import AssumptionKind, DependencyKind
 
@@ -37,6 +39,7 @@ _STARTS_NAMED = 20
 _CALLERS_NAMED = 10
 _LONGEST_LIST = 1900
 _LISTS_IN_FULL = 10
+_ONE_THREAD = "model:one-thread:"
 _CAN_CHANGE = "NOT SHOWN, BUT THEY MAY CHANGE IT"
 _ALL_THAT_CHANGE = "THE ONLY FUNCTIONS THAT CAN CHANGE IT"
 _WAYS = {AccessWay.CREATE: "makes", AccessWay.WRITE: "changes", AccessWay.RELEASE: "frees"}
@@ -105,7 +108,7 @@ class Code:
     """One model's contract and manifest, with the functions and files of the same snapshot.
 
     ``limit`` is the number of source characters one request may show. ``access`` says which compiled
-    functions can change the objects that a fact is about.
+    functions can change the objects that a fact is about, and ``threads`` what other threads can write.
     """
 
     contract: ComponentContract
@@ -114,6 +117,7 @@ class Code:
     files: SourceFiles
     limit: int
     access: ObjectAccess | None = None
+    threads: ThreadAccess | None = None
     _callees: dict[str, tuple[str, ...]] = field(init=False)
     _written: dict[str, set[int]] = field(init=False)
     _signatures: Signatures | None = field(init=False, default=None)
@@ -131,6 +135,8 @@ class Code:
         if self.access is not None and not {key for fact in self.access.facts for key in (
                 *fact.listed, *fact.around, *(row.key for row in fact.functions))} <= self.graph.rows.keys():
             raise ValueError("what can change the objects names a function that the inventory does not have")
+        if self.threads is not None and self.threads.inventory != inventory.ref:
+            raise ValueError("what other threads can write was worked out for a different inventory")
         keys = {row.function_id: row.key for row in self.manifest.functions}
         self._callees = {row.key: tuple(keys[name] for name in row.callees if name in keys)
                          for row in self.manifest.functions}
@@ -567,6 +573,8 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     Nothing here depends on a finding. For a fact that several contracts state, ``others`` has the other
     contracts by ID, and the functions they list for it are shown as well.
     """
+    if (found := _with_threads(code, assumption)) is not None:
+        return found
     shown, kind = _Shown(code), DependencyKind
     about = [row for row in assumption.describes if row.kind in CODE_DEPENDENCIES]
     compiled = tuple(row.subject for row in assumption.describes
@@ -616,6 +624,38 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     shown.functions(relying, "which relies on this")
     shown.declarations()
     return shown.result(*groups)
+
+
+def _with_threads(code: Code, assumption: ExternalAssumption) -> Selection | None:
+    """The same for the assumption that no other thread interferes with one function, if the threads were followed.
+
+    Without that, the functions of other threads have to be shown, and in a large program they do not fit.
+    """
+    relying = _relying(code, assumption.assumption_id)
+    if code.threads is None or not assumption.assumption_id.startswith(_ONE_THREAD) or len(relying) != 1:
+        return None
+    ids = {row.function_id for row in code.manifest.functions if row.key == relying[0]}
+    where = [row.main_path for row in code.contract.programs if row.function_ids is None or ids & set(row.function_ids)]
+    notes = thread_notes(code.threads, code.graph.rows, relying[0], where)
+    if notes is None:
+        return None
+    shown = _Shown(code)
+    for text in notes.say:
+        shown.note(text)
+    shown.functions(relying, "which relies on this")
+    shown.below(relying, "which the function in question calls", all_of_them=notes.settled)
+    for key, why in notes.show.items():
+        if key in code.graph.rows:
+            shown.function(key, why)
+    if not notes.settled:
+        starting = {split_name(code.graph.rows[key].qualified_name)[0] for key, why in notes.show.items()
+                    if why in (STARTS, RUNS_FIRST) and key in code.graph.rows}
+        shown.functions(_members(code, starting - {""}), "a member of a class that starts or runs a thread")
+        shown.below(relying, "which the function in question calls")
+        shown.declarations()  # before the callers, because these can take all the room that is left
+        shown.callers(relying, all_of_them=True)
+    shown.declarations()
+    return shown.result()
 
 
 def _names_in(code: Code, assumption: ExternalAssumption, others: Mapping[str, Code]) -> Iterator[str]:

@@ -15,7 +15,6 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import ModelManifest
-from appsec_review.runtime.artifacts import unseal_tree
 from tests.unit.lean_determination.examples import sha
 from tests.unit.lean_determination.runs import Decided, Run, make_run, no_contract
 
@@ -23,12 +22,6 @@ from .review import COMMIT, PARSE, READ, SERVE, SOURCE, Checkout, Review, code, 
 
 IDLE = code("serve", "return n;")
 OTHER = "d" * 40
-
-
-@pytest.fixture
-def review(tmp_path: Path) -> Iterator[Review]:
-    yield Review(tmp_path)
-    unseal_tree(tmp_path)
 
 
 def proposed(name: str, state: str = "supported") -> dict[str, Any]:
@@ -86,7 +79,7 @@ def test_a_scan_is_bound_to_the_commit_it_names(review: Review, stated: str | No
     assert found.document["sources"][0]["scanned_commit"] == expected
     assert row.snapshot is not None and row.snapshot.same_source(target.snapshot) is is_here
     assert found.row(row.claim_id)["compiled_in"] == (["release"] if is_here else [])
-    assert any("does not state its commit" in gap for gap in found.gaps) is (stated is None)
+    assert any("names no commit" in gap for gap in found.gaps) is (stated is None)
     assert any("about another source state" in gap for gap in found.gaps) is not is_here
 
 

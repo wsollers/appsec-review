@@ -38,6 +38,7 @@ from appsec_review.lean.determination.identity import SnapshotRef
 from appsec_review.lean.determination.intake import SourceTree, combine
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.run_record import SavedRun
+from appsec_review.lean.determination.scan_check import SourceBasis, SourceCheck
 from appsec_review.lean.determination.vocabulary import ClaimGap, ExclusionReason, TraceStatus
 from appsec_review.runtime import Artifact, Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.configuration import configuration_snapshot
@@ -51,7 +52,7 @@ from .current_code import (
     read_inventory,
     search_removed,
 )
-from .sources import ScannedCommit, SourceReading, outside_target, read_list, read_pinned, read_scan
+from .sources import SourceReading, outside_target, read_list, read_pinned, read_scan
 
 JOB_ID = "job_lean_claim_intake"
 CONSUMES = dedup_artifacts(*SOURCE_CONTEXT_ARTIFACTS, REVIEW_INTAKE, HISTORY_DOCUMENTS, CLAIM_LEDGER,
@@ -157,7 +158,14 @@ def _previous(context: JobContext, shared: ModelGenerationSettings, target: str)
     return _Previous(run, rounds)
 
 
-def _claim_row(row: JoinedClaim, graphs: Iterable[CallGraph], definitions: Mapping[str, int | None]) -> dict[str, Any]:
+def _check_row(check: SourceCheck | None) -> dict[str, Any] | None:
+    return None if check is None else {
+        "basis": check.basis.value,
+        "differs": [{**asdict(row), "what": row.what.value} for row in check.differs]}
+
+
+def _claim_row(row: JoinedClaim, graphs: Iterable[CallGraph], definitions: Mapping[str, int | None],
+               readings: Mapping[str, SourceReading]) -> dict[str, Any]:
     reported, followed = row.reported, row.followed
     return {
         "claim_id": row.claim.claim_id, "source_id": row.claim.source_id, "origin": row.origin.value,
@@ -165,7 +173,8 @@ def _claim_row(row: JoinedClaim, graphs: Iterable[CallGraph], definitions: Mappi
         "reported": None if reported is None else {
             "claim_id": reported.claim_id, "source_finding_id": reported.source_finding_id,
             "upstream_state": reported.upstream_state,
-            "locations": [asdict(place) for place in reported.locations]},
+            "locations": [asdict(place) for place in reported.locations],
+            "source_check": _check_row(readings[reported.source_id].checks.get(reported.claim_id))},
         "changed_fields": list(row.changed),
         "followed": None if followed is None else {
             "status": followed.status.value, "functions": sorted(followed.functions), "reason": followed.reason},
@@ -219,9 +228,18 @@ def _gaps(claims: ClaimSet, rows: Sequence[JoinedClaim], readings: Iterable[Sour
         if reading.ignored_fields:
             found.append((GapCode.PRODUCER_REPORTED_GAP,
                           f"{len(reading.ignored_fields)} fields outside the list contract were not read", name))
-        if reading.scanned_commit is ScannedCommit.NOT_STATED:
+        if other := reading.checked(SourceBasis.DIFFERS):
+            found.append((GapCode.LOCATION_UNRESOLVED,
+                          f"the scan names no commit and has other text than this source for {other} of its findings, "
+                          "so their line numbers were not used", name))
+        if unsure := reading.checked(SourceBasis.NOTHING_TO_COMPARE):
             found.append((GapCode.PROVENANCE_UNAVAILABLE,
-                          "the scan does not state its commit and was taken to be of this source", name))
+                          f"the scan names no commit and has nothing to compare for {unsure} of its findings, so they "
+                          "were taken to be about this source", name))
+        if changed := reading.checked(SourceBasis.TEXT_IN_CHANGED_FILE):
+            found.append((GapCode.PROVENANCE_UNAVAILABLE,
+                          f"the scan names no commit and read other versions of the files of {changed} of its findings, "
+                          "but the text at their places is the same", name))
     earlier = {row.claim.claim_id for row in rows if row.origin is not ClaimOrigin.NEW}
     here = [row.claim for row in rows if row.claim.snapshot is not None
             and row.claim.snapshot.same_source(source.snapshot)]
@@ -272,7 +290,7 @@ def _collect(unit: UnitContext) -> Mapping[str, Any]:
         "previous_rounds": [{"contract_id": row.contract_id, **asdict(row.ref)} for row in earlier.rounds],
         "previous_run": asdict(earlier.run.ref) if earlier.run else None,
         "sources": [_source_row(row.source_id, claims, rows, of_source.get(row.source_id)) for row in claims.sources],
-        "claims": [_claim_row(row, graphs.values(), definitions) for row in rows],
+        "claims": [_claim_row(row, graphs.values(), definitions, of_source) for row in rows],
         "source_searches": [_search_row(row) for row in searches],
     }
     gaps = _gaps(claims, rows, readings, source, inventories, earlier.rounds, definitions)

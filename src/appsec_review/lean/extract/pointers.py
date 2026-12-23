@@ -92,6 +92,7 @@ class Effect:
 
     ``size`` is None if it is not a constant. ``length`` is then the operand that holds it, if one
     does. ``ins`` is the instruction as compiled; the effects of a library function have none.
+    ``called_at`` is the target's own call if ``ins`` is inside a library function that was repeated in its place.
     """
 
     op: str
@@ -103,6 +104,13 @@ class Effect:
     what: str = ""
     length: Value | str | None = None
     ins: Instr | None = None
+    called_at: Instr | None = None
+
+    @property
+    def line(self) -> int | None:
+        """The debug information of the line in the function that has this effect."""
+        ins = self.called_at or self.ins
+        return ins.dbg if ins is not None else None
 
 
 @dataclass
@@ -450,15 +458,23 @@ class Reader:
 # -- libraries -----------------------------------------------------------------------
 
 
+#: What ``what`` says about a call that does not run where it is written: on a new thread, at the end of that
+#: thread, in a signal handler, or when the program ends.
+ELSEWHERE = ("thread", "threadend", "signal", "exit")
+
+
 def _rule(text: str) -> Effects:
     """Effects written as words; numbers are arguments.
 
     ``r0`` reads what argument 0 points at, ``w0`` writes it, ``f0`` releases it, ``k0`` keeps the
     address. ``r0:2`` says that argument 2 holds the number of bytes, ``r0=8`` that it is 8, and
     ``r0"`` that it is a text up to its end. ``r3+`` stands for argument 3 and all later ones.
-    ``c0<1:2`` copies from 1 to 0 and ``s0<1`` stores the address 1 at 0. ``x0(1)`` calls 0 with 1.
-    ``=0`` returns argument 0, ``>0`` an address inside the same object, ``>new:0`` a new object of
-    as many bytes as argument 0 says, and ``>libc`` memory of a library.
+    ``c0<1:2`` copies from 1 to 0 and ``s0<1`` stores the address 1 at 0. ``x0(1)`` calls 0 with 1,
+    and ``x0(1)exit`` does so when the program ends: see ``ELSEWHERE``.
+    ``l0`` stores the address of memory of a library at 0. ``=0`` returns argument 0, ``>0`` an address
+    inside the same object, ``>new:0`` a new object of as many bytes as argument 0 says, ``>libc``
+    memory of a library, ``>own`` such memory that each thread has for itself, and ``>kept`` any address
+    that code outside the build has.
     """
     out = Effects(tuple(str(k) for k in range(12)))
     ops = {"r": "read", "w": "write", "f": "free", "k": "keep", "c": "copy", "s": "store"}
@@ -473,8 +489,11 @@ def _rule(text: str) -> Effects:
                     out.steps.append(Effect("move", " s", (m[4],), shift=ANYWHERE))
                     src = (str(k), " s")
                 out.steps.append(Effect(ops[m[1]], None, src, size, length=m[5], what=what))
-        elif m := re.fullmatch(r"x(\d+)\((\d*)\)", word):
-            out.steps.append(Effect("call", None, (m[2],) if m[2] else (), callee=m[1]))
+        elif m := re.fullmatch(r"x(\d+)\((\d*)\)([a-z]*)", word):
+            out.steps.append(Effect("call", None, (m[2],) if m[2] else (), callee=m[1], what=m[3]))
+        elif m := re.fullmatch(r"l(\d+)", word):
+            out.steps.append(Effect("recall", " l", what="library"))
+            out.steps.append(Effect("store", None, (m[1], " l"), 8))
         elif m := re.fullmatch(r"=(\d+)", word):
             out.steps.append(Effect("join", RESULT, (m[1],)))
         elif m := re.fullmatch(r">(\d+)", word):
@@ -522,9 +541,8 @@ RULES = {
     "sscanf __isoc99_sscanf __isoc23_sscanf": 'r0" r1" w2+',
     "tolower toupper isalpha isdigit isspace isalnum isxdigit isupper islower ispunct isprint": "",
     "htons ntohs htonl ntohl": "",
-    "strerror gai_strerror getenv __errno_location __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc setlocale": (
-        'r0" >libc'
-    ),
+    "strerror gai_strerror getenv setlocale": 'r0" >libc',
+    "__errno_location __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc": ">own",
     "strftime": 'w0:1 r2" r3',
     # files, processes and sockets
     "fopen fopen64 freopen popen": 'r0" r1" >libc',
@@ -572,6 +590,9 @@ RULES = {
     "freeaddrinfo": "w0 f0",
     "inet_ntop": 'r1 w2:3 =2',
     "inet_pton": 'r1" w2',
+    "fchmod": "",
+    "execlp": 'r0" r1+',
+    "prctl": "w1+",
     # time, numbers and the process
     "time": "w0=8",
     "clock difftime": "",
@@ -584,17 +605,19 @@ RULES = {
     "usleep sleep sched_yield sysconf getpagesize rand random srand srandom": "",
     "uname": "w0",
     "abort exit _exit _Exit quick_exit": "",
-    "atexit": "x0()",
-    "signal": "x1() >libc",
+    # The order of statements plays no role here, so a jump changes nothing.
+    "setjmp _setjmp __sigsetjmp": "w0=200",
+    "longjmp siglongjmp": "r0",
+    "atexit": "x0()exit",
+    "signal bsd_signal": "x1()signal >libc",
     "asin asinf acos acosf atan atanf atan2 atan2f sin sinf cos cosf tan tanf sinh cosh tanh exp expf exp2 log logf log2"
-    " log2f log10 pow powf sqrt sqrtf cbrt fmod fmodf floor floorf ceil ceilf round roundf trunc fabs hypot lround"
-    " llround": "",
+    " log2f log10 log10f pow powf sqrt sqrtf cbrt fmod fmodf floor floorf ceil ceilf round roundf trunc fabs hypot lround"
+    " llround nextafter nextafterf": "",
     "qsort": "w0 x3(0)",
     # threads
-    "pthread_create": "w0=8 x2(3)",
     "pthread_once": "w0=4 x1()",
     "pthread_self pthread_detach": "",
-    "pthread_join": "w1=8",
+    "pthread_exit": "k0",
     "pthread_setname_np": 'r1"',
     "pthread_mutex_init pthread_mutex_lock pthread_mutex_trylock pthread_mutex_unlock pthread_mutex_destroy"
     " pthread_mutexattr_init pthread_mutexattr_settype pthread_mutexattr_destroy pthread_cond_init pthread_cond_signal"
@@ -603,6 +626,7 @@ RULES = {
     "pthread_cond_wait pthread_cond_timedwait": "w0 w1",
     "_ZNSt18condition_variable10notify_allEv _ZNSt18condition_variable10notify_oneEv _ZNSt18condition_variableC1Ev"
     " _ZNSt18condition_variableD1Ev": "w0=48",
+    "pthread_cond_clockwait": "w0 w1",
     "_ZNSt6thread4joinEv _ZNSt6thread6detachEv": "w0=8",
     "_ZNSt6thread20hardware_concurrencyEv": "",
     "_ZNSt6thread6_StateD1Ev _ZNSt6thread6_StateD2Ev": "",
@@ -611,7 +635,8 @@ RULES = {
     "_ZNSt10_Sp_lockerC1EPKv _ZNSt10_Sp_lockerC1EPKvS1_": "w0=2",
     "_ZNSt10_Sp_lockerD1Ev": "",
     # the C++ runtime
-    "__cxa_atexit __cxa_thread_atexit": "x0(1)",
+    "__cxa_atexit": "x0(1)exit",
+    "__cxa_thread_atexit": "x0(1)",
     "__clang_call_terminate": "",
     "__cxa_guard_acquire __cxa_guard_release __cxa_guard_abort": "w0=8",
     "__cxa_begin_catch __cxa_get_exception_ptr": "=0",
@@ -621,6 +646,7 @@ RULES = {
     " _ZSt19__throw_regex_errorNSt15regex_constants10error_typeE": "",
     "_ZSt19__throw_logic_errorPKc _ZSt20__throw_out_of_rangePKc _ZSt24__throw_out_of_range_fmtPKcz"
     " _ZSt24__throw_invalid_argumentPKc _ZSt21__throw_runtime_errorPKc": 'r0" r1+',
+    "_ZSt21__glibcxx_assert_failPKciS0_S0_": 'r0" r2" r3"',
     "__dynamic_cast": ">0",
     "_ZSt11_Hash_bytesPKvmm": "r0:1",
     "_ZNKSt8__detail20_Prime_rehash_policy11_M_next_bktEm _ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm": (
@@ -639,7 +665,15 @@ RULES = {
     "_ZNSt13runtime_errorD1Ev _ZNSt13runtime_errorD2Ev _ZNSt12out_of_rangeD1Ev _ZNSt12out_of_rangeD2Ev _ZNSt11regex_errorD1Ev"
     " _ZNSt11logic_errorD1Ev _ZNSt11logic_errorD2Ev _ZNSt16invalid_argumentD1Ev": "w0=16",
     "_ZNKSt9basic_iosIcSt11char_traitsIcEE4failEv _ZNKSt9basic_iosIcSt11char_traitsIcEEcvbEv"
-    " _ZNKSt9basic_iosIcSt11char_traitsIcEEntEv": "r0",
+    " _ZNKSt9basic_iosIcSt11char_traitsIcEEntEv _ZNKSt9basic_iosIcSt11char_traitsIcEE3eofEv _ZNKSi6sentrycvbEv": "r0",
+    "_ZNSt9basic_iosIcSt11char_traitsIcEE8setstateESt12_Ios_Iostate": "w0",
+    # The buffer of a stream is part of it, or one that the program gave to the library.
+    "_ZNKSt9basic_iosIcSt11char_traitsIcEE5rdbufEv": "r0 >0 >kept",
+    "_ZNSi6sentryC1ERSib": "w0=1 w1",
+    "_ZSt9use_facetINSt7__cxx118time_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEEEERKT_RKSt6locale": ">libstdcxx",
+    "_ZNKSt7__cxx118time_getIcSt19istreambuf_iteratorIcSt11char_traitsIcEEE3getES4_S4_RSt8ios_baseRSt12_Ios_IostateP2tmPKcSD_": (
+        "w1 w3 w5 w6=4 w7=56 r8 r9 =1"
+    ),
     "_ZNSirsERi _ZNSirsERl _ZNSirsERm _ZNSirsERj": "w0 w1 =0",
     "_ZNSolsEi _ZNSolsEj _ZNSolsEl _ZNSolsEm _ZNSolsEt _ZNSolsEs _ZNSolsEd _ZNSolsEf _ZNSolsEb _ZNSolsEPKv"
     " _ZSt4endlIcSt11char_traitsIcEERSt13basic_ostreamIT_T0_ES6_"
@@ -656,6 +690,43 @@ RULES = {
     " _ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEED1Ev": "w0",
     # tables of checksums
     "crc32 adler32": "r1:2",
+    "MD5_Init": "w0=92",
+    "MD5_Update": "w0=92 r1:2",
+    "MD5_Final": "w0=16 w1=92",
+    "SHA256_Init": "w0=112",
+    "SHA256_Update": "w0=112 r1:2",
+    "SHA256_Final": "w0=32 w1=112",
+    # zlib
+    "compress uncompress": "w0 w1=8 r2:3",
+    "compress2": "w0 w1=8 r2:3",
+    "compressBound": "",
+    # SQLite: its objects belong to the library. It reads a value until the function given with it releases it.
+    "sqlite3_open": 'r0" l1',
+    "sqlite3_close sqlite3_finalize": "w0 f0",
+    "sqlite3_free": "f0",
+    "sqlite3_exec": 'w0 r1" x2(3) l4',
+    "sqlite3_prepare_v2": 'w0 r1" l3 s4<1',
+    "sqlite3_bind_blob sqlite3_bind_text": "w0 r2 x4(2) k4",
+    "sqlite3_bind_double sqlite3_bind_int sqlite3_bind_int64 sqlite3_bind_null sqlite3_busy_timeout sqlite3_changes"
+    " sqlite3_column_bytes sqlite3_column_double sqlite3_column_int sqlite3_column_int64 sqlite3_column_type"
+    " sqlite3_reset sqlite3_step": "w0",
+    "sqlite3_column_blob sqlite3_column_text sqlite3_errmsg sqlite3_expanded_sql": "w0 >sqlite",
+    "sqlite3_libversion": ">sqlite",
+    "sqlite3_libversion_number": "",
+    # curl keeps what an option is set to, and calls it or writes there while a request is worked on. So there is no
+    # rule for the functions that do this: curl_{easy,multi}_perform, curl_easy_cleanup, and curl_multi_ with
+    # add_handle, remove_handle and cleanup.
+    "curl_easy_setopt": "w0 k2",
+    "curl_easy_init curl_multi_init curl_easy_strerror curl_multi_strerror curl_version_info": ">curl",
+    "curl_easy_escape": "r1 >curl",
+    "curl_free": "f0",
+    "curl_getdate": 'r0" r1=8',
+    "curl_global_init curl_global_cleanup": "",
+    "curl_multi_info_read": "w0 w1=4 >curl",
+    "curl_multi_poll": "w0 w1 w4=4",
+    "curl_multi_wakeup": "w0",
+    "curl_slist_append": 'w0 r1" >curl',
+    "curl_slist_free_all": "w0 f0",
 }
 BASIC_STRING = "St7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
 #: Members of ``std::string`` that only read it and return no address.
@@ -683,9 +754,9 @@ class _Builder:
         self.n += 1
         return f" u{self.n}"
 
-    def at(self, base: str, n: int) -> str:
+    def at(self, base: str, n: int, each: Shift = ZERO) -> str:
         out = self.temp()
-        self.add("move", out, base, shift=Shift(n))
+        self.add("move", out, base, shift=Shift(n).plus(each))
         return out
 
     def anywhere(self, base: str) -> str:
@@ -725,6 +796,11 @@ class _Builder:
         self.add("inline", None, to, size=8)
         self.add("write", None, source, size=STRING)
         self.add("inline", None, source, size=8)
+
+    def link(self, first: str, second: str) -> None:
+        """Two nodes of a list follow one another."""
+        self.add("store", None, first, second, size=8)
+        self.add("store", None, self.at(second, 8), first, size=8)
 
     def linked(self, *nodes: str) -> str:
         """Nodes of a red-black tree, whose three links can lead to one another."""
@@ -833,6 +909,36 @@ def _written_out(name: str) -> Effects | None:
         b.add("new", " a", what="heap")
         b.add("store", None, b.at(" a", 0), b.anywhere(" a"), size=None)
         b.add("store", None, "3", " a", size=8)
+    elif name == "curl_easy_getinfo":
+        b.add("write", None, "2", size=8)
+        b.add("recall", " k", what="kept")
+        b.add("store", None, "2", " k", size=8)
+    elif name in ("recvmsg", "recvmmsg"):
+        # The kernel writes the messages to the places that the headers name.
+        b.add("write", None, "1")
+        header = Shift(0, 64 if name == "recvmmsg" else 0)
+        sender, parts, control = (b.load(b.at("1", n, header)) for n in (0, 16, 32))
+        for to in (sender, control, b.load(b.at(parts, 0, Shift(0, 16)))):
+            b.add("write", None, to)
+        if name == "recvmmsg":
+            b.add("write", None, "4", size=16)
+    elif name == "_ZNSt18condition_variable4waitERSt11unique_lockISt5mutexE":
+        b.add("write", None, "0", size=48)
+        b.add("write", None, b.load("1"), size=40)
+    elif name == "_ZNSt8__detail15_List_node_base7_M_hookEPS0_":
+        before = b.load("1", 8)
+        b.link("0", "1")
+        b.link(before, "0")
+    elif name == "_ZNSt8__detail15_List_node_base9_M_unhookEv":
+        b.link(b.load("0", 8), b.load("0"))
+    elif name == "_ZNSt8__detail15_List_node_base11_M_transferEPS0_S1_":
+        here, first, last = (b.load(n, 8) for n in "012")
+        b.link(last, "0")
+        b.link(first, "2")
+        b.link(here, "1")
+    elif name == "_ZNSt7__cxx1119basic_istringstreamIcSt11char_traitsIcESaIcEEC1EONS_12basic_stringIcS2_S3_EESt13_Ios_Openmode":
+        b.add("write", None, "0")
+        b.changed("1")
     elif name == "_ZSt17current_exceptionv":
         b.add("recall", " e", what="exception")
         b.add("store", None, "0", " e", size=8)
@@ -844,8 +950,22 @@ def _written_out(name: str) -> Effects | None:
         state = b.load("1")
         b.add("store", None, "1", None, size=8)
         table = b.load(state)
-        for k in (16, 8):
-            b.add("call", None, state, callee=b.load(table, k))
+        for k, what in (16, "thread"), (8, "threadend"):
+            b.add("call", None, state, callee=b.load(table, k), what=what)
+    elif name in ("pthread_create", "thrd_create"):
+        # Whoever joins the thread gets the address that its function returns.
+        run, given = ("2", "3") if name == "pthread_create" else ("1", "2")
+        b.add("write", None, "0", size=8)
+        b.add("keep", None, b.add("call", b.temp(), given, callee=run, what="thread"), what="library")
+    elif name == "pthread_join":
+        b.add("store", None, "1", b.add("recall", b.temp(), what="kept"), size=8)
+    elif name == "sigaction":
+        # The handler is the first member of the structure, and gets structures of the system.
+        b.add("read", None, "1", size=152)
+        b.add("write", None, "2", size=152)
+        b.add("store", None, "2", b.add("recall", b.temp(), what="libc"), size=8)
+        system = b.add("recall", b.temp(), what="libc")
+        b.add("call", None, None, system, system, callee=b.load("1"), what="signal")
     elif re.match(r"_ZSt18_Rb_tree_(in|de)crementPK?St18_Rb_tree_node_base$", name):
         n = b.temp()
         b.add("join", n, "0")
