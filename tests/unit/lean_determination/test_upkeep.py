@@ -37,6 +37,7 @@ from tests.unit.lean_determination.examples import (
     claim,
     closed,
     confirmed,
+    ending,
     finished,
     follows,
     freeze,
@@ -556,6 +557,16 @@ def test_a_decision_is_not_kept_once_its_statement_is_refused_or_its_checker_rep
         assert row.outcome is V.Outcome.UNDECIDED and plan.queue == (row,)
         assert sorted((item.kind, item.subject) for item in row.decision.changes) == [
             (K.STATEMENT_CHECK, name) for name in changed]
+
+
+def test_a_refutation_is_not_kept_once_its_never_returns_is_no_longer_confirmed() -> None:
+    """The code is the same, but the job now reads it better than when the decision was made."""
+    one = Target(**ending())
+    first = decided(one)
+    assert planned(first, one.changed("two")).claims[0].decision.action is A.KEEP
+    for reason in (V.ReturnKind.RETURNS, V.ReturnKind.UNKNOWN):
+        row = planned(first, one.changed("three", boundary=ending(reason)["boundary"])).claims[0]
+        assert row.decision.action is not A.KEEP and row.result is None
 
 
 def test_a_claim_waiting_to_be_checked_again_says_so_and_stays_in_the_queue() -> None:

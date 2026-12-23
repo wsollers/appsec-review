@@ -98,6 +98,22 @@ contradicted. The claim is then undecided with `description_contradicted`.
 Each result lists the calls for each description it uses, under `calls`. A contradiction found in a later round
 reopens an earlier refutation even if none of its own code changed.
 
+### Functions that are said never to return
+
+A model stops at the call of such a function, so everything after the call counts as never reached. If the
+function does return, the proof has missed that code. The
+[model generation job](job_lean_model_generation.md) therefore reads its compiled code, and a refutation may
+only rest on the assumption if that code confirms it. Otherwise the claim is undecided:
+
+| Reason | Compiled code |
+| --- | --- |
+| `description_contradicted` | It can return. |
+| `assumption_unconfirmed` | Nothing shows that it can return, but nothing shows either that it ends the program: a loop with no way out, an exception, a jump, or a call that nothing is known about. |
+
+This also applies to functions that the claimed function calls and to facts about an object, including those
+of another contract. A function without compiled code in the build, such as `abort` from the C library, has no
+such check. The independent check judges its assumption.
+
 ### How a proof is made
 
 A proof consists of groups of lemmas. Each group is about one function and is a Lean module of its own.
