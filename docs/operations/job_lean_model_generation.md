@@ -584,6 +584,10 @@ descriptions of the file at once. `stand_in` in the file names it:
 `tests/integration/lean_determination/test_stand_ins_lean.py` checks every stand-in, and that descriptions which
 contradict each other can't have one.
 
+A library file without types or questions needs no stand-in. For those files `test_library_files_compile.py`, in the same
+folder, only has Lean compile a statement that assumes every description. That shows that the texts are well formed,
+not that they fit together.
+
 ### Library files of outside functions
 
 `linked_libraries` in the manifest names the library file in the project's build image that has each outside
