@@ -5,9 +5,11 @@ It is written for someone who looks at a run afterwards and wants to know how go
 """
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef
@@ -45,12 +47,13 @@ from .lean_determination import (
     Ground,
     LeanDecisions,
     LeanReportError,
+    LibraryCopy,
     Reliance,
-    library_note,
     outcome_word,
     reason_text,
     words,
 )
+from .library_advisories import LibraryAdvisories, LookupAnswer, LookupState
 
 TITLE = "Lean decisions about the supplied findings"
 # A longer list of findings starts folded.
@@ -79,10 +82,20 @@ class Places:
         return text if folder is None else Link(text, f"{folder}/{name}")
 
 
-def decision_page(decisions: LeanDecisions, places: Places) -> tuple[Block, ...]:
-    """The whole page. Raises ``LeanReportError`` unless each finding has exactly one entry on it."""
+Answers = Mapping[LibraryCopy, LookupAnswer]
+
+
+def decision_page(decisions: LeanDecisions, places: Places, advisories: LibraryAdvisories | None = None,
+                  ) -> tuple[Block, ...]:
+    """The whole page. Raises ``LeanReportError`` unless each finding has exactly one entry on it.
+
+    ``advisories`` only add what is known about the libraries that the decisions rely on.
+    """
+    lookup = advisories or LibraryAdvisories(None, None)
+    answers = {copy: lookup.about(copy) for copy in decisions.libraries}
     sections: tuple[Callable[[LeanDecisions, Places], Iterable[Block]], ...] = (
-        _head, _meaning, _summary, _breakdown, _reasons, _refuted, _confirmed, _undecided, _removed, _left_out, _ending)
+        _head, _meaning, _summary, _breakdown, _reasons, partial(_refuted, answers=answers), _confirmed, _undecided,
+        _removed, partial(_libraries, answers=answers), _left_out, _ending)
     page = tuple(block for section in sections for block in section(decisions, places))
     shown = Counter(name for name in _anchors(page) if name.startswith("f-"))
     if wrong := sorted(row.claim.claim_id for row in decisions.findings if shown[row.anchor] != 1):
@@ -310,7 +323,7 @@ def _reading(row: FindingDecision, title: str) -> Iterator[Block]:
         yield Details("The rest of the statement in words", tuple(block for part in blocks[1:] for block in part))
 
 
-def _refuted(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
+def _refuted(decisions: LeanDecisions, places: Places, *, answers: Answers) -> Iterator[Block]:
     rows = decisions.with_outcome(Outcome.REFUTED)
     yield Heading(2, f"Refuted ({fmt_int(len(rows))})", "refuted")
     if not rows:
@@ -321,14 +334,14 @@ def _refuted(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
             yield Notice("Limits", row.limits)
         yield from _reading(row, "What was proved:")
         yield Para(Strong("What it rests on"))
-        yield Bullets(tuple(_rests_on(row)))
+        yield Bullets(tuple(_rests_on(row, answers)))
         yield from _assumptions(row, places)
         yield from _checks(row, places)
         yield from _facts(row, places)
         yield from _evidence(row, places)
 
 
-def _rests_on(row: FindingDecision) -> Iterator[Line | Bullets]:
+def _rests_on(row: FindingDecision, answers: Answers) -> Iterator[Line | Bullets]:
     """What a refutation takes for granted, the strongest support first."""
     proved = sum(fact.proof is not None for _, fact in row.facts)
     yield (Strong("Proved: "), "the statement itself" + (
@@ -344,8 +357,10 @@ def _rests_on(row: FindingDecision) -> Iterator[Line | Bullets]:
     if library := row.resting_on(Ground.LIBRARY):
         yield (Strong("Libraries and third-party code, assumed to work as documented: "),
                f"{_many(len(library), 'assumption')}. Known vulnerabilities in them would not change this decision.")
-        yield Bullets(tuple(f"{_many(count, 'assumption')}: {note}" for note, count in
-                            Counter(map(library_note, library)).most_common()))
+        counts = Counter(copy for item in library for copy in item.copies)
+        yield Bullets(tuple(
+            (Link(copy.title, f"#{_library_anchor(copy)}"), f": {_many(count, 'assumption')}, known vulnerabilities: "
+             f"{answers[copy].short}.") for copy, count in counts.most_common()))
     if other := row.resting_on(Ground.OTHER):
         yield (Strong("Other things outside the target's code, assumed: "),
                f"{_many(len(other), 'assumption')} about the model, the compiler, the environment or callers that the "
@@ -378,8 +393,10 @@ def _assumptions(row: FindingDecision, places: Places) -> Iterator[Block]:
         ground = _GROUND_WORDS[item.ground]
         if item.judged and item.ground is not Ground.JUDGED:
             ground += ", judged by an agent"
-        if item.ground is Ground.LIBRARY:
-            ground += f". {library_note(item)}"
+        if item.copies:
+            ground += f": {', '.join(copy.title for copy in item.copies)}"
+        if item.documented:
+            ground += f". Described from the documentation of {item.documented}."
         who: Line = ""
         if item.text:
             who = words(item.text.guarantor) + (f": {item.text.guarantor_detail}" if item.text.guarantor_detail else "")
@@ -579,6 +596,40 @@ def _removed(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
                 (places.document(row.contract_id, row.result.ref, "Decision record"),)))
 
 
+# --- Libraries ------------------------------------------------------------------------------------
+
+def _library_anchor(copy: LibraryCopy) -> str:
+    return "lib-" + hashlib.sha256(repr(copy).encode()).hexdigest()[:16]
+
+
+_LOOKUP_ORDER = (LookupState.KNOWN, LookupState.UNKNOWN, LookupState.NONE_FOUND)
+
+
+def _libraries(decisions: LeanDecisions, places: Places, *, answers: Answers) -> Iterator[Block]:
+    counts = decisions.libraries
+    if not counts:
+        return
+    yield Heading(2, f"Libraries and third-party code ({fmt_int(len(counts))})", "libraries")
+    yield Para("The refutations assume that this code works as documented. The last column is what this run's dependency "
+               "analysis knows about it. It compares a name and version with public advisories, so a match is a lead "
+               "and not a proven fault. It changed no decision on this page.")
+    rows = sorted(counts, key=lambda copy: (_LOOKUP_ORDER.index(answers[copy].state), -counts[copy], copy.title))
+    yield Table(("Library", "Where it is", "Refuted findings that rest on it", "Known vulnerabilities"), tuple(
+        ((Anchor(_library_anchor(copy)), Strong(copy.title)), _library_place(copy), fmt_int(counts[copy]),
+         answers[copy].detail) for copy in rows))
+    if any(copy.bundled for copy in counts) and any(copy.file for copy in counts):
+        yield Para("The same library can be here twice: as the copy in the target's repository and as the file of the "
+                   "build image that the analysed build links. The records do not say which rows are the same library.")
+
+
+def _library_place(copy: LibraryCopy) -> Line:
+    if copy.bundled:
+        return ("Copy in the target's repository, ", Code(copy.bundled.path))
+    if copy.file:
+        return ("Build image, linked by the analysed build, ", Code(copy.file))
+    return "Build image, compiled from headers" if copy.headers else "Not in the records"
+
+
 # --- End of the page ------------------------------------------------------------------------------
 
 def _left_out(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
@@ -607,4 +658,5 @@ def _ending(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     yield Para("Shared work belongs to no single component. The price of the components above does not include it.")
     if decisions.record.previous_run:
         yield Para(("This run continues run ", Code(decisions.record.previous_run.id), "."))
-    yield Para((Link("Run record", f"{places.run}/run.json"), "."))
+    if places.run is not None:
+        yield Para((Link("Run record", f"{places.run}/run.json"), "."))

@@ -24,16 +24,24 @@ from appsec_review.reporting.lean_marks import (
 from appsec_review.reporting.linked_page import render_html, render_markdown
 from appsec_review.reporting.suite.lean_determination import LeanDecisions, make_marks, words
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
-from appsec_review.runtime.artifacts import ResolvedInput
+from appsec_review.reporting.suite.library_advisories import LibraryAdvisories
+from appsec_review.runtime.artifacts import Artifact, ResolvedInput
 from appsec_review.runtime.job import JobContext
 from appsec_review.storage import atomic_bytes
 
-from .artifacts import LEAN_CLAIM_INTAKE, LEAN_ROUND_BUNDLE, LEAN_RUN_RECORD
+from .artifacts import (
+    DEPENDENCY_HANDOFF,
+    LEAN_CLAIM_INTAKE,
+    LEAN_ROUND_BUNDLE,
+    LEAN_RUN_RECORD,
+    NATIVE_ADVISORY_LOOKUP,
+)
 from .bound_artifacts import read_bound
 from .job_lean_claim_intake.job import RUN_SOURCE_ID
 from .job_lean_round_record.records import published_run, round_folder
 
 INPUTS = (LEAN_RUN_RECORD, LEAN_ROUND_BUNDLE, LEAN_CLAIM_INTAKE)
+PAGE_INPUTS = (*INPUTS, DEPENDENCY_HANDOFF, NATIVE_ADVISORY_LOOKUP)
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,11 +86,17 @@ def write_page(context: JobContext, decisions: LeanDecisions, folder: Path) -> t
     page = decision_page(decisions, Places(
         _from(folder, context.inputs(LEAN_RUN_RECORD)[0], context),
         {row.contract.id: f"{beside}/{round_folder(row.contract.id)}" for row in decisions.record.rounds}
-        if beside else {}))
+        if beside else {}),
+        LibraryAdvisories(_context(context, DEPENDENCY_HANDOFF), _context(context, NATIVE_ADVISORY_LOOKUP)))
     markdown, html = folder / PAGE_MARKDOWN, folder / PAGE_HTML
     atomic_bytes(markdown, render_markdown(page).encode())
     atomic_bytes(html, render_html(page, TITLE).encode())
     return markdown, html
+
+
+def _context(context: JobContext, artifact: Artifact) -> Mapping[str, Any] | None:
+    """A record that only adds to the page. Without it the page says what is not known."""
+    return context.read_first_json(artifact) if artifact in context.consumes else None
 
 
 def _from(folder: Path, item: ResolvedInput, context: JobContext) -> str | None:

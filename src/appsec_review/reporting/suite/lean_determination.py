@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -18,7 +18,8 @@ from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, by_r
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption
 from appsec_review.lean.determination.identity import Cost, DocumentRef
-from appsec_review.lean.determination.model import ModelManifest, assumption_index
+from appsec_review.lean.determination.libraries import BundledLibrary, bundled_library
+from appsec_review.lean.determination.model import Package, assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import AssumptionUse, CheckUse, DeterminationResult, FactUse
 from appsec_review.lean.determination.rounds import RefutationCount, RoundItem, total_cost
@@ -48,19 +49,44 @@ class Ground(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class LibraryCopy:
+    """The copy of a library that the analysed build uses, as far as the records of the run name it.
+
+    It is a copy in the target's repository (``bundled``), a file of the build image (``file``, with the
+    ``package`` that owns it), or code compiled from the headers of an image (``headers``). When none of
+    these is set, the records do not say which library it is.
+    """
+
+    bundled: BundledLibrary | None = None
+    file: str | None = None
+    package: Package | None = None
+    headers: str | None = None
+
+    @property
+    def title(self) -> str:
+        if self.bundled:
+            return self.bundled.title
+        if self.package:
+            return f"{self.package.name} {self.package.version}"
+        return self.file or (f"Headers of {self.headers}" if self.headers else "Unknown library")
+
+
+@dataclass(frozen=True, slots=True)
 class Reliance:
     """One assumption of a decision, with its text and the names of the callers that were judged.
 
     ``text`` is null when the record that has it is not part of this run. ``contract_id`` is set when
-    the assumption belongs to another contract whose functions keep the same fact.
+    the assumption belongs to another contract whose functions keep the same fact. ``documented`` is the
+    release whose documentation a library was described from, and ``copies`` is the code that is used.
     """
 
     ground: Ground
     use: AssumptionUse
     text: ExternalAssumption | None
     callers: tuple[str, ...]
-    from_build_image: bool
     contract_id: str | None = None
+    documented: str | None = None
+    copies: tuple[LibraryCopy, ...] = ()
 
     @property
     def judged(self) -> bool:
@@ -116,7 +142,7 @@ class LeanDecisions:
     """Every finding of a run with its decision, in the order in which the run read them.
 
     ``ended`` are findings of the run before that this one stopped following, each with its reason.
-    ``titles`` has the title of each contract.
+    ``titles`` has the title of each contract, and ``bundled`` the copies of libraries they name.
     """
 
     record: RunRecord
@@ -125,6 +151,7 @@ class LeanDecisions:
     ended: tuple[RoundItem, ...]
     uncovered_cost: Cost
     titles: Mapping[str, str]
+    bundled: tuple[BundledLibrary, ...]
 
     @classmethod
     def of(cls, run: SavedRun, bundles: Sequence[RoundBundle]) -> LeanDecisions:
@@ -150,7 +177,8 @@ class LeanDecisions:
                      tuple(views[id(part)].finding(row, result, others) for row in run.claims.claims
                            for part, result in (found[row.claim_id],)),
                      tuple(row for row in items if row.ended is not None), total_cost(run.uncovered.items),
-                     {row.contract.contract_id: row.contract.title for row in bundles})
+                     {row.contract.contract_id: row.contract.title for row in bundles},
+                     tuple(dict.fromkeys(item for row in bundles for item in row.contract.bundled)))
         result._check_counts()
         return result
 
@@ -177,6 +205,14 @@ class LeanDecisions:
         return RefutationCount.of(row.result for row in self.findings)
 
     @property
+    def libraries(self) -> Mapping[LibraryCopy, int]:
+        """Every library with the number of refuted findings that rest on it. Unused copies in the target have 0."""
+        found = Counter({LibraryCopy(row): 0 for row in self.bundled})
+        for finding in self.with_outcome(Outcome.REFUTED):
+            found.update({copy for row in finding.reliances for copy in row.copies})
+        return found
+
+    @property
     def reasons(self) -> tuple[tuple[UndecidedReason, int], ...]:
         """Why findings are undecided, the most frequent reason first."""
         counts = Counter(row.result.undecided_reason for row in self.findings if row.result.undecided_reason)
@@ -196,10 +232,11 @@ class _View:
         self.contract, self.manifest = (
             (part.contract, part.manifest) if isinstance(part, RoundBundle) else (None, None))
         self.texts = assumption_index(self.contract, self.manifest) if self.contract and self.manifest else {}
-        self.compiled = {item.key: item.qualified_name for row in part.inventories for item in row.functions}
-        self.names = {**{item.key: item.qualified_name for row in part.kept_inventories for item in row.functions},
-                      **self.compiled}
-        self.in_target = frozenset(item.key for row in part.inventories for item in row.functions if item.in_target)
+        self.compiled = {item.key: item for row in part.inventories for item in row.functions}
+        self.names = {item.key: item.qualified_name for row in (*part.kept_inventories, *part.inventories)
+                      for item in row.functions}
+        self.linked = {symbol: LibraryCopy(file=row.file, package=row.package) for row in (
+            self.manifest.linked_libraries if self.manifest else ()) for symbol in row.symbols}
         self.propositions, self.checks = by_ref(part.propositions), by_ref(part.statement_checks)
         self.kept, self.history = by_ref(part.kept_results), {row.claim_id: row for row in part.history}
 
@@ -225,48 +262,64 @@ class _View:
             text = self.texts.get(use.assumption_id)
             if text is not None and text.content_sha256 != use.content_sha256:
                 text = None
-            ground = _ground(use, text, self.manifest, self.in_target)
+            ground = self._ground(use, text)
+            of_library = ground is Ground.LIBRARY
             yield Reliance(ground, use, text, tuple(sorted({self.names.get(key, key) for key in use.callers})),
-                           ground is Ground.LIBRARY and _in_build_image(text, self.compiled), contract_id)
+                           contract_id, self._documented(text) if of_library else None,
+                           self._copies(text) if of_library else ())
 
+    def _ground(self, use: AssumptionUse, text: ExternalAssumption | None) -> Ground:
+        """The heading under which a report shows an assumption.
 
-def _ground(use: AssumptionUse, text: ExternalAssumption | None, manifest: ModelManifest | None,
-            in_target: Collection[str]) -> Ground:
-    """The heading under which a report shows an assumption.
+        A function of the target that the models leave out is described instead of modeled. That is a gap
+        in the model of the reviewed code, so it is never shown as a library.
+        """
+        if use.support is AssumptionSupport.PROVED:
+            return Ground.PROVED
+        if self.manifest is not None and any(
+                body.outside is None and self._bundled(body.key) is None
+                for row in self.manifest.boundary_functions if use.assumption_id in row.assumption_ids
+                for body in row.bodies):
+            return Ground.DESCRIBED
+        of_library = text is not None and text.kind is AssumptionKind.LIBRARY_BEHAVIOR
+        if text is not None and of_library and any(
+                row.kind in (DependencyKind.LIBRARY, DependencyKind.FUNCTION_CLOSURE)
+                and self._in_target(row.subject) and self._bundled(row.subject) is None for row in text.describes):
+            return Ground.DESCRIBED
+        if use.support is AssumptionSupport.JUDGED:
+            return Ground.JUDGED
+        if of_library or (text is not None and text.guarantor is Guarantor.LIBRARY):
+            return Ground.LIBRARY
+        return Ground.OTHER
 
-    A function of the target that the models leave out is described instead of modeled. That is a gap
-    in the model of the reviewed code, so it is never shown as a library.
-    """
-    if use.support is AssumptionSupport.PROVED:
-        return Ground.PROVED
-    if manifest is not None and any(row.in_target and use.assumption_id in row.assumption_ids
-                                    for row in manifest.boundary_functions):
-        return Ground.DESCRIBED
-    if text is not None and text.kind is AssumptionKind.LIBRARY_BEHAVIOR and any(
-            row.kind in (DependencyKind.LIBRARY, DependencyKind.FUNCTION_CLOSURE) and row.subject in in_target
-            for row in text.describes):
-        return Ground.DESCRIBED
-    if use.support is AssumptionSupport.JUDGED:
-        return Ground.JUDGED
-    if text is not None and (text.kind is AssumptionKind.LIBRARY_BEHAVIOR or text.guarantor is Guarantor.LIBRARY):
-        return Ground.LIBRARY
-    return Ground.OTHER
+    def _in_target(self, key: str) -> bool:
+        return key in self.compiled and self.compiled[key].in_target
 
+    def _bundled(self, key: str) -> BundledLibrary | None:
+        """The library that a compiled function in the target's repository belongs to, if it is not its own code."""
+        row = self.compiled.get(key)
+        if row is None or self.contract is None or not row.in_target:
+            return None
+        return bundled_library(row.source_path, row.qualified_name, self.contract.bundled)
 
-def _in_build_image(text: ExternalAssumption | None, compiled: Collection[str]) -> bool:
-    """Whether the function is one the build links and does not compile."""
-    pins = [row for row in text.describes if row.kind is DependencyKind.LIBRARY] if text else []
-    return bool(pins) and all(row.subject not in compiled and row.sha256 is not None for row in pins)
+    def _documented(self, text: ExternalAssumption | None) -> str | None:
+        use = self.contract.library(text.library.library_id) if self.contract and text and text.library else None
+        return use.terms.title if use and use.terms else None
 
-
-def library_note(row: Reliance) -> str:
-    """Whether vulnerabilities are known for the library behind an assumption.
-
-    The records do not name the library or its version yet, so nothing can have been looked up. That
-    has to stay different from a lookup that found none.
-    """
-    return ("Known vulnerabilities not looked up: the analysed build links the system's copy." if row.from_build_image
-            else "Known vulnerabilities not looked up: the records do not name the library and its version.")
+    def _copies(self, text: ExternalAssumption | None) -> tuple[LibraryCopy, ...]:
+        """The code behind an assumption about a library. A function without a known origin gives an empty copy."""
+        found = []
+        for row in text.describes if text else ():
+            if row.kind is not DependencyKind.LIBRARY:
+                continue
+            compiled = self.compiled.get(row.subject)
+            if compiled is None:
+                found.append(self.linked.get(row.subject, LibraryCopy()) if row.sha256 else LibraryCopy())
+            elif compiled.outside:
+                found.append(LibraryCopy(headers=compiled.outside.name))
+            else:
+                found.append(LibraryCopy(self._bundled(row.subject)))
+        return tuple(dict.fromkeys(found)) or (LibraryCopy(),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +352,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
         "The failure cannot be stated", "No statement about the model says what the finding claims."),
     _R.STOP_NOT_ACCEPTED: ReasonText(
         "A stop would count as safe", "The statement would have accepted that the program stops, with no reason for it."),
+    _R.STACK_USE_NOT_MODELED: ReasonText(
+        "The models do not measure the stack",
+        "The finding is or may be about running out of stack space, and no proof here would notice that."),
     _R.DISPUTED_ASSUMPTION: ReasonText(
         "The finding disputes an assumption", "The statement takes for granted what the finding questions."),
     _R.ASSUMPTIONS_NOT_SATISFIABLE: ReasonText(
