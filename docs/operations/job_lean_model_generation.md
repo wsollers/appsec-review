@@ -30,6 +30,11 @@ An optimized build gets `-O0` after its own flags. The compiler follows the last
 arguments in the manifest show both levels. The assumption `model:front-end-ir` states that the
 shipped program does what the unoptimized code does.
 
+A build can compile one file more than once, for example for a server and for its test program. The job
+runs every such command. If they all give the same code, the file counts once, and the inventory is the
+same whichever command is kept. Otherwise the file counts as not compiled, and the gap names the options
+that differ.
+
 A function that cannot be translated stays in the manifest with its reason and does not fail the job.
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
 `fuel`. The manifest lists the parameters of each model.
@@ -44,16 +49,28 @@ Models of its callers rest on the assumption.
 For example, `inflate_frame_block` in `smoke-edge-codec` has a model because the contract has the
 assumption `external:uncompress`, which says what `uncompress` of zlib does.
 
+This is meant for bundled libraries and for thin wrappers around the operating system. For the project's own
+code it is a weaker result, because the assumption then stands in for code that could have been checked.
+Every decision that rests on such an assumption has to carry a label that says so.
+
 - `boundary_functions` in the manifest and in `summary.json` lists these functions. `source` is `contract`,
-  or `setting` for a function that only the setting of that name adds.
+  or `setting` for a function that only the setting of that name adds. `assumption_ids` are the assumptions
+  about it.
+- `bodies` in the same row has one entry for each compiled version of the function: its `key` in the
+  inventory, its file as `source_path`, and `outside`. `outside` is null when the file is in the target.
+  The job does not guess whether that file is the project's own or a bundled library. The path shows it.
 - An assumption cannot replace a function of the contract itself. The component then fails, and the gap
   names the function.
-- Sometimes a function has no model only because an assumption is missing. Its reason then ends with the
-  ID to add, such as `external:uncompress`. `missing_assumptions` in `summary.json` lists the same IDs.
+- Sometimes a function has no model only because of functions outside the contract. Its reason then names
+  them with their files and says where they belong. For `main` in `smoke-edge-main` that is `serve_once`,
+  which is part of the target and so belongs in this contract or in another one. `blocked_by` in
+  `summary.json` lists the same functions with their `bodies`.
+- A function without a compiled body never stops a model. The job writes an assumption about it.
 - A function that only its own file can call is never left out. A name that the build does not define has
   no body to leave out. It stays an ordinary outside function.
 
-A long linker name is shortened in the ID. Copy the ID from the reason or from `generated_assumptions`.
+A long linker name is shortened in the ID. To get that ID, name the function in the `boundary_functions`
+setting once and copy the ID from its row in the manifest.
 
 ## What is kept from an earlier round
 
@@ -136,7 +153,7 @@ folder name.
 `summary.json` has one row for each component. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the
 build contains more than once. The contract then has to say which `unit` it means. Its `not_modeled`
-lists the contract functions without a model, with the reason and any `missing_assumptions`.
+lists the contract functions without a model, with the reason and `blocked_by`.
 
 ## When something fails
 
@@ -145,8 +162,8 @@ full error.
 
 | Gap code | Cause | What to do |
 | --- | --- | --- |
-| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names assumptions, add them to the contract. |
-| `producer_failed` | A file did not compile, or was compiled several times with different arguments. | Fix the build. Until then nothing that rests on code can be kept. |
+| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
+| `producer_failed` | A file did not compile, or the build compiles it several times with different results. | Fix the build. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
 
@@ -163,7 +180,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L411) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L410) |
 
 ### Accepted input declarations
 

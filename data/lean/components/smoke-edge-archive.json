@@ -645,6 +645,27 @@
           "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
         }
       ]
+    },
+    {
+      "assumption_id": "external:execv",
+      "kind": "library_behavior",
+      "statement": "execv replaces the program of this process with another one. If that works, the call never comes back and nothing of this program runs any more. If not, it returns -1. The path has to be a zero-terminated string. This covers a list of five arguments, which have to be zero-terminated strings, and a null pointer after them. It changes no memory except errno. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the process handling of Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns or ends; requires terminated(arg1) ∧ terminated(ptr(arg2)) ∧ terminated(ptr(arg2 + 8)) ∧ terminated(ptr(arg2 + 16)) ∧ terminated(ptr(arg2 + 24)) ∧ terminated(ptr(arg2 + 32)) ∧ ptr(arg2 + 40) = null; ensures result.toInt = -1",
+      "origin": "model",
+      "source_refs": [
+        "src/archive.cpp verify_bundle_signature: argv, execv",
+        "exec(3) and execve(2), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "execv",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
     }
   ],
   "exclusions": [
