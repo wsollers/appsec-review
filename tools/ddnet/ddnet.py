@@ -42,6 +42,7 @@ REVIEW_JOBS = ("job_independent_review_club", "job_poc_generation", "job_lean_fi
 REVIEW_MODELS = r"(?m)^\[jobs\.job_inference_security_review\.settings\.models\.\w+\]$"
 HISTORY_JOB = "job_source_history_analysis"
 LEAN_JOB = "job_lean_model_generation"
+ESBMC_JOB = "job_esbmc_analysis"
 PUBLICATION_JOB = "job_review_data_indexing"
 
 
@@ -289,8 +290,8 @@ def load(name: str, *, lean: bool = False) -> Any:
         raise SystemExit(f"appsec_review was imported from {imported}")
     if not lean:
         return load_config(config_path(name), profile="dev", collection_only=True)
-    # A collection-only run admits no other job. This one starts the same jobs one by one instead.
-    config = load_config(config_path(name), profile="dev", cbmc=False, esbmc=False)
+    # A collection-only run admits neither Lean models nor ESBMC. This one starts its jobs one by one instead.
+    config = load_config(config_path(name), profile="dev", cbmc=False, esbmc=True)
     from appsec_review.jobs.job_review_intake.job import required_models
 
     if needed := required_models(json.loads(config.resolved_json))[0]:
@@ -311,15 +312,16 @@ def unavailable_images(resolved: Mapping[str, Any]) -> list[str]:
 
 
 def job_graph(config: Any) -> Mapping[str, Sequence[str]]:
-    """The jobs of a facts run, and Lean model generation where the configuration admits it."""
+    """The jobs of a facts run, or of a run that also generates Lean models and runs ESBMC."""
     if config.collection_only:
         return dict(config.collection_graph)
-    from appsec_review.config.collection import publication_prefix
-    from appsec_review.orchestration.topology import wave1_dependencies
+    from appsec_review.orchestration.topology import upstream_closure, wave1_dependencies
     from appsec_review.runtime import job_is_enabled
 
     enabled = wave1_dependencies({job_id for job_id in config.jobs if job_is_enabled(config, job_id)}) or {}
-    return {**publication_prefix(enabled, config.jobs), LEAN_JOB: enabled[LEAN_JOB]}
+    wanted = {LEAN_JOB, PUBLICATION_JOB}
+    return {job_id: enabled[job_id]
+            for job_id in wanted.union(*(upstream_closure(job_id, enabled, set(enabled)) for job_id in wanted))}
 
 
 def job_order(config: Any, lasts: Sequence[str]) -> list[str]:

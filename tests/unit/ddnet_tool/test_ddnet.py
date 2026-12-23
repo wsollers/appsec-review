@@ -88,32 +88,39 @@ def test_the_repository_configuration_still_accepts_every_override(ddnet, monkey
         assert f"tag = {json.dumps(ddnet.image_tag(name))}" in ddnet.config_text(name, document)
 
 
-def test_a_lean_run_has_every_facts_job_and_the_lean_job_but_no_review_and_no_model(ddnet, tmp_path, monkeypatch):
+@pytest.fixture
+def written(ddnet, tmp_path, monkeypatch):
+    """The path and text of the repository's own configuration for 20.2.1, ready to be loaded."""
     monkeypatch.setattr(ddnet, "ROOT", ROOT)
-    name, written = "20.2.1", tmp_path / "ddnet.toml"
-    text = ddnet.config_text(name, ddnet.snapshots())
-    monkeypatch.setattr(ddnet, "config_path", lambda _: written)
-    pins = tmp_path / "pins.toml"
+    path, pins, text = tmp_path / "ddnet.toml", tmp_path / "pins.toml", ddnet.config_text("20.2.1", ddnet.snapshots())
+    path.write_text(text)
     pins.write_text(Path(os.environ["APPSEC_REVIEW_HOST_PINS"]).read_text().replace(
-        "[images]\n", f'[images]\n"{ddnet.image_tag(name)}" = "sha256:{"0" * 64}"\n', 1))
+        "[images]\n", f'[images]\n"{ddnet.image_tag("20.2.1")}" = "sha256:{"0" * 64}"\n', 1))
+    monkeypatch.setattr(ddnet, "config_path", lambda _: path)
     monkeypatch.setattr(ddnet, "pins_path", lambda _: pins)
     for variable in ("APPSEC_REVIEW_HOST_PINS", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE"):
         monkeypatch.setenv(variable, "")  # so that what load() sets is undone
     monkeypatch.setattr(ddnet.sys, "path", [*ddnet.sys.path])
     monkeypatch.setattr(ddnet.sys, "dont_write_bytecode", True)
+    return path, text
 
-    written.write_text(text)
-    facts, lean = ddnet.load(name), ddnet.load(name, lean=True)
+
+def test_a_lean_run_adds_only_lean_models_and_esbmc_to_the_facts_jobs(ddnet, written):
+    facts, lean = ddnet.load("20.2.1"), ddnet.load("20.2.1", lean=True)
     order = ddnet.job_order(lean, (ddnet.LEAN_JOB, ddnet.PUBLICATION_JOB))
-    assert sorted(order) == sorted([*facts.collection_graph, ddnet.LEAN_JOB])
+    assert sorted(order) == sorted([*facts.collection_graph, ddnet.LEAN_JOB, ddnet.ESBMC_JOB])
     assert order.index("job_cpp_compiled_analysis") < order.index(ddnet.LEAN_JOB) < order.index("job_codeql_analysis")
-    assert not lean.collection_only and lean.job(ddnet.LEAN_JOB).settings["target"] == "ddnet"
+    assert order.index("job_codeql_analysis") < order.index(ddnet.ESBMC_JOB) < order.index(ddnet.PUBLICATION_JOB)
+    assert lean.job(ddnet.LEAN_JOB).settings["target"] == "ddnet"
 
+
+def test_a_lean_run_refuses_a_configuration_that_still_needs_a_model(ddnet, written):
+    path, text = written
     header = "[jobs.job_inference_security_review.settings.models.triage]\n"
     assert header + "enabled = false\n" in text
-    written.write_text(text.replace(header + "enabled = false\n", header))
+    path.write_text(text.replace(header + "enabled = false\n", header))
     with pytest.raises(SystemExit, match="would still use a model"):
-        ddnet.load(name, lean=True)
+        ddnet.load("20.2.1", lean=True)
 
 
 @pytest.mark.parametrize(("argv", "expected"), [
