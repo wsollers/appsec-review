@@ -322,14 +322,16 @@ def reads (x : Fp 64) : Ext := fun _ _ m => .ok (.fp 64 x) m
 example : WHOLE.statement := by
   intro e he m _
   refine ⟨0, ?_⟩
-  have h := he m trivial ⟨.fp 64 (.bits 0), m, rfl, _, rfl, by decide⟩
+  have h := he m trivial ⟨.fp 64 (.bits 0), m, rfl, _, rfl, show ¬ Fp.isNaN (.bits 0#64) = true by decide⟩
   simp only [WHOLE.Holds, WHOLE.outcome, Model.t.whole.run, Ext.fp, M.bind_apply, Ext.call]
   revert h
   cases e "strtod" [] m <;> intro h <;> try exact h.elim
   obtain ⟨_, r, rfl, hr⟩ := h
   have hr : r.isNaN = false := Bool.eq_false_iff.mpr hr
   simp [hr]
-example : WHOLE.Outside (reads (.bits 0x7ff0000000000000#64)) := fun _ _ _ => ⟨rfl, _, rfl, by decide⟩
+  trivial
+example : WHOLE.Outside (reads (.bits 0x7ff0000000000000#64)) := fun _ _ _ =>
+  ⟨rfl, _, rfl, show ¬ Fp.isNaN (.bits 0x7ff0000000000000#64) = true by decide⟩
 example : ¬ WHOLE.Answer0 {} (.ok (.fp 64 .nan) {}) ∧ ¬ WHOLE.Answer0 {} (.ok (.fp 64 (.bits 0x7ff8000000000000#64)) {}) :=
   ⟨fun ⟨_, _, h, n⟩ => by cases h; exact n rfl, fun ⟨_, _, h, n⟩ => by cases h; exact n (by decide)⟩
 example : UNSURE.Outside (reads .nan) := fun _ _ => ⟨rfl, _, rfl, trivial⟩
@@ -352,7 +354,7 @@ example : LINES.Answer0 between S (moves "next_line" [.ptr S] between) := ⟨rfl
 -- It may not touch a block that the string never owned, nor leave the string with one.
 example : ¬ LINES.Answer0 { between with dyn := between.dyn.push (letter true) } S
     (.ok .unit { between with dyn := between.dyn.push (letter false) }) := fun h =>
-  absurd (congrArg (fun m : Mem => m.dyn.map (·.live)) h.1) (by decide)
+  absurd (congrArg (fun m : Mem => m.dyn.toList.map (·.live)) h.1) (by decide)
 example : ¬ LINES.Returned0 { between with dyn := between.dyn.push (letter true) } S
     { between with dyn := #[holder 3, letter false, letter true, letter true] } := by decide
 

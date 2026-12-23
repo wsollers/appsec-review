@@ -365,7 +365,7 @@ example : NAMED.Allowed (table 99) (P 0) := by decide
 example : ¬ NAMED.Allowed (table 100) (P 0) := by decide
 example (m : Mem) (r : Ptr) (h : NAMED.Allowed m r) : (pointer' m r).isSome = true := by
   obtain ⟨_, _, _, ⟨⟨h, _⟩, _⟩, _⟩ := h
-  exact h
+  exact h.1
 example (m : Mem) (r : Ptr) (h : NAMED.Allowed1 m r) : (pointer' m r).isSome = true := by
   simp only [NAMED.Allowed1] at h
   exact h.1.1.1

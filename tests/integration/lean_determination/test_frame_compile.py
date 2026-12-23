@@ -400,8 +400,10 @@ theorem aside : ASIDE.statement := by
   cases e "log" [] m <;> intro h <;> try exact h.elim
   next _ a =>
   have hm : a = { variedBut' m a [] with calls := a.calls } := h.1
+  have hd : a.dyn = m.dyn := congrArg Mem.dyn hm
+  have hg : a.glob = (variedBut' m a []).glob := congrArg Mem.glob hm
   have ha : ({ a with calls := m.calls + 1 } : Mem).block? b = some o :=
-    (stays (x := { a with calls := m.calls + 1 }) hn (congrArg Mem.dyn hm) (congrArg Mem.glob hm)).trans hb
+    (stays (x := { a with calls := m.calls + 1 }) hn hd hg).trans hb
   simp only [M.pure_apply, load _ ha]
   show (v == v) = true
   simp
