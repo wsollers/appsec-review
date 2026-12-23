@@ -198,7 +198,10 @@ The job ends with gaps that name each claim that a failure or a limit left open.
   because of `tool_failure` and the job goes on.
 - **A fact is not proved:** The claims that rest on it are undecided because of
   `internal_fact_not_proved`. If `job_lean_fact_proof` published nothing at all although a claim needs a
-  fact, this job says so in a gap.
+  fact, this job says so in a gap. That is also what happens after that job crashed twice and the runtime
+  published placeholders for it. All other claims are decided as usual.
+- **Unproved facts were searched for with other settings:** The gap says that only running
+  `job_lean_fact_proof` again tries them with the current ones.
 - **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
   claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
   cut off because of `resource_limit`. The next run continues with both. The order in which claims get
@@ -228,6 +231,10 @@ the old attempt, but its model calls stay in the telemetry. A finished job is re
 settings and code stay the same. A repeated job does not prove the facts again, because they belong to
 `job_lean_fact_proof`.
 
+If you change the search settings of a run, for example the number of tries, this job uses the new values
+when it is repeated. The runtime does not repeat `job_lean_fact_proof` because of that. To try the unproved
+facts again too, restart from that job.
+
 A new run can keep decisions from an earlier round, as described under [Process](#process). Those come
 from the saved round that `job_lean_model_generation` names, not from an earlier attempt.
 
@@ -244,7 +251,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L142) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L143) |
 
 ### Accepted input declarations
 

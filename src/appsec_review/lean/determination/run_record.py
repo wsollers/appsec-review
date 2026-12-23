@@ -36,10 +36,11 @@ from .inventory import SnapshotInventory
 from .model import FunctionCorrespondence
 from .proposition import FrozenProposition
 from .result import DeterminationResult
+from .reuse import UNFINISHED
 from .rounds import ClaimMove, RoundItem, add_cost, check_followed, read_moves, total_cost
 from .shared import shared_problems
 from .statement_check import StatementCheck
-from .vocabulary import ItemKind, MoveReason, Outcome, UndecidedReason
+from .vocabulary import ItemKind, MoveReason, Outcome
 
 RUN_RECORD_SCHEMA = "appsec-review/lean-run-record/1"
 RUN_NAME = "run.json"
@@ -47,8 +48,6 @@ RUN_NAME = "run.json"
 _LIMIT = 1_000_000
 _FINISHED = frozenset({ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED,
                        ProducerStatus.NOT_APPLICABLE})
-_UNFINISHED = frozenset({
-    UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK, UndecidedReason.NOT_REACHED})
 _LISTS = ("inventories", "results", "propositions", "statement_checks", "fact_statements", "fact_proofs",
           "kept_inventories", "kept_correspondences", "kept_results")
 
@@ -334,7 +333,7 @@ def run_cost(rounds: Iterable[SavedRound], items: Iterable[RoundItem], jobs: Ite
 def is_complete(without_round: Iterable[ContractWithoutRound], jobs: Iterable[JobState],
                 results: Iterable[DeterminationResult]) -> bool:
     return (not tuple(without_round) and all(row.finished for row in jobs)
-            and not any(row.undecided_reason in _UNFINISHED for row in results))
+            and not any(row.undecided_reason in UNFINISHED for row in results))
 
 
 def move_reason(origin: str | None, destination: str | None, *, saved: Iterable[str], contracts: Iterable[str],
