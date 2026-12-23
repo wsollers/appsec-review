@@ -57,6 +57,26 @@ def test_calls_with_other_arguments_get_the_same_statement_under_their_own_id(ud
         replace(log, assumption_id="external:log/0123456789")]
 
 
+def test_a_function_that_a_library_file_describes_gets_no_row_of_its_own(udp_model):
+    config = {"libraries": ["glibc-2.39"], "outside": [{"symbol": "fflush", "library": True, "lean": "returns"}]}
+    udp_model.read_libraries(config)
+    calls = {"fwrite": {"i64 (ptr, i64, i64, ptr)"}, "fflush": {"i32 (ptr)"}}
+    d = SimpleNamespace(config=config, functions=[], outside_types=lambda functions: calls, externals=lambda f: set(calls),
+                        members=SimpleNamespace(value=str))
+    writer = udp_model.ContractWriter(d, {"id": "log"})
+    writer.functions = ["a function"]
+
+    assert [row["id"] for row in writer.outside()] == ["external:fflush"]
+    assert [row["library_id"] for row in writer.libraries()] == ["glibc-2.39"]
+    del calls["fwrite"]
+    assert writer.libraries() == []
+
+
+def test_a_row_for_a_function_that_a_library_file_describes_stops_the_tool(udp_model):
+    with pytest.raises(SystemExit, match="fwrite"):
+        udp_model.read_libraries({"libraries": ["glibc-2.39"], "outside": [{"symbol": "fwrite"}, {"symbol": "fflush"}]})
+
+
 def method(name: str, size: int) -> SimpleNamespace:
     pointer = SimpleNamespace(name="this", attrs={"dereferenceable": size, "align": 8})
     return SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name + str(size)),

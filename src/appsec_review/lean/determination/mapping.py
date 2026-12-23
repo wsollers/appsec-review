@@ -402,7 +402,7 @@ def _says_set(term: Term, ways: set[str], also: Callable[[Term], bool]) -> bool:
 
 def _is_handed_on(place: Term, ways: set[str]) -> bool:
     *_, start = reached_through(place)
-    return start.op == "result" or start.name in ways
+    return start.op == "result" or show(start) in ways
 
 
 def _excuses(row: Term, sign: str, what: Term, ways: set[str]) -> bool:
