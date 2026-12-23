@@ -1,0 +1,678 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-staging",
+  "title": "Smoke C++ edge daemon: the STAGE command, which collects text in a block",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.BlockStager.-BlockStager:9033f1e76b",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::BlockStager::~BlockStager",
+      "linkage_name": "_ZN12_GLOBAL__N_111BlockStagerD2Ev",
+      "unit": "src/staging.cpp",
+      "source_path": "src/staging.cpp",
+      "start_line": 14,
+      "end_line": 14,
+      "preconditions": [
+        {
+          "precondition_id": "stager-variable",
+          "statement": "this points to 32 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stager-variable"
+          ]
+        },
+        {
+          "precondition_id": "stager-block",
+          "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "assumption_ids": [
+            "stager-block"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.BlockStager.BlockStager:f7b0a7b2cf",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::BlockStager::BlockStager",
+      "linkage_name": "_ZN12_GLOBAL__N_111BlockStagerC2Ev",
+      "unit": "src/staging.cpp",
+      "source_path": "src/staging.cpp",
+      "start_line": 13,
+      "end_line": 29,
+      "preconditions": [
+        {
+          "precondition_id": "stager-variable",
+          "statement": "this points to 32 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stager-variable"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.BlockStager.append:694d87f7d6",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::BlockStager::append",
+      "linkage_name": "_ZN12_GLOBAL__N_111BlockStager6appendESt17basic_string_viewIcSt11char_traitsIcEE",
+      "unit": "src/staging.cpp",
+      "source_path": "src/staging.cpp",
+      "start_line": 43,
+      "end_line": 51,
+      "preconditions": [
+        {
+          "precondition_id": "stager-variable",
+          "statement": "this points to 32 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stager-variable"
+          ]
+        },
+        {
+          "precondition_id": "stager-block",
+          "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "assumption_ids": [
+            "stager-block"
+          ]
+        },
+        {
+          "precondition_id": "put-text",
+          "statement": "The text is empty or a range of at most 1013 set bytes apart from the stager.",
+          "lean_expr": "text_coerce0.toNat = 0 ∨ (text_coerce0.toNat ≤ 1013 ∧ plain(text_coerce1, text_coerce0.toNat) ∧ separate(text_coerce1, text_coerce0.toNat, this_, 32))",
+          "assumption_ids": [
+            "put-text"
+          ]
+        },
+        {
+          "precondition_id": "put-text-apart",
+          "statement": "The text does not overlap the block of the stager.",
+          "lean_expr": "text_coerce0.toNat = 0 ∨ ptr(this_) = null ∨ separate(text_coerce1, text_coerce0.toNat, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16))",
+          "assumption_ids": [
+            "put-text-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.BlockStager.open:bb848c792f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::BlockStager::open",
+      "linkage_name": "_ZN12_GLOBAL__N_111BlockStager4openEl",
+      "unit": "src/staging.cpp",
+      "source_path": "src/staging.cpp",
+      "start_line": 32,
+      "end_line": 41,
+      "preconditions": [
+        {
+          "precondition_id": "stager-variable",
+          "statement": "this points to 32 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stager-variable"
+          ]
+        },
+        {
+          "precondition_id": "stager-block",
+          "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "assumption_ids": [
+            "stager-block"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.BlockStager.rewind:7b25b92889",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::BlockStager::rewind",
+      "linkage_name": "_ZN12_GLOBAL__N_111BlockStager6rewindEl",
+      "unit": "src/staging.cpp",
+      "source_path": "src/staging.cpp",
+      "start_line": 53,
+      "end_line": 60,
+      "preconditions": [
+        {
+          "precondition_id": "stager-variable",
+          "statement": "this points to 32 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stager-variable"
+          ]
+        },
+        {
+          "precondition_id": "stager-block",
+          "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "assumption_ids": [
+            "stager-block"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.BlockStager.room:a3433f832f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::BlockStager::room",
+      "linkage_name": "_ZNK12_GLOBAL__N_111BlockStager4roomEv",
+      "unit": "src/staging.cpp",
+      "source_path": "src/staging.cpp",
+      "start_line": 23,
+      "end_line": 23,
+      "preconditions": [
+        {
+          "precondition_id": "stager-variable",
+          "statement": "this points to 32 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stager-variable"
+          ]
+        },
+        {
+          "precondition_id": "stager-block",
+          "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "assumption_ids": [
+            "stager-block"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.BlockStager.seal:b074c8866d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::BlockStager::seal",
+      "linkage_name": "_ZN12_GLOBAL__N_111BlockStager4sealEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "src/staging.cpp",
+      "source_path": "src/staging.cpp",
+      "start_line": 62,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "stager-variable",
+          "statement": "this points to 32 bytes of live, aligned memory.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "stager-variable"
+          ]
+        },
+        {
+          "precondition_id": "stager-block",
+          "statement": "The stager is sealed and has no block and no room, or it is open and its cursor and room_ describe a block from new[] that it owns.",
+          "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+          "assumption_ids": [
+            "stager-block"
+          ]
+        },
+        {
+          "precondition_id": "sealed-text",
+          "statement": "out is a live std::string that does not overlap the stager.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ separate(out, 32, this_, 32) ∧ plain(ptr(out), u64(out + 8) + 1) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ u64(out + 8) ≤ u64(out + 16) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 32)))",
+          "assumption_ids": [
+            "sealed-text"
+          ]
+        },
+        {
+          "precondition_id": "sealed-text-apart",
+          "statement": "Neither out nor its text overlaps the block of the stager.",
+          "lean_expr": "ptr(this_) = null ∨ (separate(out, 32, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ (ptr(out) = out + 16 ∨ separate(ptr(out), u64(out + 16) + 1, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16))))",
+          "assumption_ids": [
+            "sealed-text-apart"
+          ]
+        },
+        {
+          "precondition_id": "sealed-length",
+          "statement": "out holds at most 1017 bytes.",
+          "lean_expr": "u64(out + 8) ≤ 1017",
+          "assumption_ids": [
+            "sealed-length"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "run_stage_script:ed02408d55",
+      "role": "entry",
+      "qualified_name": "run_stage_script",
+      "linkage_name": "_Z16run_stage_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "src/staging.cpp",
+      "start_line": 77,
+      "end_line": 97,
+      "preconditions": [
+        {
+          "precondition_id": "command-text",
+          "statement": "script is a zero-terminated text of at most 1017 bytes, chosen by the client.",
+          "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1017",
+          "assumption_ids": [
+            "command-text"
+          ]
+        },
+        {
+          "precondition_id": "answer-text",
+          "statement": "out is an empty std::string that does not overlap script.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+          "assumption_ids": [
+            "answer-text"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "stager-variable",
+      "kind": "caller_obligation",
+      "statement": "this points to 32 bytes of live, aligned memory. The only BlockStager is the local variable stager of run_stage_script, which is constructed first and destroyed last.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_stage_script, which owns the variable",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp run_stage_script: BlockStager stager"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager4openEl@src/staging.cpp",
+          "sha256": "55dac64de3e3026a95663b0840e7efd8b5d2f18fb75f1abbab566a2af05edbb7"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager4sealEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/staging.cpp",
+          "sha256": "bc3aededae32da7c495acf540c5c96caeb4229a10536c3ba2f1f9b6735bee9d4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager6appendESt17basic_string_viewIcSt11char_traitsIcEE@src/staging.cpp",
+          "sha256": "fc98541336ff4b9d794e144294b8f2d542bbc5ca01ffdc71aec083bfc88e9dff"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager6rewindEl@src/staging.cpp",
+          "sha256": "f3de03cea8fb087849cde69c75fe82bf3e17067dec8b71b16ee32d01b5026839"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStagerC2Ev@src/staging.cpp",
+          "sha256": "dddc39bc7df205360ff9f18b9f9b7fde76a9987d5de07aba44e7414f0d4c3ed5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStagerD2Ev@src/staging.cpp",
+          "sha256": "59ae63ec18a42092dbc600ecef601493c2eae3ce79807499149ee53bd2c8c440"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_111BlockStager4roomEv@src/staging.cpp",
+          "sha256": "807bbf30c0825aa232dd10f54ce2a23b9cc70191b31ec23da0ab4e2695bc4931"
+        }
+      ]
+    },
+    {
+      "assumption_id": "stager-block",
+      "kind": "data_invariant",
+      "statement": "A BlockStager is sealed or open. Sealed, it has no block and no room. Open, it owns a block from new[] of at most 512 bytes apart from itself, its cursor points into the block, the bytes before the cursor are set, and at least as many bytes as room_ says follow the cursor. The constructor makes a sealed one. open, append, rewind and seal have to keep this. open and seal change the fields one after the other, so it does not hold in the middle of them, and no other function runs then. The destructor gives the block back and ends it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of BlockStager, whose fields are private",
+      "formal_role": "hypothesis",
+      "lean_expr": "(u8(this_ + 24) = 1 ∧ ptr(this_) = null ∧ u64(this_ + 16) = 0) ∨ (u8(this_ + 24) = 0 ∧ from_new_array(ptr(this_)) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16) ≤ 512 ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16), this_, 32))",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp class BlockStager"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager4openEl@src/staging.cpp",
+          "sha256": "fb8710187ff87ca935b11b8b804752181a6f618c83358915391b77a4f9813a9b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager4sealEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/staging.cpp",
+          "sha256": "801ab44555e24f07a615f5e6c14b5263feb07cdfb88b014eec283e704ea951d2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager6appendESt17basic_string_viewIcSt11char_traitsIcEE@src/staging.cpp",
+          "sha256": "949074d3940f9a966c3d7f7d1bee954b42e99e4c27fa614377776b6a1fd74943"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager6rewindEl@src/staging.cpp",
+          "sha256": "3d589fcdfedfcd0262bc5a8d7322f923b9140d35811f3c95cecd52d74dfba957"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111BlockStagerC2Ev@src/staging.cpp",
+          "sha256": "999e2f72a06fbba54205158613d71b23e809c2caa912104b21d3b94bf3e414cb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111BlockStagerD2Ev@src/staging.cpp",
+          "sha256": "a2656d52829020e61ab4b3a1b4a4a4263daa79fe67b2557d2a281ac4e898a2b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111BlockStager4roomEv@src/staging.cpp",
+          "sha256": "30e5ab4ce41ac62c2deefddf78f7eea24953675168cbfaea9548219c4d6c8fc6"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::BlockStager"
+        ],
+        "established_by": [
+          "anonymous-namespace-.BlockStager.BlockStager:f7b0a7b2cf"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.BlockStager.open:bb848c792f",
+          "anonymous-namespace-.BlockStager.append:694d87f7d6",
+          "anonymous-namespace-.BlockStager.rewind:7b25b92889",
+          "anonymous-namespace-.BlockStager.seal:b074c8866d",
+          "anonymous-namespace-.BlockStager.room:a3433f832f"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.BlockStager.-BlockStager:9033f1e76b"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "put-text",
+      "kind": "caller_obligation",
+      "statement": "The text is empty, or it is a range of at most 1013 set bytes that does not overlap the stager. run_stage_script passes the argument that next_script_op has just stored in its local ScriptOp. That is empty or a range inside the script, which has at most 1017 bytes, and put: takes 4 of them. The client chooses the bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_stage_script, which passes the argument from next_script_op",
+      "formal_role": "hypothesis",
+      "lean_expr": "text_coerce0.toNat = 0 ∨ (text_coerce0.toNat ≤ 1013 ∧ plain(text_coerce1, text_coerce0.toNat) ∧ separate(text_coerce1, text_coerce0.toNat, this_, 32))",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp run_stage_script: stager.append(op.arg)",
+        "src/script.cpp next_script_op"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z14next_script_opPPKcP8ScriptOp",
+          "sha256": "b1f58c76facec0187ae0bc58fb43cba745171da99b9f387187d1b52c82197952"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager6appendESt17basic_string_viewIcSt11char_traitsIcEE@src/staging.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "put-text-apart",
+      "kind": "caller_obligation",
+      "statement": "The text does not overlap the block of the stager. The text lies in the static request line of serve_once, and the block comes from new[].",
+      "guarantor": "caller",
+      "guarantor_detail": "run_stage_script, which passes a range of the request line",
+      "formal_role": "hypothesis",
+      "lean_expr": "text_coerce0.toNat = 0 ∨ ptr(this_) = null ∨ separate(text_coerce1, text_coerce0.toNat, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16))",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp run_stage_script: stager.append(op.arg)",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager6appendESt17basic_string_viewIcSt11char_traitsIcEE@src/staging.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sealed-text",
+      "kind": "caller_obligation",
+      "statement": "out is a live std::string that does not overlap the stager. run_stage_script passes its local variable sealed. A live std::string has its text and a zero after it either inside itself, with at most 15 bytes, or in a block from new with at least that much room.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_stage_script, which passes its local variable sealed, and the C++ library, which keeps the string valid",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ separate(out, 32, this_, 32) ∧ plain(ptr(out), u64(out + 8) + 1) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ u64(out + 8) ≤ u64(out + 16) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, this_, 32)))",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp run_stage_script: stager.seal(&sealed)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager4sealEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/staging.cpp",
+          "sha256": "bc3aededae32da7c495acf540c5c96caeb4229a10536c3ba2f1f9b6735bee9d4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sealed-text-apart",
+      "kind": "caller_obligation",
+      "statement": "Neither out nor its text overlaps the block of the stager. out is a local variable of run_stage_script, its text lies inside it or in a block of its own from new, and the stager has its block from new[].",
+      "guarantor": "caller",
+      "guarantor_detail": "run_stage_script, which passes its local variable sealed",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ (separate(out, 32, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16)) ∧ (ptr(out) = out + 16 ∨ separate(ptr(out), u64(out + 16) + 1, ptr(this_), distance(ptr(this_), ptr(this_ + 8)) + u64(this_ + 16))))",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp run_stage_script: stager.seal(&sealed)"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager4sealEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/staging.cpp",
+          "sha256": "bc3aededae32da7c495acf540c5c96caeb4229a10536c3ba2f1f9b6735bee9d4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sealed-length",
+      "kind": "caller_obligation",
+      "statement": "out holds at most 1017 bytes. run_stage_script starts with an empty string and passes it only to seal. Every byte that seal adds from the block came from the argument of a put, and every line end stands for one seal, so the string never gets longer than the script, which has at most 1017 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_stage_script, which makes the calls the script asks for",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(out + 8) ≤ 1017",
+      "origin": "model",
+      "source_refs": [
+        "src/staging.cpp run_stage_script",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_111BlockStager4sealEPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@src/staging.cpp",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "command-text",
+      "kind": "caller_obligation",
+      "statement": "script is a zero-terminated text of at most 1017 bytes. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word STAGE and the space after it take 6. handle_studio_request, the only caller, passes the rest of the line without the line end. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, handle_request, which passes part of it, and handle_studio_request, which cuts off the line end and calls the function",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(script) ∧ strlen(script) ≤ 1017",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_stage_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "answer-text",
+      "kind": "caller_obligation",
+      "statement": "out is an empty std::string that does not overlap script. handle_studio_request passes a local variable that it has just constructed, and the text lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_studio_request, which passes its local variable out",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ ptr(out) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ separate(out, 32, script, strlen(script) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/studio.cpp handle_studio_request: std::string out",
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "1aed7c3c3e1b954116d19bb01d0dc7a835ad15a77eda2f7559825a219880949b"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z16run_stage_scriptPKcPNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:strcspn",
+      "kind": "library_behavior",
+      "statement": "strcspn counts the bytes at the start of a zero-terminated string that do not occur in the second one, which has to be zero-terminated too. The count is at most the length of the string. If the second string is a single character, the byte after the counted ones is that character or the zero byte. It changes no memory. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures result.toNat ≤ strlen(arg1) ∧ (u8(arg2) = 0 ∨ u8(arg2 + 1) ≠ 0 ∨ u8(arg1 + result.toNat) = 0 ∨ u8(arg1 + result.toNat) = u8(arg2))",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: strcspn"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "strcspn",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:__isoc23_strtol",
+      "kind": "library_behavior",
+      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. It changes nothing else except errno. The program reads errno only through __errno_location, and the assumption about that function covers the change. This covers calls with base 10 and an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8); changes arg2, 8; ensures 0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0)",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: strtol"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "__isoc23_strtol",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:memchr",
+      "kind": "library_behavior",
+      "statement": "memchr looks for the byte arg2 among the arg3 bytes at arg1, which have to be set. It returns the address of the first one, or null if there is none. It changes no memory. The formal text covers byte values from 0 to 255 and does not say that null means there is none. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires initialized(arg1, arg3.toNat) ∧ arg2.toNat ≤ 255; ensures result = null ∨ (0 ≤ distance(arg1, result) ∧ distance(arg1, result) < arg3.toNat ∧ u8(result) = arg2.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: std::string_view::find"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "memchr",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZSt24__throw_out_of_range_fmtPKcz",
+      "kind": "library_behavior",
+      "statement": "std::__throw_out_of_range_fmt always throws a std::out_of_range, or a std::bad_alloc if memory has run out, and never returns. No clause can say that a call never returns, so the formal text allows both. The call takes a format text, the name of the function that failed and two numbers. std::string_view::substr makes it only if the position is behind the end.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C++ library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns or throws; requires terminated(arg1) ∧ terminated(arg2); creates",
+      "origin": "model",
+      "source_refs": [
+        "src/script.cpp next_script_op: std::string_view::substr"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZSt24__throw_out_of_range_fmtPKcz",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "cpp-library",
+      "analysed": "The C++ library of GCC in the image the program is built in. Its std::string takes 32 bytes: the address of the text, its length, and then the size of a block from new or a text of at most 15 bytes itself. Its std::string_view is a length followed by a pointer.",
+      "deployed": "Not known: nothing in the repository names the C++ library that the daemon is built with. Another one can lay them out in another way.",
+      "assumptions": [
+        "sealed-text",
+        "answer-text",
+        "put-text"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}
