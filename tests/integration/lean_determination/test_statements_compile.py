@@ -213,6 +213,14 @@ STATEMENTS = {
                    f"¬every(i, 4, {row(5, 0)})").statement(NO_UB),
     "GRID": reader("every(i, 3, every(j, 2, u8(r + 2 * i + j) = i + j))").statement(NO_UB),
     "HUGE": reader("every(i, 128, every(j, 16, u8(r + 16 * i + j) = 1))").statement(NO_UB),
+    "SUMIF": reader("total(i, 3, u8(r + 1 + 2 * i) if i < u8(r)) ≤ 300").statement(NO_UB),
+    "SUMSUM": reader("every(i, 2, total(j, 3, i8(r + 3 * i + j)) = i - 1)",
+                     "total(i, 2, total(j, 3, u8(r + 3 * i + j) if i ≤ j)) < 600").statement(NO_UB),
+    "SUMMANY": reader("total(i, 256, u8(r + i)) ≤ 256").statement(NO_UB),
+    "SUMLONG": reader(f"every(i, 4, {row(0, 1)})", f"every(i, 4, {row(10, 1)})", f"every(i, 4, {row(5, 0)})",
+                      "total(i, 4, u8(r + 20 * i) if u8(r + 20 * i + 1) = 0 ∧ i > 0) = 1").statement(NO_UB),
+    "SUMMED": Scene.of(*NEEDS, model="Model.t.checked").statement(
+        ensures("result.toInt ≥ 0 → total(i, 2, u8(out + i) if i < result.toNat) = old(total(i, 2, u8(p + 2 + i)))")),
     "ENDSNOT": ASSERTS.statement(NO_UB),
     "ENDS": ASSERTS.statement(STOPS),
     "ENDSTOO": ASSERTS.statement(replace(STOPS, may_throw=True)),
@@ -378,6 +386,27 @@ example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2]]) (P 0) := by decide
 example (m : Mem) (r : Ptr) (h : HUGE.Allowed m r) :
     ((HUGE.number' m (HUGE.moved' (HUGE.moved' r (16 * (127 : Nat))) (15 : Nat)) 1).getD 0 : Int) = 1 :=
   h.2.2.2 127 (by decide) 15 (by decide)
+
+-- A sum is exact, counts only what its condition selects, and needs only those numbers.
+example : SUMIF.Allowed (mem [bytes [2, 150, 0, 150, 0]]) (P 0) := by decide
+example : ¬ SUMIF.Allowed (mem [bytes [2, 150, 0, 151, 0]]) (P 0) := by decide
+example : ¬ SUMIF.Allowed (mem [bytes [3, 1, 0, 1, 0]]) (P 0) := by decide
+example : SUMIF.Allowed (mem [bytes [3, 100, 9, 100, 9, 100]]) (P 0) := by decide
+example : ¬ SUMIF.Allowed (mem [bytes [3, 255, 0, 255, 0, 255]]) (P 0) := by decide
+example : SUMIF.Allowed (mem [bytes [0]]) (P 0) := by decide
+example : ¬ SUMIF.Allowed (mem [bytes []]) (P 0) := by decide
+example : SUMSUM.Allowed (mem [bytes [255, 0, 0, 127, 128, 1]]) (P 0) := by decide
+example : ¬ SUMSUM.Allowed (mem [bytes [255, 0, 0, 127, 128, 2]]) (P 0) := by decide
+example : ¬ SUMSUM.Allowed (mem [bytes [255, 0, 0, 127, 128]]) (P 0) := by decide
+example : ¬ SUMSUM.Allowed (mem [bytes [200, 200, 111, 2, 255, 255]]) (P 0) := by decide
+example : SUMLONG.Allowed (mem [bytes (List.replicate 60 0 ++ [1] ++ List.replicate 19 0)]) (P 0) := by decide
+example : ¬ SUMLONG.Allowed (mem [bytes (List.replicate 60 0 ++ [1, 1] ++ List.replicate 18 0)]) (P 0) := by decide
+example : SUMMED.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+example (m : Mem) (r : Ptr) (h : SUMIF.Allowed m r) (one : (SUMIF.number' m r 1).getD 0 = 1) :
+    ((SUMIF.number' m (SUMIF.moved' (SUMIF.moved' r 1) 0) 1).getD 0 : Int) ≤ 300 := by
+  simpa [SUMIF.total', one] using h.2.2.2
+example (m : Mem) (r : Ptr) (h : SUMMANY.Allowed m r) :
+    SUMMANY.total' 256 (fun i => ((SUMMANY.number' m (SUMMANY.moved' r i) 1).getD 0 : Int)) ≤ 256 := h.2.2.2
 
 -- Its negation needs one index, and each of them can be the one that matters.
 example : ANY.Holds 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide

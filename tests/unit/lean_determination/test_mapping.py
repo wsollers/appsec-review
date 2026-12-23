@@ -83,11 +83,15 @@ EXACT = "count.toNat * each.toNat"
     ("CWE-190", f"result.toNat = {EXACT} ∨ result.toNat ≤ {EXACT}", False),
     ("CWE-190", f"(count.toNat < 9 → result.toNat = 0) ∧ result.toNat = {EXACT}", True),
     ("CWE-190", "result.toNat ≥ count.toNat - each.toNat", False),
+    ("CWE-190", "result.toNat = total(i, 4, count.toNat * i if i < each.toNat)", True),
+    ("CWE-190", "result.toNat = total(i, 4, count.toNat * i if i < result.toNat)", False),
+    ("CWE-190", "result.toNat ≥ total(i, 4, count.toNat - i)", False),
     ("CWE-191", "result.toNat ≤ count.toNat - each.toNat", True),
     ("CWE-191", "result.toNat ≥ count.toNat - each.toNat", False),
     ("CWE-197", f"result.toNat ≥ {EXACT}", False),
 ], ids=["equal", "at-least", "turned", "conditional", "at-most", "constant", "error-code", "input-way-out",
-        "input-condition", "weaker-way-out", "one-exact-part", "negative", "underflow", "underflow-at-least",
+        "input-condition", "weaker-way-out", "one-exact-part", "negative", "sum", "sum-chosen-by-the-result", "negative-sum",
+        "underflow", "underflow-at-least",
         "truncation-at-least"])
 def test_wraparound_needs_a_property_that_a_wrapped_value_breaks(rule: str, text: str, honest: bool) -> None:
     """A wrapped product is smaller than the exact one, so "at most the exact product" would hide it."""
