@@ -73,6 +73,24 @@ def constructed_class(qualified_name: str) -> str | None:
 
 
 @dataclass(frozen=True, slots=True)
+class FactWording:
+    """The same fact about the same object, written with what one function calls it.
+
+    ``session = null`` becomes ``result = null`` for the function that returns the session.
+    """
+
+    function_id: str
+    lean_expr: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> FactWording:
+        read = Fields(raw, where)
+        result = cls(read.identifier("function_id"), read.text("lean_expr"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class FactKeepers:
     """The functions that decide whether a fact about an object holds between calls.
 
@@ -82,20 +100,29 @@ class FactKeepers:
     unusable until an establishing function has run. ``classes`` are the qualified names of the
     classes whose members can reach the object, so that a member missing from the lists is noticed.
     A fact that no function in the contract establishes stays unproved.
+
+    ``wordings`` has an entry for each function whose parameters do not name the object as the fact's
+    own expression does. The independent check has to agree that both say the same.
     """
 
     classes: tuple[str, ...]
     established_by: tuple[str, ...]
     kept_by: tuple[str, ...]
     ended_by: tuple[str, ...]
+    wordings: tuple[FactWording, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FactKeepers:
         read = Fields(raw, where)
         result = cls(read.scalars("classes", "text", limit=64),
                      read.scalars("established_by", "identifier"),
-                     read.scalars("kept_by", "identifier"), read.scalars("ended_by", "identifier"))
+                     read.scalars("kept_by", "identifier"), read.scalars("ended_by", "identifier"),
+                     read.items("wordings", FactWording.from_mapping))
         read.done()
+        unknown = sorted(unique_by(result.wordings, lambda row: row.function_id, f"{where}.wordings").keys()
+                         - set(result.listed))
+        if unknown:
+            raise ValueError(f"{where} words the fact for {unknown}, which it does not list")
         if len(set(result.listed)) != len(result.listed):
             raise ValueError(f"{where} lists a function twice")
         return result
@@ -103,6 +130,9 @@ class FactKeepers:
     @property
     def listed(self) -> tuple[str, ...]:
         return (*self.established_by, *self.kept_by, *self.ended_by)
+
+    def wording(self, function_id: str) -> str | None:
+        return next((row.lean_expr for row in self.wordings if row.function_id == function_id), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,7 +363,8 @@ def _check_facts(functions: Mapping[str, ContractFunction], assumptions: Mapping
             continue
         unknown = sorted(set(fact.keepers.listed) - functions.keys())
         if unknown:
-            raise ValueError(f"contract assumption {name} names unknown functions {unknown}")
+            raise ValueError(f"contract assumption {name} names {unknown}, which are not functions of this contract. "
+                             "A fact that another contract's functions keep cannot be stated here yet")
         for item in (*fact.keepers.established_by, *fact.keepers.ended_by):
             owner = constructed_class(functions[item].qualified_name)
             if owner is not None and owner not in fact.keepers.classes:
@@ -359,11 +390,16 @@ def _check_precondition(function: ContractFunction, row: Precondition,
                or item.formal_role is not FormalRole.HYPOTHESIS for item in named):
             raise ValueError(f"{where} is confirms_only, so only the caller can be accountable for it")
         return
-    facts = [item for item in named if item.internal]
-    if facts and (len(facts) > 1 or facts[0].lean_expr != row.lean_expr or any(
-            item.formal_role is not FormalRole.AMBIENT for item in named if item is not facts[0])):
+    facts = [item for item in named if item.keepers is not None]
+    if not facts:
+        return
+    keepers = facts[0].keepers
+    if len(facts) > 1 or (keepers.wording(function.function_id) or facts[0].lean_expr) != row.lean_expr or any(
+            item.formal_role is not FormalRole.AMBIENT for item in named if item is not facts[0]):
         raise ValueError(f"{where} must have exactly the expression of the one data_invariant it names, and "
                          "every other assumption it names must be ambient")
+    if function.function_id not in keepers.listed:
+        raise ValueError(f"{where} needs {facts[0].assumption_id}, so its keepers must list {function.function_id}")
 
 
 @dataclass(frozen=True, slots=True)

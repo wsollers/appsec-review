@@ -824,7 +824,8 @@ class ContractWriter:
         if "state" not in item:
             return None
         classes = sorted({name.rpartition(".")[0] for name in item["state"]} | {*item.get("classes", ())})
-        rows: dict[str, list[str]] = {"classes": classes, "established_by": [], "kept_by": [], "ended_by": []}
+        rows: dict[str, list[str]] = {"classes": classes, "established_by": [], "kept_by": [], "ended_by": [],
+                                     "wordings": []}
         for f in self.functions:
             name = str(f.row.qualified_name)
             if split_name(name)[0] in classes:

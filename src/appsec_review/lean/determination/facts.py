@@ -12,9 +12,9 @@ When all of these are proved, the fact holds between any two calls: some establi
 it true, and no function that ran since broke it. Functions may use other facts on entry, because
 all facts are established and kept together, one call after the other.
 
-This leaves two things to the independent check of the assumption: whether anything other than
-these functions can change what the fact speaks of, and whether the object is never used after an
-ending function. ``fact_needs`` finds by itself every member of the named classes that is in none of
+This leaves three things to the independent check of the assumption: whether anything other than
+these functions can change what the fact speaks of, whether the object is never used after an
+ending function, and whether each wording for one function says the same as the fact. ``fact_needs`` finds by itself every member of the named classes that is in none of
 the lists.
 """
 from __future__ import annotations
@@ -171,7 +171,8 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
     if function is None or scoped is None:
         raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE, f"{function_id} is not in the contract and its model")
     entry = part is FactPart.KEPT and not any(fact.assumption_id in row.assumption_ids for row in scoped.required)
-    extra = (Precondition(fact.assumption_id, fact.statement, fact.lean_expr, (fact.assumption_id,)),) if entry else ()
+    extra = (Precondition(fact.assumption_id, fact.statement, fact.keepers.wording(function_id) or fact.lean_expr,
+                          (fact.assumption_id,)),) if entry else ()
     question = fact_question(fact, function, contract, manifest, extra)
     used = tuple(sorted({*used_assumptions(function_id, contract, manifest),
                          *(item for row in extra for item in row.assumption_ids)}))

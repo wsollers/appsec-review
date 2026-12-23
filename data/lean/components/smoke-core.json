@@ -565,7 +565,8 @@
         ],
         "ended_by": [
           "StreamAssembler.-StreamAssembler:5350dfaae9"
-        ]
+        ],
+        "wordings": []
       }
     },
     {
@@ -603,7 +604,8 @@
         ],
         "ended_by": [
           "StreamAssembler.-StreamAssembler:5350dfaae9"
-        ]
+        ],
+        "wordings": []
       }
     },
     {
@@ -641,7 +643,8 @@
         ],
         "ended_by": [
           "StreamAssembler.-StreamAssembler:5350dfaae9"
-        ]
+        ],
+        "wordings": []
       }
     },
     {

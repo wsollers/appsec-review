@@ -1199,7 +1199,8 @@
           "CUnpacker.CompleteSize:e3a29ca4cc",
           "CUnpacker.CompleteData:6d03328961"
         ],
-        "ended_by": []
+        "ended_by": [],
+        "wordings": []
       }
     },
     {
@@ -1356,7 +1357,8 @@
         "ended_by": [
           "CAbstractPacker.CAbstractPacker:ddbcded241",
           "CPacker.CPacker:dec3f88f27"
-        ]
+        ],
+        "wordings": []
       }
     },
     {

@@ -269,11 +269,13 @@ def fact_question(fact: ExternalAssumption, function: ModelFunction, contract: C
 
     ``given`` is assumed besides what the function's own preconditions say. When the program stops
     no object is left, so a stop is accepted wherever the analysed build has one. The function has to
-    name the object as the fact does: ``this_``, or the same parameter name in C code.
+    name the object as the fact does, unless the fact has its own wording for it.
     """
+    assert fact.keepers is not None
     stops = bool(_places_to_stop(function, manifest))
-    return read_question(Property(PropertyTemplate.POSTCONDITION, ensures=fact.lean_expr, may_throw=True,
-                                  may_abort=stops), function, contract, manifest, given=given, keeps=True)
+    claimed = fact.keepers.wording(function.function_id) or fact.lean_expr
+    return read_question(Property(PropertyTemplate.POSTCONDITION, ensures=claimed, may_throw=True, may_abort=stops),
+                         function, contract, manifest, given=given, keeps=True)
 
 
 def read_question(chosen: Property, function: ModelFunction, contract: ComponentContract, manifest: ModelManifest,

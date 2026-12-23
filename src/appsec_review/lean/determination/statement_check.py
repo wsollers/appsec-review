@@ -60,7 +60,9 @@ _POSSIBLE = ("Can the program, as the source shown builds and runs it, really be
              "call starts?")
 _KEPT_BY_THESE = ("Between calls, is this condition always true because of the listed functions alone? Answer no if "
                   "anything else in the source shown can create, copy, move, change or end what it speaks of, or if "
-                  "anything uses it after an ending function and before a function makes it true again.")
+                  "anything uses it after an ending function and before a function makes it true again. Answer no as "
+                  "well if a wording listed for one function says something else than the condition does, or says it "
+                  "of another object.")
 _NOT_OBJECT_STATE = ("Take the listed facts about objects as given. Is the first condition then true because of what "
                      "its guarantor does, and never because of what other code left in an object, a buffer or a global "
                      "variable in an earlier call? The arguments a caller passes, and the order in which it makes its "
@@ -437,7 +439,8 @@ def _keepers(assumption: ExternalAssumption, manifest: ModelManifest | None) -> 
 
     return (f"Makes it true: {named(assumption.keepers.established_by)}",
             f"Keeps it true: {named(assumption.keepers.kept_by)}",
-            f"Ends it: {named(assumption.keepers.ended_by)}")
+            f"Ends it: {named(assumption.keepers.ended_by)}",
+            *(f"In the words of {named((row.function_id,))}: {row.lean_expr}" for row in assumption.keepers.wordings))
 
 
 def _given(assumption: ExternalAssumption, contract: ComponentContract) -> tuple[ExternalAssumption, ...]:

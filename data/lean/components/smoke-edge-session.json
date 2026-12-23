@@ -409,7 +409,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "session_open:46cf0a4467"
+        ],
+        "kept_by": [
+          "session_touch:0895ee94b6",
+          "session_set_tag:9deb212e9c",
+          "session_rekey:2447be895f",
+          "emit_session_audit:c4e3acdb5e"
+        ],
+        "ended_by": [
+          "session_close:c5cb861e42"
+        ],
+        "wordings": [
+          {
+            "function_id": "session_open:46cf0a4467",
+            "lean_expr": "result = null ∨ ptr(result + 40) = null ∨ (from_malloc(ptr(result + 40)) ∧ writable(ptr(result + 40), 64) ∧ separate(result, 96, ptr(result + 40), 64))"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "session-fields",
@@ -435,7 +456,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "session_open:46cf0a4467"
+        ],
+        "kept_by": [
+          "emit_session_audit:c4e3acdb5e"
+        ],
+        "ended_by": [
+          "session_touch:0895ee94b6",
+          "session_set_tag:9deb212e9c",
+          "session_rekey:2447be895f",
+          "session_close:c5cb861e42"
+        ],
+        "wordings": [
+          {
+            "function_id": "session_open:46cf0a4467",
+            "lean_expr": "result = null ∨ (u64(result) = 0x00746c7561666564 ∧ u32(result + 32) = 0 ∧ u8(result + 48) = 0 ∧ (ptr(result + 40) = null ∨ u8(ptr(result + 40)) = 0))"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "session-closing-fields",
@@ -484,7 +526,28 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [
+          "session_open:46cf0a4467"
+        ],
+        "kept_by": [
+          "session_set_tag:9deb212e9c",
+          "session_rekey:2447be895f",
+          "emit_session_audit:c4e3acdb5e"
+        ],
+        "ended_by": [
+          "session_touch:0895ee94b6",
+          "session_close:c5cb861e42"
+        ],
+        "wordings": [
+          {
+            "function_id": "session_open:46cf0a4467",
+            "lean_expr": "result = null ∨ (u64(result) = 0x00746c7561666564 ∧ u32(result + 32) ≤ 1)"
+          }
+        ]
+      }
     },
     {
       "assumption_id": "touch-text",
