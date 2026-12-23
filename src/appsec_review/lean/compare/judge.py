@@ -61,6 +61,8 @@ UNOBSERVED = {
 
 UNWATCHED = "reads an indeterminate value inside the installed C++ library, which is built without that check"
 
+UNREADABLE = "the program ended in a way that left no memory to read"
+
 #: Fill byte of native storage that a case leaves indeterminate.
 FILL = "be"
 
@@ -75,7 +77,10 @@ class Region:
 
 @dataclass
 class Run:
-    """One parsed result line. ``values`` holds ``("i", value)``, ``("p", (region, offset))``..."""
+    """One parsed result line. ``values`` holds ``("i", value)``, ``("p", (region, offset))``...
+
+    A program that ended itself has a ``report`` natively. Its ``regions`` are what it left in memory,
+    and the report has a ``state`` only if that could be read."""
 
     status: str
     detail: str = ""
@@ -109,17 +114,36 @@ class Verdict:
     why: str = ""
 
 
+def _regions(words: list[str]) -> dict[str, Region]:
+    """Read ``R <region> <kind> <size> <live> <bytes> {<offset> <region> <offset>}* ]`` repeated."""
+    found = {}
+    at = 0
+    while at < len(words):
+        _, name, _, size, live, data = words[at : at + 6]
+        at += 6
+        region = found[name] = Region(int(size), live == "1", "" if data == "-" else data)
+        while words[at] != "]":
+            region.links[int(words[at])] = (words[at + 1], int(words[at + 2]))
+            at += 3
+        at += 1
+    return found
+
+
 def parse(line: str) -> tuple[str, Run]:
     cid, status, *rest = line.split(" ", 2)
     text = rest[0] if rest else ""
     if status == "report":
-        return cid, Run("report", report=json.loads(text))
+        report = json.loads(text)
+        return cid, Run("report", report=report, regions=_regions(report.get("state", "").split()))
     if status == "ub":
         kind, fn, site = text.split(" ")
         return cid, Run("ub", kind=kind, site=(fn, int(site)))
     if status == "stuck":
         fn, site, why = text.split(" ", 2)
         return cid, Run("stuck", why, site=(fn, int(site)))
+    if status == "aborted":
+        why, found, memory = text.partition(" R ")
+        return cid, Run("aborted", why, regions=_regions(["R", *memory.split()] if found else []))
     if status not in ("ok", "threw"):
         return cid, Run(status, text)
     words = text.split()
@@ -139,16 +163,7 @@ def parse(line: str) -> tuple[str, Run]:
             if k != "u":
                 run.values.append((k, None))
             at += 1
-    while at < len(words):
-        # R <region> <kind> <size> <live> <bytes> {<offset> <region> <offset>}* ]
-        _, name, kind, size, live, data = words[at : at + 6]
-        at += 6
-        region = Region(int(size), live == "1", "" if data == "-" else data)
-        while words[at] != "]":
-            region.links[int(words[at])] = (words[at + 1], int(words[at + 2]))
-            at += 3
-        at += 1
-        run.regions[name] = region
+    run.regions = _regions(words[at:])
     return cid, run
 
 
@@ -291,7 +306,7 @@ def judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         return judge_error(native, model, relaxed, case)
     if native.status == "report":
         if model.status == "aborted" and ended_itself(native.report):
-            return Verdict("error")
+            return judge_stop(native, model, case)
         if _UNLINKED.search(native.report.get("message", "")):
             return Verdict("failed", "native called a function that is not part of the comparison build")
         return Verdict("mismatch", f"native reports {_said(native.report)!r}, model does not")
@@ -307,6 +322,22 @@ def judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         there = report_location(memory.report, case.contracts)
         return Verdict("mismatch", f"native reads an indeterminate value at {there}, model does not")
     return Verdict("value")
+
+
+def judge_stop(native: Run, model: Run, case: Case) -> Verdict:
+    """Both programs ended themselves. What they did until then must agree too."""
+    if "state" not in native.report:
+        return Verdict("inconclusive", UNREADABLE)
+    why = same_memory(native, model, case.buffers, case.private)
+    if why:
+        return Verdict("mismatch", f"when the program stops, {why}")
+    memory = native.memory
+    if memory is not None and memory.report.get("tool") == "memory":
+        # The function that ends the program is not modeled, so what it reads is an assumption.
+        if all(f[0] != model.detail for f in memory.report.get("frames", [])):
+            there = report_location(memory.report, case.contracts)
+            return Verdict("mismatch", f"native reads an indeterminate value at {there}, model does not")
+    return Verdict("error")
 
 
 def judge_load(model: Run, memory: Run | None, case: Case) -> Verdict:

@@ -18,6 +18,7 @@ from uuid import uuid4
 from appsec_review.application_paths import application_asset
 from appsec_review.container_runtime.build_executor import Runner, _run, resolve_host_bind_path
 from appsec_review.container_runtime.identity import application_runtime_user
+from appsec_review.container_runtime.output_files import output_sha256, write_output, write_output_json
 from appsec_review.config.assurance import ComponentReleases
 from appsec_review.config.codeql import CodeQLPreinstalledRuntime
 from appsec_review.config.native_dagster import native_execution_requested
@@ -453,7 +454,7 @@ class CodeQLImageResolver:
             return CodeQLImage(**value), stdout[:self.output_bytes], stderr[:self.output_bytes]
 
 
-def _bounded_stream(path: Path, value: bytes, limit: int) -> tuple[str, int, bool, int]:
+def _bounded_stream(root: Path, relative: str, value: bytes, limit: int) -> tuple[str, int, bool, int]:
     truncated = len(value) > limit
     if not truncated:
         captured, tail_bytes = value, 0
@@ -461,8 +462,8 @@ def _bounded_stream(path: Path, value: bytes, limit: int) -> tuple[str, int, boo
         head = limit // 2
         tail_bytes = limit - head
         captured = value[:head] + value[-tail_bytes:]
-    path.write_bytes(captured)
-    return file_sha256(path), len(value), truncated, tail_bytes
+    write_output(root, relative, captured)
+    return output_sha256(captured), len(value), truncated, tail_bytes
 
 
 class CodeQLExecutor:
@@ -812,6 +813,7 @@ class CodeQLExecutor:
         from appsec_review.runtime.resources import quarantine_resources
         volume_created = False
         container_removed = False
+        logs = f"executions/{action}"
         try:
             if volume_name is not None:
                 created = self.runner(("docker", "volume", "create",
@@ -823,18 +825,16 @@ class CodeQLExecutor:
             with self._container(container_name):
                 code, stdout, stderr, timed_out = self.runner(command, timeout)
                 if safety.active():
-                    retained = scratch / "executions" / action
-                    retained.mkdir(parents=True, exist_ok=True)
-                    _bounded_stream(retained / "stdout.bin", stdout, self.settings.output_bytes)
-                    _bounded_stream(retained / "stderr.bin", stderr, self.settings.output_bytes)
-                    atomic_json(retained / "partial-receipt.json", {
+                    _bounded_stream(scratch, f"{logs}/stdout.bin", stdout, self.settings.output_bytes)
+                    _bounded_stream(scratch, f"{logs}/stderr.bin", stderr, self.settings.output_bytes)
+                    write_output_json(scratch, f"{logs}/partial-receipt.json", {
                         "schema": EXECUTION_SCHEMA, "action": action, "image_id": self.image.image_id,
                         "started_at": started, "completed_at": _stamp(),
                         "duration_ms": max(0, int((time.monotonic() - monotonic) * 1000)),
                         "exit_code": code, "timed_out": timed_out, "cleanup": "PENDING",
                         "container": container_name, "volume": volume_name})
                     if timed_out or code != 0:
-                        safety.latch(f"CodeQL {action} failed; evidence: {retained}", action=f"codeql.{action}")
+                        safety.latch(f"CodeQL {action} failed; evidence: {scratch / logs}", action=f"codeql.{action}")
             container_removed = True
         finally:
             if native_database is not None and container_removed:
@@ -860,18 +860,16 @@ class CodeQLExecutor:
                 database.rmdir()
             exported.rename(database)
         duration_ms, completed = max(0, int((time.monotonic() - monotonic) * 1000)), _stamp()
-        log_root = scratch / "executions" / action
-        log_root.mkdir(parents=True, exist_ok=True)
-        stdout_path, stderr_path = log_root / "stdout.bin", log_root / "stderr.bin"
         stdout_sha, stdout_total, stdout_truncated, stdout_tail = _bounded_stream(
-            stdout_path, stdout, self.settings.output_bytes)
+            scratch, f"{logs}/stdout.bin", stdout, self.settings.output_bytes)
         stderr_sha, stderr_total, stderr_truncated, stderr_tail = _bounded_stream(
-            stderr_path, stderr, self.settings.output_bytes)
+            scratch, f"{logs}/stderr.bin", stderr, self.settings.output_bytes)
+        log_root = (scratch / logs).relative_to(self.run_root)
         result = CodeQLExecution(
             EXECUTION_SCHEMA, action, self.image.image_id, self.image.image_tag,
             hashlib.sha256(canonical_json(list(argv))).hexdigest(), code, timed_out,
-            started, completed, duration_ms, stdout_path.relative_to(self.run_root).as_posix(),
-            stderr_path.relative_to(self.run_root).as_posix(), stdout_sha, stderr_sha,
+            started, completed, duration_ms, (log_root / "stdout.bin").as_posix(),
+            (log_root / "stderr.bin").as_posix(), stdout_sha, stderr_sha,
             stdout_total, stderr_total, stdout_truncated, stderr_truncated, stdout_tail, stderr_tail,
             {"network": network, "root_filesystem": "read-only", "user": runtime_user,
              "tmp_executable": executable_tmp,
@@ -889,7 +887,7 @@ class CodeQLExecutor:
                                       "missing_release" if action in {"query", "export", "compile"}
                                       else "not_applicable")},
         )
-        atomic_json(log_root / "receipt.json", asdict(result))
+        write_output_json(scratch, f"{logs}/receipt.json", asdict(result))
         return result
 
 

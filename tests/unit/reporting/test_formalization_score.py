@@ -20,7 +20,7 @@ from appsec_review.reporting.formalization_answers import (
     answers_from_bundles,
     read_bundles,
 )
-from appsec_review.reporting.formalization_report import main
+from appsec_review.reporting.formalization_report import main, render
 from appsec_review.reporting.formalization_score import (
     COMBINED,
     LABELS_SCHEMA,
@@ -44,6 +44,7 @@ from appsec_review.reporting.formalization_score import (
     settle,
     upper_bound,
     views,
+    without_judged_callers,
     wrongly_dismissed,
 )
 from tests.unit.lean_determination.examples import Target, claim, confirmed, finished, freeze, native, refuted, sha
@@ -118,7 +119,8 @@ def test_statistics_match_the_figures_in_the_plan() -> None:
     (says_confirmed(input_limits=None), True, "confirmed"),
     (says_confirmed(setup=NO), True, "undecided"),
     (says_confirmed(started_at="internal"), True, "undecided"),
-    (says_confirmed(started_at="program", input_limits=None, setup=None), False, "confirmed"),
+    (says_confirmed(started_at="program", input_limits=None), False, "confirmed"),
+    (says_confirmed(started_at="program", input_limits=None, setup=NO), True, "undecided"),
     (None, True, "undecided"),
 ])
 def test_an_outcome_counts_only_with_its_evidence_and_checks(answer: Answer | None, unasked: bool,
@@ -209,6 +211,45 @@ def test_github_verdict(rows: list[Case], verdict: str) -> None:
     assert decide_github(rows, 20)["verdict"] == verdict
 
 
+def judged(rows: list[Case], keep: Any) -> list[Case]:
+    """The same cases, where the chosen pipeline refutations rest on judged callers."""
+    return [replace(row, answers={**row.answers, "pipeline": replace(row.answers["pipeline"], judged_callers=True)})
+            if keep(row) else row for row in rows]
+
+
+def test_refutations_on_judged_callers_count_in_full_and_are_shown_apart() -> None:
+    planted = {"schema": PLANTED_SCHEMA, "statements": [{"kind": "wrong", "answer": "no"}] * 20,
+               "caller_facts": [{"kind": "wrong", "answer": "yes"}, {"kind": "matching", "answer": "yes"}]}
+
+    def scored(rows: list[Case]) -> dict[str, Any]:
+        return score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {})], planted=planted)
+
+    good = scored(judged(group(20, 20, 20), lambda row: row.label.label == "not_real"))
+    row = good["verdicts"]["value"]
+    assert (row["verdict"], row["without_judged_callers"]["verdict"]) == ("Has value", "No value as built")
+    bad = [case(real=True, about=label(f"W{index}"), pipeline=says_refuted(f"W{index}"), cbmc=undecided(),
+                esbmc=undecided(), sanitizers=undecided()) for index in range(2)]
+    found = scored(judged([*group(20, 20, 20), *bad], lambda row: row.label.finding_id.startswith(("W", "F000"))))
+    row = found["verdicts"]["value"]
+    assert (row["verdict"], row["without_judged_callers"]["verdict"]) == ("No value as built", "Has value")
+    assert found["safety"]["certain"]["real_wrongly_refuted"] == 2
+    [shown] = found["refutations"]
+    assert [(shown["certain"][name]["count"], shown["certain"][name]["of"]) for name in ("judged_callers", "others")] == [
+        (2, 3), (0, 19)]
+    text = render({**found, "corrections": []})
+    assert "rests on judged callers were left undecided, the result would be: Has value." in text
+    assert "Planted false facts about callers: 1 tried, 1 accepted" in text
+
+
+def test_leaving_judged_refutations_undecided_adds_no_silent_carry_over() -> None:
+    kept = says_refuted(judged_callers=True, basis=KEPT)
+    item = FindingSet("L", "T", "fix_history", 1, (
+        case(real=False, about=label(real=False, affected=False), before=says_refuted(judged_callers=True), pipeline=kept),))
+    [changed] = without_judged_callers(item).cases
+    assert outcome_of(changed, "pipeline", unasked=True) == "undecided"
+    assert not is_silent_carry_over(changed)
+
+
 def test_verdict_says_when_reading_or_a_cheaper_check_did_as_well() -> None:
     rows = tuple(replace(row, answers={**row.answers, "existing_review": Answer(
         row.label.finding_id, "says_real" if row.label.label == "real" else "says_not_real")})
@@ -217,6 +258,47 @@ def test_verdict_says_when_reading_or_a_cheaper_check_did_as_well() -> None:
     assert any(note.startswith("The pipeline did no better than the existing AI review.") for note in notes)
     assert any("no comparison with a model reading the source" in note for note in notes)
     assert any(note.startswith("The gain does not come from Lean") for note in notes)
+
+
+def harder(pipeline_right: int, reading_right: int, tool_right: int = 0, wrong: int = 0) -> dict[str, Any]:
+    """Scores 36 harder cases beside an empty-handed DDNet list. The reader is right on the last ones."""
+    rows = group(18, 18, pipeline_right, tool_right)
+    rows = [replace(row, label=replace(row.label, groups=("exact_limit",) if index < 9 else ()), answers={
+        **row.answers, "model_reading": Answer(row.label.finding_id, (
+            "says_real" if row.label.label == "real" else "says_not_real") if index >= 36 - reading_right else "undecided")})
+        for index, row in enumerate(rows)]
+    for index in range(36 - wrong, 36):
+        rows[index] = replace(rows[index], answers={**rows[index].answers, "pipeline": says_refuted()})
+    return score([FindingSet("D", "ddnet", "fix_history", 0, tuple(group(20, 20, 12)), {}),
+                  FindingSet("H", "smoke", "harder_cases", 0, tuple(rows), {})],
+                 planted={"schema": PLANTED_SCHEMA, "statements": [{"kind": "wrong", "answer": "no"}] * 20})
+
+
+def test_harder_cases_get_one_answer_against_reading_and_one_against_the_tools() -> None:
+    found = harder(12, 34)["verdicts"]
+    assert (found["harder_over_reading"]["verdict"], found["harder_over_non_lean"]["verdict"]) == (
+        "Not enough evidence", "Adds value")
+    assert found["harder_over_reading"]["notes"][0] == (
+        "Of 36 cases, the pipeline was right on 12 and a model reading the source on 34.")
+    assert harder(12, 24)["verdicts"]["harder_over_reading"]["figures"]["model_reading_only"] == 24
+    assert harder(36, 24)["verdicts"]["harder_over_reading"]["verdict"] == "Adds value"
+    assert harder(12, 36)["verdicts"]["harder_over_reading"]["verdict"] == "No added value"
+
+
+def test_harder_cases_stay_out_of_the_first_verdict_but_are_mentioned_beside_it() -> None:
+    clean, unsafe = harder(12, 0), harder(12, 0, wrong=2)
+    assert unsafe["verdicts"]["harder_over_reading"]["rule"] == unsafe["verdicts"]["harder_over_non_lean"]["rule"] == 1
+    assert unsafe["safety"] == clean["safety"]
+    assert unsafe["verdicts"]["value"]["verdict"] == clean["verdicts"]["value"]["verdict"] == "Has value"
+    assert "wrongly refuted 2 real cases" in unsafe["verdicts"]["value"]["notes"][0]
+    assert not any("harder" in note for note in clean["verdicts"]["value"]["notes"])
+
+
+def test_report_shows_harder_cases_apart_and_by_group() -> None:
+    report = render({"corrections": [], **harder(12, 34, wrong=1)})
+    assert "## Safety, over every list and round except the harder cases" in report
+    assert "- Harder Smoke C++ cases, real ones wrongly refuted: 1 of 18" in report
+    assert "| exact limit | 9 | 9 | 0 | 0 | 0 | 0 | 7 |" in report
 
 
 @pytest.mark.parametrize(("affected", "before", "now", "state"), [
@@ -275,6 +357,7 @@ def test_bundle_keeps_a_refused_check_apart_from_missing_evidence() -> None:
 
     good = read(made)
     assert (good.outcome, good.statement, good.assumptions, good.problems) == ("refuted", YES, YES, ())
+    assert good.judged_callers  # Its assumption is an obligation of the caller.
     refused = read(refuted(target, row, proposition, state=target.checked(row, proposition, NO)), statement=NO)
     assert (refused.statement, refused.problems, refused.stale_check) == (NO, (), False)
     unproved = read(replace(made, proof=None))
@@ -293,6 +376,27 @@ def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:
     assert found.started_at == "internal"
     assert ["calling a function of the target directly" in item for item in found.problems] == [True]
     assert settle(found, unasked=True) == "undecided"
+
+
+@pytest.mark.parametrize(("limits", "assumption", "setup", "read", "counts_as"), [
+    (YES, YES, (), (YES, YES), "confirmed"),
+    (NO, YES, (), (NO, YES), "undecided"),
+    (YES, NO, (), (YES, YES), "confirmed"),
+    (YES, NO, ("caller-length",), (YES, NO), "undecided"),
+])
+def test_bundle_confirmation_needs_the_input_limits_and_what_the_run_set_up(
+        limits: Any, assumption: Any, setup: tuple[str, ...], read: tuple[Any, Any], counts_as: str) -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    answers = {"assumption": assumption, "limits": limits}
+    made = confirmed(target, row, proposition, run=native(setup=setup), state=target.checked(row, proposition, **answers))
+    bundle = replace(finished(target, (row,), (proposition,), (confirmed(target, row, proposition),)),
+                     results=(made,), statement_checks=target.checks(row, proposition, **answers))
+    found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+    assert (found.started_at, found.problems, found.stale_check) == ("entry", (), False)
+    assert (found.input_limits, found.setup) == read
+    assert settle(found, unasked=False) == counts_as
 
 
 def test_bundle_shares_the_cost_of_an_assumption_between_its_findings() -> None:

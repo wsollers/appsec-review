@@ -75,7 +75,8 @@ inductive Outcome (α : Type) where
   | ok (a : α) (m : Mem)
   | threw (p : Ptr) (m : Mem)
   | ub (k : UB) (s : Site)
-  | aborted (why : String)
+  /-- The program ended itself. The memory is what it left, for claims about what happened before. -/
+  | aborted (why : String) (m : Mem)
   | stuck (why : String) (s : Site)
   | outOfFuel
 deriving Inhabited
@@ -89,7 +90,7 @@ def isUB : Outcome α → Bool
 
 /-- The execution finished inside the modelled language without undefined behaviour. -/
 def isDefined : Outcome α → Bool
-  | .ok _ _ | .threw _ _ | .aborted _ => true
+  | .ok _ _ | .threw _ _ | .aborted _ _ => true
   | _ => false
 
 end Outcome
@@ -105,7 +106,7 @@ namespace M
   | .ok a m' => f a m'
   | .threw p m' => .threw p m'
   | .ub k s => .ub k s
-  | .aborted w => .aborted w
+  | .aborted w m' => .aborted w m'
   | .stuck w s => .stuck w s
   | .outOfFuel => .outOfFuel
 
@@ -120,7 +121,7 @@ theorem bind_apply (x : M α) (f : α → M β) (m : Mem) :
       | .ok a m' => f a m'
       | .threw p m' => .threw p m'
       | .ub k s => .ub k s
-      | .aborted w => .aborted w
+      | .aborted w m' => .aborted w m'
       | .stuck w s => .stuck w s
       | .outOfFuel => .outOfFuel := rfl
 
@@ -139,13 +140,14 @@ instance : LawfulMonad M := LawfulMonad.mk'
 
 @[inline] def ub (k : UB) (s : Site) : M α := fun _ => .ub k s
 @[inline] def stuck (w : String) (s : Site) : M α := fun _ => .stuck w s
-@[inline] def aborted (w : String) : M α := fun _ => .aborted w
+@[inline] def aborted (w : String) : M α := fun m => .aborted w m
 @[inline] def outOfFuel : M α := fun _ => .outOfFuel
 @[inline] def throwPtr (p : Ptr) : M α := fun m => .threw p m
 @[inline] def getMem : M Mem := fun m => .ok m m
 
 @[simp] theorem ub_apply (k : UB) (s : Site) (m : Mem) : (ub k s : M α) m = .ub k s := rfl
 @[simp] theorem stuck_apply (w : String) (s : Site) (m : Mem) : (stuck w s : M α) m = .stuck w s := rfl
+@[simp] theorem aborted_apply (w : String) (m : Mem) : (aborted w : M α) m = .aborted w m := rfl
 @[simp] theorem outOfFuel_apply (m : Mem) : (outOfFuel : M α) m = .outOfFuel := rfl
 
 /-- LLVM `invoke`: `ok` runs after a normal return, `unwind` after a throw by `x` only. -/
@@ -154,7 +156,7 @@ instance : LawfulMonad M := LawfulMonad.mk'
   | .ok a m' => ok a m'
   | .threw p m' => unwind p m'
   | .ub k s => .ub k s
-  | .aborted w => .aborted w
+  | .aborted w m' => .aborted w m'
   | .stuck w s => .stuck w s
   | .outOfFuel => .outOfFuel
 
@@ -442,7 +444,7 @@ def withFrame (x : M α) : M α := fun m =>
   | .ok a m' => .ok a (m'.popFrame base)
   | .threw p m' => .threw p (m'.popFrame base)
   | .ub k s => .ub k s
-  | .aborted w => .aborted w
+  | .aborted w m' => .aborted w (m'.popFrame base)
   | .stuck w s => .stuck w s
   | .outOfFuel => .outOfFuel
 
@@ -482,6 +484,7 @@ def Ext.call (e : Ext) (f : String) (args : List Val) : M Val := fun m =>
   match e f args m with
   | .ok v m' => .ok v { m' with calls := m.calls + 1 }
   | .threw p m' => .threw p { m' with calls := m.calls + 1 }
+  | .aborted w m' => .aborted w { m' with calls := m.calls + 1 }
   | other => other
 
 def Ext.int (e : Ext) (w : Nat) (f : String) (args : List Val) (s : Site) : M (BitVec w) := do

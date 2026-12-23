@@ -25,7 +25,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import stat
 import tempfile
 from typing import Any
 import uuid
@@ -46,6 +45,7 @@ from .. import runner as lean_runner
 from ..contracts import ALLOWED_STANDARD_AXIOMS, LEAN_TOOL_ID
 from ..extract import library as lean_library
 from ..extract.library import COMMAND_SECONDS, LeanBuild, LeanBuildError, lean_lock, support_digest, support_modules
+from ..left_files import UnusableFile, read_left_file
 from ..runner import LeanCommandOutcome, LeanContainerRunner
 from . import environment_export
 from ._fields import Fields, plain
@@ -495,19 +495,10 @@ def _printed(outcome: LeanCommandOutcome) -> str:
 
 
 def _read_output(path: Path) -> bytes:
-    """A file a container left. Never follows a link, waits on a pipe or reads past the limit."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as error:
-        raise ExportError(f"no export was written: {error.strerror}") from error
-    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-        os.close(descriptor)
-        raise ExportError("the export is not a regular file")
-    with os.fdopen(descriptor, "rb") as stream:
-        data = stream.read(EXPORT_LIMIT_BYTES + 1)
-    if len(data) > EXPORT_LIMIT_BYTES:
-        raise ExportError(f"the export is larger than {EXPORT_LIMIT_BYTES} bytes")
-    return data
+        return read_left_file(path, EXPORT_LIMIT_BYTES)
+    except UnusableFile as error:
+        raise ExportError(f"no usable export: {error}") from error
 
 
 def _sha256(data: bytes) -> str:
