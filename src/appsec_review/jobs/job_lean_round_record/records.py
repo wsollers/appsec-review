@@ -13,6 +13,8 @@ from appsec_review.runtime.job import JobContext
 
 JOB_ID = "job_lean_round_record"
 SETTINGS_NAME = "next-run.toml"
+# Stands between the contract and the reason in the gaps of a run without any model.
+NO_MODEL = " got no model: "
 _SETTINGS = "jobs.job_lean_model_generation.settings"
 
 
@@ -34,7 +36,9 @@ def read_saved(run_folder: Path, rounds_folder: Path | None) -> tuple[SavedRun, 
 
 
 def published_run(context: JobContext) -> tuple[SavedRun, tuple[RoundBundle, ...]] | None:
-    """What ``job_lean_round_record`` published in this run, or nothing if it did not apply.
+    """What ``job_lean_round_record`` published in this run, or nothing if it saved no run.
+
+    Its status then says why: no contract is for the target, or none got a model.
 
     A later run uses the digests in its settings instead, through ``load_previous``.
     """

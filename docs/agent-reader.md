@@ -82,6 +82,8 @@ Relevant bounded procedures and design references:
   confirmed or left undecided, what the proof writer may see, and where the time and cost of each claim are recorded.
 - [`operations/job_lean_round_record.md`](operations/job_lean_round_record.md) — how a finished round is saved, how the next run
   continues from it, and what happens to claims that no contract covers.
+- [`operations/job_final_report_publication.md`](operations/job_final_report_publication.md#lean-decisions) — how the
+  reports show those decisions, the setting for refuted findings, and which files never carry a decision.
 - [`operations/job_lean_coverage_indexing.md`](operations/job_lean_coverage_indexing.md) — looking up what Lean
   covers in a finished run and what the shipped programs contain, and who may not read it.
 - [`operations/independent-review-club.md`](operations/independent-review-club.md) — `job_independent_review_club` configuration, profile parity, read-only CLI inspection and telemetry; design in [`architecture/independent-review-club.md`](architecture/independent-review-club.md).
