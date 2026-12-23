@@ -98,6 +98,11 @@ class LeanStatement:
         """The text of the statement and of its own modules, by module name."""
         return {**{row.name: row.source for row in self.modules}, self.module: self.source}
 
+    def sha256_with(self, support_library_sha256: str) -> str:
+        """What a proof is recorded for when the statement is about no model. The digest covers the support library,
+        because the text says something else with another one, and there is no manifest that names it."""
+        return canonical_json_sha256({"statement": plain(self), "support_library_sha256": support_library_sha256})
+
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> LeanStatement:
         read = Fields(raw, where)

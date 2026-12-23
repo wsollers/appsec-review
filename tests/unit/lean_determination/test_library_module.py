@@ -32,6 +32,10 @@ def test_every_function_is_in_the_statement_for_the_stand_in() -> None:
     for number, row in enumerate(library.functions):
         assert f'(ext\' "{row.symbols[0].symbol}"' in source and f"Outside{number} library_box_1' ext'" in source
     assert "Lawful" in source and "Rich" in source
+    # make and add may throw. That alone must not be a way to meet what is said about their return.
+    needed = source[source.index("def statement : Prop"):]
+    assert [row for row in ("Returns0", "Throws0", "Returns1", "Returns7", "Throws7") if f"{row} library_box_1'" in needed] == [
+        "Returns0", "Returns7", "Throws7"]
 
 
 def _several(text: str = "returns; requires box(arg1)", ends: bool = False, **compiled: str) -> Callable[[dict[str, Any]], object]:

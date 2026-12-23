@@ -5,6 +5,7 @@ that only already hopeless claims need is recorded and not attempted.
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import hashlib
@@ -29,7 +30,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .decide import Store, common_folder, not_modeled
 from .inputs import EarlierRound, Ground, Inputs, connected
 from .measure import Meter, Preparation
-from .proving import Attempt, KnownProof, single_source
+from .proving import Attempt, KnownProof
 from .records import FactRow, LeanUse, Step, StepKind, StepResult
 
 _NOTHING = Cost(cost_microusd=0)
@@ -52,7 +53,7 @@ class FactSearch(Protocol):
 class Fact:
     """One statement about an object, for one component. ``record`` is what stands for it in the end.
 
-    ``pointless`` says why no claim would gain anything from a proof.
+    ``pointless`` says why no claim would gain anything from a proof. ``claims`` counts those that need it.
     """
 
     ground: Ground
@@ -60,6 +61,7 @@ class Fact:
     planned: UpkeepItem | None = None
     known: tuple[KnownProof, ...] = ()
     pointless: str | None = None
+    claims: int = 0
     kept: bool = False
     first: Fact | None = None
     allowed: SatisfiabilityCheck | None = None
@@ -113,7 +115,8 @@ class FactProver:
             first = same.setdefault(fact.statement.ref.sha256, fact)
             fact.first = first if first is not fact else None
         with PublicationThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="lean-fact") as pool:
-            for fact in facts:
+            # Those that most claims wait for come first, in case the time runs out.
+            for fact in sorted(facts, key=lambda row: -row.claims):
                 if fact.record is None and fact.first is None and self._guarded(fact):
                     self.prepare(self.tools[fact.ground.contract_id].open_checker)
                     pool.submit(self._prove, fact)
@@ -131,6 +134,7 @@ class FactProver:
         """
         rows: dict[tuple[str, str], FactStatement] = {}
         useful: set[tuple[str, str]] = set()
+        wanted: Counter[str] = Counter()
         why: dict[tuple[str, str], str] = {}
         for claim in self.inputs.claims.claims:
             statement = self.inputs.statements.get(claim.claim_id)
@@ -144,12 +148,14 @@ class FactProver:
             obstacle = other_obstacle(claim, statement, state) if needs else None
             if obstacle is None:
                 useful.update(needs)
+                wanted.update({row.ref.sha256 for row in needs.values()})
             else:
                 why.update(dict.fromkeys(needs, obstacle))
         earlier = {row.contract_id: row for row in self.inputs.rounds if row.plan is not None}
         facts = []
         for key in sorted(rows, key=lambda name: (name[0], rows[name].statement_id)):
-            fact = Fact(self.inputs.grounds[key[0]], rows[key], pointless=None if key in useful else why[key])
+            fact = Fact(self.inputs.grounds[key[0]], rows[key], pointless=None if key in useful else why[key],
+                        claims=wanted[key[1]])
             if key[0] in earlier:
                 _look_back(fact, earlier[key[0]])
             facts.append(fact)
@@ -193,7 +199,7 @@ class FactProver:
             attempt = self.search(fact.ground, fact.statement, fact.known, f"{fact_folder(fact)}/proof", self.deadline)
             fact.steps.extend(attempt.steps)
             last = attempt.steps[-1]
-            if attempt.checked is not None and last.result in (StepResult.FOUND, StepResult.SPENT):
+            if attempt.evidence is not None:
                 fact.record = self.tools[fact.ground.contract_id].fact_proof(
                     fact.statement, attempt.checked, fact.allowed, fact.ground.state.settings_sha256, fact.cost)
             else:
@@ -234,10 +240,10 @@ def _look_back(fact: Fact, earlier: EarlierRound) -> None:
     if fact.planned is None or fact.kept:
         return
     before = next((row for row in earlier.bundle.fact_proofs if row.ref == fact.planned.previous), None)
-    source = single_source(before.proof, earlier.bundle.sources) if before and before.proof else None
-    if source is not None:
+    if before is not None and before.proof is not None:
         proved = next((row for row in earlier.bundle.fact_statements if row.ref == before.statement), None)
-        fact.known = (KnownProof(before.proof.theorem, source, proved and proved.statement_sha256),)
+        known = KnownProof.of(before.proof, earlier.bundle.sources, proved and proved.statement_sha256)
+        fact.known = (known,) if known is not None else ()
 
 
 def _not_run(text: str) -> Step:

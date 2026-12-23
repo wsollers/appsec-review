@@ -20,7 +20,7 @@ from appsec_review.lean.extract.statics import Statics, Storage
 from appsec_review.lean.extract.translate import GUARDS
 
 if TYPE_CHECKING:
-    from .inputs import Buffer, Case, Generator, _Scope
+    from .inputs import Buffer, Case, Generator, Target, _Scope
 
 PREFIX = "g:"
 #: Every case spells out the contents, so a function with more bytes than this in its variables is left out.
@@ -94,8 +94,8 @@ def _contents(gen: Generator, v: Variable, scope: _Scope) -> int:
     start = None if v.start is None else [None if x > 255 else x for x in v.start]
     if start is not None and rng.random() < (0.5 if any(start) else 0.15):
         return gen.buffer(v.kind, start, align)
-    mark, module = len(gen.case.buffers), gen.m
-    gen.m = v.module
+    mark, here = len(gen.case.buffers), (gen.m, gen.home)
+    gen.m, gen.home = v.module, v.storage.unit
     try:
         if v.type is not None and sizeof(gen.m, v.type) == size:
             b = gen.buffer(v.kind, [None] * size, align)
@@ -107,7 +107,7 @@ def _contents(gen: Generator, v: Variable, scope: _Scope) -> int:
     except NoTypeInfo:
         del gen.case.buffers[mark:]
     finally:
-        gen.m = module
+        gen.m, gen.home = here
     if start is not None:
         return gen.buffer(v.kind, start, align)
     b = gen.buffer(v.kind, [gen.byte() for _ in range(size)] if v.llvm[0] == "int" else [0] * size, align)
@@ -131,11 +131,12 @@ def is_guard(buffer: Buffer) -> bool:
 def put_last(case: Case) -> None:
     """Move the variables behind all other buffers."""
     order = sorted(range(len(case.buffers)), key=lambda i: case.buffers[i].kind.startswith(PREFIX))
-    to = {old: new for new, old in enumerate(order)}
+    #: An address that is a name keeps it.
+    to: dict[Target, Target] = {old: new for new, old in enumerate(order)}
     case.buffers = [case.buffers[i] for i in order]
     for b in case.buffers:
-        b.links = {at: (to[x], off) for at, (x, off) in b.links.items()}
-    case.args = [(k, to[x], y) if k == "p" else (k, x, y) for k, x, y in case.args]
+        b.links = {at: (to.get(x, x), off) for at, (x, off) in b.links.items()}
+    case.args = [(k, to.get(x, x), y) if k == "p" else (k, x, y) for k, x, y in case.args]
 
 
 def places(case: Case) -> dict[str, int]:

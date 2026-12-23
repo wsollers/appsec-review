@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.jobs.job_lean_determination.proving import describe_task
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles
@@ -88,7 +87,6 @@ def test_statement_brings_the_modules_it_needs() -> None:
     assert statement.modules == stand_in_statement(*box()).modules
     assert statement.sources == {**{row.name: row.source for row in statement.modules}, statement.module: statement.source}
     assert closed(frozen) == frozen
-    assert {"CxxModel", "CxxObjects", MODULE} <= describe_task(frozen, {}, None)["library"].keys()
     with pytest.raises(ValueError, match="two modules of the same name"):
         LeanStatement.from_mapping(plain(replace(statement, modules=statement.modules * 2)), "statement")
     with pytest.raises(ValueError, match="not what its property and contract render to"):

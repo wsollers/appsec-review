@@ -45,7 +45,7 @@ The job has one step, `publish.decisions`.
    [statement check](job_lean_statement_check.md).
 4. **Proof search:** This runs only when nothing rules out a refutation in advance. A rejected
    assumption, an untested model or a caller that was not checked would rule it out. A model writes a
-   Lean proof, the proof checker examines it, and the model sees the errors and tries again.
+   Lean proof in [small pieces](#how-a-proof-is-made), and the proof checker examines it.
 5. **Checks on a refutation:** At least one allowed input has to reach the claimed code, and a
    deliberately broken variant of the model has to fail the same statement. If an earlier round
    confirmed the claim and its code is unchanged, the result is `undecided` with
@@ -66,6 +66,30 @@ refutation: such an error is a finding of its own.
 
 Two kernels must accept each proof. A proof that adds axioms or uses `sorry`,
 `native_decide` or `bv_decide` is refused.
+
+### How a proof is made
+
+A proof consists of groups of lemmas. Each group is about one function and is a Lean module of its own.
+
+1. **The question:** The writer gets the statement, the model of the claimed function, the signatures of
+   the functions it calls, and every lemma that was already proved about them.
+2. **Its answer** is one of three:
+   - *Lemmas* for the statement or for a loop on the way to it. The job compiles them.
+   - *What it needs* to know about a called function. The job asks for lemmas about that function first, in
+     the same way, and then comes back. The proof therefore grows from the called functions up to the
+     statement.
+   - *It gives up*, and says what the statement would have to assume.
+3. **A group that compiles is kept.** A group that does not mention the statement serves every later claim
+   and fact about the same component. If only some lemmas of a group fail, the others are kept.
+4. **A group that fails** goes back to the writer with the errors. If a lemma about a called function turns
+   out to be false or too weak, the writer asks for another one. Whatever used the old one is written and
+   compiled again.
+5. **The final check:** When the statement itself is proved, the proof checker examines the whole proof with
+   both kernels. Only this check counts. A group that compiles is no evidence for anything.
+
+Each function has its own `tries_per_function`. If they are used up without a single kept lemma, no further
+lemmas about that function are tried in this run, and every claim that needs them stays undecided with that
+reason.
 
 ## Dataflow
 
@@ -89,7 +113,8 @@ own session, which is never the statement checker's. The model's word counts for
 proof checker accepts a proof.
 
 The model sees the Lean statement and its plain-language reading, the Lean model, the support library,
-the checker's errors, and an earlier proof of the same statement if there is one. It is never shown:
+the checker's errors, and an earlier proof of the same statement if there is one. While it works on a called function, it sees that function and
+what the caller needs, but not the statement or the claim. It is never shown:
 
 - where the claim came from, its label or its earlier decisions;
 - results of scanners, reviewers or other checkers;
@@ -104,7 +129,8 @@ stated, the claim stays undecided and the result says what was missing.
 | --- | --- |
 | `enabled` | Off by default. |
 | `workers` | Proof searches that run at the same time. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
-| `max_proof_tries` | Proofs examined for one statement. In a trial, small functions needed about 4 tries and one with 1,359 instructions about 14. |
+| `tries_per_function` | Answers of the writer for each function of one statement, and for the statement itself. |
+| `proof_seconds` | Time for one statement, with all the lemmas it needs. No new answer is asked for after it. |
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
 | `total_seconds` | When this time is over, claims and facts that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. See [How long it takes](#how-long-it-takes). |
@@ -122,7 +148,7 @@ Earlier rounds, the Lean image and its limits come from the settings of
 | `lean_fact_statement`, `lean_fact_proof` | Each needed fact about an object, and the record of its proof or of why there is none |
 | `lean_proof_source` | The Lean text of every proof that a result or a fact names, one file for each module |
 | `lean_determination_round_items` | One file for the run: every claim and fact with its steps, time and model use |
-| `lean_determination_tool_io` | Model requests and answers, refused proofs, checker and native output, container receipts. Protected |
+| `lean_determination_tool_io` | Model requests and answers, every compiled group of lemmas, checker and native output, container receipts. Protected |
 
 ## Reading time and cost
 
@@ -131,7 +157,10 @@ Earlier rounds, the Lean image and its limits come from the settings of
 - `route` says how the claim got its result, for example `kept`, `rechecked`, `searched` or `stopped`.
 - `obstacles` lists what ruled out a refutation.
 - `steps` lists each search and proof attempt with its result. A proof step has one entry in `tries`
-  for each model call.
+  for each answer of the writer. It names the function and the lemmas that compiled, and its result is
+  `accepted`, `kept`, `asked_for_lemmas`, `refused`, `gave_up`, `bad_answer`, `model_failed` or
+  `tool_failed`. Lemmas about a called
+  function are listed, with their cost, under the claim or fact that asked for them first.
 - `cost` has the wall time, container time, model calls and tokens. `lean` has the Lean runs, their
   time, and how long they waited for other users of the Lean container. The waiting time is an
   estimate.
@@ -141,8 +170,9 @@ Every model call is also in the run's telemetry as `MODEL_CALL_COMPLETED`, with 
 
 ## How long it takes
 
-Measured with `copilot-prod-opus-5.6`, 2 workers and two Lean containers, on 14 made-up claims about
-real models of one Smoke C++ component. The host was busy, so these are upper bounds.
+Measured before proofs were made in small pieces, with `copilot-prod-opus-5.6`, 2 workers and two Lean
+containers, on 14 made-up claims about real models of one Smoke C++ component. The host was busy, so these
+are upper bounds.
 
 | Work | Whole time | Lean | Tokens in / out |
 | --- | --- | --- | --- |
@@ -162,8 +192,11 @@ The job ends with gaps that name each claim and fact that a failure or a limit l
 - **A model call, a proof check or a container fails:** Only that claim or fact is affected. The claim
   is undecided because of `tool_failure` and the job goes on. A claim that rests on an unproved fact is
   undecided because of `internal_fact_not_proved`.
-- **`total_seconds` is over:** Claims and facts that have not started are undecided because of
-  `resource_limit`.
+- **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
+  claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
+  cut off because of `resource_limit`. The next run continues with both. The order in which claims get
+  their turn depends only on their IDs, not on the tool or list that reported them. The facts that most
+  claims need come first.
 - **The Lean image cannot be started at all:** The job fails.
 
 An `undecided` result alone is not a gap. The result names its reasons.
@@ -176,8 +209,8 @@ An `undecided` result alone is not a gap. The result names its reasons.
    exactly one. For each `refuted` result, find the modules of its proof in `lean_proof_source`
    and check them again, in the listed order, with the Lean image. For each `confirmed` result, run its
    input in the native build again.
-3. **C. Gaps:** Compare the gaps with the claims that ended with `tool_failure` or `resource_limit`,
-   and with the facts whose record says `unfinished`.
+3. **C. Gaps:** Compare the gaps with the claims that ended with `tool_failure`, `resource_limit` or
+   `not_reached`, and with the facts whose record says `unfinished`.
 4. **D. Baseline:** Keep the results and `lean-determination-round-items.json` of the accepted run.
    Compare outcomes, reasons, time and model use with the next run.
 

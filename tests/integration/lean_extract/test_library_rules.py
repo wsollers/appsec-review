@@ -144,6 +144,45 @@ def found (v : Val) : Option (Ptr × BitVec 8) :=
 #guard found (.pair (.int 8 7) (.ptr (P 0 3))) == none
 #guard found (.ptr (P 0 3)) == none
 #guard ((.fp 64 .nan : Val).fp? 64).isSome && ((.fp 64 .nan : Val).fp? 32).isNone && ((.int 64 0 : Val).fp? 64).isNone
+
+-- `struct { bool ok; int n; }` in a register: bytes 1 to 3 belong to no member.
+def answerAt (p : Ptr) : M (Held 8) := loadHeld 8 [(0, 1), (4, 4)] p 4 at'
+def relayed (from' : List Byte) (k : M α) : Outcome α :=
+  (do let h ← answerAt (P 0); storeHeld 8 (P 1) h 4 at'; k) (mem [from', List.replicate 8 (.val 0)])
+def whole : List Byte := text [1, 9, 9, 9, 5, 0, 0, 0]
+def noNumber : List Byte := text [1, 9, 9, 9, 5] ++ List.replicate 3 .undef
+-- Members keep their values. Unused bytes lose theirs, even in storage that was cleared before.
+#guard answer (relayed whole (loadInt 4 (P 1 4) 4 at')) == some 5#32
+#guard answer (relayed whole (loadInt 1 (P 1) 1 at')) == some 1#8
+#guard says "uninitRead" (relayed whole (loadInt 1 (P 1 1) 1 at'))
+-- A member without a value is no error in the register, only where it is used.
+#guard ends (relayed noNumber (pure ())) == "ok"
+#guard answer (relayed noNumber (loadInt 1 (P 1) 1 at')) == some 1#8
+#guard says "uninitRead" (relayed noNumber (loadInt 4 (P 1 4) 4 at'))
+def held (bs : List Byte) : Option (Held 8) := answer (answerAt (P 0) (mem [bs]))
+#guard (held whole).map (·.isSet 4 4) == some true && (held whole).map (·.int 4 4) == some (some 5#32)
+#guard (held noNumber).map (·.isSet 4 4) == some false && (held noNumber).map (·.int 4 4) == some none
+#guard (held whole).map (·.isSet 0 2) == some false && (held whole).map (·.isSet 4 5) == some false
+#guard (held whole).map (·.isSet 4 0) == some false
+-- The structure itself must still be readable and aligned.
+#guard says "oobRead" (answerAt (P 0 4) (mem [whole]))
+#guard says "misaligned" (answerAt (P 0 2) (mem [whole ++ whole]))
+
+-- Bit counts and absolute values have one input without a result.
+#guard answer (ctlzC 1#32 at' {}) == some 31#32 && answer (ctlzC (BitVec.allOnes 64) at' {}) == some 0#64
+#guard answer (cttzC 8#16 at' {}) == some 3#16 && answer (cttzC (BitVec.intMin 64) at' {}) == some 63#64
+#guard answer (absC (-5#8) at' {}) == some 5#8 && answer (absC 127#8 at' {}) == some 127#8
+#guard says "libPrecondition" (ctlzC 0#32 at' {}) && says "libPrecondition" (cttzC 0#64 at' {})
+#guard says "signedOverflow" (absC (BitVec.intMin 32) at' {})
+
+-- An outside function cannot change a structure that it gets by value, and its copy ends with the call.
+def fills : Ext := fun _ args => match args with
+  | [.ptr p] => do storeInt 4 p 7#32 4 at'; pure (.ptr p)
+  | _ => pure .unit
+def handed (k : Ptr → M α) : Outcome α :=
+  (do let c ← copyParam (P 0) 4 4 at'; let r ← fills.ptr "f" [.ptr c] at'; lifetimeEnd c at'; k r) (mem [text [1, 0, 0, 0]])
+#guard answer (handed fun _ => loadInt 4 (P 0) 4 at') == some 1#32
+#guard says "useAfterScope" (handed fun r => loadInt 4 r 4 at')
 """
 
 

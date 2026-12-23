@@ -24,7 +24,7 @@ def test_the_job_is_off_by_default() -> None:
 @pytest.mark.parametrize("raw, message", [
     ({"memory": "4g"}, "unknown keys"),
     ({"enabled": "yes"}, "enabled"),
-    ({"max_proof_tries": 0}, "max_proof_tries"),
+    ({"tries_per_function": 0}, "tries_per_function"),
     ({"total_seconds": 5}, "total_seconds"),
     ({"models": {"default": {}, "second": {}}}, "models"),
 ], ids=["unknown", "enabled", "tries", "time", "models"])
@@ -37,8 +37,9 @@ def test_an_earlier_failed_search_counts_only_while_the_search_is_the_same() -> 
     usual = DeterminationSettings()
     assert usual.search_sha256("a" * 64) == DeterminationSettings(workers=4).search_sha256("a" * 64)
     assert len({usual.search_sha256("a" * 64), usual.search_sha256("b" * 64),
-                DeterminationSettings(max_proof_tries=7).search_sha256("a" * 64),
-                DeterminationSettings(cases=301).search_sha256("a" * 64)}) == 4
+                DeterminationSettings(tries_per_function=7).search_sha256("a" * 64),
+                DeterminationSettings(proof_seconds=60).search_sha256("a" * 64),
+                DeterminationSettings(cases=301).search_sha256("a" * 64)}) == 5
 
 
 def test_the_example_answers_have_the_format_the_proof_writer_must_use() -> None:

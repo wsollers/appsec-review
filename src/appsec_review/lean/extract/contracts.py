@@ -91,6 +91,7 @@ for _sym, _ty in {
 for _sym, _ty in {
     "_ZSt17__throw_bad_allocv": "std::bad_alloc",
     "_ZSt28__throw_bad_array_new_lengthv": "std::bad_array_new_length",
+    "_ZSt25__throw_bad_function_callv": "std::bad_function_call",
 }.items():
     LIBC[_sym] = _c("Libc.throwStd", "", "never", f"throws {_ty}", f'"{_ty}"')
 
