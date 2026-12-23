@@ -145,6 +145,19 @@ def test_text_that_only_has_to_be_there() -> None:
     assert "apart(arg1, 16, c_text(arg2))" in show(read("returns; makes box(arg1); requires has_c_text(arg2)").covered)
 
 
+def test_function_can_make_and_change_a_string_of_the_standard_library() -> None:
+    made = read("returns; makes string(arg1); requires box(arg2); ensures u64(arg1 + 8) = count(arg2)")
+    covered = show(made.covered)
+    assert "writable(arg1, 32)" in covered and "aligned(arg1, 8)" in covered and "apart(arg1, 32, box(arg2))" in covered
+    assert "string(arg1)" in show(made.ensures, False)
+    # What the string owned may pass to the new object.
+    moved = read("returns or throws; makes box(arg1); alters string(arg2); thrown string(arg2)")
+    assert "string(arg2)" in show(moved.covered) and moved.unclear == ()
+    assert "that the string at arg2 owned before the call" in say(moved.ensures, False)
+    text = "\n".join(moved.definitions(0))
+    assert "(CxxObjects.string mem' arg2).isSome = true" in text and "library_box_1'.string" not in text
+
+
 @pytest.mark.parametrize(("text", "message"), [
     (ROW.format("arg1 = null").replace("arg3.toNat, arg1", "4, arg1"), "write every"),
     (ROW.format("arg1 = null"), "does not use"),
