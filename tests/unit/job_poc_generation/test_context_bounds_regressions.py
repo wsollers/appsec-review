@@ -7,7 +7,7 @@ import pytest
 
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.inference import ModelResult
-from appsec_review.jobs.job_poc_generation import brief, buildcheck, buildctx, job, writer
+from appsec_review.jobs.job_poc_generation import brief, buildcheck, buildctx, job, sandbox, writer
 from appsec_review.jobs.job_poc_generation.candidates import parse_candidates
 from appsec_review.jobs.job_poc_generation.source import WriterAnswer, assemble
 from appsec_review.review.models import IntegrityError
@@ -191,6 +191,41 @@ def test_ast_replay_keeps_both_preprocessor_flag_spellings(flags):
 def test_ast_replay_refuses_missing_or_invalid_macro_operands(flags):
     with pytest.raises(ValueError, match="macro"):
         buildcheck.derive_ast(("g++", *flags), "cxx", buildcheck.Names(".appsec-poc", "poc.cpp"), _cfg())
+
+
+CODE_LOADING = ("-fplugin=p.so", "-Xclang", "-load", "-Xclang", "p.so", "-specs=g.specs", "-wrapper", "sh,-c",
+                "-Btools", "--config=c.cfg", "-mllvm", "-inline-threshold=1", "@more.rsp",
+                "-Wp,-DTOKEN=secret,-load,p.so")
+
+
+def _with_options(*options):
+    return (relay.PACKET_ARGV[0], *options, *relay.PACKET_ARGV[1:])
+
+
+def test_no_command_repeats_a_code_loading_option():
+    names, settings = buildcheck.Names(".appsec-poc", "poc.cpp"), _cfg()
+    for argv in (_with_options(*CODE_LOADING), (*relay.PACKET_ARGV, *CODE_LOADING)):
+        for mode in ("syntax", "object", "sanitized"):
+            assert (buildcheck.derive(argv, "src/packet.cpp", mode, names, settings)[0]
+                    == buildcheck.derive(relay.PACKET_ARGV, "src/packet.cpp", mode, names, settings)[0])
+        assert (buildcheck.derive_ast(argv, "cxx", names, settings)
+                == buildcheck.derive_ast(relay.PACKET_ARGV, "cxx", names, settings))
+        assert (sandbox._base_compiler_flags(argv, "src/packet.cpp", names)
+                == sandbox._base_compiler_flags(relay.PACKET_ARGV, "src/packet.cpp", names))
+
+
+def test_dropped_code_loading_options_are_recorded_without_macro_values():
+    names = buildcheck.Names(".appsec-poc", "poc.cpp")
+    argv = _with_options(*CODE_LOADING)
+    recorded = buildcheck.dropped_options(argv)
+    assert "-Xclang -load -Xclang p.so" in recorded and "@more.rsp" in recorded and len(recorded) == 9
+    assert "-Wp,-DTOKEN=<redacted>,-load,p.so" in recorded
+    assert set(recorded) <= set(buildcheck.derive(argv, "src/packet.cpp", "syntax", names, _cfg())[1])
+
+
+@pytest.mark.parametrize(("option", "gaps"), [("-fplugin=p.so", []), ("@more.rsp", [buildcheck.LOST_CONTEXT_GAP])])
+def test_only_an_option_that_can_carry_macros_leaves_a_gap(option, gaps):
+    assert buildcheck.lost_context_gaps(_with_options(option)) == gaps
 
 
 def _brief_arguments():
