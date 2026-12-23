@@ -98,6 +98,15 @@ def test_wraparound_needs_a_property_that_a_wrapped_value_breaks(rule: str, text
         refused(result, R.PROPERTY_NOT_EXPRESSIBLE, "exact")
 
 
+@pytest.mark.parametrize(("sign", "honest"), [("=", True), ("≥", True), ("≤", False)], ids=["equal", "at-least", "at-most"])
+def test_wraparound_in_each_element_needs_the_exact_value_too(sign: str, honest: bool) -> None:
+    result = Scene.of(*NEEDS).freeze(about("CWE-190"), ensures(f"every(i, 4, u8(out + i) {sign} old(u8(p + i)) + 1)"))
+    if honest:
+        assert isinstance(result, FrozenProposition), result.explanation
+    else:
+        refused(result, R.PROPERTY_NOT_EXPRESSIBLE, "exact")
+
+
 @pytest.mark.parametrize(("text", "warned"), [
     ("unchanged(out, 1)", False), ("result.toInt ≠ 0 → u8(out) > 0", True), ("result.toNat = old(u8(p))", False),
 ], ids=["unchanged", "output-only", "input"])
