@@ -29,6 +29,7 @@ from .cppcheck import CppcheckProfile, parse_cppcheck_profile
 
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .signing import SigningConfig, parse_signing
+from .inference_settings import InferenceSettings, parse_inference_settings
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 
 from .loader import (
@@ -43,6 +44,7 @@ from .loader import (
 __all__ = [
     "BuildEnvironmentSettings", "PlanningFeedbackSettings", "ProposalBoundsSettings",
     "parse_bounded_settings", "parse_proposal_bounds",
+    "InferenceSettings", "parse_inference_settings",
     "TurnLimitSettings", "parse_turn_limits",
     "BuildSelectionPolicy", "parse_build_selection",
     "BuildWorkspacePolicy", "parse_build_workspaces",

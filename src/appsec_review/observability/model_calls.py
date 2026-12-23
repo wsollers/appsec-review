@@ -11,14 +11,14 @@ from typing import Any
 import uuid
 
 from appsec_review.fault_context import fault_context_fields, model_activity
-from appsec_review.inference.request import Infer, ModelResult, ReviewModelRequest
+from appsec_review.inference.request import Infer, ModelRequest, ModelResult, ReviewModelRequest
 from appsec_review.inference.recording import MODE_ENVIRONMENT
 from appsec_review.observability.events import PipelineLog
 from appsec_review.observability.telemetry import emit_model_event
 from appsec_review.storage import canonical_json
 
 
-def call_model(infer: Infer, request: ReviewModelRequest, *, timeout_seconds: int,
+def call_model(infer: Infer, request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int,
                run_root: Path, run_id: str, job_id: str, attempt_id: str,
                step_id: str, task_id: str, retry_count: int = 0,
                **correlation: Any) -> ModelResult:
@@ -28,10 +28,11 @@ def call_model(infer: Infer, request: ReviewModelRequest, *, timeout_seconds: in
     fields = {
         "run_id": run_id, "invocation_id": invocation,
         "provider": request.provider, "model": request.model, "reasoning_level": request.reasoning,
-        "guidance_bundle_sha256": request.guidance_bundle_sha256,
+        "guidance_bundle_sha256": (request.guidance_bundle_sha256 if isinstance(request, ReviewModelRequest)
+                                   else request.summary["guidance_bundle_sha256"]),
         "request_sha256": hashlib.sha256(canonical_json(asdict(request))).hexdigest(),
         "job_id": job_id, "attempt_id": attempt_id, "step_id": step_id, "task_id": task_id,
-        "role": request.role, "persona": request.persona, "cell_id": request.cell_id,
+        "role": request.role, "persona": request.persona, "cell_id": getattr(request, "cell_id", None),
         "execution_mode": "replay" if replay else "inference",
         **correlation,
     }

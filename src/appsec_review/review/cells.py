@@ -37,6 +37,7 @@ from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
 )
 from appsec_review.inference.execution import CallAccounting, CallContext, Execution, RetryPolicy
+from appsec_review.inference.refusal_fallback import unanswered_refusal, with_refusals
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -205,6 +206,12 @@ class CellOutcome:
     reuse_source: str | None = None
     # The memo lookup for a memoized cell: "hit", "miss" or "unavailable"; ``None`` when not consulted.
     memo_status: str | None = None
+    # The model behind ``result``: another one than the cell's when a refusal or a timeout moved the call.
+    answered_model: str | None = None
+    # Which models refused before that answer, or refused without any other model answering.
+    refusal_fallback: Mapping[str, Any] | None = None
+    # The cell failed because its last request was refused and nothing answered it.
+    refused: bool = False
 
 
 def cell_fingerprint(spec: CellSpec, capability: CellCapability) -> str:
@@ -267,6 +274,7 @@ class _Attempt:
     previous_receipt: dict[str, Any] | None = None
     reasoning: str | None = None
     effective_model: str | None = None
+    refusal_fallback: dict[str, Any] | None = None
     failure_code: str | None = None
     seen_coverage_gaps: set[str] = field(default_factory=set)
     remediation_exhausted: bool = False
@@ -278,7 +286,6 @@ class _Attempt:
 _GEMINI_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
 _GEMINI_FAILOVER_SOURCES = frozenset({"gemini-4-neon", "gemini-4-carbon"})
 _GEMINI_FAILOVER_MODEL = "gemini-4-hydrogen"
-_CYBER_REFUSAL_REASONS = frozenset({"cyber_policy_refusal", "content_filter"})
 _CYBER_REFUSAL_CODES = frozenset({"content_filter", "content_filter_json"})
 
 
@@ -291,18 +298,6 @@ def _step_down_reasoning(reasoning: str, steps: int) -> str:
     if norm == "medium":
         return "low"
     return reasoning
-
-
-def _is_cyber_refusal_attempt(prior: _Attempt) -> bool:
-    if prior.reason in _CYBER_REFUSAL_REASONS:
-        return True
-    if str(prior.failure_code or "").strip().lower() in _CYBER_REFUSAL_CODES:
-        return True
-    err = prior.retry_error
-    return (
-        isinstance(err, ProviderError)
-        and str(err.code or "").strip().lower() in _CYBER_REFUSAL_CODES
-    )
 
 
 def _is_gemini_deliberation_failure(prior: _Attempt) -> bool:
@@ -347,20 +342,12 @@ def _effective_attempt_model_and_reasoning(
         and model_lower != target_fallback_lower
         and (fallback_model is not None or model_lower in _GEMINI_FAILOVER_SOURCES)
     )
-    if (
-        retry_index >= 1
-        and provider == "copilot-sdk"
-        and bool(target_fallback)
-        and model_lower != target_fallback_lower
-        and any(_is_cyber_refusal_attempt(prior) for prior in prior_attempts)
-    ):
-        fb_delib = sum(
-            1
-            for prior in prior_attempts
-            if str(prior.effective_model or model).strip().lower() == target_fallback_lower
-            and _is_gemini_deliberation_failure(prior)
-        )
-        return (target_fallback, _step_down_reasoning("high", fb_delib))
+    taken_over = next((prior for prior in reversed(prior_attempts) if prior.refusal_fallback is not None), None)
+    if taken_over is not None:
+        # The model that took the cell over from one that refused keeps it.
+        kept = str(taken_over.effective_model or model)
+        slower = kept.lower().startswith("gemini-") and _is_gemini_deliberation_failure(taken_over)
+        return (kept, _step_down_reasoning(taken_over.reasoning or spec.reasoning, int(slower)))
     already_failed_over = any(
         str(prior.effective_model or model).strip().lower() == target_fallback_lower
         for prior in prior_attempts
@@ -509,7 +496,7 @@ def _effective_turn_model_and_reasoning(
     base_model: str,
     base_reasoning: str,
     fallback_model: str | None = None,
-    sticky_from_cyber: bool = False,
+    spec_refused: bool = False,
 ) -> tuple[str, str, bool]:
     if turn_retry_index < 1 or not turn_failures:
         return (base_model, base_reasoning, False)
@@ -520,7 +507,6 @@ def _effective_turn_model_and_reasoning(
     spec_model_lower = spec_model.lower()
     target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
     target_fallback_lower = target_fallback.lower()
-    saw_cyber = sticky_from_cyber or any(_is_turn_cyber_refusal(err) for err, _ in turn_failures)
 
     if current_model_lower == target_fallback_lower:
         fb_delib = sum(
@@ -538,7 +524,7 @@ def _effective_turn_model_and_reasoning(
             and _step_down_reasoning(base_reasoning, fb_delib - 1).strip().lower() == "low"
         )
         if (
-            not saw_cyber
+            not spec_refused
             and provider == "copilot-sdk"
             and bool(spec_model)
             and spec_model_lower != target_fallback_lower
@@ -573,29 +559,12 @@ def _effective_turn_model_and_reasoning(
         and current_model_lower != target_fallback_lower
         and (fallback_model is not None or current_model_lower in _GEMINI_FAILOVER_SOURCES)
     )
-    if (
-        saw_cyber
-        and provider == "copilot-sdk"
-        and bool(target_fallback)
-        and current_model_lower != target_fallback_lower
-    ):
-        fb_steps = sum(
-            1
-            for err, m in turn_failures
-            if m == target_fallback_lower
-            and (_is_turn_deliberation_failure(err) or _is_turn_output_token_cap(err))
-        )
-        fb_reasoning = (
-            _step_down_reasoning("high", fb_steps)
-            if target_fallback_lower.startswith("gemini-")
-            else base_reasoning
-        )
-        return (target_fallback, fb_reasoning, True)
-
+    # A refusal isn't answered here: `inference.refusal_fallback` has already asked the other models.
     non_cap_failures = sum(
         1
         for err, _ in turn_failures
         if not _is_turn_output_token_cap(err) and not _is_turn_remediable_schema_failure(err)
+        and not _is_turn_cyber_refusal(err)
     )
     if turn_retry_index >= 2 and non_cap_failures >= 2 and can_failover:
         fb_steps = sum(
@@ -785,6 +754,8 @@ def _reuse_own_receipt(
         reused=True,
         counts={**receipt["counts"], "attempts": 0},
         reuse_source="receipt",
+        answered_model=receipt.get("effective_model") or receipt["model"],
+        refusal_fallback=receipt.get("refusal_fallback"),
     )
 
 
@@ -803,6 +774,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
              execution_context: CallContext | None = None,
              accounting: CallAccounting | None = None,
              launch_allowed: Callable[[], bool] | None = None,
+             refused_reply: Callable[[Any], bool] | None = None,
              clock: Callable[[], float] | None = None, sleep: Callable[[float], None] | None = None) -> CellOutcome:
     """Run one cell to exactly one terminal status, retrying per policy without widening it."""
     _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines, max_transcript_bytes)
@@ -833,8 +805,8 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
     )
     execution = Execution(timeout_seconds=deadline_calls * spec.timeout_seconds,
                           max_calls=max_calls,
-                          context=execution_context, accounting=accounting, clock=clock or time.monotonic,
-                          sleep=sleep or time.sleep)
+                          context=execution_context, accounting=accounting, refused_reply=refused_reply,
+                          clock=clock or time.monotonic, sleep=sleep or time.sleep)
     for retry_index in range(policy.attempts):
         safety.check_running()
         number = _reserve_number(cell_root)
@@ -844,7 +816,6 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         effective_model, effective_reasoning = _effective_attempt_model_and_reasoning(
             spec, retry_index, attempts, fallback_model=fallback_model
         )
-        prior_cyber = any(_is_cyber_refusal_attempt(prior) for prior in attempts)
         attempt.effective_model = effective_model
         attempt.reasoning = effective_reasoning
         try:
@@ -859,7 +830,6 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    reasoning_override=effective_reasoning,
                                    fallback_model=fallback_model,
                                    response_remediation_attempts=response_remediation_attempts,
-                                   sticky_from_cyber=prior_cyber,
                                    min_requests_per_turn=min_requests_per_turn,
                                    max_requests_per_turn=max_requests_per_turn,
                                    max_window_lines=max_window_lines,
@@ -935,7 +905,9 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         result=final.result if final.status is CellStatus.SUCCEEDED else None,
         gaps=tuple(gaps),
         security_events=tuple(event for attempt in attempts for event in attempt.security_events),
-        receipt_paths=tuple(paths), reused=False, counts=counts)
+        receipt_paths=tuple(paths), reused=False, counts=counts,
+        answered_model=final.effective_model or spec.model, refusal_fallback=final.refusal_fallback,
+        refused=final.status is not CellStatus.SUCCEEDED and _is_turn_cyber_refusal(final.retry_error))
 
 
 def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapability,
@@ -1034,14 +1006,18 @@ def _memo_reuse(spec: CellSpec, cell_id: str, capability: CellCapability, receip
     number = _reserve_number(cell_root)
     attempt = _Attempt(number, result=result, compact=receipt["compact_result"],
                        seen=set(receipt["seen_identities"]),
-                       labels=LabelTable(dict(receipt["label_table"].get("retrieved", {}))))
+                       labels=LabelTable(dict(receipt["label_table"].get("retrieved", {}))),
+                       effective_model=receipt.get("effective_model"), reasoning=receipt.get("reasoning"),
+                       refusal_fallback=receipt.get("refusal_fallback"))
     reused_from = {"cell_id": pointer.cell_id, "attempt": pointer.attempt,
                    "receipt_sha256": pointer.receipt_sha256, "memo_key": key}
     path = _write_receipt(cell_root, spec, cell_id, capability, attempt, reused_from=reused_from)
     counts = {"attempts": 0, "turns": 0, "queries": 0, "denials": 0, "input_tokens": 0, "output_tokens": 0}
     return CellOutcome(record=_record(spec, cell_id, CellStatus.SUCCEEDED, number, (), path), result=result,
                        gaps=(), security_events=(), receipt_paths=(path,), reused=True, counts=counts,
-                       reuse_source="memo", memo_status="hit")
+                       reuse_source="memo", memo_status="hit",
+                       answered_model=receipt.get("effective_model") or receipt["model"],
+                       refusal_fallback=receipt.get("refusal_fallback"))
 
 
 def _tool_catalog(capability: CellCapability) -> list[dict[str, Any]]:
@@ -1091,7 +1067,6 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                  reasoning_override: str | None = None,
                  fallback_model: str | None = None,
                  response_remediation_attempts: int | None = None,
-                 sticky_from_cyber: bool = False,
                  attempt: _Attempt | None = None,
                  grant_population: GrantPopulationLookup | None = None,
                  min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
@@ -1165,7 +1140,6 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
     deferred_zero_query_final = False
     sticky_model = effective_model
     sticky_reasoning = effective_reasoning
-    sticky_cyber = bool(sticky_from_cyber)
     checkpoint: _TurnCheckpoint | None = _capture_turn_checkpoint(
         attempt,
         transcript=transcript,
@@ -1318,12 +1292,10 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     base_model=sticky_model,
                     base_reasoning=sticky_reasoning,
                     fallback_model=fallback_model,
-                    sticky_from_cyber=sticky_cyber,
+                    spec_refused=execution.refusals.has_refused(spec.model),
                 )
                 if promote_sticky:
                     sticky_model = turn_model
-                    if any(_is_turn_cyber_refusal(err) for err, _ in turn_failures):
-                        sticky_cyber = True
                     sticky_reasoning = (
                         turn_reasoning
                         if turn_model.strip().lower().startswith("gemini-")
@@ -1367,9 +1339,20 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             recorded_before = len(execution.receipts)
             over_cap: ModelTokenCapExceeded | None = None
             try:
-                response = execution.call(infer, request, timeout_seconds=spec.timeout_seconds,
-                                          retry_count=call_retry_count, retry_reason=call_retry_reason,
-                                          step_down_on_timeout=False)
+                try:
+                    response = execution.call(infer, request, timeout_seconds=spec.timeout_seconds,
+                                              retry_count=call_retry_count, retry_reason=call_retry_reason,
+                                              step_down_on_timeout=False)
+                finally:
+                    fallback = execution.last_call_fallback
+                    if fallback is not None and execution.last_request is not None:
+                        # The model that took over keeps this conversation.
+                        turn_model = sticky_model = execution.last_request.model
+                        turn_reasoning = sticky_reasoning = execution.last_request.reasoning
+                        attempt.effective_model, attempt.reasoning = turn_model, turn_reasoning
+                        entry["refusal_fallback"] = fallback
+                        attempt.refusal_fallback = {key: value for key, value in fallback.items()
+                                                    if key != "earlier_calls"}
             except IntegrityError:
                 raise
             except CellBudgetExceeded as exc:
@@ -1462,32 +1445,16 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 return attempt
             except ProviderError as exc:
                 norm_code = str(exc.code or "").strip().lower()
-                is_content_filter = norm_code in _CYBER_REFUSAL_CODES
-                target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
-                rescue_across_models = (
-                    is_content_filter
-                    and str(spec.provider).strip().lower() == "copilot-sdk"
-                    and bool(target_fallback)
-                    and str(turn_model).strip().lower() != target_fallback.lower()
-                )
+                is_content_filter = norm_code in _CYBER_REFUSAL_CODES or unanswered_refusal(exc)
                 if is_content_filter:
-                    attempt.failure_code = norm_code
+                    attempt.failure_code = norm_code if norm_code in _CYBER_REFUSAL_CODES else "content_filter"
                 attempt.end(
                     CellStatus.FAILED,
                     GapClass.WORKER_GAP,
-                    "content_filter" if is_content_filter else f"provider_error:{type(exc).__name__}",
+                    with_refusals("content_filter", exc) if is_content_filter
+                    else f"provider_error:{type(exc).__name__}",
                 )
-                attempt.retry_error = (
-                    ProviderError(
-                        str(exc),
-                        retryable=True,
-                        code=norm_code,
-                        policy_detail=exc.policy_detail,
-                        provider_detail=exc.provider_detail,
-                    )
-                    if rescue_across_models
-                    else exc
-                )
+                attempt.retry_error = exc
                 if _can_retry_turn_in_place(attempt.retry_error):
                     turn_failures.append((attempt.retry_error, turn_model.strip().lower()))
                     turn_retry_count += 1
@@ -1520,6 +1487,8 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                         "retry_count": receipt.retry_count,
                         "retry_reason": receipt.retry_reason,
                     }
+                    if fallback is not None:
+                        entry["request_sha256"] = receipt.request_sha256
                     if turn_reasoning != spec.reasoning:
                         exec_meta["requested_reasoning"] = turn_reasoning
                     entry["execution"] = exec_meta
@@ -1614,25 +1583,12 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 if is_json_embedded_cyber_refusal(final):
                     attempt.compact = final
                     attempt.failure_code = "content_filter_json"
-                    target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
-                    can_rescue_soft = (
-                        str(spec.provider).strip().lower() == "copilot-sdk"
-                        and bool(target_fallback)
-                        and str(turn_model).strip().lower() != target_fallback.lower()
-                    )
                     attempt.end(CellStatus.INVALID, GapClass.WORKER_GAP, "cyber_policy_refusal")
                     attempt.retry_error = ProviderError(
                         "Model emitted JSON-embedded cyber policy refusal",
-                        retryable=can_rescue_soft,
+                        retryable=False,
                         code="content_filter_json",
                     )
-                    if _can_retry_turn_in_place(attempt.retry_error):
-                        turn_failures.append((attempt.retry_error, turn_model.strip().lower()))
-                        turn_retry_count += 1
-                        turn_retry_reason = FailureCategory.PROVIDER.value
-                        turn_repair_errors = ()
-                        turn_rejected_output = None
-                        continue
                     return attempt
                 if spec.expand is not None:
                     # The compact document the model sent is retained whether or not it expands (T-5036; run
@@ -3122,7 +3078,9 @@ def _usage(attempt: _Attempt, entry: dict[str, Any], usage: Usage, *, dispatched
     for name in ("input_tokens", "output_tokens"):
         value = usage.actual[name] if dispatched and usage.source != "replay" else 0
         entry[name] = value
-        setattr(attempt, name, _total(item.get(name) for item in turns))
+        setattr(attempt, name, _total(
+            item.get(name) for turn in turns
+            for item in (turn, *(turn.get("refusal_fallback") or {}).get("earlier_calls", ()))))
 
 
 def _record_routing_gap(
@@ -3210,6 +3168,8 @@ def _write_receipt(cell_root: Path, spec: CellSpec, cell_id: str, capability: Ce
     }
     if attempt.effective_model is not None and attempt.effective_model != spec.model:
         document["effective_model"] = attempt.effective_model
+    if attempt.refusal_fallback is not None:
+        document["refusal_fallback"] = attempt.refusal_fallback
     if attempt.reasoning is not None and attempt.reasoning != spec.reasoning:
         document["reasoning"] = attempt.reasoning
     if attempt.failure_code is not None:
@@ -3242,7 +3202,7 @@ _RECEIPT_KEYS = frozenset({"schema", "cell_id", "attempt", "attempt_id", "execut
                            "feedback", "repair_errors", "result", "result_sha256"})
 _OPTIONAL_RECEIPT_KEYS = frozenset({
     "reused_from", "admission", "verifier_metrics", "hunter_activity", "reasoning", "effective_model",
-    "failure_code",
+    "failure_code", "refusal_fallback",
 })
 _REUSED_FROM_KEYS = frozenset({"cell_id", "attempt", "receipt_sha256", "memo_key"})
 

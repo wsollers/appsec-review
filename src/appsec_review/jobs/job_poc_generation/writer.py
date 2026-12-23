@@ -34,6 +34,7 @@ from appsec_review.inference.execution import (
     RetryPolicy,
     step_down_gemini_reasoning_on_timeout,
 )
+from appsec_review.inference.refusal_fallback import with_refusals
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -132,6 +133,7 @@ class Attempt:
     failure: BaseException | FailureCategory = FailureCategory.SCHEMA
     denied: dict[str, int] = field(default_factory=dict)
     effective_model: str = ""
+    refusal_answer: tuple[str, str] | None = None      # model and reasoning, when another model refused
 
 
 @dataclass(frozen=True, slots=True)
@@ -598,7 +600,8 @@ def _run_attempt(
                 completed_attempts.append(attempt)
                 return completed_attempts, False
             except ProviderError as exc:
-                attempt.status, attempt.reason = "failed", f"provider_error:{type(exc).__name__}"
+                attempt.status = "failed"
+                attempt.reason = with_refusals(f"provider_error:{type(exc).__name__}", exc)
                 attempt.failure = exc
                 completed_attempts.append(attempt)
                 return completed_attempts, False
@@ -613,8 +616,15 @@ def _run_attempt(
                     receipt = engine.receipts[-1]
                     entry.update(receipt.usage.actual, usage_source=receipt.usage.source,
                                  usage_unavailable_reason=receipt.usage.unavailable_reason)
-                    attempt.input_tokens = total_reported([item["input_tokens"] for item in attempt.turns])
-                    attempt.output_tokens = total_reported([item["output_tokens"] for item in attempt.turns])
+                    if engine.last_call_fallback is not None and engine.last_request is not None:
+                        entry["refusal_fallback"] = engine.last_call_fallback
+                        request = engine.last_request
+                        attempt.effective_model = request.model
+                        attempt.refusal_answer = (request.model, request.reasoning)
+                    dispatched = [call for item in attempt.turns for call in
+                                  (*item.get("refusal_fallback", {}).get("earlier_calls", ()), item)]
+                    attempt.input_tokens = total_reported([call["input_tokens"] for call in dispatched])
+                    attempt.output_tokens = total_reported([call["output_tokens"] for call in dispatched])
             entry["response_sha256"] = _sha(response.raw_response if response.raw_response is not None
                                             else response.proposal)
             remaining_queries = max(0, profile.max_queries - attempt.queries)
@@ -911,6 +921,13 @@ def _run_attempt(
     raise AssertionError("unreachable: the last permitted turn always ends the attempt")
 
 
+def _refusal_profile(profile: ModelProfile, attempt: Attempt) -> ModelProfile | None:
+    if attempt.refusal_answer is None:
+        return None
+    model, reasoning = attempt.refusal_answer
+    return replace(profile, model=model, reasoning=reasoning)
+
+
 def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfile, infer: Callable[..., Any],
              reader: Reader, schemas: Any, repair: tuple[str, ...], claim_id: str,
              engine: Execution, retry_reason: str | None, *,
@@ -1016,7 +1033,7 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
         attempts.extend(batch_attempts)
         attempt = attempts[-1]
         if attempt.status in {"answered", "declined"}:
-            served = (
+            served = _refusal_profile(profile, attempt) or (
                 fallback_profile
                 if fallback_profile is not None
                 and str(attempt.effective_model).strip().lower() == str(fallback_profile.model).strip().lower()
@@ -1074,7 +1091,7 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
         if fb_attempt.status in {"answered", "declined"}:
             return WriterOutcome("answered" if fb_attempt.status == "answered" else "declined",
                                  fb_attempt.result, "", tuple(attempts),
-                                 served_profile=fallback_profile)
+                                 served_profile=_refusal_profile(fallback_profile, fb_attempt) or fallback_profile)
     last = attempts[-1]
     return WriterOutcome("failed", None, f"writer_{last.status}:{last.reason}", tuple(attempts))
 

@@ -504,6 +504,7 @@ def _record(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
     else:
         result = Usage.from_result(result).normalize(result)
         serialized = asdict(result)
+        serialized.pop("refusal_fallback")  # a recording holds one call to one model
         serialized["proposal"] = redact_secret_values(serialized["proposal"])
         if isinstance(serialized.get("raw_response"), str):
             serialized["raw_response"] = redact_secret_text(serialized["raw_response"])

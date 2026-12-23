@@ -139,10 +139,13 @@ redacts literal bearer/API-key/password/token values before writing `pipeline.js
 digests, typed citation envelopes and routing metadata into short aliases (`R*`/`O*`/`E*`/`X*` for
 OWASP, `L*` for lead triage, `A*`/`CU*`/`B*`/`S*` for post-build assessment, and `E*` plus
 line-numbered sources or unified diffs for remediation) and reconstitutes exact canonical
-structures in Python before schema and integrity validation. On Gemini deliberation timeout or
-cyber-safety refusal, [`execution.py`](../../src/appsec_review/inference/execution.py) applies a
-3-tier ladder (`Attempt 2` `medium` step-down -> `Attempt 3` / cyber-refusal failover from
-`gemini-4-neon` or `gemini-4-carbon` to `gemini-4-hydrogen` at `high`), while
+structures in Python before schema and integrity validation. On a Gemini deliberation timeout,
+[`execution.py`](../../src/appsec_review/inference/execution.py) applies a 3-tier ladder (`Attempt 2`
+`medium` step-down -> `Attempt 3` failover from `gemini-4-neon` or `gemini-4-carbon` to
+`gemini-4-hydrogen` at `high`). A request that a Copilot model refuses goes unchanged to the next model
+of `[inference].refusal_fallback_models`, through the one helper that all jobs share
+([`refusal_fallback.py`](../../src/appsec_review/inference/refusal_fallback.py),
+[rules](../operations/model-profiles.md#when-a-copilot-model-refuses)), while
 [`usage.py`](../../src/appsec_review/inference/usage.py) records per-subcall `peak_input_tokens` and
 `peak_output_tokens`. Every structured request embeds an up-front `response_contract` with closed
 JSON skeletons, enumerated-field allowed sets and per-value semantic meanings, and cross-field

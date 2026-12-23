@@ -302,6 +302,12 @@ max_window_lines = 240
 # Dedicated structured-output remediation retries per LLM turn/request before faulting or degrading.
 response_remediation_attempts = 3
 
+# A request that a Copilot model refuses goes unchanged to these models, one call each, in this
+# order, until one answers. The model that refused is skipped. An empty list switches this off,
+# for example to compare models. Other providers and other errors are not affected.
+[inference]
+refusal_fallback_models = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "claude-opus-5.5"]
+
 [jobs.job_third_party_data_sync]
 name = "third_party_data_sync"
 workers = 3

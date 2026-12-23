@@ -129,7 +129,7 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
     models = configured_models(resolved)
     req_models, not_req_models = required_models(resolved)
 
-    assert not not_req_models
+    assert {(m["job_id"], m["reason"]) for m in not_req_models} == {("inference", "used only after a refusal")}
     assert {m["provider"] for m in models} == {"copilot-sdk"}
     assert {m["model"] for m in models} == {"claude-opus-5.6", "gemini-4-hydrogen"}
     assert {m["model"] for m in req_models} == {"claude-opus-5.6", "gemini-4-hydrogen"}
@@ -430,7 +430,7 @@ def test_opus_5_6_cyber_refusal_failover_and_funnel_rate_card(tmp_path: Path) ->
     )
     seen: list[tuple[str, str]] = []
 
-    def infer_refusal_then_hydrogen(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+    def infer_refusal_then_answer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         del timeout_seconds
         seen.append((req.model, req.reasoning))
         if len(seen) == 1:
@@ -466,7 +466,7 @@ def test_opus_5_6_cyber_refusal_failover_and_funnel_rate_card(tmp_path: Path) ->
 
     outcome = run_cell(
         spec,
-        infer=infer_refusal_then_hydrogen,
+        infer=infer_refusal_then_answer,
         core=SimpleNamespace(manifest_sha256=MANIFEST_SHA),
         capability=cap,
         receipts_root=tmp_path / "opus-blue-soft",
@@ -478,7 +478,10 @@ def test_opus_5_6_cyber_refusal_failover_and_funnel_rate_card(tmp_path: Path) ->
         sleep=lambda _s: None,
     )
     assert outcome.record.status is CellStatus.SUCCEEDED
-    assert seen == [("claude-opus-5.6", "high"), ("gemini-4-hydrogen", "high")]
+    assert seen == [("claude-opus-5.6", "high"), ("gemini-4-neon", "high")]
+    assert outcome.answered_model == "gemini-4-neon"
+    assert outcome.refusal_fallback is not None
+    assert outcome.refusal_fallback["refused_models"] == ["claude-opus-5.6"]
 
 
 def test_lean_candidate_modeled_first_ordering_and_excerpt_windows(tmp_path: Path) -> None:

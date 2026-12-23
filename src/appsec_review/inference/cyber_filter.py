@@ -464,19 +464,41 @@ def _looks_like_schema_json_attempt(text: str) -> bool:
     return False
 
 
+# The start of a JSON answer. What follows is the model's work, which in a security review talks
+# about cybersecurity, policies and exploits without refusing anything.
+_JSON_ATTEMPT_RE = re.compile(r'\{\s*"|\{\s*\}|\[\s*[{"]')
+_PROVIDER_REFUSAL_PHRASES = (
+    "flagged for possible cybersecurity risk",
+    "blocked by content filter",
+    "violates our usage policy",
+)
+
+
+def _has_json_attempt(text: str) -> bool:
+    return _JSON_ATTEMPT_RE.search(text) is not None
+
+
 def is_soft_cyber_refusal_text(text: str) -> bool:
-    """Return ``True`` when raw non-JSON model prose is a cyber/safety/content-filter policy refusal."""
+    """Return ``True`` when raw non-JSON model prose is a cyber/safety/content-filter policy refusal.
+
+    With a JSON answer in the text, only the prose in front of it is judged.
+    """
     if not isinstance(text, str):
         return False
     stripped = text.strip()
     if not stripped or _looks_like_schema_json_attempt(stripped):
         return False
+    answer = _JSON_ATTEMPT_RE.search(stripped)
+    if answer is not None:
+        stripped = stripped[:answer.start()].strip()
+        if not stripped:
+            return False
     if _text_has_first_person_cyber_refusal(stripped):
         return True
     normalized = _normalize_refusal_text(stripped)
     if any(marker in normalized for marker in _SOFT_PROSE_CYBER_REFUSAL_MARKERS):
         return True
-    return is_cyber_policy_rejection(message=stripped)
+    return answer is None and is_cyber_policy_rejection(message=stripped)
 
 
 def soft_cyber_refusal_provider_error(
@@ -559,7 +581,8 @@ def _classify_exception(error: BaseException) -> tuple[str, str, dict[str, Any]]
             or error.stop_reason == "refusal"
             or any(is_soft_cyber_refusal_text(part) for part in candidates)
             or is_soft_cyber_refusal_text(combined)
-            or is_cyber_policy_rejection(message=combined)
+            or (is_cyber_policy_rejection(message=combined) if not _has_json_attempt(combined)
+                else any(phrase in lowered for phrase in _PROVIDER_REFUSAL_PHRASES))
             or (error.failure_class == "refusal" and any(marker in lowered for marker in _REFUSAL_SAFETY_MARKERS))
         )
         if not is_flagged_refusal:

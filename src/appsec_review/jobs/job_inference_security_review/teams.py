@@ -3833,8 +3833,7 @@ def _blindness_markers(ctx: ReviewContext, actors: Sequence[_Cell], judge: Model
         for name in (cell.spec.task, cell.spec.strategy, cell.spec.persona):
             if name and "_" in name and name != JUDGE_PERSONA:
                 found.add(name)
-        if cell.spec.model != judge.model:
-            found.add(cell.spec.model)
+        found |= {cell.spec.model, _actor(cell).model} - {judge.model}
     return tuple(sorted(item for item in found if item))
 
 
@@ -3910,6 +3909,19 @@ def _run_judges(ctx: ReviewContext, plans: Sequence[_JudgePlan]) -> None:
         plan.cell.record = replace(plan.cell.record, side_map=tuple(sorted(plan.assignment.items())))
 
 
+def _without_fallback_model(request: bytes, model: str) -> bytes:
+    """A request without its ``model`` field if another model took it over from ``model``: that field only routes
+    the call, and the other side may have run on the same fallback model."""
+    try:
+        document = json.loads(request)
+    except ValueError:
+        return request
+    if not isinstance(document, dict) or document.get("model") == model:
+        return request
+    document.pop("model", None)
+    return json.dumps(document, sort_keys=True).encode("utf-8")
+
+
 def _judge_request_blind(plan: _JudgePlan) -> tuple[bool, str]:
     """Whether the stored judge request holds none of the red or blue identifiers, and why not (fails closed).
 
@@ -3924,7 +3936,7 @@ def _judge_request_blind(plan: _JudgePlan) -> tuple[bool, str]:
     if cell.requests:
         if any(not req for req in cell.requests):
             return False, "judge_request_unverified"
-        joined = b"\n".join(cell.requests)
+        joined = b"\n".join(_without_fallback_model(item, cell.spec.model) for item in cell.requests)
         leaked = sorted(marker for marker in plan.markers if marker.encode("utf-8") in joined)
         if sidecar is not None:
             _publish_check(sidecar, {"schema": "appsec-review/judge-request-check/1", "cell_id": cell.cell_id,
@@ -4314,8 +4326,10 @@ def _triage(ctx: ReviewContext, work: PackageWork, groups: list[dict[str, Any]],
 
 
 def _actor(cell: _Cell) -> ActorRecord:
+    """The cell as an actor, under the model that answered it (not the configured one, if another took over)."""
+    answered = cell.outcome.answered_model if cell.outcome is not None else None
     return ActorRecord(actor_id=make_id("actor", 1, {"cell_id": cell.cell_id}), provider=cell.spec.provider,
-                       model=cell.spec.model, conversation_id=cell.cell_id)
+                       model=answered or cell.spec.model, conversation_id=cell.cell_id)
 
 
 def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ...], verifier: _Cell,
@@ -4324,7 +4338,7 @@ def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ..
     markers = list(group["narratives"])
     for cell in (*blues, verifier):
         _record(result, cell)
-    # Decision 2: recorded from the cells' configured model profiles whatever the verifier's outcome.
+    # Decision 2: recorded from the models that answered the cells, whatever the verifier's outcome.
     verifier_model_distinct = model_distinct(_actor(verifier), [_actor(cell) for cell in group["cells"]])
     for cell in blues:
         if cell.record.status is CellStatus.SUCCEEDED and cell.outcome.result is not None:
