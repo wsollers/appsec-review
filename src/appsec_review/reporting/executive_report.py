@@ -338,7 +338,7 @@ def _finding_blocks(index: int, item: Mapping[str, Any], bound: BoundDossier | N
               Para("Attack path: entry to vulnerable function (cited static evidence)", muted=True),
               Para("Cited means retained predicate evidence, not an observed execution. Analyst-assessed evidence "
                    "remains noncounted; claim preconditions remain assumed; missing transitions remain unknown. "
-                   "Neither citation order nor a conditional CBMC witness establishes an ordered execution path.",
+                   "Neither citation order nor a conditional CBMC or ESBMC witness establishes an ordered execution path.",
                    muted=True),
               _table(("Stage", "Accepted path evidence / limits", "Evidence"),
                      ((row.stage, row.assessment, row.references) for row in attack_path(dossier, refs)),
