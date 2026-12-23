@@ -1332,27 +1332,6 @@
           "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
         }
       ]
-    },
-    {
-      "assumption_id": "external:__isoc23_strtol",
-      "kind": "library_behavior",
-      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. If arg2 is null, it stores nothing. It changes nothing else except errno, which neither this contract's functions nor those of src/script.cpp read. This covers calls with base 10 and a second argument that is null or an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0))",
-      "origin": "model",
-      "source_refs": [
-        "src/script.cpp read_bounded_int: strtol",
-        "src/timeline.cpp parse_cue_rate, locate_cue and snap_mark"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "__isoc23_strtol",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -1380,6 +1359,13 @@
       "main_path": "src/main.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
     }
   ]
 }

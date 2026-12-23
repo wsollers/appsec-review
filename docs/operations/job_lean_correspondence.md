@@ -75,6 +75,10 @@ other bytes are not compared. Reading the whole structure into the register is n
 MemorySanitizer build does not check those reads either. It still reports a member without a value where the
 code uses it.
 
+A structure in two registers can have unused bytes too, such as the last four of a pointer and an `int`. The
+model reads each member there, and a member without a value is an error at that read. The MemorySanitizer
+build checks the same bytes at the same read and leaves out only the unused ones.
+
 Some functions cannot be called directly by the comparison: those that take a structure partly in registers
 and partly on the stack, and those that return one in registers of different kinds. They run only as part of a
 function that calls them, and have no record of their own that says `tested`.
