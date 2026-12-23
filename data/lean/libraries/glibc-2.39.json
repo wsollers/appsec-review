@@ -109,8 +109,8 @@
           "compiled": "ptr ()"
         }
       ],
-      "statement": "__errno_location returns the address of the calling thread's errno, an aligned int that is always there and always set. errno belongs to the C library, so the model first sees it when this function returns its address. The formal text allows a different int with a different value on every call. That covers the changes that other library calls make to errno in between, and it is why their descriptions leave errno out of the formal text. This covers code that calls the function again each time it reads errno, as the macro errno does.",
-      "lean_expr": "returns; creates; ensures writable(result, 4) ∧ aligned(result, 4) ∧ plain(result, 4)",
+      "statement": "__errno_location returns the address of the calling thread's errno, an aligned int that is always there and always set. It is the same address on every call, and the call itself does not change errno. Every other call of a described function may change what errno holds, also where its own description does not say so, and that is why the other descriptions here leave errno out of the formal text.",
+      "lean_expr": "returns; ensures result = errno ∧ unchanged(errno, 4)",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Checking-for-Errors.html#index-errno-1, https://refspecs.linuxbase.org/LSB_5.0.0/LSB-Core-generic/LSB-Core-generic/baselib---errno-location.html"
     },
     {

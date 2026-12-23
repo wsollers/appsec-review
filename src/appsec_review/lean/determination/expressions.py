@@ -489,6 +489,7 @@ _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_
                     r"|(->|→|\\/|∨|/\\|∧|!=|≠|<=|≤|>=|≥|[!¬=<>+\-*().,]))")
 # A name with ``@``, ``/`` or ``-`` in it would otherwise fall apart into several tokens.
 _VARIABLE = re.compile(r"\s*variable\s*\(([^()]*)\)")
+_ONE_VARIABLE = "variable(...) takes the name of one variable, as the model's manifest lists it"
 _SPELLING = MappingProxyType({"->": "→", "\\/": "∨", "/\\": "∧", "!": "¬", "!=": "≠", "<=": "≤", ">=": "≥"})
 _COMPARE = ("=", "≠", "<", "≤", ">", "≥")
 _OPPOSITE = MappingProxyType({"=": "≠", "≠": "=", "<": "≥", "≥": "<", ">": "≤", "≤": ">"})
@@ -633,7 +634,7 @@ class _Parser:
 
     def variable(self, name: str) -> Term:
         if re.fullmatch(r'[^\s"\\]+', name) is None:
-            raise ExpressionError("variable(...) takes the name of one variable, as the model's manifest lists it")
+            raise ExpressionError(_ONE_VARIABLE)
         known = self.scope.variables
         if known is not None and name not in known:
             raise ExpressionError(f"{name} is not a variable of this model; its variables are {', '.join(known) or 'none'}")
@@ -723,6 +724,8 @@ class _Parser:
 
     def fact(self, name: str) -> Term:
         fact = FACTS.get(name)
+        if fact is None and name == "variable":
+            raise ExpressionError(_ONE_VARIABLE)
         if fact is None:
             raise ExpressionError(f"{name}(...) is not a known fact; known are {', '.join(sorted((*FACTS, *_REPEATED)))}")
         if fact.after_only and self.before:

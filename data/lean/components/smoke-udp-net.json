@@ -858,11 +858,11 @@
     {
       "assumption_id": "external:__errno_location",
       "kind": "library_behavior",
-      "statement": "__errno_location returns the address of errno, a live and aligned int that is always set. errno belongs to the C library, so the model first sees it when this function returns its address. The formal text allows a different int with a different value on every call. That covers the changes that other library calls make to errno in between.",
+      "statement": "__errno_location returns the address of errno, a live and aligned int that is always set. It is the same address on every call, and the call itself does not change errno. Every other call of a described function may change what errno holds, also where its own description does not say so. That covers the changes that other library calls make to errno in between.",
       "guarantor": "library",
       "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
       "formal_role": "hypothesis",
-      "lean_expr": "returns; creates; ensures writable(result, 4) ∧ aligned(result, 4) ∧ initialized(result, 4)",
+      "lean_expr": "returns; ensures result = errno ∧ unchanged(errno, 4)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: connect_in_progress, send_interrupted",
