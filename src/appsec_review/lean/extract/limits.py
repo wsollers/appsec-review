@@ -20,9 +20,11 @@ parameters. It holds only if the contract says nothing about bytes outside the o
 A call out of the model can use everything around a pointer that it gets, unless the contract describes
 the function. A result then covers only calls that the description fits, and the function is taken to use
 just the memory that the description names, see ``outside_uses.py``. Each of these ranges has to stay in
-the part that its pointer was formed from. A call through a pointer is a call out of the model only if a function that an assumption describes, or a library rule, can be behind it. A modeled
-function there has places of its own. At every other address the model may do anything at all, so no
-proof covers a call that can reach one.
+the part that its pointer was formed from.
+
+A call through a pointer is a call out of the model only if a function that an assumption describes, or a
+library rule, can be behind it. A modeled function there has places of its own. At every other address the
+model may do anything at all, so no proof covers a call that can reach one.
 
 A second, strict pass answers another question: does the code use memory only through its arguments,
 its variables and what it creates itself? There a pointer that the code reads from memory, or gets
