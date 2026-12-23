@@ -199,6 +199,9 @@ STATEMENTS = {
         T.GUARDED_EFFECT, effect="result.toInt = 5 ∨ u8(out) = 7", guard="n.toNat = 2", may_abort=True)),
     "ENDSMADE": MARKS.statement(Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_abort=True)),
     "ENDSONLY": Scene.of(parameters=COPY, model="Model.t.ends").ending("assert_failed").statement(STOPS),
+    "BOTH": Scene.of(*NEEDS, model="Model.t.checked").compiled_twice(
+        needs=(), model_symbol="Model.t.unchecked.run").statement(NO_UB),
+    "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
 set_option maxRecDepth 10000
@@ -407,6 +410,20 @@ example : ¬ ENDSONLY.exercised := by
   intro h
   obtain ⟨_, _, _, _, _, _, _, h⟩ := h 0 (by decide)
   exact h.2.elim
+
+-- Each compiled version has its own inputs and outcome. A failure in one of them breaks the statement.
+example : BOTH.Version0.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+example : ¬ BOTH.Version0.Allowed (mem [bytes [1, 2, 3, 4]] tab) (P 0) 4#64 (P 0 1) 4#64 := by decide
+example : BOTH.statement = (BOTH.Version0.statement ∧ BOTH.Version1.statement) := rfl
+example : ¬ BOTH.statement := by
+  intro ⟨_, h⟩
+  obtain ⟨f, h⟩ := h (mem [bytes [1, 2, 3, 4]]) (P 0) 4#64 (P 0 1) 4#64 (by decide)
+  exact absurd h (by simp only [BOTH.Version1.Holds, BOTH.Version1.outcome]; decide)
+
+-- Only the version with a place to stop accepts a stop.
+example : MIXED.Version0.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : MIXED.Version0.situations = 1 ∧ MIXED.Version1.situations = 0 := ⟨rfl, rfl⟩
+example : MIXED.Version1.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
 """
 
 

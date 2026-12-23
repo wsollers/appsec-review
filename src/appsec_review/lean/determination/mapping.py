@@ -18,6 +18,7 @@ An explanation says what to change, so it can be given back to whoever chose.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 import re
 from types import MappingProxyType
@@ -31,7 +32,16 @@ from .identity import Agent
 from .inventory import CallGraph
 from .model import ModelFunction, ModelManifest, assumption_index, check_manifest
 from .proposition import ClaimMapping, FrozenProposition, Property, check_proposition, used_assumptions
-from .render import NotRendered, Question, describe, read_question, render_statement
+from .render import (
+    NotRendered,
+    Question,
+    Versions,
+    check_modeled,
+    describe,
+    read_versions,
+    render_statement,
+    version_of,
+)
 from .result import DeterminationResult
 from .rules import hint_for
 from .tracing import functions_at, may_be_generated
@@ -183,24 +193,28 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     if choice.property.may_abort:
         _check_may_abort(claim, choice, kinds)
     function = _function(choice.function_id, contract, manifest, graph)
-    question = read_question(choice.property, function, contract, manifest)
-    _check_started(claim, choice, question)
-    _check_origin(claim, choice, kinds, question)
+    versions = read_versions(choice.property, function, contract, manifest)
+    questions, others = versions.questions, versions.function_ids[1:]
+    for question in questions:
+        _check_started(claim, choice, question)
+        _check_origin(claim, choice, kinds, question)
     claimed = _claimed_functions(claim, graph)
-    _check_reached(claimed, function, contract, manifest, graph)
-    if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
-        _check_reportable(kinds, claimed, manifest, question)
-    if question.template is PropertyTemplate.POSTCONDITION:
-        _check_wraparound(rule_of(claim), question)
+    covered = {row.key: row for item in versions.function_ids for row in manifest.closure(item)}
+    _check_reached(claimed, versions, covered, contract, manifest, graph)
+    if choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        _check_reportable(kinds, [row for key, row in covered.items() if key in claimed], manifest, questions)
+    if choice.property.template is PropertyTemplate.POSTCONDITION:
+        for question in questions:
+            _check_wraparound(rule_of(claim), question)
     try:
         draft = FrozenProposition(
             f"proposition:{claim.claim_id}", claim.ref, manifest.snapshot, contract.ref, manifest.ref,
-            function.function_id, tuple(row.function_id for row in manifest.closure(function.function_id)),
-            question.property, kinds, tuple(row.precondition_id for row, _ in question.preconditions),
-            used_assumptions(function.function_id, contract, manifest), _disputed(choice, kinds, question),
-            render_statement(question), (),
+            function.function_id, tuple(row.function_id for row in covered.values()), versions.property, kinds,
+            tuple(dict.fromkeys(row.precondition_id for question in questions for row, _ in question.preconditions)),
+            used_assumptions(function.function_id, contract, manifest, others), _disputed(choice, kinds, questions),
+            render_statement(*questions), (),
             ClaimMapping(choice.author, choice.rationale, choice.derived_failure),
-            proposition_dependencies(claim, function.function_id, contract, manifest, graph))
+            proposition_dependencies(claim, function.function_id, contract, manifest, graph, others), others)
         result = FrozenProposition.from_mapping(
             replace(draft, reading=describe(draft, claim, contract, manifest).lines).to_dict())
     except NotRendered:
@@ -356,11 +370,14 @@ def _function(function_id: str, contract: ComponentContract, manifest: ModelMani
     if not function.in_target or function.compiler_generated or function.key not in graph.rows:
         raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
                           f"{function.qualified_name} is not written in the target's own source", function_id)
-    for row in manifest.closure(function_id):
-        if not row.modeled:
-            raise NotRendered(UndecidedReason.FUNCTION_NOT_MODELED,
-                              f"{row.qualified_name} has no model: {row.not_modeled_detail}", row.function_id)
+    check_modeled(function, manifest)
     return function
+
+
+def compiled_code(function: ModelFunction, graph: CallGraph) -> frozenset[str]:
+    """The keys of everything that any compiled version of the function can run, covered or not."""
+    return frozenset(item for key, row in graph.rows.items() if version_of(row) == version_of(function)
+                     for item in graph.closure(key))
 
 
 def _claimed_functions(claim: Claim, graph: CallGraph) -> frozenset[str]:
@@ -377,23 +394,30 @@ def _claimed_functions(claim: Claim, graph: CallGraph) -> frozenset[str]:
     return frozenset(found)
 
 
-def _check_reached(claimed: frozenset[str], function: ModelFunction, contract: ComponentContract,
-                   manifest: ModelManifest, graph: CallGraph) -> None:
+def _check_reached(claimed: frozenset[str], versions: Versions, covered: Mapping[str, ModelFunction],
+                   contract: ComponentContract, manifest: ModelManifest, graph: CallGraph) -> None:
     """The statement covers all claimed code and every call that reaches it.
 
     The chosen function is covered for all inputs the contract allows. Other claimed code is
     covered only as the chosen function calls it, so it must not be reached any other way. A
     later version could add another way in, so an assumption has to record who calls that code.
+
+    Claimed code may be missing in one case: a compiled version of the chosen function that is left out
+    can run it, and the statement covers another compiled version of that same code. No refutation is
+    accepted then, because the claimed place holds code that the statement lacks.
     """
-    covered = {row.key: row for row in manifest.closure(function.function_id)}
-    recorded = {pin for item in used_assumptions(function.function_id, contract, manifest)
+    function, stated = versions.questions[0].function, {row.function.key for row in versions.questions}
+    left_out = {key for key in compiled_code(function, graph) - {*covered}
+                if version_of(graph.rows[key]) in {version_of(row) for row in covered.values()}}
+    recorded = {pin for item in used_assumptions(
+        function.function_id, contract, manifest, versions.function_ids[1:])
                 for pin in assumption_index(contract, manifest)[item].describes if pin.sha256 is not None}
 
     def refused(what: str, key: str) -> NotRendered:
         return NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
                            f"a statement about {function.qualified_name} does not cover {name}: {what}", key)
 
-    for start in sorted(claimed - {function.key}):
+    for start in sorted(claimed - stated - left_out):
         name = graph.rows[start].qualified_name
         if start not in covered:
             raise refused(f"{function.qualified_name} does not call it", start)
@@ -401,7 +425,7 @@ def _check_reached(claimed: frozenset[str], function: ModelFunction, contract: C
             raise refused("part of the target did not compile, so its other callers are unknown", start)
         everywhere = {graph.dependency(DependencyKind.PROGRAM, "program"),
                       graph.dependency(DependencyKind.TRANSITIVE_CALLERS, start)}
-        seen, pending = {function.key, start}, [start]
+        seen, pending = {*stated, start}, [start]
         while pending:
             key = pending.pop()
             at = graph.rows[key].qualified_name
@@ -412,7 +436,9 @@ def _check_reached(claimed: frozenset[str], function: ModelFunction, contract: C
                 raise refused(f"{at} can also be called from outside the component", key)
             for caller in sorted(graph.callers(key)):
                 if caller not in covered:
-                    raise refused(f"{at} is also called by {graph.rows[caller].qualified_name}", caller)
+                    row = graph.rows[caller]
+                    raise refused(f"{at} is also called by {row.qualified_name}"
+                                  f"{f', as compiled in {row.unit},' if row.unit else ''}", caller)
                 if caller not in seen:
                     seen.add(caller)
                     pending.append(caller)
@@ -421,23 +447,23 @@ def _check_reached(claimed: frozenset[str], function: ModelFunction, contract: C
                               f"direct_callers of {key} to a precondition", key)
 
 
-def _check_reportable(kinds: tuple[ModelErrorKind, ...], claimed: frozenset[str], manifest: ModelManifest,
-                      question: Question) -> None:
+def _check_reportable(kinds: tuple[ModelErrorKind, ...], claimed: Iterable[ModelFunction], manifest: ModelManifest,
+                      questions: Iterable[Question]) -> None:
     """Compiled code can lack an operation the source has. The model then has no such fault to find.
 
     A call to a function outside the model also counts, if what is required of the call rules the fault out.
     """
-    for row in manifest.functions:
-        if row.key in claimed:
-            covered = manifest.closure(row.function_id)
-            called = {item for part in covered for item in part.assumption_ids}
-            possible = {kind for item in covered for kind in item.possible_errors}.union(
-                *(outside.detects for outside in question.outside if outside.assumption_id in called))
-            if not possible & set(kinds):
-                raise NotRendered(
-                    UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                    f"the model of {row.qualified_name} has no operation that could report {' or '.join(kinds)}, so "
-                    "it cannot show whether the claimed failure happens", row.function_id)
+    outside = {row.assumption_id: row.detects for question in questions for row in question.outside}
+    for row in claimed:
+        covered = manifest.closure(row.function_id)
+        called = {item for part in covered for item in part.assumption_ids}
+        possible = {kind for item in covered for kind in item.possible_errors}.union(
+            *(detects for item, detects in outside.items() if item in called))
+        if not possible & set(kinds):
+            raise NotRendered(
+                UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                f"the model of {row.qualified_name}{f' from {row.unit}' if row.unit else ''} has no operation that could "
+                f"report {' or '.join(kinds)}, so it cannot show whether the claimed failure happens", row.function_id)
 
 
 def _is_exact(term: Term, signs: tuple[str, ...]) -> bool:
@@ -484,9 +510,10 @@ def _check_wraparound(rule: str | None, question: Question) -> None:
         f"behind it. A value that wrapped around could satisfy {show(ensures, False)}")
 
 
-def _disputed(choice: Choice, kinds: tuple[ModelErrorKind, ...], question: Question) -> tuple[str, ...]:
+def _disputed(choice: Choice, kinds: tuple[ModelErrorKind, ...], questions: Iterable[Question]) -> tuple[str, ...]:
     """The chosen ones, and the assumption that memory never runs out when a null pointer is claimed."""
     rows = set(choice.disputed_assumption_ids)
     if ModelErrorKind.NULL_DEREFERENCE in kinds:
-        rows.update(item for need, term in question.preconditions if term is None for item in need.assumption_ids)
+        rows.update(item for question in questions for need, term in question.preconditions if term is None
+                    for item in need.assumption_ids)
     return tuple(sorted(rows))
