@@ -18,9 +18,9 @@ from appsec_review.lean.extract.mir import Ty
 class Contract:
     """``args`` has one code per C argument: ``p`` pointer, ``d`` pointer whose enclosing array
     member bounds the access, ``w`` integer, ``-`` ignored, ``f`` format string (which also
-    consumes the variadic arguments), ``v`` the function ``vsnprintf``. ``ret`` is a MIR type, a
-    tuple of them for a struct in registers, or ``never``. It is ``u`` for a function whose result the model does not cover, and a use of that
-    result is refused."""
+    consumes the variadic arguments), ``v`` the function ``vsnprintf``. ``ret`` is a MIR type, a tuple of them
+    for a struct in registers, or ``never``. It is ``u`` for a function whose result the model does not cover,
+    and a use of that result is refused."""
 
     op: str
     args: str
