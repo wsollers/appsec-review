@@ -42,7 +42,7 @@ def test_a_definition_in_another_unit_counts_too() -> None:
 def test_the_library_function_has_a_rule(rest: str) -> None:
     result, text = model(project(COMPARE + rest))
     assert result.contracts == ["memcmp"]
-    assert "Libc.memcmp p q 4#64 none none" in text
+    assert "Libc.memcmp p q 4#64 p'left q'left" in text
 
 
 def test_the_checksum_keeps_its_rule_although_the_program_compiles_it() -> None:
@@ -74,7 +74,7 @@ attributes #0 = { noreturn }
     [
         ("@.msg", r"\00", 'Libc.throwStd "std::length_error"'),
         ("@.msg", "d", 'Libc.throwMsg "std::length_error"'),
-        ("%p", r"\00", 'Libc.throwMsg "std::length_error" p none'),
+        ("%p", r"\00", "Libc.throwMsg \"std::length_error\" p p'left"),
     ],
     ids=["text", "no-end", "pointer"],
 )
