@@ -318,11 +318,21 @@ it was.
 - Findings undecided for the same reason, in one group with the text of the reason once.
 - For each refuted finding, the statement and what it rests on, in separate groups: proved, judged by an
   agent, described functions of the target, and libraries that are assumed to work as documented.
+- For each refuted finding that relies on a proof about an object, that this takes for granted that no memory
+  error happened earlier in the same run of the program. Nobody checks that. If Lean confirmed a memory
+  error in the same program, the page names it there. The decision stays as it is.
 - Links to the records behind each decision. They stay inside the run folder.
 - Findings that were refuted only because the reported input never arrives, as an agent judged. The code
   may well fail on that input. The page counts them and marks each one, because the decision is wrong if
   the agent was.
 - For each library, whether the run found known vulnerabilities. See below.
+
+**Contradictions** are the first line of the "Lean decisions" box in the final and the detailed report. It
+has the count and names the findings: confirmed by the review and refuted by Lean, or rejected by the
+review and confirmed by Lean. Rejected means `contradicted`, `not_reachable` or
+`not_exploitable_in_observed_configuration`. These reports don't list rejected findings, so the line gives
+the ID that `lean-decisions.md` uses. The line does not say which side is right, and an undecided finding is
+never a contradiction.
 
 **Refuted findings** always have their own section on the page. They also stay in the lists of the final
 report. To list them in a section of their own there, set:

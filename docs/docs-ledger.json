@@ -4540,6 +4540,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-contract-choice.schema.json",
+      "reason": "Closed JSON Schema contract (lean-contract-choice.schema.json) for the contract that answers for a function several contracts list.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-counterexample-witness.schema.json",
       "reason": "Closed JSON Schema contract (lean-counterexample-witness.schema.json) for Lean formalization and finding verification.",
       "subsystem": "scanners and evidence collection"

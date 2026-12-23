@@ -3458,6 +3458,22 @@ LEAN_COMPONENT_CONTRACT = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='The component contract moved to this run\'s source, one folder for each component.',
 )
+LEAN_CONTRACT_CHOICE = Artifact(
+    job='job_lean_model_generation',
+    name='lean_contract_choice',
+    pattern='contract-choice.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-contract-choice/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='The commit each contract was written for, and which contract answers for functions that several of them list.',
+)
 LEAN_SNAPSHOT_INVENTORY = Artifact(
     job='job_lean_model_generation',
     name='lean_snapshot_inventory',
@@ -3848,7 +3864,7 @@ LEAN_PROOF_SOURCE = Artifact(
     sensitivity='internal',
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
-    description='Lean source of every proof that a result or fact proof of this round names, named after its SHA-256.',
+    description='Lean source of every module of a proof that a result or fact proof of this round names, named after its SHA-256.',
 )
 LEAN_DETERMINATION_ROUND_ITEMS = Artifact(
     job='job_lean_determination',
@@ -4607,6 +4623,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
     ),
     "job_lean_model_generation": (
         LEAN_COMPONENT_CONTRACT,
+        LEAN_CONTRACT_CHOICE,
         LEAN_SNAPSHOT_INVENTORY,
         LEAN_SOURCE_REGIONS,
         LEAN_MODEL_MANIFEST,

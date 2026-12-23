@@ -930,6 +930,11 @@ non-Lean check.
   their number is reported. Counting them as undecided would flatter the pipeline.
 - **Which result counts**: the first one the run completes. A later rerun does not replace it. If the
   run never completes, the comparison is reported as missing.
+- **What happened**: the run ended with success on 2026-12-23 at 11:24:54 UTC. Its first dispatch had failed
+  at 10:00:38 UTC, while the security review merged its claims. After a code fix (`78c39ae76`) it continued
+  from that step and kept the earlier ones. The security review ended at 10:33:03 UTC with gaps, and that
+  is the result that counts. The report says that this code was changed during the run. Nobody had labelled
+  an alert or opened a finding by then.
 - **Order**: nobody on the evaluation opens the review's findings until the hashes of the alert labels and
   of the second agent's labels are committed.
 
@@ -1283,3 +1288,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Said that exploits from the review's own exploit job are no evidence for a label and never count in the best non-Lean check, because its author is given the values that Lean found. The existing review's answer comes from the job before any Lean result is read. Made at the coordinator's request. No label or recorded answer rested on such an exploit, so nothing changes in them. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | A run counts only if it used the contracts registered for it. The registry names the target and the contracts folder, and the scorer refuses a run with other settings or without a usable contract. The planted tests count as not run if another version of the checking agent checked any decision; until now the plan said this only for the test with wrong descriptions. The report names the models that wrote and checked the statements, and says that both come from one vendor. The scorer takes from the pipeline's result which refutations rely on a fact about an object. Outcomes and verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Recorded that the coordinating session learned how many findings on each registered list have neither a rule nor a weakness type that the pipeline maps, and that it then let the pipeline decide more kinds of findings. The registry has the details. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Recorded that the design session, which had read the Smoke C++ list without labels, wrote five weakness types that were added to the pipeline's mapping, and that the session working on the determination job saw four file names from the evaluation folder. Recorded how the review of DDNet ended, including the code fix made while it ran. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

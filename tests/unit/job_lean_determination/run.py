@@ -19,7 +19,7 @@ from appsec_review.jobs.job_lean_determination.job import UNIT_ID
 from appsec_review.jobs.job_lean_determination.records import ClaimRow, DeterminationRoundItems, FactRow
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle, save_bundle
-from appsec_review.lean.determination.checker import ProofCheck, ProofChecker, Refusal
+from appsec_review.lean.determination.checker import PROOF_MODULE, ProofCheck, ProofChecker, Refusal
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.counterexample import (
@@ -39,6 +39,7 @@ from appsec_review.lean.determination.result import (
     DeterminationResult,
     NamedValue,
     ProofEvidence,
+    ProofPart,
     SatisfiabilityCheck,
     SensitivityCheck,
 )
@@ -260,8 +261,9 @@ class Workbench:
         if isinstance(said, Exception):
             raise said
         refusal, said = said if isinstance(said, tuple) else (Refusal.DOES_NOT_COMPILE if said else None, said)
-        evidence = ProofEvidence(question.ref.sha256, theorem, sha256(proof.encode()).hexdigest(), True, True, (),
-                                 self.checker, sha("log")) if said is None else None
+        parts = (ProofPart(PROOF_MODULE, sha256(proof.encode()).hexdigest()),)
+        evidence = ProofEvidence(question.ref.sha256, theorem, parts, None, True, True, (), self.checker,
+                                 sha("log")) if said is None else None
         return ProofCheck(evidence, refusal, said or "", log, sha("log"))
 
     def fact_proof(self, *args: Any) -> FactProof:
@@ -448,7 +450,7 @@ class Ran:
         facts = [row for row in self.items.facts if row.contract_id == place.component]
         named = {ref for row in facts for ref in (row.statement, row.proof)}
         proofs = [row for row in self.fact_proofs if row.ref in named]
-        used = {row.proof.proof_source_sha256 for row in (*results, *proofs) if row.proof is not None}
+        used = {key for row in (*results, *proofs) if row.proof is not None for key in row.proof.source_sha256s}
         items = (*(row.item for row in self.items.claims if mine), *(row.item for row in facts))
         before = previous.inventory if previous else None
         record = MaintenanceRound(
