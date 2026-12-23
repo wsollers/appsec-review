@@ -17,6 +17,13 @@ apart_from_socket = "separate($1, $2, {own_socket:}, {NETSOCKET_INTERNAL})"
 address = "readable($1, {NETADDR}) ∧ aligned($1, 4) ∧ plain($1, {address_bytes:})"
 udp_type = "(u32($1) = 1 ∨ u32($1) = 2)"
 any_type = "(u32($1) = 1 ∨ u32($1) = 2 ∨ u32($1) = 33 ∨ u32($1) = 34)"
+# The socket object has an open socket for the kind of the address $1.
+socket_for = """
+((u32($1) = 1 ∨ u32($1) = 33) → 0 ≤ i32({own_socket:} + {NETSOCKET_INTERNAL.ipv4sock}))
+∧ ((u32($1) = 2 ∨ u32($1) = 34) → 0 ≤ i32({own_socket:} + {NETSOCKET_INTERNAL.ipv6sock}))"""
+# Init was given false for BlockCloseMsg, as CNetClient does. CNetServer gives true.
+of_client = "u8(this_ + {CNetConnection.m_BlockCloseMsg}) = 0"
+peer_address = "this_ + {CNetConnection.m_PeerAddr}"
 # The address $1 bytes into m_aConnectAddrs, and address number $1, $2 bytes into the array that a caller passes.
 connect_slot = "plain(this_ + {CNetConnection.m_aConnectAddrs} + $1, {address_bytes:})"
 passed_address = "(NumAddrs.toInt ≤ $1 ∨ plain(pAddr + $2, {address_bytes:}))"
@@ -126,16 +133,16 @@ id = "PEER-IN-USE"
 kind = "data_invariant"
 guarantor = "component_owner"
 statement = """While the state is not OFFLINE (0), m_PeerAddr holds an address with values. Its type is 0, IPv4 (1) or
-IPv6 (2), with 32 added to 1 or 2 for Teeworlds 0.7. m_Socket is an open socket outside the connection, and m_aErrorString
-is a zero-terminated text of at most 255 bytes. This holds when the constructor or Init returns, and every other method but
-the assignment keeps it.
+IPv6 (2), with 32 added to 1 or 2 for Teeworlds 0.7. m_Socket is an open socket outside the connection. If m_BlockCloseMsg
+is set, that object has an open socket for the kind of the address. m_aErrorString is a zero-terminated text of at most 255
+bytes. This holds when the constructor or Init returns, and every other method but the assignment keeps it.
 {new_object:}"""
 why = """The constructor and Reset store OFFLINE (network.h:257, network_conn.cpp:62). Only Connect, Connect7, DirectInit,
 Feed, Update and ResumeConnection store another state (247-608). They run only after Init, which clears the address through
 ResetStats (94) and stores the socket (96) and an empty text (98). Disconnect does nothing in the state OFFLINE
-(313-314)."""
+(313-314). SERVER-CONNECTION explains the part about the flag."""
 refs = ["src/engine/shared/network.h:241-283", "src/engine/shared/network_conn.cpp:31-99", "src/engine/shared/network_conn.cpp:247-354", "src/engine/shared/network_conn.cpp:356-608"]
-state = ["CNetConnection.m_State", "CNetConnection.m_PeerAddr", "CNetConnection.m_Socket", "CNetConnection.m_aErrorString"]
+state = ["CNetConnection.m_State", "CNetConnection.m_PeerAddr", "CNetConnection.m_Socket", "CNetConnection.m_BlockCloseMsg", "CNetConnection.m_aErrorString"]
 established = ["CNetConnection::CNetConnection", "CNetConnection::Init"]
 ended = ["CNetConnection::operator="]
 pins = ["program"]
@@ -639,6 +646,65 @@ refs = ["src/engine/shared/network_server.cpp:233-314", "src/engine/shared/netwo
 pins = ["transitive_callers"]
 
 [[assumption]]
+id = "SERVER-CONNECTION"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), the connection has no addresses to
+connect to, and the socket object has an open socket for the kind of m_PeerAddr, IPv4 or IPv6. An empty address has no kind.
+This holds when Init returns, and every other method but the assignment keeps it. SOCKET-OPEN states what the owner of the
+connection adds.
+{new_object:}"""
+why = """Only Init writes the flag (network_conn.cpp:97), and only CNetServer::Open gives it true (network_server.cpp:68). Init
+leaves the state OFFLINE and no address. CONNECTING-SIDE rules out Connect and Connect7. From these states, Feed and Update
+store only ERROR. DirectInit and ResumeConnection store ONLINE and an address with an open socket (NEW-PEER-SOCKET,
+RESUMED-ADDRESS-SOCKET). Sockets close only together with the object (net.cpp:814-849)."""
+refs = ["src/engine/shared/network_conn.cpp:31-99", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_conn.cpp:337-608", "src/engine/shared/network_server.cpp:45-72", "src/engine/shared/network_client.cpp:13-31", "src/base/net.cpp:805-849"]
+state = ["CNetConnection.m_BlockCloseMsg", "CNetConnection.m_State", "CNetConnection.m_NumConnectAddrs", "CNetConnection.m_PeerAddr", "CNetConnection.m_Socket"]
+established = ["CNetConnection::Init"]
+ended = ["CNetConnection::operator="]
+pins = ["program"]
+
+[[assumption]]
+id = "CONNECTING-SIDE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """m_BlockCloseMsg is 0 in every connection on which Connect or Connect7 is called. This holds when Init returns, if it
+was given false, and every other method but the assignment keeps it.
+{new_object:}"""
+why = """Only Init writes the member (network_conn.cpp:97). Only CNetClient::Connect and CNetClient::Connect7 call the two
+methods, on the connection for which CNetClient::Open gave Init false (network_client.cpp:27)."""
+refs = ["src/engine/shared/network_conn.cpp:91-99", "src/engine/shared/network_conn.cpp:247-294", "src/engine/shared/network_client.cpp:13-31", "src/engine/shared/network_client.cpp:59-75", "src/engine/shared/network_server.cpp:66-69"]
+state = ["CNetConnection.m_BlockCloseMsg"]
+established = ["CNetConnection::Init"]
+ended = ["CNetConnection::operator="]
+wordings = [["CNetConnection::Init", "BlockCloseMsg ∨ {of_client:}"]]
+pins = ["program"]
+
+[[assumption]]
+id = "STORED-ADDRESS-SOCKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """If m_BlockCloseMsg is set, SetPeerAddr gets an address for whose kind, IPv4 or IPv6, the socket object given to Init
+has an open socket."""
+why = """Four methods of the class call it. DirectInit and ResumeConnection pass on their own argument (network_conn.cpp:343,
+588), for which NEW-PEER-SOCKET and RESUMED-ADDRESS-SOCKET say this. Connect7 runs only if the flag is 0 (287). Feed calls it
+only in the state CONNECT (455-460), which a connection with the flag never has."""
+refs = ["src/engine/shared/network_conn.cpp:31-36", "src/engine/shared/network_conn.cpp:275-294", "src/engine/shared/network_conn.cpp:337-354", "src/engine/shared/network_conn.cpp:453-478", "src/engine/shared/network_conn.cpp:579-589"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "NEW-PEER-SOCKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """DirectInit gets an address for whose kind, IPv4 or IPv6, the socket object given to Init has an open socket. No
+other program than the server calls it."""
+why = """CNetServer::TryAcceptClient passes on the address that Recv got from net_udp_recv for the same socket object
+(network_server.cpp:290, 619-655). Its kind is that of the socket that received the datagram (net.cpp:144-167, 1163-1204).
+Open gives the object to every connection (52-72), and its sockets stay open until Close."""
+refs = ["src/engine/shared/network_server.cpp:45-99", "src/engine/shared/network_server.cpp:233-314", "src/engine/shared/network_server.cpp:619-768", "src/base/net.cpp:144-167", "src/base/net.cpp:1163-1225"]
+pins = ["transitive_callers"]
+
+[[assumption]]
 id = "KNOWN-PEER-ADDRESS"
 kind = "data_invariant"
 guarantor = "component_owner"
@@ -664,6 +730,18 @@ statement = "The address that ResumeConnection gets is stored outside the connec
 why = """CNetServer::ResumeOldConnection passes the PeerAddress of the slot OrigId (network_server.cpp:823-827). ConTimeout
 skips its own client number when it searches for the other slot (ddracechat.cpp:531-561)."""
 refs = ["src/engine/shared/network_server.cpp:823-827", "src/engine/server/server.cpp:4970-4990", "src/game/server/ddracechat.cpp:525-565"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "RESUMED-ADDRESS-SOCKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """ResumeConnection gets an address for whose kind, IPv4 or IPv6, the socket object given to Init has an open socket.
+No other program than the server calls it."""
+why = """CNetServer::ResumeOldConnection passes the address of another slot (network_server.cpp:823-827). Open gives all
+slots the same socket object (52-72). A slot has its address from DirectInit, which got it from net_udp_recv for that
+object, or from an earlier ResumeConnection."""
+refs = ["src/engine/shared/network_server.cpp:45-99", "src/engine/shared/network_server.cpp:289-290", "src/engine/shared/network_server.cpp:619-655", "src/engine/shared/network_server.cpp:823-827", "src/base/net.cpp:144-167", "src/base/net.cpp:1163-1225"]
 pins = ["transitive_callers"]
 
 [[assumption]]
@@ -1123,7 +1201,8 @@ assumption = "CONNECTION-IN-USE"
 id = "peer-in-use"
 of = 'CNetConnection::Disconnect'
 text = """The state is OFFLINE (0), or the connection has the address of the peer or an empty one, an open socket of its
-own, and a terminated error text of at most 255 bytes."""
+own, and a terminated error text of at most 255 bytes. In that case, if m_BlockCloseMsg is set, the socket object has an
+open socket for the kind of the address."""
 lean = """
 i32(this_ + {CNetConnection.m_State}) = 0 ∨ (plain(this_ + {CNetConnection.m_PeerAddr}, {address_bytes:})
 ∧ (u32(this_ + {CNetConnection.m_PeerAddr}) = 0 ∨ u32(this_ + {CNetConnection.m_PeerAddr}) = 1
@@ -1132,6 +1211,7 @@ i32(this_ + {CNetConnection.m_State}) = 0 ∨ (plain(this_ + {CNetConnection.m_P
 ∧ initialized(this_ + {CNetConnection.m_Socket}, 8)
 ∧ writable(ptr(this_ + {CNetConnection.m_Socket}), {NETSOCKET_INTERNAL})
 ∧ separate(ptr(this_ + {CNetConnection.m_Socket}), {NETSOCKET_INTERNAL}, this_, {CNetConnection})
+∧ ({of_client:} ∨ ({socket_for:{peer_address:}}))
 ∧ terminated(this_ + {CNetConnection.m_aErrorString}) ∧ strlen(this_ + {CNetConnection.m_aErrorString}) ≤ 255)"""
 assumption = ["PEER-IN-USE", "SOCKET-OPEN"]
 
@@ -1468,6 +1548,38 @@ lean = "plain(Addr, {address_bytes:}) ∧ {udp_type:Addr} ∧ separate(Addr, {NE
 assumption = "NEW-PEER-ADDRESS"
 
 [[require]]
+id = "server-connection"
+of = 'CNetConnection::(Flush|QueueChunk|QueueChunkEx|SendConnect|SendControl|ResendChunk|Resend|AnswerResendRequest|SendControlWithToken7|Feed|Update)'
+text = """If m_BlockCloseMsg is set, the state is OFFLINE (0), ONLINE (4) or ERROR (5), there are no addresses to connect to, and
+the socket object has an open socket for the kind of the peer's address."""
+lean = """
+{of_client:} ∨ (({state:} = 0 ∨ {state:} = 4 ∨ {state:} = 5) ∧ i32(this_ + {CNetConnection.m_NumConnectAddrs}) = 0
+∧ {socket_for:{peer_address:}})"""
+assumption = ["SERVER-CONNECTION", "SOCKET-OPEN"]
+
+[[require]]
+id = "connecting-side"
+of = 'CNetConnection::(Connect|Connect7)'
+text = "m_BlockCloseMsg is 0."
+lean = "{of_client:}"
+assumption = "CONNECTING-SIDE"
+
+[[require]]
+id = "stored-address-socket"
+of = 'CNetConnection::SetPeerAddr'
+text = """If m_BlockCloseMsg is set, the connection's socket object has an open socket for the kind of the address at `pAddr`,
+IPv4 or IPv6."""
+lean = "{of_client:} ∨ ({socket_for:pAddr})"
+assumption = "STORED-ADDRESS-SOCKET"
+
+[[require]]
+id = "new-peer-socket"
+of = 'CNetConnection::DirectInit'
+text = "The connection's socket object has an open socket for the kind of `Addr`, IPv4 or IPv6."
+lean = "{socket_for:Addr}"
+assumption = "NEW-PEER-SOCKET"
+
+[[require]]
 id = "compared-address"
 of = 'CNetConnection::IsPeerAddress'
 text = "`Addr` has values in all its members."
@@ -1499,6 +1611,13 @@ of = 'CNetConnection::ResumeConnection'
 text = "The address at `pAddr` is separate from this connection."
 lean = "separate(pAddr, {NETADDR}, this_, {CNetConnection})"
 assumption = "RESUMED-ADDRESS-APART"
+
+[[require]]
+id = "resumed-address-socket"
+of = 'CNetConnection::ResumeConnection'
+text = "The connection's socket object has an open socket for the kind of the address at `pAddr`, IPv4 or IPv6."
+lean = "{socket_for:pAddr}"
+assumption = "RESUMED-ADDRESS-SOCKET"
 
 [[require]]
 id = "resumed-numbers"
@@ -1825,6 +1944,39 @@ text = "Neither ring has a function to call when an entry is removed."
 lean = "{no_callback:this_} ∧ {no_callback:x0}"
 assumption = "RING-NO-CALLBACK"
 wording = true
+
+# What a log line can change for the functions here. The shared rows describe the calls themselves.
+
+[[assumption]]
+id = "SEND-BROKEN-PIPE"
+
+[[outside_use]]
+symbol = "_Z7dbg_msgPKcS0_z"
+statement = """Here only Feed and Update call it. In the server, Feed returns right after each call that it can reach (374, 430):
+the other four need the state CONNECT or PENDING, which SERVER-CONNECTION and CONNECTION-STATE rule out. After its call, Update reads
+m_LastSendTime (559-563) and may send. If the connection belongs to a logged-in administrator, the line can have changed
+that member. The arguments cannot name it, so the formal text treats it as unchanged, and what Update does with it stays
+open in the server. No statement may claim that it stays the same."""
+refs = ["src/engine/shared/network_conn.cpp:365-377", "src/engine/shared/network_conn.cpp:401-493", "src/engine/shared/network_conn.cpp:552-576"]
+
+[[outside_use]]
+symbol = "_Z7log_log5LEVELPKcS1_z"
+statement = """Here only Feed calls it. Of its two calls, the server can reach only the second (450), because the first needs the
+state WANT_TOKEN, which SERVER-CONNECTION rules out. After it, AckChunks reads the
+resend buffer m_Buffer (101-114, 495-499). If the connection belongs to a logged-in administrator, the line can have
+changed that buffer. The arguments cannot name it, so the formal text treats it as unchanged, and what Feed does with it
+stays open in the server. No statement may claim that it stays the same."""
+refs = ["src/engine/shared/network_conn.cpp:101-114", "src/engine/shared/network_conn.cpp:433-452", "src/engine/shared/network_conn.cpp:495-499"]
+
+[[outside_use]]
+symbol = "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi"
+statement = """The functions here call it through CNetBase. In the server, neither case can occur. SEND-BROKEN-PIPE rules out the
+first. For the second, SERVER-CONNECTION, and PEER-IN-USE for Disconnect, say that the object has an open socket for the kind
+of m_PeerAddr. An empty address has no kind, so nothing is sent or logged for it. The server sends to no other address here:
+it has none in m_aConnectAddrs, and CONNECTING-SIDE rules out Connect and Connect7. In the game client that socket can be
+missing, but its loggers change nothing of a connection. The tools have no logger that does. QueueChunkEx, Resend, Feed,
+Update and the functions that call them read m_Buffer or m_LastSendTime after sending, so a line would matter to them."""
+refs = ["src/base/net.cpp:927-1036", "src/engine/shared/network_conn.cpp:31-52", "src/engine/shared/network_conn.cpp:121-335", "src/engine/shared/network_conn.cpp:337-354", "src/engine/shared/network_conn.cpp:579-589", "src/engine/shared/network_server.cpp:45-99", "src/engine/shared/network_server.cpp:289-290", "src/engine/shared/network_server.cpp:823-827"]
 
 [[difference]]
 difference_id = "websockets"
