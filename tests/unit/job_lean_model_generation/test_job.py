@@ -15,8 +15,11 @@ from appsec_review.jobs.job_lean_model_generation import job as job_module
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.describing import LIBRARIES_DIR
 from appsec_review.lean.determination.identity import OutsideSource
+from appsec_review.lean.determination.libraries import LibraryDescriptions, LibraryFunction, LibraryTerms
 from appsec_review.lean.determination.model import ModelManifest
+from appsec_review.lean.determination.vocabulary import AuthorKind
 from appsec_review.lean.extract import library
 from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
@@ -170,6 +173,33 @@ def test_a_contract_assumption_about_a_library_is_unchanged_while_the_library_is
     assert moved.component(NAME)["changed_assumptions"] == ["puts-returns"]
     published = moved.read("lean_component_contract", f"{NAME}/component-contract.json")["assumptions"]
     assert published[0]["describes"][0]["sha256"] == CHANGED_IMAGE.sha256
+
+
+def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_file(bench: Bench) -> None:
+    shared = LibraryDescriptions(
+        "libc-2.39", "https://www.gnu.org/software/libc/manual", AuthorKind.MODEL, (),
+        LibraryTerms("C library", "2.39"), tuple(
+            LibraryFunction(name, (name,), "returns", "True", f"chapter 12, {name}") for name in ("puts", "fopen")))
+    folder = bench.folder / LIBRARIES_DIR
+    folder.mkdir(parents=True)
+    (folder / "libc-2.39.json").write_text(json.dumps(shared.to_dict()), encoding="utf-8")
+    contract = {**bench.contract(), "libraries": [{"library_id": "libc-2.39", "sha256": shared.identity_sha256, "sizes": []}]}
+    got = bench.run({NAME: contract})
+
+    published = ComponentContract.from_mapping(got.read("lean_component_contract", f"{NAME}/component-contract.json"))
+    [row] = published.assumptions
+    generated = {item.assumption_id: item for item in manifest_of(got).generated_assumptions}
+    assert row.assumption_id == "external:puts" and row.library is not None and row.library.entry_id == "puts"
+    assert row.describes == generated["external:puts"].describes and got.component(NAME)["changed_assumptions"] == []
+    assert published.libraries[0].terms == shared.terms, "later jobs do not open the library file"
+
+    def identity() -> str:
+        return job_module.contracts_identity(None, got.out.parents[4], bench.folder)
+
+    before = identity()
+    (folder / "libc-2.39.json").write_text(json.dumps(replace(shared, documentation="the manual").to_dict()), encoding="utf-8")
+    assert identity() != before
+    assert "but its file is now" in bench.run({NAME: contract}).messages
 
 
 def test_a_function_that_cannot_be_translated_is_listed_and_the_job_completes(bench: Bench) -> None:
